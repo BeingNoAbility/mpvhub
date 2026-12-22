@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/BeingNoAbility/mpvhub/internal/studio"
+	"github.com/BeingNoAbility/mpvhub/lua"
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvconf"
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
 	"github.com/BeingNoAbility/mpvhub/pkg/registry"
@@ -56,6 +57,121 @@ func main() {
 	case "version":
 		fmt.Printf("mpvhub %s (embeddedWebUI=%v)\n", registry.AppVersion, webui.IsEmbedded())
 		return
+
+	case "init":
+		fs := flag.NewFlagSet("init", flag.ExitOnError)
+		mpvConfigDir := fs.String("mpv-config-dir", "", "mpv config root (expanded ~~/)")
+		bindKey := fs.String("bind-key", "Ctrl+,", "optional hotkey in script-opts/mpvhub.conf (empty disables keybinding)")
+		noKey := fs.Bool("no-key", false, "install mpvhub.lua without binding any hotkey")
+		_ = fs.Parse(args)
+
+		env := mpvenv.Discover(*mpvConfigDir, "")
+		key := strings.TrimSpace(*bindKey)
+		if *noKey {
+			key = ""
+		}
+		exe, _ := os.Executable()
+		st, err := mpvconf.InitBridge(env.ConfigDir, exe, key, luabridge.MpvhubLua)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "mpvhub init failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("OK: installed mpvhub.lua -> %s\n", st.ScriptPath)
+		fmt.Printf("    configured %s (mpvhub_bin=%s, open_key=%q)\n", st.ConfPath, st.MpvhubBin, st.OpenKey)
+		return
+
+	case "upgrade":
+		fs := flag.NewFlagSet("upgrade", flag.ExitOnError)
+		mpvConfigDir := fs.String("mpv-config-dir", "", "mpv config root (expanded ~~/)")
+		mpvBin := fs.String("mpv-bin", "", "optional explicit mpv executable path")
+		tapID := fs.String("tap", "official", "registry tap id")
+		force := fs.Bool("force-overwrite-modified", false, "allow overwriting user-modified non-script-opts files on upgrade")
+		_ = fs.Parse(args)
+
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		env := mpvenv.Discover(*mpvConfigDir, *mpvBin)
+		eff := registry.FetchEffectiveIndex(ctx, env.ConfigDir, *tapID)
+		if eff.SecurityError != "" {
+			fmt.Fprintf(os.Stderr, "mpvhub upgrade security block: %s\n", eff.SecurityError)
+			os.Exit(1)
+		}
+		if eff.PreviewOnly {
+			fmt.Fprintf(os.Stderr, "mpvhub upgrade failed: registry unreachable (%s)\n", eff.FetchError)
+			os.Exit(1)
+		}
+		lf := registry.LoadLockfile(env.ConfigDir)
+		inputRaw, _, _ := mpvconf.ReadFileWithRevision(filepath.Join(env.ConfigDir, "input.conf"))
+		mpvVer := ""
+		if env.MpvBin != "" {
+			if caps, cerr := mpvenv.Introspect(ctx, env.MpvBin); cerr == nil && caps != nil {
+				mpvVer = caps.Version
+			}
+		}
+		plan, ids, err := registry.PlanUpgradeAll(eff.Index, lf, runtime.GOOS, runtime.GOARCH, registry.PlanContext{
+			SourceID:      eff.Tap.ID,
+			MpvVersion:    mpvVer,
+			MpvhubVersion: registry.AppVersion,
+			UserInputKeys: mpvconf.ParseUserInputKeys(inputRaw),
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "mpvhub upgrade plan error: %v\n", err)
+			os.Exit(1)
+		}
+		if len(ids) == 0 {
+			fmt.Println("All installed packages are already up to date.")
+			return
+		}
+		if _, err := registry.ApplyChangePlan(ctx, registry.ApplyOptions{
+			MpvConfigDir:           env.ConfigDir,
+			MpvBin:                 env.MpvBin,
+			IndexExpired:           eff.Expired,
+			ForceOverwriteModified: *force,
+			OnProgress:             func(step, detail string) { fmt.Printf("[%s] %s\n", step, detail) },
+		}, eff.Index, eff.Tap, plan); err != nil {
+			fmt.Fprintf(os.Stderr, "mpvhub upgrade failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("OK: upgraded %d package(s): %s\n", len(ids), strings.Join(ids, ", "))
+		return
+
+	case "share":
+		if len(args) == 0 {
+			fmt.Fprintf(os.Stderr, "usage: mpvhub share <export|decode> [flags]\n")
+			os.Exit(2)
+		}
+		switch args[0] {
+		case "export":
+			fs := flag.NewFlagSet("share export", flag.ExitOnError)
+			mpvConfigDir := fs.String("mpv-config-dir", "", "mpv config root (expanded ~~/)")
+			name := fs.String("name", "", "optional recipe label")
+			_ = fs.Parse(args[1:])
+			env := mpvenv.Discover(*mpvConfigDir, "")
+			code, _, err := registry.ExportShareCode(env.ConfigDir, *name)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "mpvhub share export failed: %v\n", err)
+				os.Exit(1)
+			}
+			fmt.Println(code)
+			return
+		case "decode":
+			if len(args) < 2 {
+				fmt.Fprintf(os.Stderr, "usage: mpvhub share decode <mpvhub1:...>\n")
+				os.Exit(2)
+			}
+			bundle, err := registry.DecodeShareCode(args[1])
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "mpvhub share decode failed: %v\n", err)
+				os.Exit(1)
+			}
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(bundle)
+			return
+		default:
+			fmt.Fprintf(os.Stderr, "unknown share subcommand %q (expected export or decode)\n", args[0])
+			os.Exit(2)
+		}
 
 	case "doctor":
 		fs := flag.NewFlagSet("doctor", flag.ExitOnError)
@@ -135,6 +251,7 @@ func main() {
 		mpvBin := fs.String("mpv-bin", "", "optional explicit mpv executable path")
 		tapID := fs.String("tap", "official", "registry tap id")
 		recipeID := fs.String("recipe", "", "optional starter recipe id")
+		shareCode := fs.String("share-code", "", "optional mpvhub1:... portable recipe share code")
 		local := fs.Bool("local", false, "install a local developer package: mpvhub install --local <manifest.yaml|json> <archive.tar.gz|zip>")
 		artifactMeta := fs.String("artifact-meta", "", "optional JSON file emitted by `mpvhub-regtool pack` supplying executables/nativeLibs for draft manifests")
 		var localExecs multiStrFlag
@@ -213,7 +330,15 @@ func main() {
 			os.Exit(1)
 		}
 		var recipe *registry.RecipeSpec
-		if *recipeID != "" {
+		if strings.TrimSpace(*shareCode) != "" {
+			bundle, serr := registry.DecodeShareCode(*shareCode)
+			if serr != nil {
+				fmt.Fprintf(os.Stderr, "mpvhub install: invalid --share-code: %v\n", serr)
+				os.Exit(1)
+			}
+			rSpec := bundle.ToRecipeSpec()
+			recipe = &rSpec
+		} else if *recipeID != "" {
 			for i := range eff.Index.Recipes {
 				if eff.Index.Recipes[i].ID == *recipeID {
 					recipe = &eff.Index.Recipes[i]

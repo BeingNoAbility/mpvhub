@@ -1,0 +1,34 @@
+schemaVersion: 1
+id: mpvhub/bookmarks
+namespace: mpvhub
+slug: bookmarks
+name: Bookmarks & A-B Loop (Go ext-v1)
+summary: Zero-dependency Go ext-v1 timestamp bookmarks & A-B loop companion with 0600 write-only secret support
+l10n:
+  zh-CN:
+    name: 时间书签与 A-B 循环 (Go ext-v1)
+    summary: 零依赖 Go 时间戳书签与 A-B 循环副屏扩展（示范 L3 写只 0600 密钥、controls 全控件与多插件同窗并发）
+category: extension
+version: 1.0.0
+minMpvVersion: 0.37.0
+minMpvhubVersion: 0.2.0
+homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/bookmarks
+license: MIT
+provides:
+- slot:mpvhub.bookmarks
+scriptOptsName: mpvhub_bookmarks
+inputBindings:
+- key: Alt+b
+  command: script-message mpvhub-bookmarks-add
+  comment: '! Bookmarks > Add Bookmark'
+- key: Alt+Shift+b
+  command: script-message mpvhub-bookmarks-prev
+  comment: '! Bookmarks > Jump Previous Bookmark'
+extension:
+  protocol: ext-v1
+  configFile: script-opts/mpvhub_bookmarks.json
+  configMode: '0600'
+artifacts: []
+riskBadges:
+- native-binary
+- subprocess-network

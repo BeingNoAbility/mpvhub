@@ -8,6 +8,7 @@ import {
   setCompanionUnauthorizedHandler,
 } from './api';
 import { RichTextView } from '../shared/RichTextView';
+import { LocaleSwitcher, translate, useI18n } from '../i18n';
 import {
   formatTime,
   formatUnixTs,
@@ -212,6 +213,7 @@ interface Breadcrumb {
 const MAX_LOADING_POLLS = 8;
 
 export function App() {
+  const { t } = useI18n();
   const [auth, setAuth] = useState<'loading' | 'ready' | 'pair'>('loading');
   const [pairCode, setPairCode] = useState('');
   const [pairErr, setPairErr] = useState('');
@@ -320,10 +322,10 @@ export function App() {
         closeSSE();
         void compGet('/api/companion/session')
           .then(() => {
-            setSseErr('与电脑端副屏连接已断开（可能已停止副屏或网络切换），请点击重试或重新配对。');
+            setSseErr(translate('comp.sseLost'));
           })
           .catch(() => {
-            setSseErr('与电脑端副屏连接已断开（可能已停止副屏或网络切换），请点击重试或重新配对。');
+            setSseErr(translate('comp.sseLost'));
           });
       }
     };
@@ -340,14 +342,14 @@ export function App() {
       setManifest(null);
       setSelectedArticle(null);
       setOfflineReading(false);
-      setPairErr('会话已断开或已被电脑端撤销，请重新扫码或输入配对码。');
+      setPairErr(translate('comp.sessionRevoked'));
       setAuth('pair');
     });
 
     (async () => {
       const r = await bootstrapCompanionSession();
       if (!r.ok) {
-        if (r.error) setPairErr(`配对失败：${r.error}`);
+        if (r.error) setPairErr(translate('comp.pairFail', { msg: r.error }));
         setAuth('pair');
         return;
       }
@@ -442,7 +444,7 @@ export function App() {
           setBrowseTarget('');
         }
       } catch (e) {
-        if (alive) setActionErr(`加载扩展清单失败：${(e as Error).message}`);
+        if (alive) setActionErr(translate('comp.manifestErr', { msg: (e as Error).message }));
       }
     })();
     return () => { alive = false; };
@@ -453,7 +455,7 @@ export function App() {
   const activeBrowseTarget = activeTab?.targets?.find((tg) => tg.id === browseTarget) || activeTab?.targets?.[0] || null;
   const browseSearchable = activeBrowseTarget ? (activeBrowseTarget.searchable ?? true) : (activeTab?.searchable ?? true);
   const browseInitialLoad = activeBrowseTarget ? Boolean(activeBrowseTarget.initialLoad) : Boolean(activeTab?.initialLoad);
-  const browsePlaceholder = activeBrowseTarget?.placeholder || activeTab?.placeholder || '输入关键词搜索';
+  const browsePlaceholder = activeBrowseTarget?.placeholder || activeTab?.placeholder || t('comp.searchPlaceholder');
   const browseSwitchToTabId = activeBrowseTarget?.switchToTabId || activeTab?.switchToTabId;
 
   const loadThreads = async (refresh = false) => {
@@ -514,7 +516,7 @@ export function App() {
       const res = await compGet<{ items: BrowseNode[]; message?: string }>(`${extBase}${activeTab.browseEndpoint}${suffix}`);
       setBrowseNodes(res.items || []);
       if (res.message) setBrowseMsg(res.message);
-      else if (!res.items?.length) setBrowseMsg('未找到可选项');
+      else if (!res.items?.length) setBrowseMsg(t('comp.emptyBrowse'));
     } catch (e) {
       setBrowseMsg((e as Error).message);
     }
@@ -562,7 +564,7 @@ export function App() {
       );
       setMpvState(next);
     } catch (e) {
-      setActionErr(`播控操作失败：${(e as Error).message}`);
+      setActionErr(t('comp.playbackErr', { msg: (e as Error).message }));
     }
   };
 
@@ -602,7 +604,7 @@ export function App() {
       if (res.message) setActionMsg(res.message);
       if (res.refreshView) void refreshCurrentTab();
     } catch (e) {
-      setActionErr(`扩展动作失败：${(e as Error).message}`);
+      setActionErr(t('comp.actionErr', { msg: (e as Error).message }));
     } finally {
       setBusyActionKey('');
     }
@@ -621,7 +623,7 @@ export function App() {
         setExtState(res.state);
       }
     } catch (e) {
-      setActionErr(`微调失败：${(e as Error).message}`);
+      setActionErr(t('comp.tuneErr', { msg: (e as Error).message }));
     }
   };
 
@@ -652,11 +654,11 @@ export function App() {
       const r = await pairWithCode(pairCode);
       if (!r.ok) {
         if (r.error === 'pairing_invalidated') {
-          setPairErr('错误次数达到 5 次，当前配对码已作废，请在电脑端点击「刷新配对码」重试。');
+          setPairErr(t('comp.pairInvalidated'));
         } else if (r.error === 'pairing_expired') {
-          setPairErr('配对码已过期，请在电脑端重新生成。');
+          setPairErr(t('comp.pairExpired'));
         } else {
-          setPairErr(`配对码不正确（剩余机会 ${r.attemptsRemaining ?? 0} 次）`);
+          setPairErr(t('comp.pairWrong', { remain: r.attemptsRemaining ?? 0 }));
         }
         return;
       }
@@ -666,31 +668,34 @@ export function App() {
       if (res.instances?.[0]) setSelectedId(res.instances[0].instanceId);
       connectSSE();
     } catch (err) {
-      setPairErr(`网络异常：${(err as Error).message}`);
+      setPairErr(t('comp.pairNetErr', { msg: (err as Error).message }));
     }
   };
 
   if (auth === 'loading') {
-    return <div style={{ padding: '40px', textAlign: 'center' }} class="muted">正在连接副屏会话...</div>;
+    return <div style={{ padding: '40px', textAlign: 'center' }} class="muted">{t('comp.connecting')}</div>;
   }
 
   if (auth === 'pair') {
     return (
       <div style={{ maxWidth: '420px', margin: '64px auto', padding: '0 16px' }}>
         <form class="card stack" onSubmit={handlePairSubmit}>
-          <h2 style={{ margin: 0 }}>配对 mpvhub 手机副屏</h2>
-          <div class="small muted">请扫描电脑端二维码，或输入 6 位临时配对码（60 秒有效）。</div>
+          <div class="row between">
+            <h2 style={{ margin: 0 }}>{t('comp.pairTitle')}</h2>
+            <LocaleSwitcher compact />
+          </div>
+          <div class="small muted">{t('comp.pairDesc')}</div>
           {pairErr && <div class="banner err small">{pairErr}</div>}
           <input
             type="text"
             inputMode="numeric"
-            placeholder="输入 6 位数字配对码"
+            placeholder={t('comp.pairPlaceholder')}
             maxLength={6}
             value={pairCode}
             onInput={(e) => setPairCode((e.target as HTMLInputElement).value)}
             style={{ fontSize: '20px', letterSpacing: '6px', textAlign: 'center' }}
           />
-          <button type="submit" class="primary">确认配对</button>
+          <button type="submit" class="primary">{t('comp.pairSubmit')}</button>
         </form>
       </div>
     );
@@ -709,32 +714,35 @@ export function App() {
 
   return (
     <div style={{ paddingBottom: '104px', maxWidth: '720px', margin: '0 auto', padding: '12px 12px 110px' }} class="stack">
-      {/* Multi-window switcher bar */}
-      <div class="row" style={{ overflowX: 'auto', flexWrap: 'nowrap', paddingBottom: '4px' }}>
-        {instances.length === 0 ? (
-          <span class="badge">暂无运行中的 mpv 窗口</span>
-        ) : (
-          instances.map((inst) => (
-            <button
-              key={inst.instanceId}
-              class={selectedId === inst.instanceId && !offlineReading ? 'primary' : ''}
-              style={{ whiteSpace: 'nowrap' }}
-              onClick={() => {
-                setOfflineReading(false);
-                setSelectedArticle(null);
-                setSelectedId(inst.instanceId);
-              }}
-            >
-              {inst.displayName}
-            </button>
-          ))
-        )}
+      {/* Multi-window switcher bar + modular language switcher */}
+      <div class="row between" style={{ gap: '6px' }}>
+        <div class="row" style={{ overflowX: 'auto', flexWrap: 'nowrap', paddingBottom: '4px', flex: 1 }}>
+          {instances.length === 0 ? (
+            <span class="badge">{t('comp.noWindows')}</span>
+          ) : (
+            instances.map((inst) => (
+              <button
+                key={inst.instanceId}
+                class={selectedId === inst.instanceId && !offlineReading ? 'primary' : ''}
+                style={{ whiteSpace: 'nowrap' }}
+                onClick={() => {
+                  setOfflineReading(false);
+                  setSelectedArticle(null);
+                  setSelectedId(inst.instanceId);
+                }}
+              >
+                {inst.displayName}
+              </button>
+            ))
+          )}
+        </div>
+        <LocaleSwitcher compact />
       </div>
 
       {/* Multi-extension selector when 1 mpv window mounts N concurrent L3 plugins */}
       {instanceExts.length > 1 && !selectedArticle && (
         <div class="row small" style={{ gap: '6px', overflowX: 'auto' }}>
-          <span class="muted">扩展：</span>
+          <span class="muted">{t('comp.extLabel')}</span>
           {instanceExts.map((ext) => (
             <button
               key={ext.pluginId}
@@ -750,30 +758,30 @@ export function App() {
       {sseErr && (
         <div class="banner err row between small">
           <span>{sseErr}</span>
-          <button onClick={connectSSE}>重试连接</button>
+          <button onClick={connectSSE}>{t('comp.retryConnect')}</button>
         </div>
       )}
 
       {actionErr && (
         <div class="banner err row between small">
           <span>{actionErr}</span>
-          <button onClick={() => setActionErr('')}>关闭</button>
+          <button onClick={() => setActionErr('')}>{t('common.close')}</button>
         </div>
       )}
 
       {actionMsg && (
         <div class="banner row between small">
           <span>{actionMsg}</span>
-          <button onClick={() => setActionMsg('')}>关闭</button>
+          <button onClick={() => setActionMsg('')}>{t('common.close')}</button>
         </div>
       )}
 
       {offlineReading && (
         <div class="banner row between small">
-          <span>原 mpv 窗口已关闭，当前保留只读离线阅读模式。</span>
+          <span>{t('comp.offlineBanner')}</span>
           {instances[0] && (
             <button onClick={() => { setOfflineReading(false); setSelectedArticle(null); setSelectedId(instances[0].instanceId); }}>
-              切换至活跃窗口
+              {t('comp.switchActive')}
             </button>
           )}
         </div>
@@ -797,7 +805,7 @@ export function App() {
       {/* Plain mpv window without extensions */}
       {activeInstance && instanceExts.length === 0 && !selectedArticle && (
         <div class="card small muted">
-          当前窗口为纯净 mpv 实例，可直接使用底部遥控栏控制播放、暂停、跳转与音量。
+          {t('comp.noExtHint')}
         </div>
       )}
 
@@ -805,17 +813,17 @@ export function App() {
       {selectedArticle && (
         <div class="card stack">
           <div class="row between">
-            <button onClick={() => setSelectedArticle(null)}>← 返回列表</button>
+            <button onClick={() => setSelectedArticle(null)}>{t('comp.backToList')}</button>
             {(selectedArticle.content?.hasSpoiler || selectedArticle.comments?.some((c) => c.content?.hasSpoiler) || activeTab?.spoilerToggle) && (
-              <button onClick={() => setRevealSpoilers((v) => !v)}>{revealSpoilers ? '隐藏剧透' : '显示全部剧透'}</button>
+              <button onClick={() => setRevealSpoilers((v) => !v)}>{revealSpoilers ? t('comp.hideSpoilers') : t('comp.showSpoilers')}</button>
             )}
           </div>
           <h2 style={{ margin: '4px 0' }}>{selectedArticle.title}</h2>
-          {selectedArticle.author && <div class="small muted">作者：{selectedArticle.author}</div>}
+          {selectedArticle.author && <div class="small muted">{t('comp.author', { name: selectedArticle.author })}</div>}
           <RichTextView value={selectedArticle.content} revealSpoilers={revealSpoilers} />
           {selectedArticle.comments && selectedArticle.comments.length > 0 && (
             <div class="stack" style={{ borderTop: '1px solid var(--border)', paddingTop: '12px' }}>
-              <strong>评论 ({selectedArticle.comments.length})</strong>
+              <strong>{t('comp.commentsCount', { count: selectedArticle.comments.length })}</strong>
               {selectedArticle.comments.map((c) => (
                 <div key={c.id} class="card" style={{ background: '#11151e', padding: '10px' }}>
                   {(c.author || c.createdAt) && (
@@ -845,17 +853,17 @@ export function App() {
             </div>
             <div class="row" style={{ gap: '6px' }}>
               {activeTab.spoilerToggle && (
-                <button onClick={() => setRevealSpoilers((v) => !v)}>{revealSpoilers ? '隐剧透' : '显剧透'}</button>
+                <button onClick={() => setRevealSpoilers((v) => !v)}>{revealSpoilers ? t('comp.hideSpoilersShort') : t('comp.showSpoilersShort')}</button>
               )}
-              <button onClick={() => { setLoadingPolls(0); void loadThreads(true); }}>刷新</button>
+              <button onClick={() => { setLoadingPolls(0); void loadThreads(true); }}>{t('common.refresh')}</button>
             </div>
           </div>
 
           {threads?.status === 'loading' && (
             <div class="card row between muted">
-              <span>{loadingPolls >= MAX_LOADING_POLLS ? '加载超时，请手动刷新或重新绑定。' : '正在加载内容...'}</span>
+              <span>{loadingPolls >= MAX_LOADING_POLLS ? t('comp.loadingTimeout') : t('comp.loadingContent')}</span>
               {loadingPolls >= MAX_LOADING_POLLS && (
-                <button onClick={() => { setLoadingPolls(0); void loadThreads(true); }}>重试</button>
+                <button onClick={() => { setLoadingPolls(0); void loadThreads(true); }}>{t('common.retry')}</button>
               )}
             </div>
           )}
@@ -864,8 +872,8 @@ export function App() {
             <div class="card stack">
               <div>
                 {threads.status === 'conflict'
-                  ? (activeTab.conflictMessage || '检测到条目冲突，请手动确认：')
-                  : (activeTab.emptyMessage || '暂无匹配内容')}
+                  ? (activeTab.conflictMessage || t('comp.conflictFallback'))
+                  : (activeTab.emptyMessage || t('comp.emptyThreads'))}
               </div>
               {activeTab.emptyActionLabel && (
                 <button class="primary" onClick={() => jumpToActionTab(activeTab.emptyActionTabId, activeTab.emptyActionTarget)}>
@@ -878,7 +886,7 @@ export function App() {
             <div class="stack">
               {(threads.metaLabel || threads.total !== undefined) && (
                 <div class="small muted">
-                  {threads.metaLabel || ''}{threads.total !== undefined ? `（共 ${threads.total} 条）` : ''}
+                  {threads.metaLabel || ''}{threads.total !== undefined ? t('comp.totalItems', { count: threads.total }) : ''}
                 </div>
               )}
               {(threads.items || []).map((th) => (
@@ -894,7 +902,7 @@ export function App() {
                     <div class="stack" style={{ paddingLeft: '10px', borderLeft: '2px solid var(--border)', gap: '6px' }}>
                       {th.replies.map((rep) => (
                         <div key={rep.id} class="small">
-                          {rep.author && <span class="muted">{rep.author}：</span>}
+                          {rep.author && <span class="muted">{rep.author}: </span>}
                           <RichTextView value={rep.content} revealSpoilers={revealSpoilers} />
                         </div>
                       ))}
@@ -912,16 +920,16 @@ export function App() {
         <div class="stack">
           {articles?.status === 'loading' && (
             <div class="card row between muted">
-              <span>{loadingPolls >= MAX_LOADING_POLLS ? '加载超时，请手动重试。' : '正在加载列表...'}</span>
+              <span>{loadingPolls >= MAX_LOADING_POLLS ? t('comp.loadingTimeout') : t('comp.loadingList')}</span>
               {loadingPolls >= MAX_LOADING_POLLS && (
-                <button onClick={() => { setLoadingPolls(0); void loadArticles(''); }}>重试</button>
+                <button onClick={() => { setLoadingPolls(0); void loadArticles(''); }}>{t('common.retry')}</button>
               )}
             </div>
           )}
           {articles?.status === 'error' && <div class="banner err">{articles.error}</div>}
           {(articles?.status === 'unmatched' || articles?.status === 'conflict') && (
             <div class="card stack">
-              <div>{activeTab.emptyMessage || '暂无关联文章'}</div>
+              <div>{activeTab.emptyMessage || t('comp.emptyArticles')}</div>
               {activeTab.emptyActionLabel && (
                 <button class="primary" onClick={() => jumpToActionTab(activeTab.emptyActionTabId, activeTab.emptyActionTarget)}>
                   {activeTab.emptyActionLabel}
@@ -945,21 +953,21 @@ export function App() {
                       );
                       setSelectedArticle(d);
                     } catch (e) {
-                      setActionErr(`加载全文失败：${(e as Error).message}`);
+                      setActionErr(t('comp.articleLoadErr', { msg: (e as Error).message }));
                     }
                   }}
                 >
                   <strong>{rv.title}</strong>
                   {(rv.author || rv.replies !== undefined) && (
                     <div class="small muted">
-                      {rv.author || ''}{rv.author && rv.replies !== undefined ? ' · ' : ''}{rv.replies !== undefined ? `${rv.replies} 回复` : ''}
+                      {rv.author || ''}{rv.author && rv.replies !== undefined ? ' · ' : ''}{rv.replies !== undefined ? t('comp.repliesCount', { count: rv.replies }) : ''}
                     </div>
                   )}
                   {rv.summary && <div class="small">{rv.summary}</div>}
                 </div>
               ))}
               {articles.nextCursor && (
-                <button onClick={() => void loadArticles(articles.nextCursor)}>加载更多</button>
+                <button onClick={() => void loadArticles(articles.nextCursor)}>{t('comp.loadMore')}</button>
               )}
             </div>
           )}
@@ -990,7 +998,7 @@ export function App() {
                 <strong class="small muted">{activeTab.title || activeTab.label}</strong>
               )}
             </div>
-            <button onClick={() => void refreshCurrentTab()}>刷新</button>
+            <button onClick={() => void refreshCurrentTab()}>{t('common.refresh')}</button>
           </div>
 
           {browseSearchable && (
@@ -1009,7 +1017,7 @@ export function App() {
                 onInput={(e) => setBrowseQuery((e.target as HTMLInputElement).value)}
                 style={{ flex: 1 }}
               />
-              <button type="submit" class="primary">搜索</button>
+              <button type="submit" class="primary">{t('comp.searchBtn')}</button>
             </form>
           )}
 
@@ -1025,7 +1033,7 @@ export function App() {
                   }
                 }}
               >
-                根目录
+                {t('comp.rootDir')}
               </button>
               {breadcrumbs.map((bc, idx) => (
                 <button
@@ -1076,7 +1084,7 @@ export function App() {
                           },
                         );
                         if (res.state) setExtState(res.state);
-                        const msg = res.message || `已选择：${node.title}`;
+                        const msg = res.message || t('comp.selectedFallback', { title: node.title });
                         if (res.refreshView) {
                           setActionMsg(msg);
                           void refreshCurrentTab();
@@ -1087,7 +1095,7 @@ export function App() {
                           setActiveTabId(browseSwitchToTabId);
                         }
                       } catch (err) {
-                        setActionErr(`选择失败：${(err as Error).message}`);
+                        setActionErr(t('comp.selectErr', { msg: (err as Error).message }));
                       }
                     }}
                   >
@@ -1239,7 +1247,7 @@ export function App() {
       {/* Unknown future primitive graceful downgrade */}
       {!selectedArticle && activeTab && !knownPrimitives.has(activeTab.primitive) && (
         <div class="card small muted">
-          当前 Companion 版本暂不支持原语「<code>{activeTab.primitive}</code>」，请升级 mpvhub 以获得完整视图。
+          {t('comp.unsupportedPrimitive', { primitive: activeTab.primitive })}
         </div>
       )}
 
@@ -1260,7 +1268,7 @@ export function App() {
             <div class="small" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '42%' }}>
               <div><strong>{formatTime(mpvState.timePos)}</strong> / {formatTime(mpvState.duration)}</div>
               <div class="muted">
-                音量 {Math.round(mpvState.volume)}%
+                {t('comp.volume', { vol: Math.round(mpvState.volume) })}
                 {manifest?.statusMetric && metricVal !== undefined
                   ? ` · ${manifest.statusMetric.label} ${String(metricVal)}${manifest.statusMetric.unit || ''}`
                   : ''}
@@ -1269,7 +1277,7 @@ export function App() {
             <div class="row" style={{ gap: '6px' }}>
               <button onClick={() => void sendPlayback('seek_rel', -5)}>-5s</button>
               <button class="primary" onClick={() => void sendPlayback('toggle_pause')}>
-                {mpvState.paused ? '播放' : '暂停'}
+                {mpvState.paused ? t('comp.play') : t('comp.pause')}
               </button>
               <button onClick={() => void sendPlayback('seek_rel', 5)}>+5s</button>
               {(manifest?.quickActions || []).map((qa) => {

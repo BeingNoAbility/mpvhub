@@ -24,6 +24,26 @@ func (s *Server) registerStoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/store/apply", s.adminGuard.RequireAuth(s.handleStoreApply, true))
 	mux.HandleFunc("/api/admin/store/script-opts", s.adminGuard.RequireAuth(s.handleStoreScriptOpts, false))
 	mux.HandleFunc("/api/admin/store/taps", s.adminGuard.RequireAuth(s.handleStoreTaps, true))
+	mux.HandleFunc("/api/admin/store/share/export", s.adminGuard.RequireAuth(s.handleStoreShareExport, false))
+}
+
+func (s *Server) handleStoreShareExport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	env, _ := s.resolveEnvAndCaps(r.Context())
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	code, bundle, err := registry.ExportShareCode(env.ConfigDir, name)
+	if err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSONResp(w, http.StatusOK, map[string]any{
+		"code":    code,
+		"byteLen": len(code),
+		"bundle":  bundle,
+	})
 }
 
 func (s *Server) handleStoreIndex(w http.ResponseWriter, r *http.Request) {
@@ -61,6 +81,8 @@ type storePlanRequest struct {
 	TapID                  string   `json:"tapId,omitempty"`
 	Packages               []string `json:"packages,omitempty"`
 	RecipeID               string   `json:"recipeId,omitempty"`
+	ShareCode              string   `json:"shareCode,omitempty"`
+	UpgradeAll             bool     `json:"upgradeAll,omitempty"`
 	RemovePackageID        string   `json:"removePackageId,omitempty"`
 	TogglePackageID        string   `json:"togglePackageId,omitempty"`
 	ToggleEnabled          *bool    `json:"toggleEnabled,omitempty"`
@@ -183,21 +205,35 @@ func (s *Server) handleStorePlan(w http.ResponseWriter, r *http.Request) {
 		writeJSONResp(w, http.StatusForbidden, map[string]string{"error": eff.SecurityError})
 		return
 	}
-	var recipe *registry.RecipeSpec
-	if req.RecipeID != "" {
-		recipe = findRecipe(eff.Index, req.RecipeID)
-		if recipe == nil {
-			writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "recipe_not_found"})
-			return
-		}
-	}
-
-	plan, err := registry.PlanInstall(eff.Index, lf, req.Packages, recipe, runtime.GOOS, runtime.GOARCH, registry.PlanContext{
+	var plan registry.ChangePlan
+	var err error
+	pctx := registry.PlanContext{
 		SourceID:      eff.Tap.ID,
 		MpvVersion:    mpvVer,
 		MpvhubVersion: registry.AppVersion,
 		UserInputKeys: userInputKeys,
-	})
+	}
+	if req.UpgradeAll {
+		plan, _, err = registry.PlanUpgradeAll(eff.Index, lf, runtime.GOOS, runtime.GOARCH, pctx)
+	} else {
+		var recipe *registry.RecipeSpec
+		if strings.TrimSpace(req.ShareCode) != "" {
+			bundle, serr := registry.DecodeShareCode(req.ShareCode)
+			if serr != nil {
+				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": serr.Error()})
+				return
+			}
+			rSpec := bundle.ToRecipeSpec()
+			recipe = &rSpec
+		} else if req.RecipeID != "" {
+			recipe = findRecipe(eff.Index, req.RecipeID)
+			if recipe == nil {
+				writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "recipe_not_found"})
+				return
+			}
+		}
+		plan, err = registry.PlanInstall(eff.Index, lf, req.Packages, recipe, runtime.GOOS, runtime.GOARCH, pctx)
+	}
 	if err != nil {
 		writeJSONResp(w, http.StatusUnprocessableEntity, map[string]any{
 			"error":       err.Error(),
@@ -273,21 +309,34 @@ func (s *Server) handleStoreApply(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		var recipe *registry.RecipeSpec
-		if req.RecipeID != "" {
-			recipe = findRecipe(eff.Index, req.RecipeID)
-			if recipe == nil {
-				writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "recipe_not_found"})
-				return
-			}
-		}
 		inputRaw, _, _ := mpvconf.ReadFileWithRevision(filepath.Join(env.ConfigDir, "input.conf"))
-		plan, err = registry.PlanInstall(eff.Index, lf, req.Packages, recipe, runtime.GOOS, runtime.GOARCH, registry.PlanContext{
+		pctx := registry.PlanContext{
 			SourceID:      eff.Tap.ID,
 			MpvVersion:    mpvVer,
 			MpvhubVersion: registry.AppVersion,
 			UserInputKeys: mpvconf.ParseUserInputKeys(inputRaw),
-		})
+		}
+		if req.UpgradeAll {
+			plan, _, err = registry.PlanUpgradeAll(eff.Index, lf, runtime.GOOS, runtime.GOARCH, pctx)
+		} else {
+			var recipe *registry.RecipeSpec
+			if strings.TrimSpace(req.ShareCode) != "" {
+				bundle, serr := registry.DecodeShareCode(req.ShareCode)
+				if serr != nil {
+					writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": serr.Error()})
+					return
+				}
+				rSpec := bundle.ToRecipeSpec()
+				recipe = &rSpec
+			} else if req.RecipeID != "" {
+				recipe = findRecipe(eff.Index, req.RecipeID)
+				if recipe == nil {
+					writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "recipe_not_found"})
+					return
+				}
+			}
+			plan, err = registry.PlanInstall(eff.Index, lf, req.Packages, recipe, runtime.GOOS, runtime.GOARCH, pctx)
+		}
 		if err != nil {
 			writeJSONResp(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 			return

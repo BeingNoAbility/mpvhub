@@ -97,7 +97,7 @@ func runPack(args []string) {
 		fatal(fmt.Errorf("--src and --out are required"))
 	}
 
-	defaultExcludes := []string{".git", ".gitignore", ".DS_Store", ".mpvhubignore", "manifest.yaml", "manifest.json"}
+	defaultExcludes := []string{".git", ".gitignore", ".DS_Store", ".mpvhubignore", "manifest.yaml", "manifest.json", "__pycache__", "*.pyc", "*.pyo"}
 	effectiveExcludes := append(append(defaultExcludes, registry.LoadIgnoreFile(*srcDir)...), excludes...)
 
 	sha, size, err := registry.PackDeterministicTarGzWithOptions(*srcDir, *outPath, registry.PackOptions{
@@ -197,8 +197,8 @@ func runLint(args []string) {
 				break
 			}
 		}
-		// Validate directory layout allowlist & preview L1 Lua/JS options discovery (always skip .git/.mpvhubignore/manifest + --exclude globs)
-		effectiveExcludes := append(append([]string{".git", ".gitignore", ".DS_Store", ".mpvhubignore"}, registry.LoadIgnoreFile(target)...), excludes...)
+		// Validate directory layout allowlist & preview L1 Lua/JS options discovery (always skip .git/.mpvhubignore/__pycache__/manifest + --exclude globs)
+		effectiveExcludes := append(append([]string{".git", ".gitignore", ".DS_Store", ".mpvhubignore", "__pycache__", "*.pyc", "*.pyo"}, registry.LoadIgnoreFile(target)...), excludes...)
 		cleanPrefix := strings.Trim(filepath.ToSlash(strings.TrimSpace(*prefix)), "/")
 		var layoutViolations []string
 		var l1Fields []registry.ScriptOptField

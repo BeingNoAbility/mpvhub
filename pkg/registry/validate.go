@@ -122,27 +122,41 @@ func validateSafeRelFragment(scope, field, p string) error {
 }
 
 // IsDisallowedPatchKey rejects mpv options that can execute scripts/commands (including yt-dlp --exec),
-// include arbitrary files, hijack IPC/input configs, or redirect core config/state/output files outside
-// the package ledger.
+// include arbitrary files, hijack IPC/input/network TLS configs, attach raw shader paths, or redirect
+// core config/state/output files outside the package ledger.
 func IsDisallowedPatchKey(rawKey string) bool {
 	k := strings.ToLower(strings.TrimSpace(rawKey))
+	if k == "" {
+		return true
+	}
+	k = strings.TrimPrefix(k, "--")
+	k = strings.TrimPrefix(k, "no-")
 	if k == "" {
 		return true
 	}
 	if k == "script" || k == "scripts" || strings.HasPrefix(k, "script-") || strings.HasPrefix(k, "scripts-") {
 		return true
 	}
-	if strings.HasPrefix(k, "input-ipc-") {
+	if strings.HasPrefix(k, "input-ipc-") || strings.HasPrefix(k, "glsl-shader") || strings.HasPrefix(k, "tls-") {
 		return true
 	}
-	if k == "ytdl-raw-options" || strings.HasPrefix(k, "ytdl-raw-options-") {
+	if k == "ytdl-raw-options" || strings.HasPrefix(k, "ytdl-raw-options-") || k == "ytdl-path" {
 		return true
+	}
+	for _, listBase := range []string{"external-file", "external-files", "audio-file", "audio-files", "sub-file", "sub-files"} {
+		if k == listBase || strings.HasPrefix(k, listBase+"-") && k != "audio-file-auto" {
+			return true
+		}
 	}
 	switch k {
-	case "load-scripts", "include", "input-conf", "input-commands", "input-file",
+	case "config", "load-scripts", "include", "profile-cond",
+		"input-conf", "input-commands", "input-file",
 		"config-dir", "log-file", "watch-later-dir", "watch-later-directory",
 		"dump-stats", "stream-dump", "stream-record", "ao-pcm-file",
-		"screenshot-dir", "screenshot-directory", "cookies-file", "load-unsafe-playlists":
+		"vo-image-outdir", "demuxer-cache-dir", "cache-dir", "gpu-shader-cache-dir", "icc-cache-dir",
+		"demuxer-lavf-o", "http-proxy", "http-header-fields",
+		"screenshot-dir", "screenshot-directory", "cookies-file", "load-unsafe-playlists",
+		"o", "of", "ovc", "oac", "ofopts":
 		return true
 	}
 	return false

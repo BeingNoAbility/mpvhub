@@ -3,6 +3,7 @@ package mpvconf_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -427,5 +428,99 @@ func TestRunDoctorMissingSystemDepsWarning(t *testing.T) {
 	}
 	if !foundEnabled {
 		t.Fatalf("expected doctor warning for enabled package missing systemDeps, got findings=%+v", rep.Findings)
+	}
+}
+
+func TestInitBridgeAndInspect(t *testing.T) {
+	cfgDir := t.TempDir()
+	origInput := "SPACE cycle pause\n#menu: User Menu\n"
+	_ = os.WriteFile(filepath.Join(cfgDir, "input.conf"), []byte(origInput), 0o644)
+
+	sampleLua := []byte("-- mpvhub.lua test payload\nmp.set_property('user-data/mpvhub-ready', '1')\n")
+	st0 := mpvconf.InspectBridge(cfgDir, sampleLua)
+	if st0.Installed || st0.UpToDate {
+		t.Fatalf("expected bridge uninstalled initially, got %+v", st0)
+	}
+
+	st1, err := mpvconf.InitBridge(cfgDir, "/usr/local/bin/mpvhub", "Ctrl+,", sampleLua)
+	if err != nil {
+		t.Fatalf("InitBridge failed: %v", err)
+	}
+	if !st1.Installed || !st1.UpToDate || st1.OpenKey != "Ctrl+," || !strings.HasSuffix(st1.MpvhubBin, "mpvhub") {
+		t.Fatalf("unexpected BridgeStatus after init: %+v", st1)
+	}
+	// User input.conf must remain 100% untouched byte-for-byte
+	gotInput, _ := os.ReadFile(filepath.Join(cfgDir, "input.conf"))
+	if string(gotInput) != origInput {
+		t.Fatalf("InitBridge modified user input.conf:\n%s", string(gotInput))
+	}
+	// Re-init with empty key clears open_key cleanly
+	st2, err := mpvconf.InitBridge(cfgDir, "/usr/local/bin/mpvhub", "", sampleLua)
+	if err != nil || st2.OpenKey != "" {
+		t.Fatalf("InitBridge clear key failed: st=%+v err=%v", st2, err)
+	}
+	// Reject invalid open_key (whitespace, '=', ';', '#') and control chars in mpvhub_bin with ErrInvalidBridgeOption
+	for _, badKey := range []string{"Ctrl + ,", "a=b", "x;run", "a#b", "Ctrl+,\t"} {
+		if _, err := mpvconf.InitBridge(cfgDir, "/usr/local/bin/mpvhub", badKey, sampleLua); !errors.Is(err, mpvconf.ErrInvalidBridgeOption) {
+			t.Fatalf("InitBridge MUST reject invalid open_key %q with ErrInvalidBridgeOption, got %v", badKey, err)
+		}
+	}
+	if _, err := mpvconf.InitBridge(cfgDir, "/usr/local/bin/mpvhub\x00evil", "Ctrl+,", sampleLua); !errors.Is(err, mpvconf.ErrInvalidBridgeOption) {
+		t.Fatalf("InitBridge MUST reject control char in mpvhub_bin with ErrInvalidBridgeOption, got %v", err)
+	}
+}
+
+func TestMpvConfGoldenCorpusRegression(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		crlf bool
+		bom  bool
+	}{
+		{"empty", "", false, false},
+		{"trailing_4k_hdr_profile", "vo=gpu-next\n\n[4k-hdr]\nprofile-cond=p['video-params/primaries']=='bt.2020'\ntone-mapping=spline\n", false, false},
+		{"crlf_bom_multi_profiles", "\xef\xbb\xbf# Win config\r\nvo=gpu-next\r\n[protocol.http]\r\ncache=yes\r\n[extension.webm]\r\nloop-file=inf\r\n", true, true},
+		{"quoted_hash_and_percent", "sub-color=\"#FFAA00\"\nosd-status-msg=%9%hi #world\n# trailing comment without newline", false, false},
+		{"existing_shaders_and_profiles", "glsl-shaders-append=\"~~/shaders/custom.glsl\"\n[anime]\nprofile-desc=Anime Mode\ndeband=yes\n", false, false},
+		{"only_comments_and_blanks", "# Header\n\n# Footer\n", false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out1 := mpvconf.MountManagedAnchor([]byte(tc.raw))
+			// Idempotent second call produces identical bytes
+			out2 := mpvconf.MountManagedAnchor(out1)
+			if string(out1) != string(out2) {
+				t.Fatalf("MountManagedAnchor not idempotent:\n---1---\n%s\n---2---\n%s", string(out1), string(out2))
+			}
+			// Must always contain [default] scope reset before managed include
+			if !strings.Contains(string(out1), "[default]") || !strings.Contains(string(out1), mpvconf.ManagedIncludeLine) {
+				t.Fatalf("missing [default] or include anchor:\n%s", string(out1))
+			}
+			if tc.bom && !strings.HasPrefix(string(out1), "\xef\xbb\xbf") {
+				t.Fatal("UTF-8 BOM was lost!")
+			}
+			if tc.crlf && !strings.Contains(string(out1), "\r\n") {
+				t.Fatal("CRLF line endings were lost!")
+			}
+			// Also verify ParseMpvConf round-trip decodes quoted #RRGGBB & %N% fixed-length strings while raw bytes stay intact
+			entries, _ := mpvconf.ParseMpvConf(out1)
+			if tc.name == "quoted_hash_and_percent" {
+				if !strings.Contains(string(out1), `sub-color="#FFAA00"`) || !strings.Contains(string(out1), `osd-status-msg=%9%hi #world`) {
+					t.Fatalf("raw user lines were altered:\n%s", string(out1))
+				}
+				foundSubColor, foundOsdStatus := false, false
+				for _, e := range entries {
+					if e.Key == "sub-color" && e.Value == "#FFAA00" {
+						foundSubColor = true
+					}
+					if e.Key == "osd-status-msg" && e.Value == "hi #world" {
+						foundOsdStatus = true
+					}
+				}
+				if !foundSubColor || !foundOsdStatus {
+					t.Fatalf("expected decoded #RRGGBB and %%9%% values, got entries=%+v", entries)
+				}
+			}
+		})
 	}
 }

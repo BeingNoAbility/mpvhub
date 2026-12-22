@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { adminGet, adminPost } from './api';
 import { DiffView } from './DiffView';
+import { pickLocalizedField, translate, useI18n } from '../i18n';
 import {
   normalizeOptionChoice,
   type CASConflictPayload,
@@ -53,6 +54,13 @@ interface ShaderEntry {
   order?: number;
 }
 
+interface ArtifactSpec {
+  os?: string;
+  arch?: string;
+  url?: string;
+  sha256?: string;
+}
+
 interface PackageManifest {
   schemaVersion?: number;
   id: string;
@@ -74,7 +82,7 @@ interface PackageManifest {
   scriptOptsName?: string;
   riskBadges?: string[];
   extension?: ExtensionSpec;
-  artifacts?: unknown[];
+  artifacts?: ArtifactSpec[];
 }
 
 interface RecipeSpec {
@@ -196,27 +204,34 @@ export interface StoreProgress {
   detail: string;
 }
 
-function pickPkgText(pkg: PackageManifest): { name: string; summary: string } {
-  const loc = pkg.l10n?.['zh-CN'] || pkg.l10n?.['zh'];
+function hasInstallableArtifact(pkg: PackageManifest, osName?: string, archName?: string): boolean {
+  const arts = pkg.artifacts || [];
+  if (arts.length === 0) return false;
+  return arts.some((a) => {
+    const osMatch = !a.os || a.os === 'any' || !osName || a.os === osName;
+    const archMatch = !a.arch || a.arch === 'any' || !archName || a.arch === archName;
+    return osMatch && archMatch && Boolean(a.url && a.sha256);
+  });
+}
+
+function pickPkgText(pkg: PackageManifest, locale: string): { name: string; summary: string } {
   return {
-    name: loc?.name || pkg.name,
-    summary: loc?.summary || pkg.summary,
+    name: pickLocalizedField(pkg.name, pkg.l10n, 'name', locale),
+    summary: pickLocalizedField(pkg.summary, pkg.l10n, 'summary', locale),
   };
 }
 
-function pickRecipeText(rec: RecipeSpec): { name: string; description: string } {
-  const loc = rec.l10n?.['zh-CN'] || rec.l10n?.['zh'];
+function pickRecipeText(rec: RecipeSpec, locale: string): { name: string; description: string } {
   return {
-    name: loc?.name || rec.name,
-    description: loc?.description || rec.description,
+    name: pickLocalizedField(rec.name, rec.l10n, 'name', locale),
+    description: pickLocalizedField(rec.description, rec.l10n, 'description', locale),
   };
 }
 
-function pickOptText(f: ScriptOptField): { label: string; description?: string } {
-  const loc = f.l10n?.['zh-CN'] || f.l10n?.['zh'];
+function pickOptText(f: ScriptOptField, locale: string): { label: string; description?: string } {
   return {
-    label: loc?.label || f.label,
-    description: loc?.description || f.description,
+    label: pickLocalizedField(f.label, f.l10n, 'label', locale),
+    description: f.description ? pickLocalizedField(f.description, f.l10n, 'description', locale) : undefined,
   };
 }
 
@@ -248,28 +263,28 @@ function normalizeColorHex(v: string): string {
 function riskLabel(badge: string): { text: string; cls: string } {
   switch (badge) {
     case 'native-binary':
-      return { text: '含原生二进制', cls: 'badge err' };
+      return { text: translate('store.riskBinary'), cls: 'badge err' };
     case 'native-lib':
-      return { text: '含原生动态库', cls: 'badge warn' };
+      return { text: translate('store.riskLib'), cls: 'badge warn' };
     case 'subprocess-network':
-      return { text: '子进程/网络', cls: 'badge warn' };
+      return { text: translate('store.riskSubproc'), cls: 'badge warn' };
     default:
-      return { text: '纯脚本/着色器', cls: 'badge ok' };
+      return { text: translate('store.riskPure'), cls: 'badge ok' };
   }
 }
 
 function actionLabel(kind: ChangeAction['kind']): { text: string; cls: string } {
   switch (kind) {
     case 'install':
-      return { text: '安装', cls: 'badge ok' };
+      return { text: translate('store.actionInstall'), cls: 'badge ok' };
     case 'upgrade':
-      return { text: '升级', cls: 'badge ok' };
+      return { text: translate('store.actionUpgrade'), cls: 'badge ok' };
     case 'enable':
-      return { text: '启用', cls: 'badge ok' };
+      return { text: translate('store.actionEnable'), cls: 'badge ok' };
     case 'disable':
-      return { text: '停用', cls: 'badge warn' };
+      return { text: translate('store.actionDisable'), cls: 'badge warn' };
     case 'remove':
-      return { text: '卸载', cls: 'badge err' };
+      return { text: translate('store.actionRemove'), cls: 'badge err' };
   }
 }
 
@@ -280,6 +295,7 @@ export default function StorePanel({
   storeProgress?: StoreProgress | null;
   storeVersion?: number;
 }) {
+  const { locale, t } = useI18n();
   const [subTab, setSubTab] = useState<'catalog' | 'recipes' | 'installed' | 'taps'>('catalog');
   const [tapId, setTapId] = useState<string>('official');
   const [data, setData] = useState<StoreIndexResponse | null>(null);
@@ -288,13 +304,19 @@ export default function StorePanel({
   const [errMsg, setErrMsg] = useState('');
   const [okMsg, setOkMsg] = useState('');
 
+  // 2KB Share code state
+  const [exportedCode, setExportedCode] = useState('');
+  const [exportedBytes, setExportedBytes] = useState(0);
+  const [shareCopied, setShareCopied] = useState(false);
+  const [importCode, setImportCode] = useState('');
+
   // Catalog filter
   const [category, setCategory] = useState<string>('all');
   const [query, setQuery] = useState('');
 
   // Atomic ChangePlan modal
   const [pendingPlan, setPendingPlan] = useState<{
-    req: { tapId?: string; packages?: string[]; recipeId?: string; removePackageId?: string; togglePackageId?: string; toggleEnabled?: boolean };
+    req: { tapId?: string; packages?: string[]; recipeId?: string; shareCode?: string; upgradeAll?: boolean; removePackageId?: string; togglePackageId?: string; toggleEnabled?: boolean };
     resp: PlanResponse;
     title: string;
   } | null>(null);
@@ -328,7 +350,7 @@ export default function StorePanel({
       const res = await adminGet<StoreIndexResponse>(`/api/admin/store/index?tap=${encodeURIComponent(targetTap)}`);
       setData(res);
     } catch (e) {
-      setErrMsg((e as Error).message || '加载插件市场失败');
+      setErrMsg((e as Error).message || t('store.loadErr'));
     } finally {
       setLoading(false);
     }
@@ -346,19 +368,37 @@ export default function StorePanel({
     [lockedMap],
   );
 
+  const pkgById = useMemo(() => {
+    const m: Record<string, PackageManifest> = {};
+    for (const p of packages) m[p.id] = p;
+    return m;
+  }, [packages]);
+
+  const upgradeableIds = useMemo(() => {
+    if (!data || data.previewOnly) return [];
+    return installedList
+      .filter((lp) => {
+        if (lp.status !== 'enabled') return false;
+        if (lp.sourceId && data.tap?.id && lp.sourceId !== data.tap.id) return false;
+        const p = pkgById[lp.id];
+        return Boolean(p && isNewerSemVer(p.version, lp.version) && hasInstallableArtifact(p, data.os, data.arch));
+      })
+      .map((lp) => lp.id);
+  }, [data, installedList, pkgById]);
+
   const filteredPackages = useMemo(() => {
     const q = query.trim().toLowerCase();
     return packages.filter((p) => {
       if (category !== 'all' && p.category !== category) return false;
       if (!q) return true;
-      const loc = pickPkgText(p);
+      const loc = pickPkgText(p, locale);
       const hay = `${p.id} ${p.name} ${loc.name} ${p.summary} ${loc.summary} ${(p.provides || []).join(' ')}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [packages, category, query]);
+  }, [packages, category, query, locale]);
 
   const requestPlan = async (
-    req: { tapId?: string; packages?: string[]; recipeId?: string; removePackageId?: string; togglePackageId?: string; toggleEnabled?: boolean },
+    req: { tapId?: string; packages?: string[]; recipeId?: string; shareCode?: string; upgradeAll?: boolean; removePackageId?: string; togglePackageId?: string; toggleEnabled?: boolean },
     title: string,
   ) => {
     setBusy(true);
@@ -368,7 +408,7 @@ export default function StorePanel({
       const resp = await adminPost<PlanResponse>('/api/admin/store/plan', { tapId, ...req });
       setPendingPlan({ req: { tapId, ...req }, resp, title });
     } catch (e) {
-      setErrMsg((e as Error).message || '生成变更计划失败');
+      setErrMsg((e as Error).message || t('store.planErr'));
     } finally {
       setBusy(false);
     }
@@ -381,11 +421,11 @@ export default function StorePanel({
     setOkMsg('');
     try {
       await adminPost('/api/admin/store/apply', pendingPlan.req);
-      setOkMsg(`已完成：${pendingPlan.title}`);
+      setOkMsg(t('store.applyDone', { title: pendingPlan.title }));
       setPendingPlan(null);
       await loadIndex(tapId);
     } catch (e) {
-      setErrMsg((e as Error).message || '执行变更失败');
+      setErrMsg((e as Error).message || t('store.applyErr'));
     } finally {
       setBusy(false);
     }
@@ -394,7 +434,7 @@ export default function StorePanel({
   const togglePackage = (pkgId: string, enabled: boolean) => {
     void requestPlan(
       { togglePackageId: pkgId, toggleEnabled: enabled },
-      `${enabled ? '启用' : '停用'} ${pkgId}`,
+      `${enabled ? t('store.actionEnable') : t('store.actionDisable')} ${pkgId}`,
     );
   };
 
@@ -420,7 +460,7 @@ export default function StorePanel({
       hydrateOptForm(form);
       setSubTab('installed');
     } catch (e) {
-      setErrMsg((e as Error).message || '读取插件 script-opts 失败');
+      setErrMsg((e as Error).message || t('store.optLoadErr'));
     } finally {
       setBusy(false);
     }
@@ -444,7 +484,10 @@ export default function StorePanel({
         expectedRevision: overrideRev || optForm.fileRevision,
       });
       hydrateOptForm(next);
-      setOkMsg(`已无损保存 script-opts/${next.scriptOptsName}.conf${next.hasSecrets ? '（0600 权限）' : ''}`);
+      setOkMsg(t('store.optSaveOk', {
+        name: next.scriptOptsName,
+        sec: next.hasSecrets ? t('store.optSaveSec') : '',
+      }));
     } catch (e: unknown) {
       const err = e as { status?: number; message?: string; body?: CASConflictPayload };
       if (err.status === 409 && err.body?.actualRevision) {
@@ -454,7 +497,7 @@ export default function StorePanel({
           secretsRedacted: err.body.secretsRedacted,
         });
       } else {
-        setErrMsg(err.message || '保存 script-opts 失败');
+        setErrMsg(err.message || t('store.optSaveErr'));
       }
     } finally {
       setBusy(false);
@@ -479,11 +522,11 @@ export default function StorePanel({
           allowUnsigned: tapForm.allowUnsigned,
         },
       });
-      setOkMsg(`已添加软件源 ${tapForm.id.trim()}`);
+      setOkMsg(t('store.tapAdded', { id: tapForm.id.trim() }));
       setTapForm({ id: '', name: '', indexUrl: '', keyId: '', publicKeyHex: '', allowUnsigned: false });
       await loadIndex(tapId);
     } catch (e) {
-      setErrMsg((e as Error).message || '添加软件源失败');
+      setErrMsg((e as Error).message || t('store.tapAddErr'));
     } finally {
       setBusy(false);
     }
@@ -498,10 +541,44 @@ export default function StorePanel({
       if (tapId === id) setTapId('official');
       await loadIndex(nextTap);
     } catch (e) {
-      setErrMsg((e as Error).message || '删除软件源失败');
+      setErrMsg((e as Error).message || t('store.tapRemoveErr'));
     } finally {
       setBusy(false);
     }
+  };
+
+  const exportShareCode = async () => {
+    setBusy(true);
+    setErrMsg('');
+    setShareCopied(false);
+    try {
+      const res = await adminGet<{ code: string; byteLen: number }>('/api/admin/store/share/export');
+      setExportedCode(res.code);
+      setExportedBytes(res.byteLen);
+    } catch (e) {
+      setErrMsg((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copyShareCode = () => {
+    if (!exportedCode) return;
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(exportedCode).then(() => {
+        setShareCopied(true);
+        window.setTimeout(() => setShareCopied(false), 1800);
+      });
+      return;
+    }
+    const ta = document.createElement('textarea');
+    ta.value = exportedCode;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    setShareCopied(true);
+    window.setTimeout(() => setShareCopied(false), 1800);
   };
 
   return (
@@ -509,39 +586,48 @@ export default function StorePanel({
       <div class="card stack">
         <div class="row between">
           <div>
-            <h2 style={{ margin: 0 }}>Ed25519 签名插件与配方市场</h2>
+            <h2 style={{ margin: 0 }}>{t('store.title')}</h2>
             <div class="small muted">
-              分离式防回滚/防冻结签名 · 虚拟槽位互斥 · 着色器管线阶段排序 · L1/L2 同构配置
+              Ed25519 · Slots · 5-Stage Shaders · L1/L2/L3
             </div>
           </div>
           <div class="row">
+            {upgradeableIds.length > 0 && (
+              <button
+                class="primary"
+                disabled={busy || Boolean(data?.expired)}
+                onClick={() => void requestPlan({ upgradeAll: true }, t('store.btnUpgradeAll', { count: upgradeableIds.length }))}
+              >
+                {t('store.btnUpgradeAll', { count: upgradeableIds.length })}
+              </button>
+            )}
             <select
               style={{ width: 'auto', minWidth: '170px' }}
               value={tapId}
               onChange={(e) => setTapId((e.target as HTMLSelectElement).value)}
             >
-              {(data?.taps || [{ id: 'official', name: 'mpvhub Official Registry' }]).map((t) => (
-                <option key={t.id} value={t.id}>{t.name}</option>
+              {(data?.taps || [{ id: 'official', name: 'mpvhub Official Registry' }]).map((tItem) => (
+                <option key={tItem.id} value={tItem.id}>{tItem.name}</option>
               ))}
             </select>
-            <button disabled={loading || busy} onClick={() => void loadIndex(tapId)}>刷新索引</button>
+            <button disabled={loading || busy} onClick={() => void loadIndex(tapId)}>{t('common.refresh')}</button>
           </div>
         </div>
 
-        <div class="row">
+        <div class="row" style={{ flexWrap: 'wrap' }}>
           {data?.verifiedKeyId && (
-            <span class="badge ok">Ed25519 已验签 ({data.verifiedKeyId} · #{data.index.serial})</span>
+            <span class="badge ok">Ed25519 ({data.verifiedKeyId} · #{data.index.serial})</span>
           )}
-          {data?.unsigned && <span class="badge warn">未签名第三方源 (已显式允许)</span>}
+          {data?.unsigned && <span class="badge warn">Unsigned Tap</span>}
           {data?.previewOnly && !data.securityError && (
-            <span class="badge warn">离线精选预览（配置签名源或 Tap 后即可安装）</span>
+            <span class="badge warn">{t('store.previewBanner')}</span>
           )}
-          {data?.os && <span class="badge">平台：{data.os}/{data.arch}</span>}
-          <span class="badge">已纳管：{installedList.length} 个包</span>
+          {data?.os && <span class="badge">{data.os}/{data.arch}</span>}
+          <span class="badge">{t('store.tabInstalled', { count: installedList.length })}</span>
         </div>
 
         {data?.securityError && (
-          <div class="banner err">安全拦截（防篡改/防回滚）：{data.securityError}</div>
+          <div class="banner err">{data.securityError}</div>
         )}
         {data?.expired && data.freezeWarning && (
           <div class="banner">{data.freezeWarning}</div>
@@ -552,18 +638,18 @@ export default function StorePanel({
         {errMsg && <div class="banner err">{errMsg}</div>}
         {okMsg && <div class="banner" style={{ borderColor: 'rgba(60,208,112,0.45)', background: 'rgba(60,208,112,0.12)', color: '#8ef5b3' }}>{okMsg}</div>}
 
-        <div class="row" style={{ borderTop: '1px solid var(--border)', paddingTop: '12px' }}>
+        <div class="row" style={{ borderTop: '1px solid var(--border)', paddingTop: '12px', flexWrap: 'wrap' }}>
           <button class={subTab === 'catalog' ? 'primary' : ''} onClick={() => setSubTab('catalog')}>
-            精选插件与着色器 ({packages.length})
+            {t('store.tabCatalog', { count: packages.length })}
           </button>
           <button class={subTab === 'recipes' ? 'primary' : ''} onClick={() => setSubTab('recipes')}>
-            开箱配方 ({recipes.length})
+            {t('store.tabRecipes', { count: recipes.length })}
           </button>
           <button class={subTab === 'installed' ? 'primary' : ''} onClick={() => setSubTab('installed')}>
-            已安装 &amp; L1/L2 配置 ({installedList.length})
+            {t('store.tabInstalled', { count: installedList.length })}
           </button>
           <button class={subTab === 'taps' ? 'primary' : ''} onClick={() => setSubTab('taps')}>
-            软件源 Taps ({data?.taps?.length || 1})
+            {t('store.tabTaps', { count: data?.taps?.length || 1 })}
           </button>
         </div>
       </div>
@@ -571,15 +657,15 @@ export default function StorePanel({
       {/* Sub-tab 1: Catalog */}
       {subTab === 'catalog' && (
         <div class="stack">
-          <div class="card row between">
-            <div class="row">
+          <div class="card row between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+            <div class="row" style={{ flexWrap: 'wrap' }}>
               {[
-                ['all', '全部'],
-                ['extension', 'Studio 扩展'],
-                ['ui', '现代界面'],
-                ['script', '体验脚本'],
-                ['shader', '画质着色器'],
-                ['font', '字体包'],
+                ['all', t('store.catAll')],
+                ['extension', t('store.catExt')],
+                ['ui', t('store.catUi')],
+                ['script', t('store.catScript')],
+                ['shader', t('store.catShader')],
+                ['font', t('store.catFont')],
               ].map(([k, label]) => (
                 <button key={k} class={category === k ? 'primary' : ''} onClick={() => setCategory(k)}>
                   {label}
@@ -588,7 +674,7 @@ export default function StorePanel({
             </div>
             <input
               type="search"
-              placeholder="搜索插件、着色器、槽位..."
+              placeholder={t('store.searchPlaceholder')}
               value={query}
               onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
               style={{ maxWidth: '260px' }}
@@ -596,13 +682,21 @@ export default function StorePanel({
           </div>
 
           {loading ? (
-            <div class="card muted">正在加载并校验索引...</div>
+            <div class="card muted">{t('store.loadingIndex')}</div>
           ) : (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))', gap: '12px' }}>
               {filteredPackages.map((pkg) => {
                 const locked = lockedMap[pkg.id];
-                const canUpgrade = Boolean(locked && isNewerSemVer(pkg.version, locked.version));
-                const loc = pickPkgText(pkg);
+                const sameTap = !locked?.sourceId || !data?.tap?.id || locked.sourceId === data.tap.id;
+                const canUpgrade = Boolean(locked && sameTap && isNewerSemVer(pkg.version, locked.version));
+                const hasAnyArt = Boolean(pkg.artifacts && pkg.artifacts.length > 0);
+                const installable = !data?.previewOnly && hasInstallableArtifact(pkg, data?.os, data?.arch);
+                const unavailableLabel = data?.previewOnly
+                  ? t('store.offlinePreview')
+                  : !hasAnyArt
+                    ? t('store.pendingRelease')
+                    : t('store.unsupportedPlatform', { os: data?.os || 'os', arch: data?.arch || 'arch' });
+                const loc = pickPkgText(pkg, locale);
                 return (
                   <div key={pkg.id} class="card stack" style={{ justifyContent: 'space-between' }}>
                     <div class="stack" style={{ gap: '6px' }}>
@@ -628,33 +722,52 @@ export default function StorePanel({
                         ))}
                       </div>
                       {pkg.requires && pkg.requires.length > 0 && (
-                        <div class="small muted">依赖：{pkg.requires.join(', ')}</div>
+                        <div class="small muted">{t('store.requires', { list: pkg.requires.join(', ') })}</div>
                       )}
                       {pkg.recommends && pkg.recommends.length > 0 && (
-                        <div class="small muted">推荐搭配：{pkg.recommends.join(', ')}</div>
+                        <div class="small muted">{t('store.recommends', { list: pkg.recommends.join(', ') })}</div>
                       )}
                     </div>
 
                     <div class="row between" style={{ paddingTop: '8px', borderTop: '1px solid var(--border)' }}>
                       {locked ? (
                         <span class={locked.status === 'enabled' ? 'badge ok' : 'badge warn'}>
-                          {locked.status === 'enabled' ? `已安装 v${locked.version}` : `已停用 v${locked.version}`}
+                          {locked.status === 'enabled'
+                            ? t('store.installedBadge', { ver: locked.version })
+                            : t('store.disabledBadge', { ver: locked.version })}
                         </span>
                       ) : (
-                        <span class="small muted">未安装</span>
+                        <span class="small muted">{t('store.notInstalled')}</span>
                       )}
                       <div class="row" style={{ gap: '6px' }}>
                         {locked && (
-                          <button disabled={busy} onClick={() => void openScriptOpts(pkg.id)}>配置</button>
+                          <button disabled={busy} onClick={() => void openScriptOpts(pkg.id)}>{t('store.btnConfig')}</button>
                         )}
                         {(!locked || canUpgrade) && (
-                          <button
-                            class="primary"
-                            disabled={busy || Boolean(data?.expired)}
-                            onClick={() => void requestPlan({ packages: [pkg.id] }, `${canUpgrade ? '升级' : '安装'} ${loc.name}`)}
-                          >
-                            {canUpgrade ? '升级' : '安装'}
-                          </button>
+                          installable ? (
+                            <button
+                              class="primary"
+                              disabled={busy || Boolean(data?.expired)}
+                              onClick={() => void requestPlan({ packages: [pkg.id] }, `${canUpgrade ? t('store.btnUpgrade') : t('store.btnInstall')} ${loc.name}`)}
+                            >
+                              {canUpgrade ? t('store.btnUpgrade') : t('store.btnInstall')}
+                            </button>
+                          ) : (
+                            <>
+                              <span class="badge">{unavailableLabel}</span>
+                              {pkg.homepage && (
+                                <a
+                                  href={pkg.homepage}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  class="small"
+                                  style={{ color: 'var(--accent)', textDecoration: 'none' }}
+                                >
+                                  {t('store.viewUpstream')} ↗
+                                </a>
+                              )}
+                            </>
+                          )
                         )}
                       </div>
                     </div>
@@ -666,55 +779,112 @@ export default function StorePanel({
         </div>
       )}
 
-      {/* Sub-tab 2: Recipes */}
+      {/* Sub-tab 2: Recipes & 2KB Share Code */}
       {subTab === 'recipes' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 340px), 1fr))', gap: '12px' }}>
-          {recipes.map((rec) => {
-            const loc = pickRecipeText(rec);
-            const osOpts = rec.osOptions?.[data?.os || 'linux'] || {};
-            const mergedOpts = { ...(rec.options || {}), ...osOpts };
-            return (
-              <div key={rec.id} class="card stack" style={{ justifyContent: 'space-between' }}>
-                <div class="stack" style={{ gap: '8px' }}>
-                  <div class="row between">
-                    <h3 style={{ margin: 0 }}>{loc.name}</h3>
-                    <span class="badge">{rec.id}</span>
-                  </div>
-                  <div class="small muted">{loc.description}</div>
-                  <div>
-                    <div class="small muted" style={{ marginBottom: '4px' }}>包含插件 / 着色器：</div>
-                    <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-                      {rec.packages.map((pid) => (
-                        <span key={pid} class="badge">{pid}</span>
-                      ))}
-                    </div>
-                  </div>
-                  {Object.keys(mergedOpts).length > 0 && (
-                    <div>
-                      <div class="small muted" style={{ marginBottom: '4px' }}>
-                        托管参数（已按 {data?.os || 'linux'} 条件化）：
-                      </div>
-                      <div class="small" style={{ background: '#10141c', borderRadius: '6px', padding: '8px', fontFamily: 'monospace' }}>
-                        {Object.entries(mergedOpts).map(([k, v]) => (
-                          <div key={k}>{k}={v}</div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-                <div class="row between" style={{ paddingTop: '8px', borderTop: '1px solid var(--border)' }}>
-                  <span class="small muted">自动处理槽位互斥与配置快照</span>
-                  <button
-                    class="primary"
-                    disabled={busy || Boolean(data?.expired)}
-                    onClick={() => void requestPlan({ recipeId: rec.id }, `应用配方：${loc.name}`)}
-                  >
-                    预览配方安装计划
+        <div class="stack">
+          <div class="card stack">
+            <div class="row between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+              <div>
+                <strong>{t('store.shareTitle')}</strong>
+                <div class="small muted">{t('store.shareDesc')}</div>
+              </div>
+              <button disabled={busy} onClick={() => void exportShareCode()}>{t('store.shareExportBtn')}</button>
+            </div>
+            {exportedCode && (
+              <div class="stack" style={{ gap: '4px' }}>
+                <span class="small muted">{t('store.shareExported', { bytes: exportedBytes })}</span>
+                <div class="row" style={{ gap: '8px' }}>
+                  <input
+                    type="text"
+                    readOnly
+                    value={exportedCode}
+                    onClick={(e) => (e.target as HTMLInputElement).select()}
+                    style={{ flex: 1, fontFamily: 'monospace', fontSize: '12px' }}
+                  />
+                  <button type="button" onClick={copyShareCode}>
+                    {shareCopied ? t('common.copied') : t('common.copy')}
                   </button>
                 </div>
               </div>
-            );
-          })}
+            )}
+            <div class="row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+              <input
+                type="text"
+                placeholder={t('store.shareImportPlaceholder')}
+                value={importCode}
+                onInput={(e) => setImportCode((e.target as HTMLInputElement).value)}
+                style={{ flex: 1, minWidth: '240px', fontFamily: 'monospace', fontSize: '12px' }}
+              />
+              <button
+                class="primary"
+                disabled={busy || !importCode.trim() || Boolean(data?.expired)}
+                onClick={() => void requestPlan({ shareCode: importCode.trim() }, t('store.shareTitle'))}
+              >
+                {t('store.shareImportBtn')}
+              </button>
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 340px), 1fr))', gap: '12px' }}>
+            {recipes.map((rec) => {
+              const loc = pickRecipeText(rec, locale);
+              const osOpts = rec.osOptions?.[data?.os || 'linux'] || {};
+              const mergedOpts = { ...(rec.options || {}), ...osOpts };
+              const recipeReady = !data?.previewOnly && rec.packages.every((pid) => {
+                const p = pkgById[pid];
+                return Boolean(p && hasInstallableArtifact(p, data?.os, data?.arch));
+              });
+              return (
+                <div key={rec.id} class="card stack" style={{ justifyContent: 'space-between' }}>
+                  <div class="stack" style={{ gap: '8px' }}>
+                    <div class="row between">
+                      <h3 style={{ margin: 0 }}>{loc.name}</h3>
+                      <span class="badge">{rec.id}</span>
+                    </div>
+                    <div class="small muted">{loc.description}</div>
+                    <div>
+                      <div class="small muted" style={{ marginBottom: '4px' }}>{t('store.recipeIncludes')}</div>
+                      <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                        {rec.packages.map((pid) => (
+                          <span key={pid} class="badge">{pid}</span>
+                        ))}
+                      </div>
+                    </div>
+                    {Object.keys(mergedOpts).length > 0 && (
+                      <div>
+                        <div class="small muted" style={{ marginBottom: '4px' }}>
+                          {t('store.recipeOpts', { os: data?.os || 'linux' })}
+                        </div>
+                        <div class="small" style={{ background: '#10141c', borderRadius: '6px', padding: '8px', fontFamily: 'monospace' }}>
+                          {Object.entries(mergedOpts).map(([k, v]) => (
+                            <div key={k}>{k}={v}</div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  <div class="row between" style={{ paddingTop: '8px', borderTop: '1px solid var(--border)' }}>
+                    <span class="small muted">{t('store.recipeSafety')}</span>
+                    {recipeReady ? (
+                      <button
+                        class="primary"
+                        disabled={busy || Boolean(data?.expired)}
+                        onClick={() => void requestPlan({ recipeId: rec.id }, `${t('store.recipeApply')}: ${loc.name}`)}
+                      >
+                        {t('store.recipeApply')}
+                      </button>
+                    ) : (
+                      <span class="badge">
+                        {data?.previewOnly
+                          ? t('store.recipeOffline')
+                          : t('store.recipeUnavailable', { os: data?.os || 'os', arch: data?.arch || 'arch' })}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -722,9 +892,9 @@ export default function StorePanel({
       {subTab === 'installed' && (
         <div class="stack">
           <div class="card stack">
-            <h3 style={{ margin: 0 }}>已纳管插件与着色器 ({installedList.length})</h3>
+            <h3 style={{ margin: 0 }}>{t('store.installedHeading', { count: installedList.length })}</h3>
             {installedList.length === 0 ? (
-              <div class="muted small">尚未通过 mpvhub 安装任何插件或着色器。</div>
+              <div class="muted small">{t('store.installedEmpty')}</div>
             ) : (
               installedList.map((lp) => (
                 <div key={lp.id} class="card row between" style={{ background: '#11151e' }}>
@@ -733,7 +903,7 @@ export default function StorePanel({
                       <strong>{lp.id}</strong>
                       <span class="small muted">v{lp.version}</span>
                       <span class={lp.status === 'enabled' ? 'badge ok' : 'badge warn'}>
-                        {lp.status === 'enabled' ? '已启用' : '已停用'}
+                        {lp.status === 'enabled' ? t('common.enabled') : t('common.disabled')}
                       </span>
                       <span class="badge">{lp.installReason}</span>
                       {lp.sourceId && <span class="badge">{lp.sourceId}</span>}
@@ -741,25 +911,25 @@ export default function StorePanel({
                       {(lp.provides || []).map((s) => <span key={s} class="badge">{s}</span>)}
                     </div>
                     <div class="small muted">
-                      拥有 {lp.files?.length || 0} 个文件
-                      {lp.requiredBy && lp.requiredBy.length > 0 ? ` · 被依赖：${lp.requiredBy.join(', ')}` : ''}
-                      {lp.extension ? ' · 启动 mpv 后可在左侧扩展面板实时调参' : ''}
+                      {t('store.ownedFiles', { count: lp.files?.length || 0 })}
+                      {lp.requiredBy && lp.requiredBy.length > 0 ? t('store.requiredBy', { list: lp.requiredBy.join(', ') }) : ''}
+                      {lp.extension ? t('store.liveExtHint') : ''}
                     </div>
                   </div>
                   <div class="row">
-                    <button disabled={busy} onClick={() => void openScriptOpts(lp.id)}>L1/L2 配置</button>
+                    <button disabled={busy} onClick={() => void openScriptOpts(lp.id)}>{t('store.btnL1L2')}</button>
                     <button
                       disabled={busy}
                       onClick={() => void togglePackage(lp.id, lp.status !== 'enabled')}
                     >
-                      {lp.status === 'enabled' ? '停用' : '启用'}
+                      {lp.status === 'enabled' ? t('store.actionDisable') : t('store.actionEnable')}
                     </button>
                     <button
                       class="danger"
                       disabled={busy}
-                      onClick={() => void requestPlan({ removePackageId: lp.id }, `卸载 ${lp.id}`)}
+                      onClick={() => void requestPlan({ removePackageId: lp.id }, `${t('store.actionRemove')} ${lp.id}`)}
                     >
-                      卸载
+                      {t('store.actionRemove')}
                     </button>
                   </div>
                 </div>
@@ -771,32 +941,35 @@ export default function StorePanel({
             <div class="card stack">
               <div class="row between">
                 <div>
-                  <h3 style={{ margin: 0 }}>插件配置：{optForm.packageId}</h3>
+                  <h3 style={{ margin: 0 }}>{t('store.optTitle', { id: optForm.packageId })}</h3>
                   <div class="small muted">
-                    文件：<code>script-opts/{optForm.scriptOptsName}.conf</code>（行级保真 · 保留 #RRGGBB 与注释 · CAS 乐观锁{optForm.hasSecrets ? ' · 0600 凭证保护' : ''}）
+                    {t('store.optSub', {
+                      name: optForm.scriptOptsName,
+                      sec: optForm.hasSecrets ? t('store.optSubSec') : '',
+                    })}
                   </div>
                 </div>
-                <button onClick={() => { setOptForm(null); setOptConflict(null); }}>关闭</button>
+                <button onClick={() => { setOptForm(null); setOptConflict(null); }}>{t('common.close')}</button>
               </div>
 
               {lockedMap[optForm.packageId]?.extension?.configFile && (
                 <div class="banner small">
-                  该插件为运行期 <code>ext-v1</code> 扩展（主配置 <code>{lockedMap[optForm.packageId].extension?.configFile}</code>），推荐优先在左侧<strong>扩展面板</strong>中可视化配置与实时微调；在此保存共享 <code>.conf</code> 后也会自动广播重载。
+                  {t('store.extConfigHint', { file: lockedMap[optForm.packageId].extension?.configFile || '' })}
                 </div>
               )}
 
               {optConflict && (
                 <div class="banner err stack">
-                  <div><strong>检测到外部文件并发修改（CAS 409）</strong>：未清空你的当前草稿。</div>
+                  <div><strong>{t('store.optCasTitle')}</strong>: {t('store.optCasSub')}</div>
                   {optConflict.secretsRedacted ? (
-                    <div class="small">此配置含敏感字段，已自动脱敏隐藏磁盘 Diff。</div>
+                    <div class="small">{t('store.optCasRedacted')}</div>
                   ) : (
-                    <DiffView diff={optConflict.diskDiff} title="磁盘现状 vs 你的草稿" />
+                    <DiffView diff={optConflict.diskDiff} title={t('store.optCasDiff')} />
                   )}
                   <div class="row">
-                    <button onClick={() => void openScriptOpts(optForm.packageId)}>放弃草稿并重载</button>
+                    <button onClick={() => void openScriptOpts(optForm.packageId)}>{t('store.optCasReload')}</button>
                     <button class="primary" onClick={() => void saveScriptOpts(optConflict.actualRevision)}>
-                      基于最新磁盘态强制保存（自动建快照）
+                      {t('store.optCasForce')}
                     </button>
                   </div>
                 </div>
@@ -805,7 +978,7 @@ export default function StorePanel({
               <div class="stack">
                 {(optForm.fields || []).map((f) => {
                   const val = optDraft[f.key] ?? '';
-                  const txt = pickOptText(f);
+                  const txt = pickOptText(f, locale);
                   const normOpts = (f.options || []).map(normalizeOptionChoice);
                   const isClearing = Boolean(optClearSecrets[f.key]);
                   return (
@@ -818,10 +991,10 @@ export default function StorePanel({
                           {f.type === 'secret' && (
                             <span class={f.secretState?.configured ? 'badge ok' : 'badge'}>
                               {isClearing
-                                ? '待清空'
+                                ? t('ext.secretClearing')
                                 : f.secretState?.configured
-                                  ? `已配置 ${f.secretState.maskedHint || ''}`
-                                  : '未配置'}
+                                  ? `${t('ext.secretSet')}${f.secretState.maskedHint ? ` ${f.secretState.maskedHint}` : ''}`
+                                  : t('ext.secretUnset')}
                             </span>
                           )}
                         </div>
@@ -833,8 +1006,8 @@ export default function StorePanel({
                             value={val === 'true' ? 'yes' : val === 'false' ? 'no' : (val || 'no')}
                             onChange={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLSelectElement).value })}
                           >
-                            <option value="yes">yes (开启)</option>
-                            <option value="no">no (关闭)</option>
+                            <option value="yes">{t('common.yesOn')}</option>
+                            <option value="no">{t('common.noOff')}</option>
                           </select>
                         ) : f.type === 'select' && normOpts.length > 0 ? (
                           <select
@@ -842,7 +1015,7 @@ export default function StorePanel({
                             onChange={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLSelectElement).value })}
                           >
                             {val && !normOpts.some((o) => String(o.value) === val) && (
-                              <option value={val}>{val} (当前磁盘值)</option>
+                              <option value={val}>{t('store.optDiskVal', { val })}</option>
                             )}
                             {normOpts.map((opt) => (
                               <option key={String(opt.value)} value={String(opt.value)}>{opt.label}</option>
@@ -893,10 +1066,10 @@ export default function StorePanel({
                               disabled={isClearing}
                               placeholder={
                                 isClearing
-                                  ? '保存后将清空'
+                                  ? t('ext.secretClearPlaceholder')
                                   : f.secretState?.configured
-                                    ? '留空保留原值；输入新值覆盖'
-                                    : (f.placeholder || '输入密钥（写只保护）')
+                                    ? t('ext.secretKeepPlaceholder')
+                                    : (f.placeholder || t('ext.secretNewPlaceholder'))
                               }
                               value={val}
                               onInput={(e) => {
@@ -914,7 +1087,7 @@ export default function StorePanel({
                                   if (next) setOptDraft({ ...optDraft, [f.key]: '' });
                                 }}
                               >
-                                {isClearing ? '取消清空' : '清空磁盘密钥'}
+                                {isClearing ? t('ext.secretCancelClear') : t('ext.secretClearBtn')}
                               </button>
                             )}
                           </div>
@@ -936,14 +1109,14 @@ export default function StorePanel({
               <div class="row" style={{ paddingTop: '6px' }}>
                 <input
                   type="text"
-                  placeholder="新增自定义键 (L0 Raw KV)"
+                  placeholder={t('store.optRawKeyPlaceholder')}
                   value={newOptKey}
                   onInput={(e) => setNewOptKey((e.target as HTMLInputElement).value)}
                   style={{ maxWidth: '200px' }}
                 />
                 <input
                   type="text"
-                  placeholder="键值（支持 #RRGGBB）"
+                  placeholder={t('store.optRawValPlaceholder')}
                   value={newOptVal}
                   onInput={(e) => setNewOptVal((e.target as HTMLInputElement).value)}
                   style={{ maxWidth: '200px' }}
@@ -963,14 +1136,14 @@ export default function StorePanel({
                     setNewOptVal('');
                   }}
                 >
-                  添加键
+                  {t('store.optRawAdd')}
                 </button>
               </div>
 
               <div class="row between">
-                <span class="small muted">仅更新修改过的键，不破坏原文件注释与格式</span>
+                <span class="small muted">{t('store.optFooterHint')}</span>
                 <button class="primary" disabled={busy} onClick={() => void saveScriptOpts()}>
-                  保存 script-opts
+                  {t('store.optSaveBtn')}
                 </button>
               </div>
             </div>
@@ -982,59 +1155,59 @@ export default function StorePanel({
       {subTab === 'taps' && (
         <div class="stack">
           <div class="card stack">
-            <h3 style={{ margin: 0 }}>已配置软件源 (Taps)</h3>
-            {(data?.taps || []).map((t) => (
-              <div key={t.id} class="card row between" style={{ background: '#11151e' }}>
+            <h3 style={{ margin: 0 }}>{t('store.tapsHeading')}</h3>
+            {(data?.taps || []).map((tapItem) => (
+              <div key={tapItem.id} class="card row between" style={{ background: '#11151e' }}>
                 <div>
                   <div class="row">
-                    <strong>{t.name}</strong>
-                    <code class="small muted">{t.id}</code>
-                    {t.official && <span class="badge ok">官方内置</span>}
-                    {t.allowUnsigned && <span class="badge warn">允许未签名</span>}
-                    {t.publicKeys && t.publicKeys.length > 0 && (
-                      <span class="badge ok">{t.publicKeys.length} 把 Ed25519 公钥</span>
+                    <strong>{tapItem.name}</strong>
+                    <code class="small muted">{tapItem.id}</code>
+                    {tapItem.official && <span class="badge ok">{t('store.tapOfficial')}</span>}
+                    {tapItem.allowUnsigned && <span class="badge warn">{t('store.tapUnsigned')}</span>}
+                    {tapItem.publicKeys && tapItem.publicKeys.length > 0 && (
+                      <span class="badge ok">{t('store.tapKeys', { count: tapItem.publicKeys.length })}</span>
                     )}
                   </div>
-                  <div class="small muted">{t.indexUrl}</div>
+                  <div class="small muted">{tapItem.indexUrl}</div>
                 </div>
-                {!t.official && (
-                  <button class="danger" disabled={busy} onClick={() => void removeTap(t.id)}>移除</button>
+                {!tapItem.official && (
+                  <button class="danger" disabled={busy} onClick={() => void removeTap(tapItem.id)}>{t('store.tapRemove')}</button>
                 )}
               </div>
             ))}
           </div>
 
           <div class="card stack">
-            <h3 style={{ margin: 0 }}>添加第三方 Tap 源</h3>
+            <h3 style={{ margin: 0 }}>{t('store.tapAddHeading')}</h3>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
               <input
                 type="text"
-                placeholder="Tap ID（小写字母/数字/短横线，如 community）"
+                placeholder={t('store.tapIdPlaceholder')}
                 value={tapForm.id}
                 onInput={(e) => setTapForm({ ...tapForm, id: (e.target as HTMLInputElement).value })}
               />
               <input
                 type="text"
-                placeholder="显示名称"
+                placeholder={t('store.tapNamePlaceholder')}
                 value={tapForm.name}
                 onInput={(e) => setTapForm({ ...tapForm, name: (e.target as HTMLInputElement).value })}
               />
               <input
                 type="text"
-                placeholder="HTTPS 索引基础地址（含 index.v1.json.gz & index.v1.sig.json）"
+                placeholder={t('store.tapUrlPlaceholder')}
                 style={{ gridColumn: '1 / -1' }}
                 value={tapForm.indexUrl}
                 onInput={(e) => setTapForm({ ...tapForm, indexUrl: (e.target as HTMLInputElement).value })}
               />
               <input
                 type="text"
-                placeholder="TOFU Ed25519 Key ID（如 tap-2026）"
+                placeholder={t('store.tapKeyIdPlaceholder')}
                 value={tapForm.keyId}
                 onInput={(e) => setTapForm({ ...tapForm, keyId: (e.target as HTMLInputElement).value })}
               />
               <input
                 type="text"
-                placeholder="TOFU Ed25519 公钥 Hex（64 位十六进制）"
+                placeholder={t('store.tapPubHexPlaceholder')}
                 value={tapForm.publicKeyHex}
                 onInput={(e) => setTapForm({ ...tapForm, publicKeyHex: (e.target as HTMLInputElement).value })}
               />
@@ -1045,11 +1218,11 @@ export default function StorePanel({
                 checked={tapForm.allowUnsigned}
                 onChange={(e) => setTapForm({ ...tapForm, allowUnsigned: (e.target as HTMLInputElement).checked })}
               />
-              <span>未提供公钥时，显式确认允许该第三方源跳过 Ed25519 验签（存在供应链风险）</span>
+              <span>{t('store.tapAllowUnsigned')}</span>
             </label>
             <div class="row">
               <button class="primary" disabled={busy || !tapForm.id.trim() || !tapForm.indexUrl.trim()} onClick={() => void addTap()}>
-                添加 Tap 源
+                {t('store.tapAddBtn')}
               </button>
             </div>
           </div>
@@ -1072,8 +1245,8 @@ export default function StorePanel({
         >
           <div class="card stack" style={{ maxWidth: '680px', width: '100%', maxHeight: '86vh', overflow: 'auto' }}>
             <div class="row between">
-              <h3 style={{ margin: 0 }}>确认变更计划：{pendingPlan.title}</h3>
-              <button disabled={busy} onClick={() => { setPendingPlan(null); setErrMsg(''); }}>取消</button>
+              <h3 style={{ margin: 0 }}>{t('store.modalTitle', { title: pendingPlan.title })}</h3>
+              <button disabled={busy} onClick={() => { setPendingPlan(null); setErrMsg(''); }}>{t('common.cancel')}</button>
             </div>
 
             {pendingPlan.resp.plan.warnings && pendingPlan.resp.plan.warnings.length > 0 && (
@@ -1084,7 +1257,7 @@ export default function StorePanel({
 
             {pendingPlan.resp.plan.recommendations && pendingPlan.resp.plan.recommendations.length > 0 && (
               <div class="card small" style={{ background: '#11151e' }}>
-                推荐搭配安装（可选）：{pendingPlan.resp.plan.recommendations.join(', ')}
+                {t('store.modalRecommend', { list: pendingPlan.resp.plan.recommendations.join(', ') })}
               </div>
             )}
 
@@ -1116,21 +1289,21 @@ export default function StorePanel({
             </div>
 
             {pendingPlan.resp.managedDiff && (
-              <DiffView diff={pendingPlan.resp.managedDiff} title="managed.mpv.conf 变更预览" />
+              <DiffView diff={pendingPlan.resp.managedDiff} title={t('store.modalManagedDiff')} />
             )}
 
             {pendingPlan.resp.inputConfDiff && (
-              <DiffView diff={pendingPlan.resp.inputConfDiff} title="input.conf 快捷键变更预览" />
+              <DiffView diff={pendingPlan.resp.inputConfDiff} title={t('store.modalInputDiff')} />
             )}
 
             {pendingPlan.resp.previewOnly && !pendingPlan.req.removePackageId && !pendingPlan.req.togglePackageId && (
               <div class="banner small">
-                当前处于离线精选预览模式（未连接到可用的 Ed25519 签名索引源），仅支持浏览变更计划。请先在「软件源 Taps」配置可访问的签名源后再执行安装。
+                {t('store.modalPreviewNotice')}
               </div>
             )}
 
             {busy && storeProgress && (
-              <div class="small muted">进度：[{storeProgress.step}] {storeProgress.detail}</div>
+              <div class="small muted">{t('store.modalProgress', { step: storeProgress.step, detail: storeProgress.detail })}</div>
             )}
 
             {errMsg && (
@@ -1139,16 +1312,16 @@ export default function StorePanel({
 
             <div class="row between">
               <span class="small muted">
-                执行前自动创建回滚快照并运行真实 mpv Dry-run 校验，任一步失败自动全量回滚。
+                {t('store.modalFooterHint')}
               </span>
               <div class="row">
-                <button disabled={busy} onClick={() => { setPendingPlan(null); setErrMsg(''); }}>取消</button>
+                <button disabled={busy} onClick={() => { setPendingPlan(null); setErrMsg(''); }}>{t('common.cancel')}</button>
                 <button
                   class="primary"
                   disabled={busy || Boolean(pendingPlan.resp.expired) || (Boolean(pendingPlan.resp.previewOnly) && !pendingPlan.req.removePackageId && !pendingPlan.req.togglePackageId)}
                   onClick={() => void confirmApply()}
                 >
-                  {busy ? '执行中...' : '确认执行'}
+                  {busy ? t('common.working') : t('store.modalConfirm')}
                 </button>
               </div>
             </div>

@@ -1,5 +1,6 @@
 import { h, VNode } from 'preact';
 import { useState } from 'preact/hooks';
+import { useI18n } from '../i18n';
 import type { RichText, RichTextNode } from './types';
 
 function isSafeHttpUrl(url?: string): boolean {
@@ -20,12 +21,13 @@ function safeCssColor(raw?: string): string | undefined {
 }
 
 function SpoilerSpan({ children, globalReveal }: { children: VNode[]; globalReveal: boolean }) {
+  const { t } = useI18n();
   const [localReveal, setLocalReveal] = useState(false);
   const revealed = globalReveal || localReveal;
   return (
     <span
       class={revealed ? 'spoiler revealed' : 'spoiler'}
-      title={revealed ? '点击隐藏剧透' : '点击显示剧透'}
+      title={revealed ? t('comp.spoilerHideTip') : t('comp.spoilerShowTip')}
       onClick={() => setLocalReveal((v) => !v)}
     >
       {children}
@@ -33,14 +35,14 @@ function SpoilerSpan({ children, globalReveal }: { children: VNode[]; globalReve
   );
 }
 
-function renderNode(node: RichTextNode, idx: number, globalReveal: boolean): VNode | string | null {
+function renderNode(node: RichTextNode, idx: number, globalReveal: boolean, imgFallback: string): VNode | string | null {
   switch (node.kind) {
     case 'text':
       return node.text || '';
     case 'emoji':
       return <span key={idx} class="muted">{node.emoji || ''}</span>;
     case 'link': {
-      const children = (node.children || []).map((c, i) => renderNode(c, i, globalReveal));
+      const children = (node.children || []).map((c, i) => renderNode(c, i, globalReveal, imgFallback));
       if (node.hasUrl && isSafeHttpUrl(node.url)) {
         return (
           <a key={idx} class="rt-link" href={node.url} target="_blank" rel="noopener noreferrer">
@@ -63,10 +65,10 @@ function renderNode(node: RichTextNode, idx: number, globalReveal: boolean): VNo
           />
         );
       }
-      return <span key={idx} class="muted small">[图片]</span>;
+      return <span key={idx} class="muted small">{imgFallback}</span>;
     }
     case 'styled': {
-      const children = (node.children || []).map((c, i) => renderNode(c, i, globalReveal)) as VNode[];
+      const children = (node.children || []).map((c, i) => renderNode(c, i, globalReveal, imgFallback)) as VNode[];
       switch (node.style) {
         case 'BOLD':
           return <strong key={idx}>{children}</strong>;
@@ -99,12 +101,14 @@ function renderNode(node: RichTextNode, idx: number, globalReveal: boolean): VNo
 }
 
 export function RichTextView({ value, revealSpoilers }: { value?: RichText; revealSpoilers: boolean }) {
+  const { t } = useI18n();
   if (!value || !value.nodes || value.nodes.length === 0) {
     return null;
   }
+  const imgFallback = t('comp.imageFallback');
   return (
     <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-      {value.nodes.map((n, i) => renderNode(n, i, revealSpoilers))}
+      {value.nodes.map((n, i) => renderNode(n, i, revealSpoilers, imgFallback))}
     </div>
   );
 }

@@ -30,7 +30,11 @@ end
 local function find_mpvhub_bin()
     local env_bin = os.getenv("MPVHUB_BIN")
     if env_bin and env_bin ~= "" then return env_bin end
-    if opts.mpvhub_bin and opts.mpvhub_bin ~= "" then return opts.mpvhub_bin end
+    if opts.mpvhub_bin and opts.mpvhub_bin ~= "" then
+        if not opts.mpvhub_bin:find("[/\\]") or file_exists(opts.mpvhub_bin) then
+            return opts.mpvhub_bin
+        end
+    end
 
     local exe = is_windows and "mpvhub.exe" or "mpvhub"
     local ok, local_bin = pcall(mp.command_native, { "expand-path", "~~/.mpvhub/bin/" .. exe })

@@ -395,6 +395,20 @@ def main():
                 admin_csrf = json.loads(raw)["csrfToken"]
                 admin_h = {"Cookie": admin_ck, "X-CSRF-Token": admin_csrf}
 
+                # 2.0) Verify Studio /api/admin/init installs embedded mpvhub.lua + script-opts/mpvhub.conf & /status reports upToDate!
+                st, raw, _ = http_req(admin_host, "POST", "/api/admin/init", {"bindKey": "Ctrl+,"}, headers=admin_h)
+                assert st == 200 and json.loads(raw)["bridge"]["installed"] is True and json.loads(raw)["bridge"]["upToDate"] is True, f"init bridge failed: {st} {raw}"
+                st, raw, _ = http_req(admin_host, "GET", "/api/admin/status", headers={"Cookie": admin_ck})
+                assert st == 200 and json.loads(raw)["bridge"]["upToDate"] is True
+
+                # 2.0b) Verify 2KB share code export via Studio API (secret-free & < 2KB) and CLI decode!
+                st, raw, _ = http_req(admin_host, "GET", "/api/admin/store/share/export?name=E2ERig", headers={"Cookie": admin_ck})
+                assert st == 200, f"share export failed: {st} {raw}"
+                sh_resp = json.loads(raw)
+                assert sh_resp["code"].startswith("mpvhub1:") and sh_resp["byteLen"] < 2048 and "mpvhub/bookmarks" in sh_resp["bundle"]["packages"], f"unexpected share export: {sh_resp}"
+                dec_cli = json.loads(subprocess.check_output([mpvhub_bin, "share", "decode", sh_resp["code"]], text=True))
+                assert dec_cli["name"] == "E2ERig" and "mpvhub/sub-pause" in dec_cli["packages"]
+
                 # 2a) L1 MuJS auto-discovered fields (zero optionsSchema)
                 st, raw, _ = http_req(admin_host, "GET", "/api/admin/store/script-opts?packageId=mpvhub/sub-pause", headers={"Cookie": admin_ck})
                 assert st == 200, f"L1 sub-pause GET failed: {st} {raw}"

@@ -339,6 +339,53 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 	return plan, nil
 }
 
+// PlanUpgradeAll computes an atomic upgrade ChangePlan for all installed packages whose
+// source Tap matches pc.SourceID (cross-Tap isolation) and that have a strictly newer SemVer
+// version with a compatible artifact for (goos, goarch).
+func PlanUpgradeAll(index RegistryIndex, lock Lockfile, goos, goarch string, pctx ...PlanContext) (ChangePlan, []string, error) {
+	var pc PlanContext
+	if len(pctx) > 0 {
+		pc = pctx[0]
+	}
+	byID := make(map[string]PackageManifest, len(index.Packages))
+	for _, p := range index.Packages {
+		byID[p.ID] = p
+	}
+	var ids []string
+	for id := range lock.Packages {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	var upgradeIDs []string
+	for _, id := range ids {
+		lp := lock.Packages[id]
+		if lp.Status != "enabled" {
+			continue
+		}
+		if pc.SourceID != "" && lp.SourceID != "" && lp.SourceID != pc.SourceID {
+			continue
+		}
+		pkg, ok := byID[id]
+		if !ok {
+			continue
+		}
+		cmp, cerr := CompareSemVer(pkg.Version, lp.Version)
+		if cerr != nil || cmp <= 0 {
+			continue
+		}
+		if _, aerr := SelectArtifact(pkg, goos, goarch); aerr != nil {
+			continue
+		}
+		upgradeIDs = append(upgradeIDs, id)
+	}
+	if len(upgradeIDs) == 0 {
+		return ChangePlan{}, nil, nil
+	}
+	plan, err := PlanInstall(index, lock, upgradeIDs, nil, goos, goarch, pc)
+	return plan, upgradeIDs, err
+}
+
 // PlanRemove computes a safe removal ChangePlan honoring RequiredBy reference counts.
 func PlanRemove(lock Lockfile, pkgID string) (ChangePlan, error) {
 	lp, ok := lock.Packages[pkgID]

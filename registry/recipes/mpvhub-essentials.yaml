@@ -1,0 +1,29 @@
+schemaVersion: 1
+id: mpvhub-essentials
+name: mpvhub First-Party Essentials
+description: Official Day-1 ready pack with subtitle pause, chapter skip, sharpen-lite GLSL, Python file remote, and Go bookmarks
+l10n:
+  zh-CN:
+    name: mpvhub 官方全能开箱套装
+    description: 首发即装即用：逐句字幕暂停 + 章节自动跳过 + 轻量锐化着色器 + 远程选片浏览器 + 时间书签与 A-B 循环。
+packages:
+- mpvhub/sub-pause
+- mpvhub/chapter-skip
+- mpvhub/sharpen-lite
+- mpvhub/file-remote
+- mpvhub/bookmarks
+options:
+  hwdec: auto-safe
+  keep-open: 'yes'
+  profile: high-quality
+  save-position-on-quit: 'yes'
+  vo: gpu-next
+osOptions:
+  darwin:
+    gpu-api: vulkan
+    sub-font: PingFang SC
+  linux:
+    gpu-api: vulkan
+  windows:
+    gpu-api: d3d11
+    sub-font: Microsoft YaHei UI

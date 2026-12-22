@@ -683,3 +683,115 @@ options.read_options(opts, "demo")
 		t.Fatalf("pack with .mpvhubignore failed: %v", err)
 	}
 }
+
+func TestShareCodeAndPlanUpgradeAll(t *testing.T) {
+	// 1. Deterministic 2KB share code encode/decode & strict security validation
+	b := registry.ShareBundle{
+		V:        1,
+		Name:     "Cinema HDR",
+		Packages: []string{"mpvhub/sharpen-lite", "mpvhub/chapter-skip"},
+		Options:  map[string]string{"vo": "gpu-next", "hwdec": "auto-safe", "deband": "yes"},
+	}
+	code1, err := registry.EncodeShareCode(b)
+	if err != nil {
+		t.Fatalf("EncodeShareCode failed: %v", err)
+	}
+	code2, _ := registry.EncodeShareCode(b)
+	if code1 != code2 || !strings.HasPrefix(code1, registry.ShareCodePrefix) || len(code1) >= 2048 {
+		t.Fatalf("share code must be deterministic, prefixed, and <2KB: len=%d code=%s", len(code1), code1)
+	}
+	dec, err := registry.DecodeShareCode(code1)
+	if err != nil || dec.Name != "Cinema HDR" || len(dec.Packages) != 2 || dec.Options["vo"] != "gpu-next" {
+		t.Fatalf("DecodeShareCode mismatch: dec=%+v err=%v", dec, err)
+	}
+	// Reject dangerous or non-allowlisted mpv options inside share codes!
+	badShareOpts := []map[string]string{
+		{"include": "/tmp/evil.conf"},
+		{"http-proxy": "http://127.0.0.1:8888"},
+		{"tls-verify": "no"},
+		{"tls-ca-file": "/tmp/evil.pem"},
+		{"vo": "image"},
+		{"vo": "image:outdir=/tmp/pwn"},
+		{"vo-image-outdir": "/tmp/pwn"},
+		{"glsl-shaders-append": "/tmp/evil.glsl"},
+		{"no-load-scripts": "yes"},
+		{"profile-cond": "true"},
+		{"demuxer-cache-dir": "/tmp/x"},
+		{"external-files": "/etc/passwd"},
+	}
+	for _, opts := range badShareOpts {
+		if _, err := registry.EncodeShareCode(registry.ShareBundle{V: 1, Options: opts}); err == nil {
+			t.Fatalf("EncodeShareCode MUST reject unsafe option map %+v", opts)
+		}
+	}
+	if _, err := registry.EncodeShareCode(registry.ShareBundle{
+		V: 1, Packages: []string{"../evil"},
+	}); err == nil {
+		t.Fatal("EncodeShareCode MUST reject invalid package ID")
+	}
+	// IsDisallowedPatchKey also blocks no-* bypass & network/path/shader keys on manifests/recipes
+	for _, k := range []string{"no-load-scripts", "no-config", "http-proxy", "tls-verify", "glsl-shaders-append", "profile-cond", "vo-image-outdir", "ytdl-path"} {
+		if !registry.IsDisallowedPatchKey(k) {
+			t.Fatalf("IsDisallowedPatchKey MUST block %q", k)
+		}
+	}
+	if registry.IsDisallowedPatchKey("audio-file-auto") {
+		t.Fatal("IsDisallowedPatchKey MUST allow curated option audio-file-auto")
+	}
+	// ExportShareCode MUST NEVER leak script-opts secrets!
+	cfgDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(cfgDir, "script-opts"), 0o755)
+	_ = os.WriteFile(filepath.Join(cfgDir, "script-opts", "chapter_skip.conf"), []byte("sync_api_token=SUPER_SECRET_XYZ\n"), 0o600)
+	_ = os.MkdirAll(filepath.Join(cfgDir, ".mpvhub"), 0o755)
+	managedBytes, _ := mpvconf.RenderManagedMpvConf(mpvconf.ManagedState{
+		GlobalOptions: map[string]string{"vo": "gpu-next", "deband": "yes"},
+	})
+	_ = os.WriteFile(filepath.Join(cfgDir, ".mpvhub", "managed.mpv.conf"), managedBytes, 0o644)
+	expCode, expBundle, err := registry.ExportShareCode(cfgDir, "MyRig")
+	if err != nil {
+		t.Fatalf("ExportShareCode failed: %v", err)
+	}
+	if strings.Contains(expCode, "SUPER_SECRET_XYZ") || len(expBundle.Options) != 2 {
+		t.Fatalf("unexpected exported bundle: %+v", expBundle)
+	}
+
+	// 2. PlanUpgradeAll upgrades enabled matching SourceID packages, respects cross-Tap isolation,
+	//    and skips disabled same-slot packages so upgrading never re-enables or slot-conflicts!
+	idx := registry.RegistryIndex{
+		FormatVersion: 1, Serial: 2,
+		Packages: []registry.PackageManifest{
+			{
+				SchemaVersion: 1, ID: "mpvhub/sub-pause", Namespace: "mpvhub", Slug: "sub-pause",
+				Name: "Sub Pause", Summary: "S", Category: "script", Version: "1.1.0",
+				Provides:  []string{"slot:osc"},
+				Artifacts: []registry.ArtifactSpec{{OS: "any", Arch: "any", URL: "https://example.com/sp.tar.gz", SHA256: strings.Repeat("a", 64), Format: "tar.gz"}},
+			},
+			{
+				SchemaVersion: 1, ID: "mpvhub/disabled-osc", Namespace: "mpvhub", Slug: "disabled-osc",
+				Name: "Disabled OSC", Summary: "D", Category: "ui", Version: "2.0.0",
+				Provides:  []string{"slot:osc"},
+				Artifacts: []registry.ArtifactSpec{{OS: "any", Arch: "any", URL: "https://example.com/do.tar.gz", SHA256: strings.Repeat("c", 64), Format: "tar.gz"}},
+			},
+			{
+				SchemaVersion: 1, ID: "other/third-party", Namespace: "other", Slug: "third-party",
+				Name: "Other", Summary: "O", Category: "script", Version: "2.0.0",
+				Artifacts: []registry.ArtifactSpec{{OS: "any", Arch: "any", URL: "https://example.com/ot.tar.gz", SHA256: strings.Repeat("b", 64), Format: "tar.gz"}},
+			},
+		},
+	}
+	lf := registry.Lockfile{
+		Version: 1,
+		Packages: map[string]registry.LockedPackage{
+			"mpvhub/sub-pause":    {ID: "mpvhub/sub-pause", Version: "1.0.0", SourceID: "official", Status: "enabled", Provides: []string{"slot:osc"}},
+			"mpvhub/disabled-osc": {ID: "mpvhub/disabled-osc", Version: "1.0.0", SourceID: "official", Status: "disabled", Provides: []string{"slot:osc"}},
+			"other/third-party":   {ID: "other/third-party", Version: "1.0.0", SourceID: "community-tap", Status: "enabled"},
+		},
+	}
+	upPlan, upIDs, err := registry.PlanUpgradeAll(idx, lf, runtime.GOOS, runtime.GOARCH, registry.PlanContext{SourceID: "official"})
+	if err != nil {
+		t.Fatalf("PlanUpgradeAll failed: %v", err)
+	}
+	if len(upIDs) != 1 || upIDs[0] != "mpvhub/sub-pause" || len(upPlan.Actions) != 1 || upPlan.Actions[0].Kind != "upgrade" {
+		t.Fatalf("expected only enabled official package mpvhub/sub-pause upgraded (cross-Tap & disabled isolated), got ids=%v plan=%+v", upIDs, upPlan)
+	}
+}

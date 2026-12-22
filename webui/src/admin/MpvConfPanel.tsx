@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { adminGet, adminPost } from './api';
 import { DiffView } from './DiffView';
+import { useI18n, type MessageKey } from '../i18n';
 import type { CASConflictPayload, FileRevision, PublicInstance } from '../shared/types';
 
 interface ChoiceOption {
@@ -82,14 +83,14 @@ interface DynamicOpt {
   deprecated?: boolean;
 }
 
-const GROUPS = [
-  { id: 'all', label: '全部' },
-  { id: 'video', label: '画质与渲染' },
-  { id: 'hwdec', label: '硬件解码' },
-  { id: 'sub', label: '字幕与字体' },
-  { id: 'audio', label: '音频输出' },
-  { id: 'cache', label: '缓存与网络' },
-  { id: 'ui', label: '界面与行为' },
+const GROUPS: { id: string; labelKey: MessageKey }[] = [
+  { id: 'all', labelKey: 'mpvconf.group.all' },
+  { id: 'video', labelKey: 'mpvconf.group.video' },
+  { id: 'hwdec', labelKey: 'mpvconf.group.hwdec' },
+  { id: 'sub', labelKey: 'mpvconf.group.sub' },
+  { id: 'audio', labelKey: 'mpvconf.group.audio' },
+  { id: 'cache', labelKey: 'mpvconf.group.cache' },
+  { id: 'ui', labelKey: 'mpvconf.group.ui' },
 ];
 
 export default function MpvConfPanel({
@@ -105,6 +106,7 @@ export default function MpvConfPanel({
   pendingFix: { options: Record<string, string>; reason: string } | null;
   onClearPendingFix: () => void;
 }) {
+  const { t, locale } = useI18n();
   const [data, setData] = useState<MpvConfResp | null>(null);
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [tier, setTier] = useState<'basic' | 'standard' | 'all'>('basic');
@@ -139,7 +141,7 @@ export default function MpvConfPanel({
       setData(resp);
       setDraft({ ...(resp.managedState?.globalOptions || {}) });
     } catch (e) {
-      setMsg({ kind: 'err', text: `读取配置失败: ${(e as Error).message}` });
+      setMsg({ kind: 'err', text: t('mpvconf.loadErr', { msg: (e as Error).message }) });
     } finally {
       setLoading(false);
     }
@@ -197,7 +199,7 @@ export default function MpvConfPanel({
       );
       setStaged(res);
     } catch (e) {
-      setMsg({ kind: 'err', text: `预检失败: ${(e as Error).message}` });
+      setMsg({ kind: 'err', text: t('mpvconf.stageErr', { msg: (e as Error).message }) });
     } finally {
       setBusy(false);
     }
@@ -218,7 +220,7 @@ export default function MpvConfPanel({
       setData(next);
       setDraft({ ...(next.managedState?.globalOptions || {}) });
       setStaged(null);
-      setMsg({ kind: 'ok', text: '已通过 mpv 实机 Dry-run，自动创建事务快照并原子提交配置！' });
+      setMsg({ kind: 'ok', text: t('mpvconf.commitOk') });
     } catch (e) {
       const err = e as Error & {
         status?: number;
@@ -234,9 +236,9 @@ export default function MpvConfPanel({
         setConflict(err.body);
       } else if (err.status === 422 && err.body?.dryRun) {
         setStaged((prev) => prev ? { ...prev, dryRun: err.body?.dryRun } : { mpvConfDiff: '', managedDiff: '', stagedManagedText: '', dryRun: err.body?.dryRun });
-        setMsg({ kind: 'err', text: 'mpv 实机 Dry-run 校验未通过，已拦截落盘！请查看下方错误详情。' });
+        setMsg({ kind: 'err', text: t('mpvconf.dryRunBlocked') });
       } else {
-        setMsg({ kind: 'err', text: `提交失败: ${err.message}` });
+        setMsg({ kind: 'err', text: t('mpvconf.commitErr', { msg: err.message }) });
       }
     } finally {
       setBusy(false);
@@ -250,7 +252,7 @@ export default function MpvConfPanel({
     previewTimersRef.current[key] = window.setTimeout(() => {
       delete previewTimersRef.current[key];
       void adminPost('/api/admin/preview/apply', { key, value: val }).catch((err) => {
-        setMsg({ kind: 'err', text: `热预览属性 ${key} 失败: ${(err as Error).message}` });
+        setMsg({ kind: 'err', text: t('mpvconf.previewApplyErr', { key, msg: (err as Error).message }) });
       });
     }, 100);
   };
@@ -287,8 +289,8 @@ export default function MpvConfPanel({
     });
   }, [data, tier, group, query]);
 
-  if (loading) return <div class="card muted">正在自省本机 mpv 能力并解析配置...</div>;
-  if (!data) return <div class="card banner err">{msg?.text || '无法读取 mpv 配置'}</div>;
+  if (loading) return <div class="card muted">{t('mpvconf.loading')}</div>;
+  if (!data) return <div class="card banner err">{msg?.text || t('mpvconf.loadEmpty')}</div>;
 
   return (
     <div class="stack" style={{ paddingBottom: '64px' }}>
@@ -296,15 +298,19 @@ export default function MpvConfPanel({
       <div class="card stack" style={{ gap: '10px' }}>
         <div class="row between">
           <div>
-            <h2 style={{ margin: '0 0 4px' }}>mpv 无损可视化配置</h2>
+            <h2 style={{ margin: '0 0 4px' }}>{t('mpvconf.title')}</h2>
             <div class="small muted">
-              目录：<code>{data.env.configDir}</code> · mpv {data.capabilities?.version || '未知'}（已自省 {data.capabilities?.optionCount || 0} 项动态参数）
+              {t('mpvconf.subtitle', {
+                dir: data.env.configDir,
+                ver: data.capabilities?.version || t('mpvconf.unknownVer'),
+                count: data.capabilities?.optionCount || 0,
+              })}
             </div>
           </div>
           <div class="row">
-            <button onClick={() => setShowSnaps((v) => !v)}>快照回滚 ({data.snapshots?.length || 0})</button>
+            <button onClick={() => setShowSnaps((v) => !v)}>{t('mpvconf.snapshotsBtn', { count: data.snapshots?.length || 0 })}</button>
             <button class="primary" onClick={() => void runStage()} disabled={busy}>
-              预览 Diff &amp; Dry-run 校验
+              {t('mpvconf.stageBtn')}
             </button>
           </div>
         </div>
@@ -313,17 +319,19 @@ export default function MpvConfPanel({
         <div class="row between card" style={{ background: '#11151e', padding: '10px 12px' }}>
           <div class="row small">
             <span class={preview.active ? 'badge ok' : 'badge'}>
-              {preview.active ? (preview.mode === 'sandbox' ? '沙盒试看中' : '外部热预览中（不杀主进程）') : '预览未启动'}
+              {preview.active ? (preview.mode === 'sandbox' ? t('mpvconf.previewSandbox') : t('mpvconf.previewExternal')) : t('mpvconf.previewIdle')}
             </span>
             {preview.active && (
               <>
                 <span class={preview.hwdecFallback ? 'badge warn' : 'badge ok'}>
-                  硬解：{preview.hwdecCurrent || '软解'}{preview.hwdecFallback ? '（已回退！）' : ''}
+                  {t('mpvconf.hwdecLabel', {
+                    val: `${preview.hwdecCurrent || t('mpvconf.hwdecSoft')}${preview.hwdecFallback ? t('mpvconf.hwdecFallback') : ''}`,
+                  })}
                 </span>
                 <span class={preview.telemetryGray ? 'badge' : preview.deltaDrops3s > 3 ? 'badge err' : 'badge ok'}>
-                  Δ掉帧/3s：{preview.telemetryGray ? '暂停/跳转灰态' : preview.deltaDrops3s}
+                  {t('mpvconf.dropsLabel', { val: preview.telemetryGray ? t('mpvconf.dropsGray') : preview.deltaDrops3s })}
                 </span>
-                <span class="badge">帧率：{preview.estimatedVfFps || 0} fps</span>
+                <span class="badge">{t('mpvconf.fpsLabel', { val: preview.estimatedVfFps || 0 })}</span>
               </>
             )}
           </div>
@@ -335,11 +343,11 @@ export default function MpvConfPanel({
                     onClick={async () => {
                       try {
                         await adminPost('/api/admin/preview/attach', { instanceId: targetInstance.instanceId });
-                        setMsg({ kind: 'ok', text: `已附着到 ${targetInstance.displayName}（仅开放 ⚡ 热预览，取消即原子还原）` });
+                        setMsg({ kind: 'ok', text: t('mpvconf.attachOk', { name: targetInstance.displayName }) });
                       } catch (e) { setMsg({ kind: 'err', text: (e as Error).message }); }
                     }}
                   >
-                    ⚡ 附着窗口热预览 ({targetInstance.displayName})
+                    {t('mpvconf.attachBtn', { name: targetInstance.displayName })}
                   </button>
                 )}
                 <button
@@ -349,11 +357,11 @@ export default function MpvConfPanel({
                         globalOptions: draft,
                         instanceId: targetInstance?.instanceId || '',
                       });
-                      setMsg({ kind: 'ok', text: '已启动独立沙盒试看窗口（完整加载暂存配置、插件补丁与当前播放进度）' });
+                      setMsg({ kind: 'ok', text: t('mpvconf.sandboxOk') });
                     } catch (e) { setMsg({ kind: 'err', text: (e as Error).message }); }
                   }}
                 >
-                  🔄 启动独立沙盒试看
+                  {t('mpvconf.sandboxBtn')}
                 </button>
               </>
             ) : (
@@ -362,13 +370,13 @@ export default function MpvConfPanel({
                 onClick={async () => {
                   try {
                     await adminPost('/api/admin/preview/stop', { commit: false });
-                    setMsg({ kind: 'ok', text: preview.mode === 'external' ? '已停止预览并原子回滚全部临时修改的属性' : '已关闭沙盒试看窗口' });
+                    setMsg({ kind: 'ok', text: preview.mode === 'external' ? t('mpvconf.stopExternalOk') : t('mpvconf.stopSandboxOk') });
                   } catch (e) {
-                    setMsg({ kind: 'err', text: `停止预览失败: ${(e as Error).message}` });
+                    setMsg({ kind: 'err', text: t('mpvconf.stopErr', { msg: (e as Error).message }) });
                   }
                 }}
               >
-                停止并撤销临时预览
+                {t('mpvconf.stopBtn')}
               </button>
             )}
           </div>
@@ -381,11 +389,11 @@ export default function MpvConfPanel({
       {showSnaps && (
         <div class="card stack">
           <div class="row between">
-            <strong>事务快照历史（一键字节级原子回滚）</strong>
-            <button onClick={() => setShowSnaps(false)}>收起</button>
+            <strong>{t('mpvconf.snapsTitle')}</strong>
+            <button onClick={() => setShowSnaps(false)}>{t('common.collapse')}</button>
           </div>
           {!data.snapshots?.length ? (
-            <div class="small muted">暂无历史快照（首次提交配置时自动生成）。</div>
+            <div class="small muted">{t('mpvconf.snapsEmpty')}</div>
           ) : (
             data.snapshots.map((sn) => (
               <div key={sn.id} class="row between small card" style={{ background: '#11151e', padding: '8px 12px' }}>
@@ -397,12 +405,12 @@ export default function MpvConfPanel({
                       const next = await adminPost<MpvConfResp>('/api/admin/mpvconf/rollback', { snapshotId: sn.id });
                       setData(next);
                       setDraft({ ...(next.managedState?.globalOptions || {}) });
-                      setMsg({ kind: 'ok', text: `已回滚至快照 ${sn.id}` });
+                      setMsg({ kind: 'ok', text: t('mpvconf.rollbackOk', { id: sn.id }) });
                     } catch (e) { setMsg({ kind: 'err', text: (e as Error).message }); }
                     finally { setBusy(false); }
                   }}
                 >
-                  回滚至此快照
+                  {t('mpvconf.rollbackBtn')}
                 </button>
               </div>
             ))
@@ -413,17 +421,17 @@ export default function MpvConfPanel({
       {/* CAS 409 Conflict 3-Option Draft-Preserving Modal */}
       {conflict && (
         <div class="card stack" style={{ borderColor: 'var(--warn)' }}>
-          <strong>检测到磁盘外部修改冲突（HTTP 409 CAS Conflict{conflict.conflictFile ? ` · ${conflict.conflictFile}` : ''}）</strong>
-          <div class="small muted">文件在你打开后被外部编辑器修改，你的表单草稿已完整保留：</div>
+          <strong>{t('mpvconf.casTitle', { file: conflict.conflictFile ? ` · ${conflict.conflictFile}` : '' })}</strong>
+          <div class="small muted">{t('mpvconf.casDesc')}</div>
           {conflict.diskDiffFromExpected?.trim() ? (
-            <DiffView diff={conflict.diskDiffFromExpected} title="磁盘最新态与当前草稿差异" />
+            <DiffView diff={conflict.diskDiffFromExpected} title={t('mpvconf.casDiffTitle')} />
           ) : (
             <pre class="small" style={{ background: '#0c0f15', padding: '10px', borderRadius: '8px', overflow: 'auto', maxHeight: '180px' }}>
-              {conflict.currentDiskText || '(磁盘文件已为空或被外部删除)'}
+              {conflict.currentDiskText || t('mpvconf.casEmptyDisk')}
             </pre>
           )}
           <div class="row">
-            <button onClick={() => void loadConf()}>1. 放弃草稿重载磁盘最新态</button>
+            <button onClick={() => void loadConf()}>{t('mpvconf.casReload')}</button>
             <button
               class="primary"
               onClick={() => void runCommit({
@@ -431,7 +439,7 @@ export default function MpvConfPanel({
                 managed: conflict.actualManagedRevision ?? (conflict.conflictFile !== 'mpv.conf' ? conflict.actualRevision : data.managedRevision),
               })}
             >
-              2. 自动快照后强制覆盖磁盘
+              {t('mpvconf.casForce')}
             </button>
             <button
               onClick={() => {
@@ -441,10 +449,10 @@ export default function MpvConfPanel({
                 ta.select();
                 document.execCommand('copy');
                 document.body.removeChild(ta);
-                setMsg({ kind: 'ok', text: '已复制当前托管配置片段供手动合并' });
+                setMsg({ kind: 'ok', text: t('mpvconf.casCopied') });
               }}
             >
-              3. 复制托管配置片段
+              {t('mpvconf.casCopy')}
             </button>
           </div>
         </div>
@@ -454,20 +462,20 @@ export default function MpvConfPanel({
       {staged && (
         <div class="card stack" style={{ borderColor: 'var(--accent)' }}>
           <div class="row between">
-            <strong>提交前预检：Unified Diff &amp; 实机 mpv Dry-run</strong>
+            <strong>{t('mpvconf.stageTitle')}</strong>
             <div class="row">
               {staged.dryRun && (
                 <span class={staged.dryRun.ok ? 'badge ok' : 'badge err'}>
-                  {staged.dryRun.ok ? 'Dry-run 通过' : `Dry-run 发现 ${staged.dryRun.issues?.length || 1} 项错误`}
+                  {staged.dryRun.ok ? t('mpvconf.dryRunOk') : t('mpvconf.dryRunFail', { count: staged.dryRun.issues?.length || 1 })}
                 </span>
               )}
-              <button onClick={() => setStaged(null)}>关闭预检</button>
+              <button onClick={() => setStaged(null)}>{t('mpvconf.stageClose')}</button>
               <button
                 class="primary"
                 disabled={busy || (staged.dryRun && !staged.dryRun.ok)}
                 onClick={() => void runCommit()}
               >
-                确认原子提交（自动建快照）
+                {t('mpvconf.commitBtn')}
               </button>
             </div>
           </div>
@@ -478,8 +486,8 @@ export default function MpvConfPanel({
               ))}
             </div>
           )}
-          <DiffView diff={staged.mpvConfDiff} title="mpv.conf（仅挂载 [default]+include 锚点，零破坏原有配置）" />
-          <DiffView diff={staged.managedDiff} title="~~/.mpvhub/managed.mpv.conf（声明式确定性托管区）" />
+          <DiffView diff={staged.mpvConfDiff} title={t('mpvconf.mpvConfDiffTitle')} />
+          <DiffView diff={staged.managedDiff} title={t('mpvconf.managedDiffTitle')} />
         </div>
       )}
 
@@ -487,15 +495,15 @@ export default function MpvConfPanel({
       <div class="card stack" style={{ gap: '10px' }}>
         <div class="row between">
           <div class="row">
-            <button class={tier === 'basic' ? 'primary' : ''} onClick={() => setTier('basic')}>精简 (Top 20)</button>
-            <button class={tier === 'standard' ? 'primary' : ''} onClick={() => setTier('standard')}>标准 (Top 65+)</button>
-            <button class={tier === 'all' ? 'primary' : ''} onClick={() => setTier('all')}>全量自省检索</button>
+            <button class={tier === 'basic' ? 'primary' : ''} onClick={() => setTier('basic')}>{t('mpvconf.tierBasic')}</button>
+            <button class={tier === 'standard' ? 'primary' : ''} onClick={() => setTier('standard')}>{t('mpvconf.tierStandard')}</button>
+            <button class={tier === 'all' ? 'primary' : ''} onClick={() => setTier('all')}>{t('mpvconf.tierAll')}</button>
           </div>
           <div style={{ minWidth: '260px', flex: 1, maxWidth: '380px' }}>
             <input
               ref={searchRef}
               type="search"
-              placeholder="搜索参数名 / 中文别名 (Ctrl+K)..."
+              placeholder={t('mpvconf.searchPlaceholder')}
               value={query}
               onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
             />
@@ -505,7 +513,7 @@ export default function MpvConfPanel({
           <div class="row" style={{ gap: '6px' }}>
             {GROUPS.map((g) => (
               <button key={g.id} class={group === g.id ? 'primary' : ''} onClick={() => setGroup(g.id)}>
-                {g.label}
+                {t(g.labelKey)}
               </button>
             ))}
           </div>
@@ -520,26 +528,32 @@ export default function MpvConfPanel({
             const fallbackVal = opt.userValue || opt.mpvDefault || opt.default || '';
             const curVal = hasDraft ? draft[opt.key] : (opt.source === 'managed' ? fallbackVal : opt.effectiveValue);
             const hasUserVal = Boolean(opt.userValue);
-            const sourceLabel = hasDraft ? 'mpvhub 托管' : hasUserVal ? `用户手写 ${opt.sourceLocation || ''}`.trim() : '默认';
+            const sourceLabel = hasDraft
+              ? t('mpvconf.srcManaged')
+              : hasUserVal
+                ? t('mpvconf.srcUser', { loc: opt.sourceLocation || '' }).trim()
+                : t('mpvconf.srcDefault');
             const sourceClass = hasDraft ? 'badge ok' : hasUserVal ? 'badge warn' : 'badge';
             const parsedNum = Number(curVal);
             const sliderVal = curVal !== '' && Number.isFinite(parsedNum) ? parsedNum : (opt.min ?? 0);
+            const primaryLabel = locale === 'en' ? opt.labelEn : opt.labelZh;
+            const secondaryLabel = locale === 'en' ? opt.labelZh : opt.labelEn;
 
             return (
               <div key={opt.key} class="card stack" style={{ gap: '8px', opacity: opt.supportedByMpv ? 1 : 0.6 }}>
                 <div class="row between">
                   <div>
-                    <strong>{opt.labelZh}</strong>
-                    <div class="small muted"><code>{opt.key}</code> · {opt.labelEn}</div>
+                    <strong>{primaryLabel}</strong>
+                    <div class="small muted"><code>{opt.key}</code>{secondaryLabel && locale !== 'en' ? ` · ${secondaryLabel}` : ''}</div>
                   </div>
                   <div class="row" style={{ gap: '4px' }}>
                     <span class={sourceClass}>{sourceLabel}</span>
-                    <span class="badge" title={opt.livePreview ? '支持热生效预览' : '需重启沙盒或 mpv 生效'}>
+                    <span class="badge" title={opt.livePreview ? t('mpvconf.tipLive') : t('mpvconf.tipRestart')}>
                       {opt.livePreview ? '⚡' : '🔄'}
                     </span>
                     {hasDraft && (
                       <button
-                        title="移出托管（恢复用户或默认）"
+                        title={t('mpvconf.tipUnmanage')}
                         style={{ padding: '2px 7px' }}
                         onClick={() => setOptValue(opt, '', true)}
                       >
@@ -549,22 +563,22 @@ export default function MpvConfPanel({
                   </div>
                 </div>
 
-                <div class="small muted">{opt.description}</div>
+                {locale !== 'en' && <div class="small muted">{opt.description}</div>}
 
                 {opt.control === 'bool' && (
                   <select value={curVal} disabled={!opt.supportedByMpv} onChange={(e) => setOptValue(opt, (e.target as HTMLSelectElement).value)}>
-                    <option value="yes">yes (开启)</option>
-                    <option value="no">no (关闭)</option>
+                    <option value="yes">{t('common.yesOn')}</option>
+                    <option value="no">{t('common.noOff')}</option>
                   </select>
                 )}
                 {opt.control === 'select' && (
                   <select value={curVal} disabled={!opt.supportedByMpv} onChange={(e) => setOptValue(opt, (e.target as HTMLSelectElement).value)}>
                     {!opt.choices?.some((c) => c.value === curVal) && curVal && (
-                      <option value={curVal}>{curVal} (当前值)</option>
+                      <option value={curVal}>{t('mpvconf.currentVal', { val: curVal })}</option>
                     )}
                     {(opt.choices || []).map((c) => (
                       <option key={c.value} value={c.value} disabled={!c.supported}>
-                        {c.label}{!c.supported ? ` [不可用: ${c.unsupportedReason}]` : ''}
+                        {locale === 'en' ? c.value : c.label}{!c.supported ? t('mpvconf.unavailable', { reason: c.unsupportedReason || '' }) : ''}
                       </option>
                     ))}
                   </select>
@@ -599,17 +613,17 @@ export default function MpvConfPanel({
       ) : (
         /* Mode C: Full Dynamic `mpv --list-options` Search */
         <div class="card stack">
-          <div class="small muted">实时检索本机 <code>mpv --list-options</code> 全部参数（点击任意参数加入托管草稿）：</div>
+          <div class="small muted">{t('mpvconf.allHint')}</div>
           {allOpts.map((o) => (
             <div key={o.name} class="row between small" style={{ borderBottom: '1px solid var(--border)', paddingBottom: '8px' }}>
               <div>
-                <code>--{o.name}</code> {o.deprecated && <span class="badge warn">已弃用</span>}
+                <code>--{o.name}</code> {o.deprecated && <span class="badge warn">{t('mpvconf.deprecated')}</span>}
                 <div class="muted">{o.rawSpec}</div>
               </div>
               <div class="row" style={{ minWidth: '220px' }}>
                 <input
                   type="text"
-                  placeholder={o.default || '输入参数值'}
+                  placeholder={o.default || t('mpvconf.enterValPlaceholder')}
                   value={draft[o.name] || ''}
                   onInput={(e) => {
                     const v = (e.target as HTMLInputElement).value;

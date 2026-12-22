@@ -251,19 +251,29 @@ type ApplyOptions struct {
 
 func downloadArtifact(ctx context.Context, source TapConfig, art ArtifactSpec, dstFile string) error {
 	var urls []string
-	if art.MirrorPath != "" {
-		mp := strings.TrimLeft(art.MirrorPath, "/")
-		for _, m := range source.Mirrors {
-			if base := strings.TrimRight(strings.TrimSpace(m), "/"); base != "" {
-				urls = append(urls, base+"/"+mp)
-			}
-		}
-		if base := strings.TrimRight(strings.TrimSpace(source.IndexURL), "/"); base != "" {
-			urls = append(urls, base+"/"+mp)
+	seen := make(map[string]bool, 4)
+	addURL := func(u string) {
+		u = strings.TrimSpace(u)
+		if u != "" && !seen[u] {
+			seen[u] = true
+			urls = append(urls, u)
 		}
 	}
-	if strings.TrimSpace(art.URL) != "" {
-		urls = append(urls, strings.TrimSpace(art.URL))
+	mp := strings.TrimLeft(strings.TrimSpace(art.MirrorPath), "/")
+	// Order mirrors FetchSignedIndex: primary IndexURL first (respects MPVHUB_REGISTRY_URL override),
+	// then exact tag art.URL fallback, then secondary Mirrors.
+	if mp != "" {
+		if base := strings.TrimRight(strings.TrimSpace(source.IndexURL), "/"); base != "" {
+			addURL(base + "/" + mp)
+		}
+	}
+	addURL(art.URL)
+	if mp != "" {
+		for _, m := range source.Mirrors {
+			if base := strings.TrimRight(strings.TrimSpace(m), "/"); base != "" {
+				addURL(base + "/" + mp)
+			}
+		}
 	}
 	if len(urls) == 0 {
 		return errors.New("artifact has no download URLs")

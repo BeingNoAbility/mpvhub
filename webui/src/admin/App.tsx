@@ -1,18 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { adminGet, bootstrapAdminSession, setAdminUnauthorizedHandler } from './api';
+import { adminGet, adminPost, bootstrapAdminSession, setAdminUnauthorizedHandler } from './api';
 import { CompanionPanel, type CompanionStatus } from './CompanionPanel';
 import type { PreviewStatus } from './MpvConfPanel';
 import type { StoreProgress } from './StorePanel';
 import type { PublicInstance } from '../shared/types';
+import { LocaleSwitcher, translate, useI18n } from '../i18n';
 
 type ExtPanelModule = typeof import('./ExtPanel');
 type DoctorPanelModule = typeof import('./DoctorPanel');
 type MpvConfPanelModule = typeof import('./MpvConfPanel');
 type StorePanelModule = typeof import('./StorePanel');
 
+interface BridgeStatus {
+  installed: boolean;
+  upToDate: boolean;
+  scriptPath?: string;
+  confPath?: string;
+  mpvhubBin?: string;
+  openKey?: string;
+}
+
 interface AdminStatus {
   mpvConfigDir: string;
   embeddedWebUI: boolean;
+  bridge?: BridgeStatus;
   instances: PublicInstance[];
   companion: CompanionStatus;
 }
@@ -20,11 +31,16 @@ interface AdminStatus {
 type NavKey = 'overview' | 'doctor' | 'mpvconf' | 'companion' | 'store' | `ext:${string}`;
 
 export function App() {
+  const { t } = useI18n();
   const [authState, setAuthState] = useState<'loading' | 'ready' | 'unauth'>('loading');
   const [status, setStatus] = useState<AdminStatus | null>(null);
   const [activeNav, setActiveNav] = useState<NavKey>('overview');
   const [selectedInstanceId, setSelectedInstanceId] = useState<string>('');
   const [sseBanner, setSseBanner] = useState<string>('');
+  const [bridgeBindKey, setBridgeBindKey] = useState(true);
+  const [bridgeBusy, setBridgeBusy] = useState(false);
+  const [bridgeMsg, setBridgeMsg] = useState('');
+  const [bridgeErr, setBridgeErr] = useState('');
   const [telemetry, setTelemetry] = useState<PreviewStatus | null>(null);
   const [storeProgress, setStoreProgress] = useState<StoreProgress | null>(null);
   const [storeVersion, setStoreVersion] = useState<number>(0);
@@ -86,7 +102,7 @@ export function App() {
       if (failCountRef.current >= 3) {
         es.close();
         esRef.current = null;
-        setSseBanner('与 mpvhub Studio 连接已断开（可能因空闲自动退出），请在 mpv 触发 mpvhub-open 或重新运行 mpvhub studio。');
+        setSseBanner(translate('admin.sseDisconnected'));
       }
     };
   };
@@ -151,17 +167,18 @@ export function App() {
   }, [activeNav, ExtPanelComp, DoctorPanelComp, MpvConfPanelComp, StorePanelComp]);
 
   if (authState === 'loading') {
-    return <div style={{ padding: '40px', textAlign: 'center' }} class="muted">正在建立本地安全会话...</div>;
+    return <div style={{ padding: '40px', textAlign: 'center' }} class="muted">{t('admin.connecting')}</div>;
   }
 
   if (authState === 'unauth') {
     return (
       <div style={{ maxWidth: '520px', margin: '80px auto', padding: '0 16px' }}>
         <div class="card stack">
-          <h2 style={{ margin: 0 }}>本地会话已过期或未授权</h2>
-          <p class="muted" style={{ margin: 0 }}>
-            mpvhub 控制面仅接受由本机 mpv 或 CLI 签发的一次性启动令牌访问。请在 mpv 触发 <code>script-message mpvhub-open</code> 或在终端运行 <code>mpvhub studio</code> 重新打开。
-          </p>
+          <div class="row between">
+            <h2 style={{ margin: 0 }}>{t('admin.unauthTitle')}</h2>
+            <LocaleSwitcher compact />
+          </div>
+          <p class="muted" style={{ margin: 0 }}>{t('admin.unauthBody')}</p>
         </div>
       </div>
     );
@@ -171,12 +188,32 @@ export function App() {
   const selectedExtId = activeNav.startsWith('ext:') ? activeNav.slice(4) : '';
   const selectedExt = activeExtensions.find((e) => e.pluginId === selectedExtId) || null;
 
+  const installBridge = async () => {
+    setBridgeBusy(true);
+    setBridgeMsg('');
+    setBridgeErr('');
+    try {
+      const res = await adminPost<{ ok: boolean; bridge: BridgeStatus }>('/api/admin/init', {
+        bindKey: bridgeBindKey ? 'Ctrl+,' : '',
+      });
+      setStatus((prev) => (prev ? { ...prev, bridge: res.bridge } : prev));
+      setBridgeMsg(t('overview.bridgeDone', { path: res.bridge.scriptPath || 'scripts/mpvhub.lua' }));
+    } catch (e) {
+      setBridgeErr((e as Error).message);
+    } finally {
+      setBridgeBusy(false);
+    }
+  };
+
   return (
     <div class="admin-shell">
       <aside class="admin-aside stack">
-        <div>
-          <div style={{ fontSize: '18px', fontWeight: 700 }}>mpvhub Studio</div>
-          <div class="small muted">跨平台 mpv 控制中心</div>
+        <div class="stack" style={{ gap: '6px' }}>
+          <div class="row between">
+            <div style={{ fontSize: '18px', fontWeight: 700 }}>mpvhub Studio</div>
+            <LocaleSwitcher compact />
+          </div>
+          <div class="small muted">{t('admin.subtitle')}</div>
         </div>
 
         <nav class="stack" style={{ gap: '6px' }}>
@@ -185,41 +222,41 @@ export function App() {
             style={{ textAlign: 'left' }}
             onClick={() => setActiveNav('overview')}
           >
-            实例概览 ({instances.length})
+            {t('admin.nav.overview', { count: instances.length })}
           </button>
           <button
             class={activeNav === 'doctor' ? 'primary' : ''}
             style={{ textAlign: 'left' }}
             onClick={() => setActiveNav('doctor')}
           >
-            Config Doctor 体检
+            {t('admin.nav.doctor')}
           </button>
           <button
             class={activeNav === 'mpvconf' ? 'primary' : ''}
             style={{ textAlign: 'left' }}
             onClick={() => setActiveNav('mpvconf')}
           >
-            mpv 可视化配置
+            {t('admin.nav.mpvconf')}
           </button>
           <button
             class={activeNav === 'companion' ? 'primary' : ''}
             style={{ textAlign: 'left' }}
             onClick={() => setActiveNav('companion')}
           >
-            手机副屏伴侣 {status?.companion?.running ? '●' : ''}
+            {t('admin.nav.companion')} {status?.companion?.running ? '●' : ''}
           </button>
           <button
             class={activeNav === 'store' ? 'primary' : ''}
             style={{ textAlign: 'left' }}
             onClick={() => setActiveNav('store')}
           >
-            插件与配方市场
+            {t('admin.nav.store')}
           </button>
         </nav>
 
         {activeExtensions.length > 0 && (
           <div class="stack" style={{ gap: '6px', marginTop: '8px', paddingTop: '12px', borderTop: '1px solid var(--border)' }}>
-            <div class="small muted">活跃插件扩展</div>
+            <div class="small muted">{t('admin.nav.extensions')}</div>
             {activeExtensions.map((ext) => (
               <button
                 key={ext.pluginId}
@@ -238,14 +275,14 @@ export function App() {
         {sseBanner && (
           <div class="banner err row between">
             <span>{sseBanner}</span>
-            <button onClick={connectSSE}>重试连接</button>
+            <button onClick={connectSSE}>{t('common.retry')}</button>
           </div>
         )}
 
         {instances.length > 0 && (
           <div class="card row between">
             <div class="row">
-              <span class="small muted">活跃 mpv 窗口：</span>
+              <span class="small muted">{t('admin.activeWindows')}</span>
               {instances.map((inst) => (
                 <button
                   key={inst.instanceId}
@@ -256,28 +293,57 @@ export function App() {
                 </button>
               ))}
             </div>
-            <span class="badge ok">已连接 {instances.length} 窗口</span>
+            <span class="badge ok">{t('admin.connectedWindows', { count: instances.length })}</span>
           </div>
         )}
 
         {activeNav === 'overview' && (
           <div class="stack">
-            <div class="card stack">
-              <h2 style={{ margin: 0 }}>运行概览</h2>
-              <div class="row">
-                <span class="badge">mpv 配置目录：{status?.mpvConfigDir || '未指定（离线模式）'}</span>
-                <span class="badge ok">127.0.0.1 本地安全面</span>
-                <span class="badge">活跃 mpv 实例：{instances.length}</span>
+            {status?.mpvConfigDir && status?.bridge && (!status.bridge.installed || !status.bridge.upToDate) && (
+              <div class="card stack" style={{ borderColor: 'rgba(95, 168, 255, 0.45)' }}>
+                <div class="row between">
+                  <strong>{status.bridge.installed ? t('overview.bridgeUpdateTitle') : t('overview.bridgeTitle')}</strong>
+                  <code class="small muted">scripts/mpvhub.lua</code>
+                </div>
+                <div class="small muted">{t('overview.bridgeDesc')}</div>
+                <div class="row between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+                  <label class="row small" style={{ cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={bridgeBindKey}
+                      onChange={(e) => setBridgeBindKey((e.target as HTMLInputElement).checked)}
+                    />
+                    <span>{t('overview.bridgeBindKey')}</span>
+                  </label>
+                  <button class="primary" disabled={bridgeBusy} onClick={() => void installBridge()}>
+                    {status.bridge.installed ? t('overview.bridgeBtnUpdate') : t('overview.bridgeBtnInstall')}
+                  </button>
+                </div>
+                {bridgeErr && <div class="banner err small">{bridgeErr}</div>}
+                {bridgeMsg && <div class="banner small">{bridgeMsg}</div>}
               </div>
+            )}
+
+            <div class="card stack">
+              <h2 style={{ margin: 0 }}>{t('overview.title')}</h2>
+              <div class="row" style={{ flexWrap: 'wrap' }}>
+                <span class="badge">{t('overview.configDir', { dir: status?.mpvConfigDir || t('overview.configDirOffline') })}</span>
+                <span class="badge ok">{t('overview.localSafePlane')}</span>
+                <span class="badge">{t('overview.activeCount', { count: instances.length })}</span>
+                {status?.bridge?.installed && status.bridge.upToDate && (
+                  <span class="badge ok">{t('overview.bridgeInstalled')}</span>
+                )}
+              </div>
+              {bridgeMsg && status?.bridge?.installed && status.bridge.upToDate && (
+                <div class="banner small">{bridgeMsg}</div>
+              )}
               {instances.length === 0 ? (
                 <div class="stack">
-                  <p class="muted" style={{ margin: 0 }}>
-                    尚未检测到运行中的 mpv 窗口。即使未启动播放器，也可以直接体检配置、可视化调整 mpv.conf 或浏览插件与配方市场：
-                  </p>
-                  <div class="row">
-                    <button class="primary" onClick={() => setActiveNav('doctor')}>运行 Config Doctor 体检</button>
-                    <button onClick={() => setActiveNav('store')}>浏览一键开箱配方</button>
-                    <button onClick={() => setActiveNav('mpvconf')}>可视化配置 mpv</button>
+                  <p class="muted" style={{ margin: 0 }}>{t('overview.noInstancesHint')}</p>
+                  <div class="row" style={{ flexWrap: 'wrap' }}>
+                    <button class="primary" onClick={() => setActiveNav('doctor')}>{t('overview.btnDoctor')}</button>
+                    <button onClick={() => setActiveNav('store')}>{t('overview.btnStore')}</button>
+                    <button onClick={() => setActiveNav('mpvconf')}>{t('overview.btnMpvConf')}</button>
                   </div>
                 </div>
               ) : (
@@ -286,7 +352,7 @@ export function App() {
                     <div key={inst.instanceId} class="card row between" style={{ background: '#11151e' }}>
                       <div>
                         <strong>{inst.displayName}</strong>
-                        <div class="small muted">mpv PID {inst.mpvPid} · 实例 {inst.instanceId}</div>
+                        <div class="small muted">{t('overview.instanceMeta', { pid: inst.mpvPid, id: inst.instanceId })}</div>
                       </div>
                       <div class="row">
                         {(inst.extensions || []).filter((e) => e.capabilities?.adminSchema).map((ext) => (
@@ -298,7 +364,7 @@ export function App() {
                               setActiveNav(`ext:${ext.pluginId}`);
                             }}
                           >
-                            调参：{ext.displayName}
+                            {t('overview.tuneExt', { name: ext.displayName })}
                           </button>
                         ))}
                       </div>
@@ -327,7 +393,7 @@ export function App() {
                 }}
               />
             )
-            : <div class="card muted">正在加载 Config Doctor...</div>
+            : <div class="card muted">{t('admin.loadingDoctor')}</div>
         )}
 
         {activeNav === 'mpvconf' && (
@@ -341,13 +407,13 @@ export function App() {
                 onClearPendingFix={() => setPendingFix(null)}
               />
             )
-            : <div class="card muted">正在加载 mpv 可视化配置...</div>
+            : <div class="card muted">{t('admin.loadingMpvConf')}</div>
         )}
 
         {activeNav === 'store' && (
           StorePanelComp
             ? <StorePanelComp storeProgress={storeProgress} storeVersion={storeVersion} />
-            : <div class="card muted">正在按需加载插件与配方市场...</div>
+            : <div class="card muted">{t('admin.loadingStore')}</div>
         )}
 
         {activeNav.startsWith('ext:') && (
@@ -355,14 +421,14 @@ export function App() {
             ? (
               ExtPanelComp
                 ? <ExtPanelComp instanceId={activeInstance.instanceId} ext={selectedExt} />
-                : <div class="card muted">正在按需加载扩展视图...</div>
+                : <div class="card muted">{t('admin.loadingExt')}</div>
             )
             : (
               <div class="card stack">
-                <strong>当前扩展所属的 mpv 窗口已退出或不可用</strong>
-                <div class="small muted">请从左侧选择其他活跃 mpv 窗口，或返回控制台总览。</div>
+                <strong>{t('admin.extOfflineTitle')}</strong>
+                <div class="small muted">{t('admin.extOfflineDesc')}</div>
                 <div>
-                  <button class="primary" onClick={() => setActiveNav('overview')}>返回总览</button>
+                  <button class="primary" onClick={() => setActiveNav('overview')}>{t('admin.backOverview')}</button>
                 </div>
               </div>
             )

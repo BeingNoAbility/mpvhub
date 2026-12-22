@@ -8,8 +8,11 @@ import (
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvconf"
 )
 
+// AppVersion can be overridden at release build time via -ldflags:
+//   -X github.com/BeingNoAbility/mpvhub/pkg/registry.AppVersion=1.0.0
+var AppVersion = "1.0.0"
+
 const (
-	AppVersion                = "0.2.0"
 	IndexSignDomain           = "mpvhub-index-v1\n"
 	MaxIndexUncompressedBytes = 16 * 1024 * 1024  // 16 MiB anti-gzip-bomb limit
 	MaxArchiveUnpackedBytes   = 128 * 1024 * 1024 // 128 MiB unpacked safety limit

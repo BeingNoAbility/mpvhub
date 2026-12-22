@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { adminGet, adminPost } from './api';
 import { DiffView } from './DiffView';
+import { useI18n } from '../i18n';
 import {
   normalizeOptionChoice,
   type CASConflictPayload,
@@ -75,6 +76,7 @@ export default function ExtPanel({
   instanceId: string;
   ext: ExtensionDecl;
 }) {
+  const { t } = useI18n();
   const [schema, setSchema] = useState<ExtSchemaResp | null>(null);
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [savedValues, setSavedValues] = useState<Record<string, unknown>>({});
@@ -144,7 +146,7 @@ export default function ExtPanel({
       const data = await adminGet<ExtSchemaResp>(`${basePath}/schema`);
       hydrateFromSchema(data);
     } catch (e) {
-      setMsg({ kind: 'err', text: `加载扩展配置失败: ${(e as Error).message}` });
+      setMsg({ kind: 'err', text: t('ext.loadErr', { msg: (e as Error).message }) });
     } finally {
       setLoading(false);
     }
@@ -176,7 +178,7 @@ export default function ExtPanel({
       await adminPost(`${basePath}/tune`, { ...patch, clientSeq: seq });
     } catch (e) {
       ok = false;
-      setMsg({ kind: 'err', text: `实时预览失败: ${(e as Error).message}` });
+      setMsg({ kind: 'err', text: t('ext.tuneErr', { msg: (e as Error).message }) });
     } finally {
       inFlightRef.current = false;
       if (Object.keys(pendingPatchRef.current).length > 0) {
@@ -243,7 +245,7 @@ export default function ExtPanel({
       const ok = await flushLiveTune();
       if (!ok) return;
     }
-    setMsg({ kind: 'ok', text: '已撤销未保存修改并恢复实时画面' });
+    setMsg({ kind: 'ok', text: t('ext.resetOk') });
   };
 
   const saveConfig = async (overrideRev?: FileRevision) => {
@@ -268,11 +270,11 @@ export default function ExtPanel({
         expectedRevision: overrideRev ?? rev,
       });
       const reloadInfo = resp.reloadErrors?.length
-        ? `（部分窗口热重载警告：${resp.reloadErrors.join('; ')}）`
-        : `（已热重载 ${resp.reloadedCount ?? 1} 个匹配实例）`;
+        ? t('ext.reloadWarn', { errs: resp.reloadErrors.join('; ') })
+        : t('ext.reloadOk', { count: resp.reloadedCount ?? 1 });
       await loadSchema();
       setRev(resp.fileRevision);
-      setMsg({ kind: 'ok', text: `已原子保存至 ${resp.path} ${reloadInfo}` });
+      setMsg({ kind: 'ok', text: t('ext.saveOk', { path: resp.path, info: reloadInfo }) });
     } catch (e) {
       const err = e as Error & {
         status?: number;
@@ -284,8 +286,8 @@ export default function ExtPanel({
         if (err.body?.fieldErrors) {
           setFieldErrors(err.body.fieldErrors);
         }
-        const detail = err.body?.errors?.length ? err.body.errors.join('；') : err.message;
-        setMsg({ kind: 'err', text: `保存失败: ${detail}` });
+        const detail = err.body?.errors?.length ? err.body.errors.join('; ') : err.message;
+        setMsg({ kind: 'err', text: t('ext.saveErr', { msg: detail }) });
       }
     } finally {
       setSaving(false);
@@ -313,21 +315,21 @@ export default function ExtPanel({
       if (res.refreshSchema) {
         await loadSchema();
       }
-      setMsg({ kind: res.ok ? 'ok' : 'err', text: res.message || (res.ok ? '操作完成' : '操作失败') });
+      setMsg({ kind: res.ok ? 'ok' : 'err', text: res.message || (res.ok ? t('ext.actionDone') : t('ext.actionFail')) });
     } catch (e) {
       const err = e as Error & { body?: { fieldErrors?: Record<string, string>; errors?: string[] } };
       if (err.body?.fieldErrors) {
         setFieldErrors(err.body.fieldErrors);
       }
-      const detail = err.body?.errors?.length ? err.body.errors.join('；') : err.message;
-      setMsg({ kind: 'err', text: `动作执行失败: ${detail}` });
+      const detail = err.body?.errors?.length ? err.body.errors.join('; ') : err.message;
+      setMsg({ kind: 'err', text: t('ext.actionErr', { msg: detail }) });
     } finally {
       setRunningAction('');
     }
   };
 
-  if (loading) return <div class="card muted">正在加载 {ext.displayName} 扩展表单...</div>;
-  if (!schema) return <div class="card banner err">{msg?.text || '无法加载扩展 Schema'}</div>;
+  if (loading) return <div class="card muted">{t('ext.loading', { name: ext.displayName })}</div>;
+  if (!schema) return <div class="card banner err">{msg?.text || t('ext.loadEmpty')}</div>;
 
   const hasAnySecret = secretKeys.size > 0 || schema.configMode === '0600';
 
@@ -341,16 +343,16 @@ export default function ExtPanel({
               <code>{schema.pluginId}</code>
               {schema.resolvedConfigPath || schema.configFile
                 ? ` · ${schema.resolvedConfigPath || schema.configFile}`
-                : ' · 仅实时调参'}
-              {hasAnySecret && ' · 0600 凭证保护'}
+                : t('ext.liveOnly')}
+              {hasAnySecret && t('ext.secretProtect')}
             </div>
           </div>
           <div class="row">
-            {isDirty && <span class="badge warn">有未保存修改</span>}
-            <button onClick={() => void resetDraft()} disabled={saving || !isDirty}>撤销草稿</button>
+            {isDirty && <span class="badge warn">{t('ext.dirty')}</span>}
+            <button onClick={() => void resetDraft()} disabled={saving || !isDirty}>{t('ext.resetDraft')}</button>
             {canSave && (
               <button class="primary" onClick={() => void saveConfig()} disabled={saving}>
-                {saving ? '保存中...' : '保存至配置文件'}
+                {saving ? t('common.saving') : t('ext.saveBtn')}
               </button>
             )}
           </div>
@@ -358,7 +360,7 @@ export default function ExtPanel({
 
         {schema.schemaVersion && schema.schemaVersion > 1 && (
           <div class="banner small">
-            此插件返回了更新版本的扩展 Schema（v{schema.schemaVersion}），未知控件将自动以只读降级显示。
+            {t('ext.newerSchemaWarn', { ver: schema.schemaVersion })}
           </div>
         )}
 
@@ -366,7 +368,7 @@ export default function ExtPanel({
           <div class="row" style={{ gap: '8px', flexWrap: 'wrap' }}>
             {schema.statusItems.map((st, idx) => (
               <span key={idx} class="badge">
-                {st.label}：{st.value}
+                {st.label}: {st.value}
               </span>
             ))}
           </div>
@@ -382,7 +384,7 @@ export default function ExtPanel({
                 title={act.description}
                 onClick={() => void runAction(act)}
               >
-                {runningAction === act.id ? '执行中...' : act.label}
+                {runningAction === act.id ? t('common.working') : act.label}
               </button>
             ))}
           </div>
@@ -393,25 +395,25 @@ export default function ExtPanel({
 
       {conflict && (
         <div class="card stack" style={{ borderColor: 'var(--warn)' }}>
-          <strong>检测到外部修改冲突（HTTP 409 CAS Conflict）</strong>
+          <strong>{t('ext.casTitle')}</strong>
           <div class="small muted">
-            目标文件在你读取后已被其他程序修改。你的当前草稿已安全保留，请选择处理方式：
+            {t('ext.casDesc')}
           </div>
           {conflict.secretsRedacted ? (
             <div class="banner small">
-              此配置文件含敏感凭证（secret），出于安全考虑已自动脱敏隐藏磁盘原文与 Diff。
+              {t('ext.casRedacted')}
             </div>
           ) : conflict.diskDiffFromExpected ? (
-            <DiffView diff={conflict.diskDiffFromExpected} title="磁盘现状与当前草稿差异" />
+            <DiffView diff={conflict.diskDiffFromExpected} title={t('ext.casDiffTitle')} />
           ) : (
             <pre class="small" style={{ background: '#0c0f15', padding: '10px', borderRadius: '8px', overflow: 'auto', maxHeight: '180px' }}>
-              {conflict.currentDiskText || '(磁盘文件已为空或被删除)'}
+              {conflict.currentDiskText || t('ext.casEmptyDisk')}
             </pre>
           )}
           <div class="row">
-            <button onClick={() => void loadSchema()}>1. 放弃草稿并重载磁盘最新态</button>
+            <button onClick={() => void loadSchema()}>{t('ext.casReload')}</button>
             <button class="primary" onClick={() => void saveConfig(conflict.actualRevision)}>
-              2. 自动快照后强制覆盖磁盘
+              {t('ext.casForce')}
             </button>
             <button
               onClick={() => {
@@ -428,12 +430,12 @@ export default function ExtPanel({
                 setMsg({
                   kind: 'ok',
                   text: secretKeys.size > 0
-                    ? '已复制当前草稿 JSON（已自动剔除全部 secret 字段）'
-                    : '已复制当前草稿 JSON 供手动合并',
+                    ? t('ext.casCopiedRedacted')
+                    : t('ext.casCopied'),
                 });
               }}
             >
-              3. 复制当前配置 JSON
+              {t('ext.casCopy')}
             </button>
           </div>
         </div>
@@ -465,10 +467,10 @@ export default function ExtPanel({
                     {f.type === 'secret' && (
                       <span class={secState?.configured ? 'badge ok' : 'badge'}>
                         {isClearing
-                          ? '待清空'
+                          ? t('ext.secretClearing')
                           : secState?.configured
-                            ? `${secState.source === 'env' ? '环境变量' : '已配置'}${secState.maskedHint ? ` ${secState.maskedHint}` : ''}`
-                            : '未配置'}
+                            ? `${secState.source === 'env' ? t('ext.secretEnv') : t('ext.secretSet')}${secState.maskedHint ? ` ${secState.maskedHint}` : ''}`
+                            : t('ext.secretUnset')}
                       </span>
                     )}
                   </div>
@@ -481,7 +483,7 @@ export default function ExtPanel({
                         checked={Boolean(val)}
                         onChange={(e) => updateField(f, (e.target as HTMLInputElement).checked)}
                       />
-                      <span>{val ? '已开启' : '已关闭'}</span>
+                      <span>{val ? t('common.enabled') : t('common.disabled')}</span>
                     </label>
                   ) : f.type === 'range' ? (
                     <input
@@ -523,10 +525,10 @@ export default function ExtPanel({
                         disabled={Boolean(f.readonly) || isClearing}
                         placeholder={
                           isClearing
-                            ? '保存后将清空磁盘中的密钥'
+                            ? t('ext.secretClearPlaceholder')
                             : secState?.configured
-                              ? '留空保留原值；输入新值覆盖'
-                              : (f.placeholder || '输入密钥（写只保护）')
+                              ? t('ext.secretKeepPlaceholder')
+                              : (f.placeholder || t('ext.secretNewPlaceholder'))
                         }
                         value={String(val ?? '')}
                         onInput={(e) => updateField(f, (e.target as HTMLInputElement).value)}
@@ -544,7 +546,7 @@ export default function ExtPanel({
                               }
                             }}
                           >
-                            {isClearing ? '取消清空' : '清空磁盘密钥'}
+                            {isClearing ? t('ext.secretCancelClear') : t('ext.secretClearBtn')}
                           </button>
                         </div>
                       )}
@@ -596,7 +598,7 @@ export default function ExtPanel({
                   ) : (
                     <div class="stack" style={{ gap: '4px' }}>
                       <input type="text" readOnly value={typeof val === 'object' ? JSON.stringify(val) : String(val ?? '')} />
-                      <span class="small muted">未知控件类型（{f.type}），已只读降级显示</span>
+                      <span class="small muted">{t('ext.unknownControl', { type: f.type })}</span>
                     </div>
                   )}
 

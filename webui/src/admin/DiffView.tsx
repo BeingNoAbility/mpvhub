@@ -1,6 +1,9 @@
+import { useI18n } from '../i18n';
+
 export function DiffView({ diff, title }: { diff: string; title?: string }) {
+  const { t } = useI18n();
   if (!diff || !diff.trim()) {
-    return <div class="small muted">{title ? `${title}：无变更` : '无变更'}</div>;
+    return <div class="small muted">{title ? `${title}: ${t('common.noChanges')}` : t('common.noChanges')}</div>;
   }
   const lines = diff.replace(/\r\n/g, '\n').split('\n');
   return (

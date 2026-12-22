@@ -1,3 +1,5 @@
+import { translate } from '../i18n';
+
 let csrfToken = '';
 let onAdminUnauth: (() => void) | null = null;
 
@@ -39,9 +41,9 @@ export async function bootstrapAdminSession(): Promise<{ ok: boolean; error?: st
       setAdminCsrf(data.csrfToken || '');
       return { ok: true };
     }
-    return { ok: false, error: '会话已失效或尚未认证' };
+    return { ok: false, error: translate('admin.authExpired') };
   } catch {
-    return { ok: false, error: '无法连接到本机 mpvhub Studio 服务，请确认服务仍在运行。' };
+    return { ok: false, error: translate('admin.authUnreachable') };
   }
 }
 

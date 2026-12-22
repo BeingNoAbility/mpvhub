@@ -1,0 +1,23 @@
+schemaVersion: 1
+id: mpvhub/sharpen-lite
+namespace: mpvhub
+slug: sharpen-lite
+name: Sharpen Lite (GLSL)
+summary: Lightweight contrast-adaptive sharpen shader demonstrating v1 5-stage shader pipeline ordering
+l10n:
+  zh-CN:
+    name: 轻量对比度锐化着色器
+    summary: 超低开销末端锐化 GLSL 着色器（示范 v1 五阶段着色器管线 sharpen 阶段排序）
+category: shader
+version: 1.0.0
+minMpvVersion: 0.37.0
+minMpvhubVersion: 0.2.0
+homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/sharpen-lite
+license: MIT
+shaders:
+- path: ~~/shaders/mpvhub_sharpen_lite.glsl
+  stage: sharpen
+  order: 10
+artifacts: []
+riskBadges:
+- pure-script

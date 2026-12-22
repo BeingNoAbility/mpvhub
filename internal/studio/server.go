@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -18,7 +19,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BeingNoAbility/mpvhub/lua"
 	"github.com/BeingNoAbility/mpvhub/pkg/browser"
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvconf"
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
 	"github.com/BeingNoAbility/mpvhub/pkg/qrcode"
 	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
 	"github.com/BeingNoAbility/mpvhub/pkg/singleinst"
@@ -396,7 +400,7 @@ func (s *Server) buildAdminMux() http.Handler {
 	// Read-only multiplexed SSE (auth-gated)
 	mux.HandleFunc("/api/events", s.adminGuard.RequireAuth(s.adminSSE.ServeHTTP, false))
 
-	// Admin status & neutral instance listing
+	// Admin status, one-click mpv bridge init & neutral instance listing
 	mux.HandleFunc("/api/admin/status", s.adminGuard.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
@@ -404,6 +408,38 @@ func (s *Server) buildAdminMux() http.Handler {
 		}
 		writeJSONResp(w, http.StatusOK, s.adminSnapshot())
 	}, false))
+
+	mux.HandleFunc("/api/admin/init", s.adminGuard.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+			return
+		}
+		var req struct {
+			BindKey *string `json:"bindKey,omitempty"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			return
+		}
+		bindKey := "Ctrl+,"
+		if req.BindKey != nil {
+			bindKey = strings.TrimSpace(*req.BindKey)
+		}
+		env, _ := s.resolveEnvAndCaps(r.Context())
+		exe, _ := os.Executable()
+		s.writeMu.Lock()
+		st, err := mpvconf.InitBridge(env.ConfigDir, exe, bindKey, luabridge.MpvhubLua)
+		s.writeMu.Unlock()
+		if err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, mpvconf.ErrInvalidBridgeOption) {
+				status = http.StatusBadRequest
+			}
+			writeJSONResp(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSONResp(w, http.StatusOK, map[string]any{"ok": true, "bridge": st})
+	}, true))
 
 	mux.HandleFunc("/api/admin/instances", s.adminGuard.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -452,9 +488,15 @@ func (s *Server) adminSnapshot() map[string]any {
 	for _, win := range wins {
 		pub = append(pub, win.ToAdminPublic())
 	}
+	cfgDir := s.mpvConfigDir
+	if cfgDir == "" {
+		env := mpvenv.Discover("", "")
+		cfgDir = env.ConfigDir
+	}
 	return map[string]any{
-		"mpvConfigDir":  s.mpvConfigDir,
+		"mpvConfigDir":  cfgDir,
 		"embeddedWebUI": webui.IsEmbedded(),
+		"bridge":        mpvconf.InspectBridge(cfgDir, luabridge.MpvhubLua),
 		"instances":     pub,
 		"companion":     s.buildCompanionStatusPayload(""),
 	}

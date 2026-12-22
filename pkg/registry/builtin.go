@@ -1,5 +1,7 @@
 package registry
 
+import "github.com/BeingNoAbility/mpvhub/pkg/mpvconf"
+
 func fptr(v float64) *float64 { return &v }
 
 func zhPkg(name, summary string) map[string]PackageL10n {
@@ -22,21 +24,33 @@ func strOpts(vals ...string) []OptionChoice {
 	return out
 }
 
+// OfficialPublicKeyID and OfficialPublicKeyHex can be injected at release build time via -ldflags:
+//   -X github.com/BeingNoAbility/mpvhub/pkg/registry.OfficialPublicKeyID=official-2026
+//   -X github.com/BeingNoAbility/mpvhub/pkg/registry.OfficialPublicKeyHex=<64-hex-ed25519-pub>
+var (
+	OfficialPublicKeyID  = ""
+	OfficialPublicKeyHex = ""
+)
+
 // DefaultOfficialTap returns the official mpvhub signed registry source configuration.
-// Supports key rotation via multiple TrustedKeys and mirror fallback.
+// Supports key rotation via multiple TrustedKeys and optional mirror fallback.
 func DefaultOfficialTap() TapConfig {
-	return TapConfig{
+	tap := TapConfig{
 		ID:       "official",
 		Name:     "mpvhub Official Registry",
-		IndexURL: "https://beingnoability.github.io/mpvhub-registry/v1",
-		Mirrors: []string{
-			"https://cdn.jsdelivr.net/gh/BeingNoAbility/mpvhub-registry@gh-pages/v1",
-		},
+		IndexURL: "https://github.com/BeingNoAbility/mpvhub/releases/latest/download",
 		Official: true,
 	}
+	if OfficialPublicKeyID != "" && OfficialPublicKeyHex != "" {
+		tap.PublicKeys = []TrustedKey{{
+			KeyID:        OfficialPublicKeyID,
+			PublicKeyHex: OfficialPublicKeyHex,
+		}}
+	}
+	return tap
 }
 
-// BuiltinPreviewIndex provides the curated 26-package + 4-recipe catalog metadata for offline browsing
+// BuiltinPreviewIndex provides the curated 31-package + 5-recipe catalog metadata for offline browsing
 // when no remote signed index is reachable yet; installs always require verified artifacts + SHA-256.
 func BuiltinPreviewIndex() RegistryIndex {
 	return RegistryIndex{
@@ -108,6 +122,47 @@ func BuiltinPreviewIndex() RegistryIndex {
 					{Key: "key_studio", Label: "Open Studio Key", L10n: zhOpt("打开控制中心快捷键（留空不占用）"), Type: "string", Default: ""},
 				},
 			},
+			// First-Party v1 Showcase Plugins (mpvhub/*)
+			{
+				SchemaVersion: 1, ID: "mpvhub/sub-pause", Namespace: "mpvhub", Slug: "sub-pause", Name: "Sub Pause (MuJS)",
+				Summary: "Pause automatically at subtitle line boundaries for language learning (L1 MuJS)",
+				L10n:    zhPkg("逐句字幕暂停 (MuJS)", "每句字幕结束自动暂停以便外语精听跟读（零 Schema 自动表单）"),
+				Category: "script", Version: "1.0.0", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/sub-pause", License: "MIT",
+				ScriptOptsName: "sub_pause", RiskBadges: []string{"pure-script"},
+			},
+			{
+				SchemaVersion: 1, ID: "mpvhub/chapter-skip", Namespace: "mpvhub", Slug: "chapter-skip", Name: "Chapter Skip",
+				Summary: "Automatically skip OP/ED/Sponsor chapters by regex with colored OSD alerts",
+				L10n:    zhPkg("章节自动跳过 (OP/ED)", "按关键词正则自动跳过 MKV 片头/片尾/赞助章节，支持一键撤销"),
+				Category: "script", Version: "1.0.0", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/chapter-skip", License: "MIT",
+				Provides: []string{"slot:mpvhub.chapter-skip"}, ScriptOptsName: "chapter_skip", RiskBadges: []string{"pure-script"},
+			},
+			{
+				SchemaVersion: 1, ID: "mpvhub/sharpen-lite", Namespace: "mpvhub", Slug: "sharpen-lite", Name: "Sharpen Lite (GLSL)",
+				Summary: "Lightweight contrast-adaptive sharpen shader at the sharpen pipeline stage",
+				L10n:    zhPkg("轻量对比度锐化着色器", "超低开销末端锐化 GLSL 着色器（5 阶段管线 sharpen 排序）"),
+				Category: "shader", Version: "1.0.0", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/sharpen-lite", License: "MIT",
+				Shaders: []mpvconf.ShaderEntry{{Path: "~~/shaders/mpvhub_sharpen_lite.glsl", Stage: "sharpen", Order: 10}},
+				RiskBadges: []string{"pure-script"},
+			},
+			{
+				SchemaVersion: 1, ID: "mpvhub/file-remote", Namespace: "mpvhub", Slug: "file-remote", Name: "File Remote (Python ext-v1)",
+				Summary: "Zero-dependency Python ext-v1 N-level media directory browser & remote file switcher",
+				L10n:    zhPkg("远程选片浏览器 (Python ext-v1)", "零依赖 Python 手机副屏 N 级目录浏览、入队与一键切播扩展"),
+				Category: "extension", Version: "1.0.0", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/file-remote", License: "MIT",
+				Provides: []string{"slot:media-browser"}, SystemDeps: []string{"python3"}, ScriptOptsName: "mpvhub_file_remote",
+				Extension: &ExtensionSpec{Protocol: "ext-v1", ConfigFile: "script-opts/mpvhub_file_remote.conf", ConfigMode: "0644"},
+				RiskBadges: []string{"subprocess-network"},
+			},
+			{
+				SchemaVersion: 1, ID: "mpvhub/bookmarks", Namespace: "mpvhub", Slug: "bookmarks", Name: "Bookmarks & A-B Loop (Go ext-v1)",
+				Summary: "Zero-dependency Go ext-v1 timestamp bookmarks & A-B loop companion with 0600 secret support",
+				L10n:    zhPkg("时间书签与 A-B 循环 (Go ext-v1)", "零依赖 Go 时间戳书签、删除与 A-B 循环副屏扩展"),
+				Category: "extension", Version: "1.0.0", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/bookmarks", License: "MIT",
+				Provides: []string{"slot:mpvhub.bookmarks"}, ScriptOptsName: "mpvhub_bookmarks",
+				Extension: &ExtensionSpec{Protocol: "ext-v1", ConfigFile: "script-opts/mpvhub_bookmarks.json", ConfigMode: "0600"},
+				RiskBadges: []string{"native-binary", "subprocess-network"},
+			},
 			// Playback Experience Scripts
 			{SchemaVersion: 1, ID: "mpv-org/autoload", Namespace: "mpv-org", Slug: "autoload", Name: "autoload", Summary: "Auto-populate playlist with sibling directory media", L10n: zhPkg("同目录自动连播", "打开单集自动加载同文件夹后续剧集连播"), Category: "script", Version: "1.0.0", Homepage: "https://github.com/mpv-player/mpv", License: "ISC", ScriptOptsName: "autoload", RiskBadges: []string{"pure-script"}},
 			{SchemaVersion: 1, ID: "po5/memo", Namespace: "po5", Slug: "memo", Name: "memo", Summary: "Recent files menu for mpv", L10n: zhPkg("最近播放历史记录", "可视化最近观看历史与一键续播菜单"), Category: "script", Version: "1.4.0", Homepage: "https://github.com/po5/memo", License: "MIT", ScriptOptsName: "memo", RiskBadges: []string{"pure-script"}},
@@ -134,6 +189,21 @@ func BuiltinPreviewIndex() RegistryIndex {
 			{SchemaVersion: 1, ID: "igv/adaptive-sharpen", Namespace: "igv", Slug: "adaptive-sharpen", Name: "Adaptive Sharpen", Summary: "Edge-aware curve-guided sharpening", L10n: zhPkg("自适应锐化着色器", "不产生白边振铃的温和边缘自适应锐化"), Category: "shader", Version: "1.0.0", Homepage: "https://gist.github.com/igv", License: "MIT", RiskBadges: []string{"pure-script"}},
 		},
 		Recipes: []RecipeSpec{
+			{
+				SchemaVersion: 1, ID: "mpvhub-essentials", Name: "mpvhub First-Party Essentials",
+				Description: "Official Day-1 ready pack with subtitle pause, chapter skip, sharpen-lite GLSL, Python file remote, and Go bookmarks",
+				L10n:        zhRec("mpvhub 官方全能开箱套装", "首发即装即用：逐句字幕暂停 + 章节自动跳过 + 轻量锐化着色器 + 远程选片浏览器 + 时间书签与 A-B 循环。"),
+				Packages:    []string{"mpvhub/sub-pause", "mpvhub/chapter-skip", "mpvhub/sharpen-lite", "mpvhub/file-remote", "mpvhub/bookmarks"},
+				Options: map[string]string{
+					"vo": "gpu-next", "profile": "high-quality", "hwdec": "auto-safe",
+					"keep-open": "yes", "save-position-on-quit": "yes",
+				},
+				OSOptions: map[string]map[string]string{
+					"windows": {"gpu-api": "d3d11", "sub-font": "Microsoft YaHei UI"},
+					"darwin":  {"gpu-api": "vulkan", "sub-font": "PingFang SC"},
+					"linux":   {"gpu-api": "vulkan"},
+				},
+			},
 			{
 				SchemaVersion: 1, ID: "minimal-modern", Name: "Minimal Modern",
 				Description: "Clean uosc UI + thumbnails + auto playlist + safe hardware decoding",

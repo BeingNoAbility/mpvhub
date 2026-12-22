@@ -9,11 +9,10 @@
 ## 快速上手（Quick Start · 3 步即用）
 
 1. **下载预编译归档**：从 [GitHub Releases](https://github.com/BeingNoAbility/mpvhub/releases) 下载对应平台的 `mpvhub-<tag>-<os>-<arch>.{tar.gz,zip}`。
-2. **放置二进制并首次放行**：
-   - 将 `mpvhub`（Windows 为 `mpvhub.exe`）放入系统 `PATH` 或 `mpv` 配置目录下的 `~~/.mpvhub/bin/`；
-   - **macOS 首次放行**（未公证二进制）：`xattr -dr com.apple.quarantine /path/to/mpvhub`；
-   - （可选）将归档内的 `mpvhub.lua` 放入 `mpv` 的 `scripts/` 目录，并在 `input.conf` 绑定 `Ctrl+, script-message mpvhub-open`（默认零抢键，并在打开时自动注册当前 `mpv` 窗口支持热预览与手机遥控）。
-3. **启动控制中心**：终端直接执行 `mpvhub studio`（或在 `mpv` 内按绑定的 `Ctrl+,`），浏览器自动打开安全控制面板 → 运行 **Config Doctor 零写入体检**、可视化调校 `mpv.conf` 或一键应用开箱配方。
+2. **一键接入 `mpv`（推荐）**：
+   - 运行 `mpvhub init`（自动将内嵌的 `mpvhub.lua` 写入 `mpv` 的 `scripts/` 目录，并在 `script-opts/mpvhub.conf` 记录本机 `mpvhub` 绝对路径与可选 `Ctrl+,` 快捷键，解决 Windows/macOS 图形启动 `mpv` 丢失 `PATH` 问题；传 `--no-key` 可保持零按键占用）；
+   - **macOS 首次放行**（未公证二进制）：`xattr -dr com.apple.quarantine /path/to/mpvhub`。
+3. **启动控制中心**：终端直接执行 `mpvhub studio`（或在 `mpv` 内按 `Ctrl+,`），浏览器自动打开安全控制面板（支持简体中文 / English 模块化切换）→ 运行 **Config Doctor 零写入体检**、可视化调校 `mpv.conf`、导入/导出 2KB 配方分享码或一键安装签名插件。
 
 ---
 
@@ -31,7 +30,7 @@
 | **`file-remote`** | [plugins/file-remote/README.md](plugins/file-remote/README.md) | L3 (Python 3+Lua)：跨语言零依赖远程选片浏览器，非 JSON `.conf` 保注释落盘与 N 级目录浏览 |
 | **`bookmarks`** | [plugins/bookmarks/README.md](plugins/bookmarks/README.md) | L3 (Go+Lua)：零依赖时间戳书签与 A-B 循环，写只 `0600` 密钥与副屏 `controls` 全控件 |
 
-> 社区精选插件、GLSL 画质着色器与开箱配方索引清单位于 [`registry/`](registry/) 目录（涵盖 `uosc`、`ModernZ`、`thumbfast`、`Anime4K`、`FSRCNNX`、`SSimSuperRes`、`KrigBilateral` 等 26 款资产与 4 套跨平台配方）。
+> 社区精选插件、GLSL 画质着色器与开箱配方索引清单位于 [`registry/`](registry/) 目录（涵盖 6 款第一方插件与 `uosc`、`ModernZ`、`thumbfast`、`Anime4K`、`FSRCNNX`、`SSimSuperRes`、`KrigBilateral` 等 31 款资产与 5 套跨平台配方）。
 
 ---
 
@@ -80,7 +79,7 @@
 ├── pkg/                    # 100% 中立基础库（mpvenv / mpvconf / mpvipc / mpvguard / registry / runtimehub / websec / ssehub / singleinst / browser / qrcode / watchdog）
 ├── lua/mpvhub.lua          # 纯净无抢键 mpv 桥接脚本
 ├── webui/                  # Preact + TypeScript 双入口前端与 Go embed 封装
-├── registry/               # 签名市场 Schema、编译脚本、26 款生态清单与 4 套开箱配方
+├── registry/               # 签名市场 Schema、编译脚本、31 款生态清单与 5 套开箱配方
 ├── docs/                   # 冻结 v1 插件开发指南、ext-v1 协议规范、mpv-pkg 规范与 JSON Schema
 ├── examples/               # 零依赖极简 ext-v1 扩展参考示例
 ├── scripts/                # 原版 mpv 端到端集成测试
@@ -134,19 +133,25 @@ Ctrl+, script-message mpvhub-open
 ## CLI 用法
 
 ```bash
+# 一键安装内嵌 mpvhub.lua 桥接并写入绝对路径（--no-key 零按键占用）
+mpvhub init [--mpv-config-dir=<dir>] [--bind-key="Ctrl+,"] [--no-key]
+
 # 启动可视化控制中心（默认单实例拉起系统浏览器）
 mpvhub studio [--mpv-config-dir=<dir>] [--no-browser] [--no-idle-exit]
 
 # 单独启动局域网手机副屏
 mpvhub companion [--lan=true] [--addr=0.0.0.0:18765]
 
-# 零写入配置体检
+# 零写入配置体检（含已装包外部 CLI 依赖 systemDeps 检测）
 mpvhub doctor [--mpv-config-dir=<dir>] [--json]
 
-# 包管理与本地开发调试 CLI
+# 包管理、一键升级与 2KB 配方分享码 CLI
 mpvhub list [--mpv-config-dir=<dir>] [--json]
-mpvhub install [--recipe=minimal-modern] [namespace/slug ...]
-mpvhub install --local [--mpv-config-dir=<dir>] <manifest.yaml|json> <archive.tar.gz|zip>
+mpvhub install [--recipe=mpvhub-essentials] [--share-code=mpvhub1:...] [namespace/slug ...]
+mpvhub install --local [--artifact-meta=pack.json] [--mpv-config-dir=<dir>] <manifest.yaml|json> <archive.tar.gz|zip>
+mpvhub upgrade [--mpv-config-dir=<dir>] [--tap=official]
+mpvhub share export [--mpv-config-dir=<dir>] [--name="My Setup"]
+mpvhub share decode <mpvhub1:...>
 mpvhub enable <namespace/slug>
 mpvhub disable <namespace/slug>
 mpvhub remove <namespace/slug>

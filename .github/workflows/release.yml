@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release tag to build and publish (e.g. v0.2.0)"
+        description: "Release tag to build and publish (e.g. v1.0.0)"
         required: true
-        default: "v0.2.0"
+        default: "v1.0.0"
 
 permissions:
   contents: write
@@ -74,28 +74,69 @@ jobs:
           go vet ./...
           go test -count=1 -v -race ./...
 
-      - name: Run portable vanilla mpv IPC & dual-plane integration tests (embedded production WebUI)
+      - name: Run portable vanilla mpv IPC, dual-plane & 5-plugin v1 E2E integration tests (embedded production WebUI)
         run: |
           TMP_HUB="$(mktemp /tmp/mpvhub-embed-XXXXXX)"
           trap 'rm -f "$TMP_HUB"' EXIT
           CGO_ENABLED=0 go build -tags embed_webui -o "$TMP_HUB" ./cmd/mpvhub
           MPVHUB_BIN="$TMP_HUB" python3 scripts/test-mpv-integration.py
+          python3 scripts/test-v1-plugins-e2e.py
 
-      - name: Package cross-platform release archives (mpvhub + plugins/uvu-anime + registry packages)
+      - name: Package cross-platform release archives (mpvhub + all 6 first-party plugins + signed registry index)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OFFICIAL_KEY_ID: ${{ vars.MPVHUB_REGISTRY_KEY_ID }}
+          OFFICIAL_PUBKEY_HEX: ${{ vars.MPVHUB_REGISTRY_PUBKEY_HEX }}
+          OFFICIAL_PRIVKEY_HEX: ${{ secrets.MPVHUB_REGISTRY_PRIVKEY }}
+          OFFICIAL_INDEX_SERIAL: ${{ vars.MPVHUB_REGISTRY_SERIAL }}
         run: |
-          rm -rf dist/archives
-          mkdir -p dist/archives
+          set -euo pipefail
+          KEY_ID="$(printf '%s' "${OFFICIAL_KEY_ID:-}" | tr -d '[:space:]')"
+          PUB_HEX="$(printf '%s' "${OFFICIAL_PUBKEY_HEX:-}" | tr -d '[:space:]')"
+          PRIV_HEX="$(printf '%s' "${OFFICIAL_PRIVKEY_HEX:-}" | tr -d '[:space:]')"
+          SERIAL="$(printf '%s' "${OFFICIAL_INDEX_SERIAL:-1}" | tr -d '[:space:]')"
+          [[ -z "$SERIAL" ]] && SERIAL="1"
+          # Preserve strict monotonic serial across releases & monthly signature refreshes
+          PREV_SIG_TMP="$(mktemp -d /tmp/mpvhub-prev-sig-XXXXXX)"
+          if PREV_TAG="$(gh release view --json tagName -q .tagName 2>/dev/null)" && [[ -n "$PREV_TAG" ]]; then
+            if gh release download "$PREV_TAG" -p "index.v1.sig.json" -D "$PREV_SIG_TMP" 2>/dev/null; then
+              PREV_SERIAL="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("serial", 0)))' "$PREV_SIG_TMP/index.v1.sig.json" 2>/dev/null || echo 0)"
+              if (( PREV_SERIAL >= SERIAL )); then
+                SERIAL=$(( PREV_SERIAL + 1 ))
+              fi
+            fi
+          fi
+          rm -rf "$PREV_SIG_TMP"
+
+          # Fail-fast on official v* tag releases if signing keys/vars are missing or misconfigured
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            if [[ -z "$KEY_ID" || -z "$PUB_HEX" || -z "$PRIV_HEX" ]]; then
+              echo "ERROR: Official tag release requires MPVHUB_REGISTRY_KEY_ID, MPVHUB_REGISTRY_PUBKEY_HEX, and secret MPVHUB_REGISTRY_PRIVKEY." >&2
+              exit 1
+            fi
+          fi
+
+          rm -rf dist/archives dist/meta
+          mkdir -p dist/archives dist/meta
           go build -o dist/mpvhub-regtool ./cmd/mpvhub-regtool
+
+          APP_VER="${RELEASE_TAG#v}"
+          KEY_LDFLAGS="-X github.com/BeingNoAbility/mpvhub/pkg/registry.AppVersion=${APP_VER}"
+          if [[ -n "$KEY_ID" && -n "$PUB_HEX" ]]; then
+            KEY_LDFLAGS="${KEY_LDFLAGS} -X github.com/BeingNoAbility/mpvhub/pkg/registry.OfficialPublicKeyID=${KEY_ID} -X github.com/BeingNoAbility/mpvhub/pkg/registry.OfficialPublicKeyHex=${PUB_HEX}"
+          fi
+
           build_target() {
             local goos="$1"
             local goarch="$2"
             local label="$3"
             local ext=""
-            local ldflags="-s -w"
+            local bin_ldflags="-s -w"
             if [[ "$goos" == "windows" ]]; then
               ext=".exe"
-              ldflags="-s -w -H=windowsgui"
+              bin_ldflags="-s -w -H=windowsgui"
             fi
+            local ldflags="${bin_ldflags} ${KEY_LDFLAGS}"
 
             # 1) Pure neutral mpvhub archive (carries mpvhub's own README)
             local hub_dir="dist/pkg-mpvhub-$label"
@@ -109,11 +150,11 @@ jobs:
               tar -C "$hub_dir" -czf "dist/archives/mpvhub-${RELEASE_TAG}-${label}.tar.gz" .
             fi
 
-            # 2) Standalone uvu-anime plugin archive (carries uvu-anime's own README)
+            # 2) Standalone uvu-anime plugin archive + deterministic registry package (with top-level GPL-3.0 LICENSE & README)
             local uvu_dir="dist/pkg-uvu-anime-$label"
             rm -rf "$uvu_dir"
             mkdir -p "$uvu_dir/uvu"
-            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="$ldflags" -o "$uvu_dir/uvu/uvu-anime${ext}" ./plugins/uvu-anime/cmd/uvu-anime
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="$bin_ldflags" -o "$uvu_dir/uvu/uvu-anime${ext}" ./plugins/uvu-anime/cmd/uvu-anime
             cp plugins/uvu-anime/uvu_plugin.lua "$uvu_dir/uvu/main.lua"
             cp plugins/uvu-anime/README.md "$uvu_dir/README.md"
             cp LICENSE THIRD-PARTY-LICENSES.txt "$uvu_dir/"
@@ -122,13 +163,26 @@ jobs:
             else
               tar -C "$uvu_dir" -czf "dist/archives/uvu-anime-${RELEASE_TAG}-${label}.tar.gz" .
             fi
-
-            # 3) Registry-ready ~~/ root-layout deterministic package (scripts/uvu/...)
             local reg_src="dist/reg-uvu-anime-$label"
             rm -rf "$reg_src"
-            mkdir -p "$reg_src/uvu"
-            cp "$uvu_dir/uvu/main.lua" "$uvu_dir/uvu/uvu-anime${ext}" "$reg_src/uvu/"
-            ./dist/mpvhub-regtool pack --src "$reg_src" --prefix scripts --out "dist/archives/uvu-anime-registry-${RELEASE_TAG}-${label}.tar.gz" > "dist/archives/uvu-anime-registry-${RELEASE_TAG}-${label}.meta.json"
+            mkdir -p "$reg_src/scripts/uvu"
+            cp "$uvu_dir/uvu/main.lua" "$uvu_dir/uvu/uvu-anime${ext}" "$reg_src/scripts/uvu/"
+            cp LICENSE "$reg_src/LICENSE"
+            cp plugins/uvu-anime/README.md "$reg_src/README.md"
+            ./dist/mpvhub-regtool pack --src "$reg_src" --os "$goos" --arch "$goarch" \
+              --out "dist/archives/uvu-anime-registry-${RELEASE_TAG}-${label}.tar.gz" \
+              > "dist/meta/uvu-anime-registry-${RELEASE_TAG}-${label}.meta.json"
+
+            # 3) First-party Go L3 plugin: mpvhub/bookmarks deterministic registry package
+            local bm_src="dist/reg-bookmarks-$label"
+            rm -rf "$bm_src"
+            mkdir -p "$bm_src/scripts/mpvhub_bookmarks"
+            cp plugins/bookmarks/scripts/mpvhub_bookmarks/main.lua "$bm_src/scripts/mpvhub_bookmarks/"
+            cp plugins/bookmarks/LICENSE plugins/bookmarks/README.md "$bm_src/"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="$bin_ldflags" -o "$bm_src/scripts/mpvhub_bookmarks/mpvhub-bookmarks${ext}" ./plugins/bookmarks/cmd/mpvhub-bookmarks
+            ./dist/mpvhub-regtool pack --src "$bm_src" --os "$goos" --arch "$goarch" \
+              --out "dist/archives/mpvhub-bookmarks-registry-${RELEASE_TAG}-${label}.tar.gz" \
+              > "dist/meta/mpvhub-bookmarks-registry-${RELEASE_TAG}-${label}.meta.json"
           }
           build_target linux amd64 linux-amd64
           build_target linux arm64 linux-arm64
@@ -136,6 +190,32 @@ jobs:
           build_target darwin arm64 darwin-arm64
           build_target windows amd64 windows-amd64
           build_target windows arm64 windows-arm64
+
+          # 4) Platform-independent first-party plugins (any/any)
+          for slug in sub-pause chapter-skip sharpen-lite file-remote; do
+            ./dist/mpvhub-regtool pack --src "plugins/$slug" --os any --arch any \
+              --out "dist/archives/mpvhub-${slug}-registry-${RELEASE_TAG}-any.tar.gz" \
+              > "dist/meta/mpvhub-${slug}-registry-${RELEASE_TAG}-any.meta.json"
+          done
+
+          # 5) Compile raw-index.json with all 6 first-party plugin artifacts; sign (90d TTL) & verify
+          python3 registry/scripts/publish-first-party-index.py \
+            --registry-dir registry \
+            --archives-dir dist/meta \
+            --tag "${RELEASE_TAG}" \
+            --serial "${SERIAL}" \
+            --download-base "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}" \
+            --out dist/raw-index.json
+          if [[ -n "$KEY_ID" && -n "$PUB_HEX" && -n "$PRIV_HEX" ]]; then
+            ./dist/mpvhub-regtool build-index \
+              --input dist/raw-index.json \
+              --out-dir dist/archives \
+              --serial "${SERIAL}" \
+              --ttl-days 90 \
+              --key "${KEY_ID}:${PRIV_HEX}"
+            echo "{\"keyId\":\"${KEY_ID}\",\"publicKeyHex\":\"${PUB_HEX}\"}" > dist/official.pub.json
+            ./dist/mpvhub-regtool verify --dir dist/archives --min-serial "${SERIAL}" --pubkey dist/official.pub.json
+          fi
           (cd dist/archives && sha256sum * > SHA256SUMS.txt)
 
       - name: Upload release archives as workflow artifact
