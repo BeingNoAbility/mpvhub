@@ -25,6 +25,16 @@ import (
 	"github.com/BeingNoAbility/mpvhub/webui"
 )
 
+type multiStrFlag []string
+
+func (m *multiStrFlag) String() string { return strings.Join(*m, ",") }
+func (m *multiStrFlag) Set(v string) error {
+	if s := strings.TrimSpace(v); s != "" {
+		*m = append(*m, s)
+	}
+	return nil
+}
+
 func main() {
 	sub := "studio"
 	args := os.Args[1:]
@@ -126,6 +136,9 @@ func main() {
 		tapID := fs.String("tap", "official", "registry tap id")
 		recipeID := fs.String("recipe", "", "optional starter recipe id")
 		local := fs.Bool("local", false, "install a local developer package: mpvhub install --local <manifest.yaml|json> <archive.tar.gz|zip>")
+		artifactMeta := fs.String("artifact-meta", "", "optional JSON file emitted by `mpvhub-regtool pack` supplying executables/nativeLibs for draft manifests")
+		var localExecs multiStrFlag
+		fs.Var(&localExecs, "executable", "explicit relative executable path inside local archive (repeatable; --local only)")
 		force := fs.Bool("force-overwrite-modified", false, "allow overwriting user-modified non-script-opts files on upgrade")
 		_ = fs.Parse(args)
 
@@ -134,13 +147,49 @@ func main() {
 		env := mpvenv.Discover(*mpvConfigDir, *mpvBin)
 		if *local {
 			if fs.NArg() != 2 {
-				fmt.Fprintf(os.Stderr, "usage: mpvhub install --local [--mpv-config-dir=...] <manifest.yaml|json> <archive.tar.gz|zip>\n")
+				fmt.Fprintf(os.Stderr, "usage: mpvhub install --local [--mpv-config-dir=...] [--artifact-meta=pack.json] [--executable=...] <manifest.yaml|json> <archive.tar.gz|zip>\n")
 				os.Exit(2)
 			}
 			pkg, perr := registry.LoadPackageManifestFile(fs.Arg(0))
 			if perr != nil {
 				fmt.Fprintf(os.Stderr, "mpvhub install --local: %v\n", perr)
 				os.Exit(1)
+			}
+			var metaExecs, metaLibs []string
+			if strings.TrimSpace(*artifactMeta) != "" {
+				rawMeta, merr := os.ReadFile(*artifactMeta)
+				if merr != nil {
+					fmt.Fprintf(os.Stderr, "mpvhub install --local: read --artifact-meta: %v\n", merr)
+					os.Exit(1)
+				}
+				var parsed struct {
+					Artifact *registry.ArtifactSpec `json:"artifact"`
+					// Also accept a raw ArtifactSpec JSON directly
+					Executables []string `json:"executables"`
+					NativeLibs  []string `json:"nativeLibs"`
+				}
+				if jerr := json.Unmarshal(rawMeta, &parsed); jerr != nil {
+					fmt.Fprintf(os.Stderr, "mpvhub install --local: parse --artifact-meta: %v\n", jerr)
+					os.Exit(1)
+				}
+				if parsed.Artifact != nil {
+					metaExecs = append(metaExecs, parsed.Artifact.Executables...)
+					metaLibs = append(metaLibs, parsed.Artifact.NativeLibs...)
+				} else {
+					metaExecs = append(metaExecs, parsed.Executables...)
+					metaLibs = append(metaLibs, parsed.NativeLibs...)
+				}
+			}
+			metaExecs = append(metaExecs, localExecs...)
+			if len(metaExecs) > 0 || len(metaLibs) > 0 {
+				if _, aerr := registry.SelectArtifact(pkg, runtime.GOOS, runtime.GOARCH); aerr != nil {
+					pkg.Artifacts = append(pkg.Artifacts, registry.ArtifactSpec{
+						OS:          runtime.GOOS,
+						Arch:        runtime.GOARCH,
+						Executables: metaExecs,
+						NativeLibs:  metaLibs,
+					})
+				}
 			}
 			if _, err := registry.InstallLocalPackage(ctx, registry.ApplyOptions{
 				MpvConfigDir:           env.ConfigDir,

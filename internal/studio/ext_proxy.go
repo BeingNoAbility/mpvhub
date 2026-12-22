@@ -298,42 +298,7 @@ func (s *Server) handleAdminExtSave(w http.ResponseWriter, r *http.Request, win 
 
 	// Broadcast reload to ALL live extension services via ListWindows (inheriting WindowGroup.MpvConfigDir!)
 	// whose canonical config path matches targetPath.
-	canonTarget, _ := filepath.EvalSymlinks(targetPath)
-	if canonTarget == "" {
-		canonTarget = filepath.Clean(targetPath)
-	}
-	reloadedCount := 0
-	var reloadErrors []string
-	reloadPayload, _ := json.Marshal(map[string]string{"configPath": targetPath})
-	if wins, lerr := runtimehub.ListWindows(r.Context(), s.runtimeDir); lerr == nil {
-		for _, wgrp := range wins {
-			for _, b := range wgrp.Extensions {
-				decl := b.Decl
-				if decl.PluginID != ext.PluginID || !decl.Capabilities.AdminSave || decl.ConfigFile == "" {
-					continue
-				}
-				instCfgDir := s.resolveConfigDirForWindow(&wgrp, &b.Service)
-				instPath, perr := ResolveSafeScriptOptsPath(instCfgDir, decl.ConfigFile)
-				if perr != nil {
-					continue
-				}
-				canonInst, _ := filepath.EvalSymlinks(instPath)
-				if canonInst == "" {
-					canonInst = filepath.Clean(instPath)
-				}
-				if canonInst != canonTarget {
-					continue
-				}
-				st, _, rerr := doInstanceRPC(r.Context(), b.Service, http.MethodPost, "/ext/v1/admin/reload", reloadPayload)
-				if rerr != nil || st >= 400 {
-					msg := fmt.Sprintf("%s: status=%d err=%v", b.Service.InstanceID, st, rerr)
-					reloadErrors = append(reloadErrors, msg)
-				} else {
-					reloadedCount++
-				}
-			}
-		}
-	}
+	reloadedCount, reloadErrors := s.broadcastReloadForConfigPath(r.Context(), targetPath, ext.PluginID)
 
 	s.adminSSE.Publish("config.saved", map[string]any{
 		"pluginId": ext.PluginID,
@@ -350,6 +315,53 @@ func (s *Server) handleAdminExtSave(w http.ResponseWriter, r *http.Request, win 
 		resp["reloadErrors"] = reloadErrors
 	}
 	writeJSONResp(w, http.StatusOK, resp)
+}
+
+// broadcastReloadForConfigPath sends POST /ext/v1/admin/reload to all live extensions
+// whose resolved canonical extension.configFile matches targetPath.
+// When onlyPluginID is empty, any matching extension (e.g. sharing a script-opts/*.conf
+// edited from the Store modal) receives the reload broadcast.
+func (s *Server) broadcastReloadForConfigPath(ctx context.Context, targetPath, onlyPluginID string) (int, []string) {
+	canonTarget, _ := filepath.EvalSymlinks(targetPath)
+	if canonTarget == "" {
+		canonTarget = filepath.Clean(targetPath)
+	}
+	reloadedCount := 0
+	var reloadErrors []string
+	reloadPayload, _ := json.Marshal(map[string]string{"configPath": targetPath})
+	if wins, lerr := runtimehub.ListWindows(ctx, s.runtimeDir); lerr == nil {
+		for _, wgrp := range wins {
+			for _, b := range wgrp.Extensions {
+				decl := b.Decl
+				if onlyPluginID != "" && decl.PluginID != onlyPluginID {
+					continue
+				}
+				if !decl.Capabilities.AdminSave || decl.ConfigFile == "" {
+					continue
+				}
+				instCfgDir := s.resolveConfigDirForWindow(&wgrp, &b.Service)
+				instPath, perr := ResolveSafeScriptOptsPath(instCfgDir, decl.ConfigFile)
+				if perr != nil {
+					continue
+				}
+				canonInst, _ := filepath.EvalSymlinks(instPath)
+				if canonInst == "" {
+					canonInst = filepath.Clean(instPath)
+				}
+				if canonInst != canonTarget {
+					continue
+				}
+				st, _, rerr := doInstanceRPC(ctx, b.Service, http.MethodPost, "/ext/v1/admin/reload", reloadPayload)
+				if rerr != nil || st >= 400 {
+					msg := fmt.Sprintf("%s: status=%d err=%v", b.Service.InstanceID, st, rerr)
+					reloadErrors = append(reloadErrors, msg)
+				} else {
+					reloadedCount++
+				}
+			}
+		}
+	}
+	return reloadedCount, reloadErrors
 }
 
 func (s *Server) resolveConfigDirForWindow(win *runtimehub.WindowGroup, svc *runtimehub.InstanceRecord) string {

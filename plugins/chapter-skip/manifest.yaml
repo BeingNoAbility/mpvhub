@@ -1,0 +1,89 @@
+schemaVersion: 1
+id: mpvhub/chapter-skip
+namespace: mpvhub
+slug: chapter-skip
+name: Chapter Skip
+summary: Automatically skip OP/ED/Sponsor chapters by regex with colored OSD alerts (L2 full-schema Lua plugin)
+l10n:
+  zh-CN:
+    name: 章节自动跳过 (OP/ED)
+    summary: 按关键词正则自动跳过 MKV 片头/片尾/赞助章节，支持一键撤销（L2 完整表单 + secret 0600 示例）
+category: script
+version: 1.0.0
+minMpvVersion: 0.37.0
+minMpvhubVersion: 0.2.0
+homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/chapter-skip
+license: MIT
+provides:
+- slot:mpvhub.chapter-skip
+scriptOptsName: chapter_skip
+inputBindings:
+- key: Alt+k
+  command: script-message mpvhub-chapter-skip-toggle
+  comment: Toggle chapter auto-skip
+- key: Alt+Shift+k
+  command: script-message mpvhub-chapter-skip-now
+  comment: Skip current chapter now
+- key: Alt+u
+  command: script-message mpvhub-chapter-skip-undo
+  comment: Undo last chapter skip
+optionsSchema:
+- key: enabled
+  label: Enable Auto-Skip
+  type: bool
+  default: 'yes'
+  l10n:
+    zh-CN:
+      label: 启用章节自动跳过
+- key: skip_mode
+  label: Skip Behavior
+  type: select
+  default: auto
+  options:
+  - value: auto
+    label: Auto Skip (自动跳过)
+  - value: notify
+    label: Notify Only (仅 OSD 提示)
+  l10n:
+    zh-CN:
+      label: 触发行为模式
+- key: max_duration_sec
+  label: Max Chapter Duration
+  description: Chapters longer than this limit will not be auto-skipped
+  type: range
+  default: '240'
+  min: 30
+  max: 600
+  step: 10
+  unit: s
+  l10n:
+    zh-CN:
+      label: 单章节最长跳过阈值
+      description: 超过该秒数的章节不会被误跳过
+- key: osd_color
+  label: OSD Accent Color
+  type: color
+  default: '#FFB74D'
+  l10n:
+    zh-CN:
+      label: OSD 提示高亮色
+- key: custom_patterns
+  label: Chapter Regex Patterns
+  description: Comma-separated Lua patterns (case-insensitive)
+  type: string
+  default: opening,^op$,^op%s,^ed$,^ed%s,ending,credits,sponsor,preview,recap
+  l10n:
+    zh-CN:
+      label: 章节匹配正则列表
+      description: 英文逗号分隔的 Lua 匹配表达式（不区分大小写）
+- key: sync_api_token
+  label: Optional Rule Sync API Token
+  description: Stored with 0600 permissions; write-only protected even offline or after --local install
+  type: secret
+  l10n:
+    zh-CN:
+      label: 可选云端规则同步密钥
+      description: 强制 0600 落盘且写只保护（离线或 --local 安装依然受保护）
+artifacts: []
+riskBadges:
+- pure-script

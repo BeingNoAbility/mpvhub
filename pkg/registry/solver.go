@@ -3,6 +3,7 @@ package registry
 import (
 	"errors"
 	"fmt"
+	"os/exec"
 	"sort"
 	"strings"
 
@@ -309,6 +310,11 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 		gk := ""
 		if goos == "darwin" && hasNative {
 			gk = "macOS 提示：该包附带原生可执行文件/动态库，首次启动若遇 Gatekeeper 拦截，请在「系统设置 → 隐私与安全性」放行或执行 xattr -dr com.apple.quarantine。"
+		}
+		for _, sysDep := range pkg.SystemDeps {
+			if _, lerr := exec.LookPath(sysDep); lerr != nil {
+				plan.Warnings = append(plan.Warnings, fmt.Sprintf("插件 %s 声明外部命令依赖 %q，当前系统 PATH 未检测到（不阻断安装；请确认已安装或在插件配置中手动指定路径）", id, sysDep))
+			}
 		}
 
 		plan.Actions = append(plan.Actions, ChangeAction{

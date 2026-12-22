@@ -194,6 +194,7 @@ type PackageManifest struct {
 	Provides         []string               `json:"provides,omitempty"`   // e.g. ["slot:osc"]
 	Requires         []string               `json:"requires,omitempty"`   // "<ns>/<slug>" or "<ns>/<slug>>=X.Y.Z"
 	Recommends       []string               `json:"recommends,omitempty"` // soft optional recommendations
+	SystemDeps       []string               `json:"systemDeps,omitempty"` // optional external CLI tools checked via PATH (read-only warning)
 	Artifacts        []ArtifactSpec         `json:"artifacts"`
 	MpvConfPatches   map[string]string      `json:"mpvConfPatches,omitempty"`
 	Shaders          []mpvconf.ShaderEntry  `json:"shaders,omitempty"`

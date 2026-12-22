@@ -203,11 +203,11 @@ func (s *RPCServer) Close() {
 	s.closed = true
 	s.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	runtimehub.Unregister(s.runtimeDir, s.instanceID, s.rpcNetwork, s.rpcAddr)
+	_ = s.listener.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	_ = s.server.Shutdown(ctx)
-	_ = s.listener.Close()
-	runtimehub.Unregister(s.runtimeDir, s.instanceID, s.rpcNetwork, s.rpcAddr)
 }
 
 func (s *RPCServer) withAuth(next http.HandlerFunc) http.HandlerFunc {

@@ -97,15 +97,18 @@ func runPack(args []string) {
 		fatal(fmt.Errorf("--src and --out are required"))
 	}
 
+	defaultExcludes := []string{".git", ".gitignore", ".DS_Store", "manifest.yaml", "manifest.json"}
+	effectiveExcludes := append(defaultExcludes, excludes...)
+
 	sha, size, err := registry.PackDeterministicTarGzWithOptions(*srcDir, *outPath, registry.PackOptions{
 		Prefix:         *prefix,
-		Excludes:       excludes,
+		Excludes:       effectiveExcludes,
 		ValidateLayout: true,
 	})
 	if err != nil {
 		fatal(err)
 	}
-	riskRep, err := registry.ScanDirectoryWithExcludes(*srcDir, excludes)
+	riskRep, err := registry.ScanDirectoryWithExcludes(*srcDir, effectiveExcludes)
 	if err != nil {
 		fatal(err)
 	}
@@ -194,8 +197,8 @@ func runLint(args []string) {
 				break
 			}
 		}
-		// Validate directory layout allowlist & preview L1 Lua/JS options discovery (always skip .git + --exclude globs)
-		effectiveExcludes := append([]string{".git"}, excludes...)
+		// Validate directory layout allowlist & preview L1 Lua/JS options discovery (always skip .git/manifest + --exclude globs)
+		effectiveExcludes := append([]string{".git", ".gitignore", ".DS_Store"}, excludes...)
 		cleanPrefix := strings.Trim(filepath.ToSlash(strings.TrimSpace(*prefix)), "/")
 		var layoutViolations []string
 		var l1Fields []registry.ScriptOptField
@@ -234,6 +237,12 @@ func runLint(args []string) {
 			if ext == ".lua" || ext == ".js" || ext == ".mjs" {
 				if raw, rerr := os.ReadFile(p); rerr == nil {
 					base := strings.TrimSuffix(filepath.Base(slashRel), ext)
+					if base == "main" {
+						parent := filepath.Base(filepath.Dir(slashRel))
+						if parent != "." && parent != "/" && parent != "scripts" {
+							base = parent
+						}
+					}
 					if ext == ".lua" {
 						_, fields := registry.ScanLuaReadOptions(string(raw), base)
 						l1Fields = append(l1Fields, fields...)

@@ -557,17 +557,34 @@ export function App() {
     }
   };
 
+  const refreshCurrentTab = async () => {
+    if (!activeTab || offlineReading) return;
+    if (activeTab.primitive === 'browser') {
+      const parent = breadcrumbs[breadcrumbs.length - 1];
+      if (parent) {
+        await loadBrowse({ parentId: parent.id });
+      } else {
+        await loadBrowse({ targetId: activeBrowseTarget?.id || '', q: browseQuery.trim() });
+      }
+    } else if (activeTab.primitive === 'thread-list') {
+      await loadThreads(true);
+    } else if (activeTab.primitive === 'article-list') {
+      await loadArticles('');
+    }
+  };
+
   // Extension-owned Companion action -> POST /ext/v1/companion/action
   const sendExtAction = async (actionId: string, value?: number) => {
     if (!extBase || offlineReading) return;
     setActionErr('');
     try {
-      const res = await compPost<{ ok?: boolean; message?: string; state?: ExtState }>(
+      const res = await compPost<{ ok?: boolean; message?: string; state?: ExtState; refreshView?: boolean }>(
         `${extBase}/ext/v1/companion/action`,
         { actionId, value },
       );
       if (res.state) setExtState(res.state);
       if (res.message) setActionMsg(res.message);
+      if (res.refreshView) void refreshCurrentTab();
     } catch (e) {
       setActionErr(`扩展动作失败：${(e as Error).message}`);
     }
@@ -934,24 +951,29 @@ export function App() {
       {/* Primitive 3: browser (searchable?, initialLoad?, N-level breadcrumbs, leaf select) */}
       {!selectedArticle && activeTab?.primitive === 'browser' && (
         <div class="card stack">
-          {activeTab.targets && activeTab.targets.length > 0 && (
-            <div class="row" style={{ flexWrap: 'wrap' }}>
-              {activeTab.targets.map((tg) => (
-                <button
-                  key={tg.id}
-                  class={activeBrowseTarget?.id === tg.id ? 'primary' : ''}
-                  onClick={() => {
-                    setBrowseTarget(tg.id);
-                    setBreadcrumbs([]);
-                    setBrowseNodes([]);
-                    setBrowseMsg('');
-                  }}
-                >
-                  {tg.label}
-                </button>
-              ))}
+          <div class="row between" style={{ gap: '6px', flexWrap: 'wrap' }}>
+            <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+              {activeTab.targets && activeTab.targets.length > 0 ? (
+                activeTab.targets.map((tg) => (
+                  <button
+                    key={tg.id}
+                    class={activeBrowseTarget?.id === tg.id ? 'primary' : ''}
+                    onClick={() => {
+                      setBrowseTarget(tg.id);
+                      setBreadcrumbs([]);
+                      setBrowseNodes([]);
+                      setBrowseMsg('');
+                    }}
+                  >
+                    {tg.label}
+                  </button>
+                ))
+              ) : (
+                <strong class="small muted">{activeTab.title || activeTab.label}</strong>
+              )}
             </div>
-          )}
+            <button onClick={() => void refreshCurrentTab()}>刷新</button>
+          </div>
 
           {browseSearchable && (
             <form
@@ -1022,7 +1044,7 @@ export function App() {
                   setActionErr('');
                   try {
                     const parent = breadcrumbs[breadcrumbs.length - 1];
-                    const res = await compPost<{ ok?: boolean; message?: string; state?: ExtState }>(
+                    const res = await compPost<{ ok?: boolean; message?: string; state?: ExtState; refreshView?: boolean }>(
                       `${extBase}${activeTab.selectEndpoint}`,
                       {
                         target: activeBrowseTarget?.id || '',
@@ -1034,7 +1056,13 @@ export function App() {
                       },
                     );
                     if (res.state) setExtState(res.state);
-                    setBrowseMsg(res.message || `已选择：${node.title}`);
+                    const msg = res.message || `已选择：${node.title}`;
+                    if (res.refreshView) {
+                      setActionMsg(msg);
+                      void refreshCurrentTab();
+                    } else {
+                      setBrowseMsg(msg);
+                    }
                     if (browseSwitchToTabId) {
                       setActiveTabId(browseSwitchToTabId);
                     }

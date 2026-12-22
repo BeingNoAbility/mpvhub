@@ -457,6 +457,9 @@ func (s *Server) handleStoreScriptOpts(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
+			// If any live L3 ext-v1 extension shares this exact canonical script-opts/*.conf, broadcast reload immediately.
+			_, _ = s.broadcastReloadForConfigPath(r.Context(), confPath, "")
+
 			form, _ := registry.DiscoverScriptOptsForm(env.ConfigDir, pkgPtr, lockedPtr)
 			form.FileRevision = newRev
 			writeJSONResp(w, http.StatusOK, form)

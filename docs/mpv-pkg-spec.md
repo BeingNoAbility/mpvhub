@@ -18,7 +18,7 @@
 
 ### Namespace 归属政策
 - **直连上游作者/组织**：`namespace` 必须取自上游仓库所有者（如 `tomasklaen/uosc`、`observeroftime/clipshot`、`eisa01/smart-copy-paste`、`igv/fsrcnnx`），禁止使用搬运者个人代号。
-- **官方保留命名空间**：`mpv-org/*` 仅用于 `mpv-player/mpv` 官方仓库脚本；`mpvhub/*` 保留给 `mpvhub` 核心组件。
+- **官方保留命名空间**：`mpv-org/*` 仅用于 `mpv-player/mpv` 官方仓库脚本；`mpvhub/*` 保留给 `mpvhub` 核心组件与官方第一方插件。
 
 ---
 
@@ -49,6 +49,8 @@ requires:
   - po5/thumbfast>=1.0.0  # 支持 <ns>/<slug> 或 <ns>/<slug>>=X.Y.Z
 recommends:
   - tomasklaen/uosc       # 软推荐：仅在变更计划提示，不强制安装
+systemDeps:               # 可选：声明外部系统 CLI 依赖（仅做 PATH 只读探测提醒，绝不自动安装或阻断）
+  - python3
 scriptOptsName: smart_subs
 extension:                # 仅 L3 ext-v1 插件填写（可选）
   protocol: ext-v1
@@ -63,7 +65,7 @@ shaders:                  # 仅着色器包填写（可选）
 inputBindings:
   - key: Alt+s
     command: script-message smart-subs-search
-    comment: Smart Subtitles
+    comment: '! Subtitles > Smart Search'   # 以 `!` 或 `menu:` 开头时原样输出 `#!` / `#menu:` 兼容 uosc 菜单协议
 optionsSchema:            # L2 表单增强（与 L3 ExtPanel 同构）
   - key: api_key
     label: Provider API Key
@@ -93,7 +95,7 @@ artifacts:
     executables: []       # 需要 +x 权限的原生可执行文件相对路径
     nativeLibs: []        # 原生动态库 (.so/.dylib/.dll)，声明审核但不加 +x
 riskBadges:
-  - subprocess-network    # pure-script | subprocess-network | native-binary | native-lib
+  - subprocess-network    # pure-script | subprocess-network | native-binary
 ```
 
 ### 版本与依赖规则
@@ -168,6 +170,10 @@ riskBadges:
 | 顶层 `LICENSE*` / `THIRD-PARTY-LICENSES*` / `README*` | 归档至 `~~/.mpvhub/docs/<ns>__<slug>/` | 保留直至卸载 |
 
 - **已有用户 `script-opts` 保护（`Preexisting`）**：首次安装若磁盘已存在同名 `script-opts/*.conf`，不报错也不覆盖，保留用户文件并标记 `preexisting: true`（同时将包默认模板存档至 `.mpvhub/templates/`），后续升级与卸载均恒保护用户原文件不被覆写或误删。
+- **`script-modules/` 共享库单所有权规则**：严禁两款不同包同时打包并写入同一个 `script-modules/<lib>.lua`（如 `scroll-list.lua`、`user-input-module.lua`），否则单所有权校验会硬拦截。社区通用共享库须按以下二选一方式打包：
+  1. **推荐（独立库包）**：将共享库发布为独立包（如 `cogentredtester/scroll-list`），业务插件通过 `requires` 引用；
+  2. **私有副本**：若需携带修改版或零依赖分发，放入插件私有目录 `scripts/<pkg>/` 并在脚本内从自身目录加载，绝不写入顶层 `script-modules/`。
+- **L3 配置分离建议**：L3 `ext-v1` 插件推荐将 Lua 桥接脚本配置（`script-opts/<name>.conf`）与守护进程主配置（`extension.configFile`，如 `script-opts/<name>.json`）物理分文件。若确需共用同一 `.conf`，`ExtPanel` 为权威编辑入口，清单无需重复编写残缺 `optionsSchema`；Lua 侧须在 `read_options` 表中声明全部键以避免 `mpv` 打印 `unknown key` 警告（从 Store 表单保存共享 `.conf` 时 Studio 也会自动广播 `/ext/v1/admin/reload`）。
 - **离线 / 本地 L2 `secret` 保护**：`optionsSchema` 会随安装持久化至 `lockfile.json`，因此即使离线、切换 Tap 或使用 `mpvhub install --local`，`type: "secret"` 字段依然强制写只脱敏、`0600` 落盘与 CAS 409 `secretsRedacted`。
 
 ### 5.2 L1 + L2 四层配置表单合并顺序
@@ -185,11 +191,14 @@ riskBadges:
 # 1. 生成 Ed25519 密钥对（私钥 0600）
 mpvhub-regtool keygen --key-id tap-2026 --out-dir ./keys
 
-# 2. 校验单个清单或插件目录（纯 Go 严格校验 + 白名单 + L1 表单预览 + 风险扫描；默认跳过 .git）
+# 2. 校验单个清单或插件目录（纯 Go 严格校验 + 白名单 + L1 表单预览 + 风险扫描；默认跳过 .git/.gitignore/.DS_Store/manifest.*）
 mpvhub-regtool lint --draft [--prefix=scripts] [--exclude="tests/*"] <manifest.yaml|pkg-dir>
 
-# 3. 确定性可复现打包 + 同步排除扫描 + 输出 artifact 片段
-mpvhub-regtool pack --src <dir> --out <pkg.tar.gz> [--prefix=scripts] [--exclude="tests/*"] [--os=any] [--arch=any]
+# 3. 确定性可复现打包 + 同步排除扫描 + 输出 artifact 片段（默认自动排除 .git/.gitignore/.DS_Store/manifest.*）
+mpvhub-regtool pack --src <dir> --out <pkg.tar.gz> [--prefix=scripts] [--exclude="cmd"] [--os=any] [--arch=any] > pack.json
+
+# 3b. 本地开发安装（对含原生二进制的草稿包，直接传入 pack.json 复用 executables/nativeLibs，无需手改 manifest.yaml）
+mpvhub install --local --artifact-meta pack.json <manifest.yaml> <pkg.tar.gz>
 
 # 4. 构建并签发 Ed25519 分离签名索引（支持多 --key 平滑轮换）
 mpvhub-regtool build-index --input raw-index.json --out-dir ./dist/v1 --serial 1 --ttl-days 14 --key tap-2026:./keys/tap-2026.key.hex

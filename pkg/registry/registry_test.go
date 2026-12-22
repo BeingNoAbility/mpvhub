@@ -625,4 +625,42 @@ options.read_options(opts, "demo")
 	if stAfter.MaxSerialBySource["official"] != 42 || len(stAfter.Taps) != 1 || stAfter.Taps[0].ID != "my-tap" {
 		t.Fatalf("BumpMaxSerial clobbered concurrent tap state: %+v", stAfter)
 	}
+
+	// systemDeps: valid missing CLI produces non-blocking warning; invalid name rejected; invalid riskBadge native-lib rejected
+	if err := registry.ValidatePackageManifest(registry.PackageManifest{
+		SchemaVersion: 1, ID: "dev/bad-badge", Namespace: "dev", Slug: "bad-badge",
+		Name: "Bad", Summary: "Bad", Category: "script", Version: "1.0.0",
+		RiskBadges: []string{"native-lib"},
+	}); err == nil {
+		t.Fatal("expected invalid riskBadge native-lib to be rejected")
+	}
+	if err := registry.ValidatePackageManifest(registry.PackageManifest{
+		SchemaVersion: 1, ID: "dev/bad-sysdep", Namespace: "dev", Slug: "bad-sysdep",
+		Name: "Bad", Summary: "Bad", Category: "script", Version: "1.0.0",
+		SystemDeps: []string{"../evil"},
+	}); err == nil {
+		t.Fatal("expected traversal systemDeps to be rejected")
+	}
+	sysDepIdx := registry.RegistryIndex{
+		FormatVersion: 1, Serial: 1,
+		Packages: []registry.PackageManifest{{
+			SchemaVersion: 1, ID: "dev/sysdep-demo", Namespace: "dev", Slug: "sysdep-demo",
+			Name: "SysDep", Summary: "SysDep", Category: "script", Version: "1.0.0",
+			SystemDeps: []string{"definitely_missing_cli_mpvhub_9999"},
+			Artifacts:  []registry.ArtifactSpec{{OS: "any", Arch: "any", URL: "https://example.com/a.tar.gz", SHA256: strings.Repeat("a", 64), Format: "tar.gz"}},
+		}},
+	}
+	sdPlan, err := registry.PlanInstall(sysDepIdx, registry.LoadLockfile(t.TempDir()), []string{"dev/sysdep-demo"}, nil, runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Fatalf("missing systemDeps must warn without blocking install: %v", err)
+	}
+	foundSysWarn := false
+	for _, w := range sdPlan.Warnings {
+		if strings.Contains(w, "definitely_missing_cli_mpvhub_9999") {
+			foundSysWarn = true
+		}
+	}
+	if !foundSysWarn {
+		t.Fatalf("expected non-blocking warning for missing systemDep, got warnings=%v", sdPlan.Warnings)
+	}
 }

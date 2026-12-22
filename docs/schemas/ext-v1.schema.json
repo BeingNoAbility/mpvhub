@@ -143,6 +143,7 @@
     },
     "adminSchemaResponse": {
       "type": "object",
+      "description": "Plugin RPC response for GET /ext/v1/admin/schema. Note: Studio Admin proxy additionally injects fileRevision and resolvedConfigPath on the HTTP response returned to the WebUI; plugins do NOT return those transport fields.",
       "required": ["protocolVersion", "schemaVersion", "pluginId", "displayName", "values", "groups"],
       "properties": {
         "protocolVersion": { "const": "ext-v1" },
@@ -469,6 +470,17 @@
             }
           }
         }
+      }
+    },
+    "companionMutationResponse": {
+      "type": "object",
+      "description": "Response for POST /ext/v1/companion/action and POST <selectEndpoint>. Setting refreshView: true triggers Companion UI to re-fetch the active browser/thread-list/article-list view.",
+      "required": ["ok"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "message": { "type": "string" },
+        "refreshView": { "type": "boolean" },
+        "state": { "type": "object" }
       }
     }
   }

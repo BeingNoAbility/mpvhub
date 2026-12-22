@@ -111,10 +111,43 @@ mpvhub-regtool pack \
 ### 第 3 步：本地联调安装（`mpvhub install --local`）
 无需搭建远程 HTTP 索引或 Ed25519 密钥，直接在真实 `mpv` 配置目录运行完整安装流水线（含路径沙箱、单所有权检查、冲突检测与真实 `mpv` Dry-run）：
 ```bash
+# 纯脚本 / 着色器包（mpvhub-regtool pack 默认自动排除 .git 与顶层 manifest.yaml）
+mpvhub-regtool pack --src ./my-plugin --out dist/my-plugin-1.0.0.tar.gz > dist/pack.json
 mpvhub install --local --mpv-config-dir=/tmp/test-mpv-cfg \
-  path/to/manifest.yaml \
+  my-plugin/manifest.yaml \
+  dist/my-plugin-1.0.0.tar.gz
+
+# 含原生二进制的草稿包（artifacts: []）：传入 --artifact-meta 即可自动复用 pack.json 探测到的 executables/nativeLibs
+mpvhub install --local --mpv-config-dir=/tmp/test-mpv-cfg \
+  --artifact-meta dist/pack.json \
+  my-plugin/manifest.yaml \
   dist/my-plugin-1.0.0.tar.gz
 ```
+
+### 跨平台非 Go L3 扩展实战要点（IPC / Windows Named Pipe / 退出清理）
+1. **退出清理顺序**：先删除 `<runtimeDir>/instances/<id>.json`（及 Unix Socket），再短超时关闭 HTTP；写入临时注册文件必须一步 `os.open(..., 0o600)` 避免 `rpcSecret` 泄露窗口。
+2. **冷启动 IPC 重试与 EOF 监听**：连接 `mpv` IPC 时须做 3–5 秒退避重试（避免多 L3 插件并发抢建 `input-ipc-server` 误退出），连上后常驻读流监听 EOF，同时保留 `parentPid` 轮询兜底。
+3. **Windows Named Pipe 零依赖 Python 示例**（读写 `\\.\pipe\mpvhub-<pid>`）：
+```python
+def mpv_ipc_windows(pipe_path: str, cmd: list) -> dict:
+    payload = (json.dumps({"command": cmd, "request_id": 1}) + "\n").encode("utf-8")
+    deadline = time.time() + 2.0
+    while True:
+        try:
+            with open(pipe_path, "r+b", buffering=0) as fh:
+                fh.write(payload)
+                while line := fh.readline():
+                    obj = json.loads(line.decode("utf-8", errors="replace"))
+                    if obj.get("request_id") == 1:
+                        return obj
+            raise RuntimeError("pipe EOF")
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 231 and time.time() < deadline:  # ERROR_PIPE_BUSY
+                time.sleep(0.05)
+                continue
+            raise
+```
+（完整跨平台参考见 [`plugins/file-remote/scripts/mpvhub_file_remote/file_remote_server.py`](../plugins/file-remote/scripts/mpvhub_file_remote/file_remote_server.py) 与 [`plugins/bookmarks/cmd/mpvhub-bookmarks/main.go`](../plugins/bookmarks/cmd/mpvhub-bookmarks/main.go)。）
 
 ### 第 4 步：L3 运行期协议自检（`mpvhub ext-check`）
 启动你的 L3 扩展进程（或打开真实 `mpv` 加载插件）后，运行：

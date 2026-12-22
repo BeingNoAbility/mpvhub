@@ -24,7 +24,12 @@
 | 插件 | 目录与专属文档 | 说明 |
 | --- | --- | --- |
 | **插件目录总览** | [plugins/README.md](plugins/README.md) | 全部第一方插件索引与 `ext-v1` 扩展协议接入说明 |
-| **`uvu-anime`** | [plugins/uvu-anime/README.md](plugins/uvu-anime/README.md) | 跨平台弹幕三档无损渲染 + Bangumi 评论/长评 OSD 与手机副屏扩展插件 |
+| **`uvu-anime`** | [plugins/uvu-anime/README.md](plugins/uvu-anime/README.md) | L3 (Go+Lua)：弹幕三档无损渲染 + Bangumi 评论/长评 OSD 与手机副屏 4 原语扩展 |
+| **`sub-pause`** | [plugins/sub-pause/README.md](plugins/sub-pause/README.md) | L1 (MuJS `.js`)：逐句字幕自动暂停，零 Schema 自动生成配置表单 |
+| **`chapter-skip`** | [plugins/chapter-skip/README.md](plugins/chapter-skip/README.md) | L2 (Lua)：MKV 章节正则自动跳过，完整 `optionsSchema`（含 `0600` 密钥）与 `slot:mpvhub.chapter-skip` |
+| **`sharpen-lite`** | [plugins/sharpen-lite/README.md](plugins/sharpen-lite/README.md) | Shader (GLSL)：轻量对比度锐化着色器，v1 五阶段着色器管线 `sharpen` 排序示范 |
+| **`file-remote`** | [plugins/file-remote/README.md](plugins/file-remote/README.md) | L3 (Python 3+Lua)：跨语言零依赖远程选片浏览器，非 JSON `.conf` 保注释落盘与 N 级目录浏览 |
+| **`bookmarks`** | [plugins/bookmarks/README.md](plugins/bookmarks/README.md) | L3 (Go+Lua)：零依赖时间戳书签与 A-B 循环，写只 `0600` 密钥与副屏 `controls` 全控件 |
 
 > 社区精选插件、GLSL 画质着色器与开箱配方索引清单位于 [`registry/`](registry/) 目录（涵盖 `uosc`、`ModernZ`、`thumbfast`、`Anime4K`、`FSRCNNX`、`SSimSuperRes`、`KrigBilateral` 等 26 款资产与 4 套跨平台配方）。
 
@@ -81,7 +86,12 @@
 ├── scripts/                # 原版 mpv 端到端集成测试
 └── plugins/                # 第一方独立插件目录（各自含独立 README、源码与测试）
     ├── README.md
-    └── uvu-anime/
+    ├── uvu-anime/
+    ├── sub-pause/
+    ├── chapter-skip/
+    ├── sharpen-lite/
+    ├── file-remote/
+    └── bookmarks/
 ```
 
 ---

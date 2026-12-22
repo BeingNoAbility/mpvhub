@@ -779,6 +779,12 @@ export default function StorePanel({
                 <button onClick={() => { setOptForm(null); setOptConflict(null); }}>关闭</button>
               </div>
 
+              {lockedMap[optForm.packageId]?.extension?.configFile && (
+                <div class="banner small">
+                  该插件为运行期 <code>ext-v1</code> 扩展（主配置 <code>{lockedMap[optForm.packageId].extension?.configFile}</code>），推荐优先在左侧<strong>扩展面板</strong>中可视化配置与实时微调；在此保存共享 <code>.conf</code> 后也会自动广播重载。
+                </div>
+              )}
+
               {optConflict && (
                 <div class="banner err stack">
                   <div><strong>检测到外部文件并发修改（CAS 409）</strong>：未清空你的当前草稿。</div>

@@ -4,9 +4,14 @@
 
 ## 插件列表
 
-| 插件 | 文档 | 核心能力 | `ext-v1` Studio / 副屏联动 |
+| 插件 | 层级 / 语言 | 文档 | 核心能力与规范覆盖 |
 | --- | --- | --- | --- |
-| **`uvu-anime`** | [uvu-anime/README.md](uvu-anime/README.md) | 弹弹play 弹幕三档无损渲染（`sub-add` / `secondary-sub` / `osd-pos`）+ Bangumi 单集评论与条目长评 OSD | 支持（实时无写盘调参、写只 `0600` 凭证管理、动作按钮、手机副屏 4 原语联动） |
+| **`uvu-anime`** | L3 · Go + Lua | [uvu-anime/README.md](uvu-anime/README.md) | 弹弹play 弹幕三档无损渲染（`sub-add` / `secondary-sub` / `osd-pos`）+ Bangumi 单集评论与条目长评 OSD + 手机副屏 4 原语联动 |
+| **`sub-pause`** | L1 · MuJS (`.js`) | [sub-pause/README.md](sub-pause/README.md) | 逐句字幕边界自动暂停（外语精听跟读）；零 `optionsSchema` 示范 MuJS 自动扫描表单、`Preexisting` 保真与模板 4 层合并 |
+| **`chapter-skip`** | L2 · Lua | [chapter-skip/README.md](chapter-skip/README.md) | MKV 片头/片尾/赞助章节正则自动跳过与一键撤销；示范完整 L2 `optionsSchema`（含离线 `secret` 写只 `0600`）、`l10n`、`slot:mpvhub.chapter-skip` 与托管按键 |
+| **`sharpen-lite`** | Shader · GLSL | [sharpen-lite/README.md](sharpen-lite/README.md) | 超低开销对比度自适应末端锐化着色器；示范 v1 五阶段着色器管线 `sharpen` 阶段排序与声明式 `glsl-shaders-append` |
+| **`file-remote`** | L3 · Python 3 + Lua | [file-remote/README.md](file-remote/README.md) | 跨语言零依赖 Python 远程选片浏览器；示范 TCP loopback + 64-hex 密钥、非 JSON `.conf` 保注释 `renderedText` 写盘、`slot:media-browser` 与手机副屏 N 级目录钻取 |
+| **`bookmarks`** | L3 · Go + Lua | [bookmarks/README.md](bookmarks/README.md) | 零依赖 Go 时间戳书签与 A-B 循环扩展；示范 L3 写只 `0600` 密钥三态（`env` 绝不落盘）、`controls` 全控件与多插件同窗并发 |
 
 ## 开发新插件（v1 冻结规范）
 

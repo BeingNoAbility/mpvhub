@@ -23,12 +23,13 @@ var (
 	reValidShaderRef  = regexp.MustCompile(`^~~/shaders/[A-Za-z0-9._/-]+$`)
 	reValidCustomSlot = regexp.MustCompile(`^slot:[a-z0-9][a-z0-9-]{0,31}\.[a-z0-9][a-z0-9-]{0,31}$`)
 	reValidOptKey     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
+	reValidSystemDep  = regexp.MustCompile(`^[a-zA-Z0-9._+-]{1,64}$`)
 	reValidSHA256     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 var validArtifactOS = map[string]bool{"any": true, "linux": true, "darwin": true, "windows": true}
 var validArtifactArch = map[string]bool{"any": true, "amd64": true, "arm64": true}
-var validRiskBadges = map[string]bool{"pure-script": true, "subprocess-network": true, "native-binary": true, "native-lib": true}
+var validRiskBadges = map[string]bool{"pure-script": true, "subprocess-network": true, "native-binary": true}
 
 // OfficialReservedSlots is the frozen v1 official virtual slot taxonomy.
 // Third-party slots must use namespaced `slot:<ns>.<name>` syntax.
@@ -267,6 +268,11 @@ func ValidatePackageManifest(pkg PackageManifest) error {
 	for _, rec := range pkg.Recommends {
 		if !reValidPkgID.MatchString(rec) {
 			return fmt.Errorf("%w: %s has invalid recommends package id %q", ErrIndexValidation, scope, rec)
+		}
+	}
+	for _, dep := range pkg.SystemDeps {
+		if !reValidSystemDep.MatchString(dep) || strings.Contains(dep, "..") {
+			return fmt.Errorf("%w: %s has invalid systemDeps entry %q", ErrIndexValidation, scope, dep)
 		}
 	}
 	if pkg.ScriptOptsName != "" {

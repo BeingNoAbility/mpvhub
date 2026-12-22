@@ -67,7 +67,11 @@ func UpdateInputConf(existingRaw []byte, bindings []InputBinding) ([]byte, error
 		}
 		line := k + " " + cmd
 		if c := strings.TrimSpace(b.Comment); c != "" {
-			line += " # " + c
+			if strings.HasPrefix(c, "!") || strings.HasPrefix(c, "menu:") {
+				line += " #" + c
+			} else {
+				line += " # " + c
+			}
 		}
 		cleaned = append(cleaned, cleanBinding{pluginID: strings.TrimSpace(b.PluginID), line: line})
 	}

@@ -380,3 +380,24 @@ func TestRenderManagedMpvConfFixedLengthQuotingAndInjectionGuards(t *testing.T) 
 		t.Fatal("expected newline injection in input.conf binding to be rejected")
 	}
 }
+
+func TestUpdateInputConfUoscMenuPassthrough(t *testing.T) {
+	out, err := mpvconf.UpdateInputConf(nil, []mpvconf.InputBinding{
+		{PluginID: "mpvhub/bookmarks", Key: "Alt+b", Command: "script-message bm-add", Comment: "! Bookmarks > Add"},
+		{PluginID: "mpvhub/bookmarks", Key: "Alt+m", Command: "script-message bm-menu", Comment: "menu: Bookmarks"},
+		{PluginID: "mpvhub/bookmarks", Key: "Alt+x", Command: "script-message bm-plain", Comment: "Normal note"},
+	})
+	if err != nil {
+		t.Fatalf("UpdateInputConf failed: %v", err)
+	}
+	s := string(out)
+	if !strings.Contains(s, "Alt+b script-message bm-add #! Bookmarks > Add\n") {
+		t.Fatalf("expected uosc #! comment without inserted space, got:\n%s", s)
+	}
+	if !strings.Contains(s, "Alt+m script-message bm-menu #menu: Bookmarks\n") {
+		t.Fatalf("expected uosc #menu: comment without inserted space, got:\n%s", s)
+	}
+	if !strings.Contains(s, "Alt+x script-message bm-plain # Normal note\n") {
+		t.Fatalf("expected normal comment with space, got:\n%s", s)
+	}
+}

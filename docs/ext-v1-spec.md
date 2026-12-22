@@ -165,6 +165,8 @@
 #### 冻结 8 种同构控件（与 L2 `optionsSchema` 共享字段定义）
 - `bool`、`number`、`range`、`string`、`secret`、`color`（`#RRGGBB`/`#RRGGBBAA`）、`select`（`options: (string | { value, label })[]`）、`tags`（`string[]`，L3 专有）。
 - 字段通用元数据：`key`, `label`, `description?`, `placeholder?`, `type`, `default?`, `min?`, `max?`, `step?`, `unit?`, `options?`, `live?`, `readonly?`。
+  > 提示：`live: true` 仅用于安全可高频节流（100ms）的即时视觉/播控项（如透明度、倍速、开关）；自由路径、URL、正则类文本字段请勿标 `live: true`，避免输入半截时覆盖运行态。
+- **插件 RPC 响应 vs Studio 代理注入字段**：插件 `GET /ext/v1/admin/schema` 仅需返回协议字段（含顶层 `secretState[key]`）；Studio Admin 代理层会额外注入 `fileRevision` 与 `resolvedConfigPath` 供前端 CAS 保存使用，插件无需自行构造。
 - **向前兼容降级**：前端遇未知 `type` 自动以只读文本降级显示而不崩溃；遇 `schemaVersion > 1` 提示升级同时继续渲染已知字段。
 
 ### 5.2 `POST /ext/v1/admin/tune`
@@ -208,7 +210,12 @@ Studio 在持锁写盘前先读取目标文件 `currentDiskText` 并传给插件
 
 ### 5.5 `POST /ext/v1/admin/reload`
 - 请求体：`{ "configPath": "/abs/path/to/script-opts/my_plugin.json" }`。
-- Studio 通过 `ListWindows` 匹配所有**规范路径（`EvalSymlinks`）相同**的同 `pluginId` 活跃实例并逐一广播，汇总返回 `reloadedCount` 与 `reloadErrors`。
+- Studio 通过 `ListWindows` 匹配所有**规范路径（`EvalSymlinks`）相同**的活跃实例并逐一广播，汇总返回 `reloadedCount` 与 `reloadErrors`（若用户从 Store `script-opts` 表单修改了与 L3 扩展共享的同一个 `.conf`，Studio 亦自动触发同路径广播）。
+
+### 5.6 守护进程安全注册与退出生命周期铁律（防 `detach=false` 脏残留与冷启动竞态）
+1. **原子 `0600` 创建注册文件**：写入 `<runtimeDir>/instances/<instanceId>.<rand>.tmp` 时必须直接在创建时指定 `0600` 权限（如 Python `os.open(..., 0o600)`、Go `os.WriteFile(..., 0o600)`），再原子替换至 `<instanceId>.json`，严禁先 `0644` 写入再 `chmod` 泄露 `rpcSecret`。
+2. **`mpv` IPC 冷启动重试（3–5 秒）+ EOF 退出监听**：多个 L3 脚本并发初始化 `input-ipc-server` 时存在毫秒级竞态，守护进程连接 `mpv` IPC 必须具备 3–5 秒退避重试；连上后保持长连接监听 EOF（`mpv` 退出或崩溃瞬间 `<5ms` 触发），并辅以 `parentPid` 轮询兜底。
+3. **先 `Unregister` 再 `Shutdown`**：收到退出信号或 IPC EOF 时，第一动作必须立刻删除注册文件与 Unix Socket，再以短超时（`<=200ms`）关闭 HTTP 服务，防止 `mpv` 强杀导致脏文件（即便遭 `SIGKILL`，`runtimehub.ListLive()` 亦会在下次发现时按 PID 确认自动清理）。
 
 ---
 
@@ -216,7 +223,7 @@ Studio 在持锁写盘前先读取目标文件 `currentDiskText` 并传给插件
 
 ### 6.1 强制规则
 1. **实体 ID 全部使用 `string`**（禁止数字强类型假设），所有详情与子级钻取**一律通过 Query 参数（`?id=...`）或 POST JSON Body 传递**，严禁路径拼接。
-2. **状态隔离**：窗口播控由 Studio 负责；插件仅通过 `GET /ext/v1/companion/state`、`POST /ext/v1/companion/tune`、`POST /ext/v1/companion/action`（`{ actionId, value? }`）维护自身状态。
+2. **状态隔离与视图刷新**：窗口播控由 Studio 负责；插件仅通过 `GET /ext/v1/companion/state`、`POST /ext/v1/companion/tune`、`POST /ext/v1/companion/action`（`{ actionId, value? }`）维护自身状态。`POST /ext/v1/companion/action` 与 `selectEndpoint` 均可返回可选 **`refreshView: true`**，触发副屏自动按当前面包屑/筛选条件重拉当前 `browser`/`thread-list`/`article-list`（例如新增书签或切播更新 `active` 高亮）。
 3. **未知原语降级**：若 `tab.primitive` 不在冻结 4 原语内，前端优雅展示升级提示。
 
 ### 6.2 `GET /ext/v1/companion/manifest`
@@ -238,7 +245,7 @@ Studio 在持锁写盘前先读取目标文件 `currentDiskText` 并传给插件
   }
   ```
   - `expandable: true` 时前端自动压入面包屑栈并继续钻取 `?parentId=<id>`（支持 1/2/N 级任意深度）；
-  - 叶子节点点击触发 `POST <selectEndpoint>`：`{ target, id, parentId?, parentTitle?, title?, badge? }` → 响应 `{ ok, message?, state? }`（前端展示 `message` 并同步更新 `extState`）。
+  - 叶子节点点击触发 `POST <selectEndpoint>`：`{ target, id, parentId?, parentTitle?, title?, badge? }` → 响应 `{ ok, message?, refreshView?, state? }`（前端展示 `message`、同步更新 `extState`，当 `refreshView: true` 时自动重拉当前层级列表）。
 
 #### 原语 2：`controls`（通用实时面板）
 适用场景：弹幕微调、字幕样式/同步调节、音频均衡/增益、播放器插件开关与状态仪表。

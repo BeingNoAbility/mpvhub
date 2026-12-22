@@ -1,0 +1,28 @@
+schemaVersion: 1
+id: mpvhub/file-remote
+namespace: mpvhub
+slug: file-remote
+name: File Remote (Python ext-v1)
+summary: Zero-dependency Python ext-v1 N-level media directory browser & remote file switcher for mpv
+l10n:
+  zh-CN:
+    name: 远程选片浏览器 (Python ext-v1)
+    summary: 零依赖 Python 手机副屏 N 级目录浏览与一键切播扩展（示范跨语言 TCP + 非 JSON .conf 保注释落盘）
+category: extension
+version: 1.0.0
+minMpvVersion: 0.37.0
+minMpvhubVersion: 0.2.0
+homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/file-remote
+license: MIT
+provides:
+- slot:media-browser
+systemDeps:
+- python3
+scriptOptsName: mpvhub_file_remote
+extension:
+  protocol: ext-v1
+  configFile: script-opts/mpvhub_file_remote.conf
+  configMode: '0644'
+artifacts: []
+riskBadges:
+- subprocess-network
