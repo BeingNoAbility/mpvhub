@@ -16,27 +16,31 @@ import (
 
 // DoctorFinding is one read-only diagnostic check item produced by Config Doctor.
 type DoctorFinding struct {
-	ID          string            `json:"id"`
-	Severity    string            `json:"severity"` // error | warning | info
-	Title       string            `json:"title"`
-	Detail      string            `json:"detail"`
-	Source      string            `json:"source,omitempty"` // e.g. "mpv.conf:L12"
-	Ignored     bool              `json:"ignored,omitempty"`
-	FixSummary  string            `json:"fixSummary,omitempty"`
-	FixOptions  map[string]string `json:"fixOptions,omitempty"`
+	ID           string            `json:"id"`
+	RuleCode     string            `json:"ruleCode,omitempty"`
+	Severity     string            `json:"severity"` // error | warning | info
+	Title        string            `json:"title"`
+	TitleEN      string            `json:"titleEn,omitempty"`
+	Detail       string            `json:"detail"`
+	DetailEN     string            `json:"detailEn,omitempty"`
+	Source       string            `json:"source,omitempty"` // e.g. "mpv.conf:L12"
+	Ignored      bool              `json:"ignored,omitempty"`
+	FixSummary   string            `json:"fixSummary,omitempty"`
+	FixSummaryEN string            `json:"fixSummaryEn,omitempty"`
+	FixOptions   map[string]string `json:"fixOptions,omitempty"`
 }
 
 // DoctorReport is the complete zero-write Config Doctor result.
 type DoctorReport struct {
-	ConfigDir     string           `json:"configDir"`
-	MpvVersion    string           `json:"mpvVersion,omitempty"`
-	ErrorCount    int              `json:"errorCount"`
-	WarningCount  int              `json:"warningCount"`
-	InfoCount     int              `json:"infoCount"`
-	Findings      []DoctorFinding  `json:"findings"`
-	DryRun        *mpvenv.DryRunResult `json:"dryRun,omitempty"`
-	IgnoredIDs    []string         `json:"ignoredIds,omitempty"`
-	InstalledScripts []string      `json:"installedScripts,omitempty"`
+	ConfigDir        string               `json:"configDir"`
+	MpvVersion       string               `json:"mpvVersion,omitempty"`
+	ErrorCount       int                  `json:"errorCount"`
+	WarningCount     int                  `json:"warningCount"`
+	InfoCount        int                  `json:"infoCount"`
+	Findings         []DoctorFinding      `json:"findings"`
+	DryRun           *mpvenv.DryRunResult `json:"dryRun,omitempty"`
+	IgnoredIDs       []string             `json:"ignoredIds,omitempty"`
+	InstalledScripts []string             `json:"installedScripts,omitempty"`
 }
 
 func doctorIgnorePath(mpvConfigDir string) string {
@@ -111,17 +115,23 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 	if !env.MpvFound {
 		add(DoctorFinding{
 			ID:       "mpv-not-found",
+			RuleCode: "mpv-not-found",
 			Severity: "error",
 			Title:    "未检测到 mpv 可执行文件",
+			TitleEN:  "mpv executable not found",
 			Detail:   "系统 PATH 中未找到 mpv，无法执行能力自省与配置 Dry-run 校验。请安装原版 mpv 或设置 MPV_BIN 环境变量。",
+			DetailEN: "mpv was not found in PATH, so capability introspection and config Dry-run verification cannot run. Install upstream mpv or set MPV_BIN.",
 		})
 	}
 	if env.IINADetected && env.IINAWarning != "" {
 		add(DoctorFinding{
 			ID:       "macos-iina-hint",
+			RuleCode: "macos-iina-hint",
 			Severity: "info",
 			Title:    "检测到 macOS IINA",
+			TitleEN:  "macOS IINA detected",
 			Detail:   env.IINAWarning,
+			DetailEN: "IINA uses its own sandboxed mpv config directory and libmpv runtime; mpvhub manages upstream mpv (~/.config/mpv).",
 		})
 	}
 
@@ -154,7 +164,6 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 	// Scan scripts/ for installed plugins (read-only)
 	scriptsDir := filepath.Join(env.ConfigDir, "scripts")
 	hasCustomOSC := ""
-	hasDanmakuScript := false
 	if entries, err := os.ReadDir(scriptsDir); err == nil {
 		for _, e := range entries {
 			name := e.Name()
@@ -166,9 +175,6 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 			if strings.Contains(low, "uosc") || strings.Contains(low, "modernz") || strings.Contains(low, "modernx") || strings.Contains(low, "osc_modern") {
 				hasCustomOSC = name
 			}
-			if strings.Contains(low, "danmaku") || strings.Contains(low, "ass-overlay") {
-				hasDanmakuScript = true
-			}
 		}
 		sort.Strings(rep.InstalledScripts)
 	}
@@ -176,43 +182,51 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 	// Rule 1: Deprecated profile=gpu-hq
 	if strings.EqualFold(eff["profile"], "gpu-hq") {
 		add(DoctorFinding{
-			ID:         "deprecated-gpu-hq",
-			Severity:   "warning",
-			Title:      "使用了已弃用的 profile=gpu-hq",
-			Detail:     "mpv 0.37+ 已将 gpu-hq 替换为 high-quality，继续使用旧名称将在后续版本报错或失去优化。",
-			Source:     userLoc["profile"],
-			FixSummary: "在托管配置中切换为 profile=high-quality",
-			FixOptions: map[string]string{"profile": "high-quality"},
+			ID:           "deprecated-gpu-hq",
+			RuleCode:     "deprecated-gpu-hq",
+			Severity:     "warning",
+			Title:        "使用了已弃用的 profile=gpu-hq",
+			TitleEN:      "Deprecated profile=gpu-hq detected",
+			Detail:       "mpv 0.37+ 已将 gpu-hq 替换为 high-quality，继续使用旧名称将在后续版本报错或失去优化。",
+			DetailEN:     "mpv 0.37+ replaced gpu-hq with high-quality; keeping the old name may emit warnings or miss quality defaults.",
+			Source:       userLoc["profile"],
+			FixSummary:   "在托管配置中切换为 profile=high-quality",
+			FixSummaryEN: "Switch managed config to profile=high-quality",
+			FixOptions:   map[string]string{"profile": "high-quality"},
 		})
 	}
 
 	// Rule 2: Custom OSC installed without osc=no
 	if hasCustomOSC != "" && !strings.EqualFold(eff["osc"], "no") {
 		add(DoctorFinding{
-			ID:         "dual-osc-conflict",
-			Severity:   "warning",
-			Title:      fmt.Sprintf("已安装第三方界面 %s，但未关闭内置 OSC", hasCustomOSC),
-			Detail:     "同时开启原版 OSC 与第三方界面会导致底部控制栏重叠与点击冲突。",
-			FixSummary: "设置 osc=no 与 osd-bar=no",
-			FixOptions: map[string]string{"osc": "no", "osd-bar": "no"},
+			ID:           "dual-osc-conflict",
+			RuleCode:     "dual-osc-conflict",
+			Severity:     "warning",
+			Title:        fmt.Sprintf("已安装第三方界面 %s，但未关闭内置 OSC", hasCustomOSC),
+			TitleEN:      fmt.Sprintf("Custom UI %s installed while built-in OSC is still enabled", hasCustomOSC),
+			Detail:       "同时开启原版 OSC 与第三方界面会导致底部控制栏重叠与点击冲突。",
+			DetailEN:     "Running both the built-in OSC and a custom UI causes overlapping seekbars and pointer conflicts.",
+			FixSummary:   "设置 osc=no 与 osd-bar=no",
+			FixSummaryEN: "Set osc=no and osd-bar=no",
+			FixOptions:   map[string]string{"osc": "no", "osd-bar": "no"},
 		})
 	}
 
 	// Rule 3: sub-ass-override=force/strip hurts ASS/Danmaku
 	ov := strings.ToLower(strings.TrimSpace(eff["sub-ass-override"]))
 	if ov == "force" || ov == "strip" {
-		sev := "warning"
-		if hasDanmakuScript {
-			sev = "warning"
-		}
 		add(DoctorFinding{
-			ID:         "sub-ass-override-destructive",
-			Severity:   sev,
-			Title:      fmt.Sprintf("sub-ass-override=%s 会破坏特效字幕排版", ov),
-			Detail:     "该选项会剥离精排 ASS 字幕的定位、渐变与特效标签；如无特殊需求建议改为 yes 或 no。",
-			Source:     userLoc["sub-ass-override"],
-			FixSummary: "改为 sub-ass-override=yes",
-			FixOptions: map[string]string{"sub-ass-override": "yes"},
+			ID:           "sub-ass-override-destructive",
+			RuleCode:     "sub-ass-override-destructive",
+			Severity:     "warning",
+			Title:        fmt.Sprintf("sub-ass-override=%s 会破坏特效字幕排版", ov),
+			TitleEN:      fmt.Sprintf("sub-ass-override=%s breaks styled ASS subtitles", ov),
+			Detail:       "该选项会剥离精排 ASS 字幕的定位、渐变与特效标签；如无特殊需求建议改为 yes 或 no。",
+			DetailEN:     "This setting strips positioning, colors, and animations from ASS subtitles and danmaku overlays; prefer yes or no.",
+			Source:       userLoc["sub-ass-override"],
+			FixSummary:   "改为 sub-ass-override=yes",
+			FixSummaryEN: "Set sub-ass-override=yes",
+			FixOptions:   map[string]string{"sub-ass-override": "yes"},
 		})
 	}
 
@@ -220,9 +234,12 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 	if strings.EqualFold(eff["vo"], "gpu-next") && eff["opengl-pbo"] != "" {
 		add(DoctorFinding{
 			ID:       "gpu-next-opengl-pbo",
+			RuleCode: "gpu-next-opengl-pbo",
 			Severity: "info",
 			Title:    "vo=gpu-next 下 opengl-pbo 无效",
+			TitleEN:  "opengl-pbo has no effect under vo=gpu-next",
 			Detail:   "opengl-pbo 仅作用于旧版 vo=gpu 的 OpenGL 后端，在 gpu-next（libplacebo）下不会生效。",
+			DetailEN: "opengl-pbo only applies to the legacy OpenGL backend in vo=gpu and is ignored by vo=gpu-next (libplacebo).",
 			Source:   userLoc["opengl-pbo"],
 		})
 	}
@@ -231,49 +248,65 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 	hw := strings.ToLower(strings.TrimSpace(eff["hwdec"]))
 	if eff["vf"] != "" && (hw == "auto" || hw == "auto-safe" || hw == "d3d11va" || hw == "nvdec" || hw == "vaapi") {
 		add(DoctorFinding{
-			ID:         "hwdec-vf-copy-needed",
-			Severity:   "warning",
-			Title:      "存在视频滤镜（vf=）但硬解未启用 copy 模式",
-			Detail:     "零拷贝硬解模式下许多 CPU 视频滤镜会自动失效或触发回退，建议改用 hwdec=auto-copy。",
-			Source:     userLoc["hwdec"],
-			FixSummary: "切换为 hwdec=auto-copy",
-			FixOptions: map[string]string{"hwdec": "auto-copy"},
+			ID:           "hwdec-vf-copy-needed",
+			RuleCode:     "hwdec-vf-copy-needed",
+			Severity:     "warning",
+			Title:        "存在视频滤镜（vf=）但硬解未启用 copy 模式",
+			TitleEN:      "Video filters (vf=) active with zero-copy hardware decoding",
+			Detail:       "零拷贝硬解模式下许多 CPU 视频滤镜会自动失效或触发回退，建议改用 hwdec=auto-copy。",
+			DetailEN:     "Many CPU video filters fail or silently fall back under zero-copy hwdec; switch to hwdec=auto-copy for filter compatibility.",
+			Source:       userLoc["hwdec"],
+			FixSummary:   "切换为 hwdec=auto-copy",
+			FixSummaryEN: "Switch to hwdec=auto-copy",
+			FixOptions:   map[string]string{"hwdec": "auto-copy"},
 		})
 	}
 
 	// Rule 6: Hardware decoding not enabled
 	if hw == "" || hw == "no" {
 		add(DoctorFinding{
-			ID:         "hwdec-disabled",
-			Severity:   "info",
-			Title:      "尚未显式启用硬件解码",
-			Detail:     "播放 4K/HEVC/AV1 视频时开启 hwdec=auto-safe 可显著降低 CPU 占用与发热。",
-			FixSummary: "开启 hwdec=auto-safe",
-			FixOptions: map[string]string{"hwdec": "auto-safe"},
+			ID:           "hwdec-disabled",
+			RuleCode:     "hwdec-disabled",
+			Severity:     "info",
+			Title:        "尚未显式启用硬件解码",
+			TitleEN:      "Hardware video decoding is not enabled",
+			Detail:       "播放 4K/HEVC/AV1 视频时开启 hwdec=auto-safe 可显著降低 CPU 占用与发热。",
+			DetailEN:     "Enabling hwdec=auto-safe significantly reduces CPU load, heat, and battery drain during 4K/HEVC/AV1 playback.",
+			FixSummary:   "开启 hwdec=auto-safe",
+			FixSummaryEN: "Enable hwdec=auto-safe",
+			FixOptions:   map[string]string{"hwdec": "auto-safe"},
 		})
 	}
 
 	// Rule 7: Windows missing CJK sub-font
 	if runtime.GOOS == "windows" && strings.TrimSpace(eff["sub-font"]) == "" {
 		add(DoctorFinding{
-			ID:         "windows-cjk-sub-font",
-			Severity:   "info",
-			Title:      "Windows 未指定中文字幕字体",
-			Detail:     "纯文本 SRT 字幕在 Windows 上可能回落至 SimSun/Arial，建议指定 Microsoft YaHei UI。",
-			FixSummary: "设置 sub-font=\"Microsoft YaHei UI\"",
-			FixOptions: map[string]string{"sub-font": "Microsoft YaHei UI"},
+			ID:           "windows-cjk-sub-font",
+			RuleCode:     "windows-cjk-sub-font",
+			Severity:     "info",
+			Title:        "Windows 未指定中文字幕字体",
+			TitleEN:      "No explicit subtitle font set on Windows",
+			Detail:       "纯文本 SRT 字幕在 Windows 上可能回落至 SimSun/Arial，建议指定 Microsoft YaHei UI。",
+			DetailEN:     "Plain-text SRT subtitles may fall back to legacy fonts on Windows; setting Microsoft YaHei UI improves clarity.",
+			FixSummary:   "设置 sub-font=\"Microsoft YaHei UI\"",
+			FixSummaryEN: "Set sub-font=\"Microsoft YaHei UI\"",
+			FixOptions:   map[string]string{"sub-font": "Microsoft YaHei UI"},
 		})
 	}
 
-	// Rule 8: Missing keep-open / save-position-on-quit usability tip
+	// Rule 8: Missing keep-open usability tip
 	if eff["keep-open"] == "" {
 		add(DoctorFinding{
-			ID:         "tip-keep-open",
-			Severity:   "info",
-			Title:      "建议开启播完不自动关闭（keep-open=yes）",
-			Detail:     "原版 mpv 播放至最后一帧会立即退出窗口，设为 yes 可停留在末帧方便回看或切集。",
-			FixSummary: "设置 keep-open=yes",
-			FixOptions: map[string]string{"keep-open": "yes"},
+			ID:           "tip-keep-open",
+			RuleCode:     "tip-keep-open",
+			Severity:     "info",
+			Title:        "建议开启播完不自动关闭（keep-open=yes）",
+			TitleEN:      "Keep window open when playback finishes (keep-open=yes)",
+			Detail:       "原版 mpv 播放至最后一帧会立即退出窗口，设为 yes 可停留在末帧方便回看或切集。",
+			DetailEN:     "Upstream mpv exits immediately at end-of-file. Setting keep-open=yes pauses on the final frame so you can seek back or switch episodes.",
+			FixSummary:   "设置 keep-open=yes",
+			FixSummaryEN: "Set keep-open=yes",
+			FixOptions:   map[string]string{"keep-open": "yes"},
 		})
 	}
 
@@ -283,9 +316,12 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 			if strings.HasPrefix(realTarget, "/nix/store/") {
 				add(DoctorFinding{
 					ID:       "readonly-nix-symlink",
+					RuleCode: "readonly-nix-symlink",
 					Severity: "warning",
 					Title:    "mpv.conf 指向只读的 /nix/store 符号链接",
+					TitleEN:  "mpv.conf points to a read-only /nix/store symlink",
 					Detail:   fmt.Sprintf("当前 mpv.conf -> %s 不可直接写入，请在 Home Manager 中手动添加 include=\"~~/.mpvhub/managed.mpv.conf\" 或转为可写副本。", realTarget),
+					DetailEN: fmt.Sprintf("mpv.conf -> %s is read-only. Add include=\"~~/.mpvhub/managed.mpv.conf\" in Home Manager or switch to a writable file.", realTarget),
 				})
 			}
 		}
@@ -302,9 +338,12 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 				}
 				add(DoctorFinding{
 					ID:       fmt.Sprintf("dryrun-%s-%d", iss.Severity, idx+1),
+					RuleCode: "dryrun-issue",
 					Severity: iss.Severity,
 					Title:    "mpv 实机配置校验发现问题",
+					TitleEN:  "Real mpv config validation reported an issue",
 					Detail:   iss.Message,
+					DetailEN: iss.Message,
 					Source:   src,
 				})
 			}
@@ -339,9 +378,12 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 					if _, lerr := exec.LookPath(dep); lerr != nil {
 						add(DoctorFinding{
 							ID:       fmt.Sprintf("missing-sysdep-%s-%s", strings.ReplaceAll(pid, "/", "_"), dep),
+							RuleCode: "missing-sysdep",
 							Severity: "warning",
 							Title:    fmt.Sprintf("插件 %s 依赖的外部命令 %q 未在 PATH 中找到", pid, dep),
+							TitleEN:  fmt.Sprintf("Missing system tool %q required by plugin %s", dep, pid),
 							Detail:   fmt.Sprintf("已启用插件 %s 声明需要系统命令 %q，但当前环境 PATH 无法定位该程序；请先安装对应软件或在插件配置中手动指定路径。", pid, dep),
+							DetailEN: fmt.Sprintf("Enabled plugin %s declares external tool %q, which was not found in PATH. Install it or configure its path in plugin options.", pid, dep),
 							Source:   ".mpvhub/lockfile.json",
 						})
 					}

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import { adminGet, adminPost } from './api';
 import { DiffView } from './DiffView';
 import { pickLocalizedField, translate, useI18n } from '../i18n';
+import { useUiMode } from './uiMode';
 import {
   normalizeOptionChoice,
   type CASConflictPayload,
@@ -296,6 +297,7 @@ export default function StorePanel({
   storeVersion?: number;
 }) {
   const { locale, t } = useI18n();
+  const { isSimple, isPro } = useUiMode();
   const [subTab, setSubTab] = useState<'catalog' | 'recipes' | 'installed' | 'taps'>('catalog');
   const [tapId, setTapId] = useState<string>('official');
   const [data, setData] = useState<StoreIndexResponse | null>(null);
@@ -388,14 +390,24 @@ export default function StorePanel({
 
   const filteredPackages = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return packages.filter((p) => {
+    const list = packages.filter((p) => {
       if (category !== 'all' && p.category !== category) return false;
       if (!q) return true;
       const loc = pickPkgText(p, locale);
       const hay = `${p.id} ${p.name} ${loc.name} ${p.summary} ${loc.summary} ${(p.provides || []).join(' ')}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [packages, category, query, locale]);
+    // Sort Day-1 installable packages first (100% plugin-neutral: live artifact > any artifact > official/L3 > catalog)
+    const rank = (p: PackageManifest) => {
+      if (!data?.previewOnly && hasInstallableArtifact(p, data?.os, data?.arch)) return 0;
+      if (p.artifacts && p.artifacts.length > 0) return 1;
+      if (p.namespace === 'mpvhub' || Boolean(p.extension)) return 2;
+      return 3;
+    };
+    return [...list].sort((a, b) => rank(a) - rank(b));
+  }, [packages, category, query, locale, data?.previewOnly, data?.os, data?.arch]);
+
+  const effectiveSubTab = isSimple && subTab === 'taps' ? 'catalog' : subTab;
 
   const requestPlan = async (
     req: { tapId?: string; packages?: string[]; recipeId?: string; shareCode?: string; upgradeAll?: boolean; removePackageId?: string; togglePackageId?: string; toggleEnabled?: boolean },
@@ -586,9 +598,9 @@ export default function StorePanel({
       <div class="card stack">
         <div class="row between">
           <div>
-            <h2 style={{ margin: 0 }}>{t('store.title')}</h2>
+            <h2 style={{ margin: '0 0 4px' }}>{t('store.title')}</h2>
             <div class="small muted">
-              Ed25519 · Slots · 5-Stage Shaders · L1/L2/L3
+              {isPro ? t('store.proSubtitle') : t('store.simpleSubtitle')}
             </div>
           </div>
           <div class="row">
@@ -601,30 +613,33 @@ export default function StorePanel({
                 {t('store.btnUpgradeAll', { count: upgradeableIds.length })}
               </button>
             )}
-            <select
-              style={{ width: 'auto', minWidth: '170px' }}
-              value={tapId}
-              onChange={(e) => setTapId((e.target as HTMLSelectElement).value)}
-            >
-              {(data?.taps || [{ id: 'official', name: 'mpvhub Official Registry' }]).map((tItem) => (
-                <option key={tItem.id} value={tItem.id}>{tItem.name}</option>
-              ))}
-            </select>
+            {isPro && (
+              <select
+                style={{ width: 'auto', minWidth: '170px' }}
+                value={tapId}
+                onChange={(e) => setTapId((e.target as HTMLSelectElement).value)}
+              >
+                {(data?.taps || [{ id: 'official', name: 'mpvhub Official Registry' }]).map((tItem) => (
+                  <option key={tItem.id} value={tItem.id}>{tItem.name}</option>
+                ))}
+              </select>
+            )}
             <button disabled={loading || busy} onClick={() => void loadIndex(tapId)}>{t('common.refresh')}</button>
           </div>
         </div>
 
-        <div class="row" style={{ flexWrap: 'wrap' }}>
-          {data?.verifiedKeyId && (
-            <span class="badge ok">Ed25519 ({data.verifiedKeyId} · #{data.index.serial})</span>
-          )}
-          {data?.unsigned && <span class="badge warn">Unsigned Tap</span>}
-          {data?.previewOnly && !data.securityError && (
-            <span class="badge warn">{t('store.previewBanner')}</span>
-          )}
-          {data?.os && <span class="badge">{data.os}/{data.arch}</span>}
-          <span class="badge">{t('store.tabInstalled', { count: installedList.length })}</span>
-        </div>
+        {(data?.verifiedKeyId || data?.unsigned || (data?.previewOnly && !data.securityError) || (isPro && data?.os)) && (
+          <div class="row" style={{ flexWrap: 'wrap' }}>
+            {data?.verifiedKeyId && (
+              <span class="badge ok">Ed25519 ({data.verifiedKeyId} · #{data.index.serial})</span>
+            )}
+            {data?.unsigned && <span class="badge warn">Unsigned Tap</span>}
+            {data?.previewOnly && !data.securityError && (
+              <span class="badge warn">{t('store.previewBanner')}</span>
+            )}
+            {isPro && data?.os && <span class="badge">{data.os}/{data.arch}</span>}
+          </div>
+        )}
 
         {data?.securityError && (
           <div class="banner err">{data.securityError}</div>
@@ -636,29 +651,33 @@ export default function StorePanel({
           <div class="banner">{data.stateWarning}</div>
         )}
         {errMsg && <div class="banner err">{errMsg}</div>}
-        {okMsg && <div class="banner" style={{ borderColor: 'rgba(60,208,112,0.45)', background: 'rgba(60,208,112,0.12)', color: '#8ef5b3' }}>{okMsg}</div>}
+        {okMsg && <div class="banner ok">{okMsg}</div>}
 
         <div class="row" style={{ borderTop: '1px solid var(--border)', paddingTop: '12px', flexWrap: 'wrap' }}>
-          <button class={subTab === 'catalog' ? 'primary' : ''} onClick={() => setSubTab('catalog')}>
-            {t('store.tabCatalog', { count: packages.length })}
-          </button>
-          <button class={subTab === 'recipes' ? 'primary' : ''} onClick={() => setSubTab('recipes')}>
-            {t('store.tabRecipes', { count: recipes.length })}
-          </button>
-          <button class={subTab === 'installed' ? 'primary' : ''} onClick={() => setSubTab('installed')}>
-            {t('store.tabInstalled', { count: installedList.length })}
-          </button>
-          <button class={subTab === 'taps' ? 'primary' : ''} onClick={() => setSubTab('taps')}>
-            {t('store.tabTaps', { count: data?.taps?.length || 1 })}
-          </button>
+          <div class="seg-group">
+            <button type="button" class={`seg-btn ${effectiveSubTab === 'catalog' ? 'active' : ''}`} onClick={() => setSubTab('catalog')}>
+              {t('store.tabCatalog', { count: packages.length })}
+            </button>
+            <button type="button" class={`seg-btn ${effectiveSubTab === 'recipes' ? 'active' : ''}`} onClick={() => setSubTab('recipes')}>
+              {t('store.tabRecipes', { count: recipes.length })}
+            </button>
+            <button type="button" class={`seg-btn ${effectiveSubTab === 'installed' ? 'active' : ''}`} onClick={() => setSubTab('installed')}>
+              {t('store.tabInstalled', { count: installedList.length })}
+            </button>
+            {isPro && (
+              <button type="button" class={`seg-btn ${effectiveSubTab === 'taps' ? 'active' : ''}`} onClick={() => setSubTab('taps')}>
+                {t('store.tabTaps', { count: data?.taps?.length || 1 })}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
       {/* Sub-tab 1: Catalog */}
-      {subTab === 'catalog' && (
+      {effectiveSubTab === 'catalog' && (
         <div class="stack">
-          <div class="card row between" style={{ flexWrap: 'wrap', gap: '8px' }}>
-            <div class="row" style={{ flexWrap: 'wrap' }}>
+          <div class="card row between" style={{ flexWrap: 'wrap', gap: '8px', padding: '12px 16px' }}>
+            <div class="row" style={{ flexWrap: 'wrap', gap: '6px' }}>
               {[
                 ['all', t('store.catAll')],
                 ['extension', t('store.catExt')],
@@ -667,7 +686,13 @@ export default function StorePanel({
                 ['shader', t('store.catShader')],
                 ['font', t('store.catFont')],
               ].map(([k, label]) => (
-                <button key={k} class={category === k ? 'primary' : ''} onClick={() => setCategory(k)}>
+                <button
+                  key={k}
+                  type="button"
+                  class={category === k ? 'primary' : 'ghost'}
+                  style={{ padding: '5px 10px', fontSize: '12.5px' }}
+                  onClick={() => setCategory(k)}
+                >
                   {label}
                 </button>
               ))}
@@ -697,34 +722,39 @@ export default function StorePanel({
                     ? t('store.pendingRelease')
                     : t('store.unsupportedPlatform', { os: data?.os || 'os', arch: data?.arch || 'arch' });
                 const loc = pickPkgText(pkg, locale);
+                // Keep card badges crisp (<= 2 high-signal badges in Simple mode; full risk badges always shown in Confirm Modal!)
+                const highRiskBadges = (pkg.riskBadges || []).filter((b) => b !== 'pure-script');
+                const visibleRisks = isPro ? highRiskBadges : highRiskBadges.slice(0, 1);
                 return (
-                  <div key={pkg.id} class="card stack" style={{ justifyContent: 'space-between' }}>
+                  <div key={pkg.id} class="card stack" style={{ justifyContent: 'space-between', gap: '12px' }}>
                     <div class="stack" style={{ gap: '6px' }}>
-                      <div class="row between">
+                      <div class="row between" style={{ flexWrap: 'nowrap' }}>
                         <strong>{loc.name}</strong>
                         <span class="small muted">v{pkg.version}</span>
                       </div>
                       <div class="small muted">
-                        <code>{pkg.id}</code>{pkg.license ? ` · ${pkg.license}` : ''}
+                        <code>{pkg.id}</code>{isPro && pkg.license ? ` · ${pkg.license}` : ''}
                       </div>
                       <div class="small">{loc.summary}</div>
-                      <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-                        {(pkg.riskBadges && pkg.riskBadges.length > 0 ? pkg.riskBadges : ['pure-script']).map((b) => {
-                          const r = riskLabel(b);
-                          return <span key={b} class={r.cls}>{r.text}</span>;
-                        })}
-                        {(pkg.provides || []).map((slot) => (
-                          <span key={slot} class="badge">{slot}</span>
-                        ))}
-                        {pkg.extension && <span class="badge ok">L3 {pkg.extension.protocol}</span>}
-                        {(pkg.shaders || []).map((sh) => (
-                          <span key={sh.path} class="badge">{sh.stage}</span>
-                        ))}
-                      </div>
-                      {pkg.requires && pkg.requires.length > 0 && (
+                      {(visibleRisks.length > 0 || pkg.extension || (isPro && ((pkg.provides?.length || 0) > 0 || (pkg.shaders?.length || 0) > 0))) && (
+                        <div class="row" style={{ gap: '5px', flexWrap: 'wrap' }}>
+                          {visibleRisks.map((b) => {
+                            const r = riskLabel(b);
+                            return <span key={b} class={r.cls}>{r.text}</span>;
+                          })}
+                          {pkg.extension && <span class="badge accent">L3 {isPro ? pkg.extension.protocol : ''}</span>}
+                          {isPro && (pkg.provides || []).map((slot) => (
+                            <span key={slot} class="badge">{slot}</span>
+                          ))}
+                          {isPro && (pkg.shaders || []).map((sh) => (
+                            <span key={sh.path} class="badge">{sh.stage}</span>
+                          ))}
+                        </div>
+                      )}
+                      {isPro && pkg.requires && pkg.requires.length > 0 && (
                         <div class="small muted">{t('store.requires', { list: pkg.requires.join(', ') })}</div>
                       )}
-                      {pkg.recommends && pkg.recommends.length > 0 && (
+                      {isPro && pkg.recommends && pkg.recommends.length > 0 && (
                         <div class="small muted">{t('store.recommends', { list: pkg.recommends.join(', ') })}</div>
                       )}
                     </div>
@@ -780,87 +810,103 @@ export default function StorePanel({
       )}
 
       {/* Sub-tab 2: Recipes & 2KB Share Code */}
-      {subTab === 'recipes' && (
+      {effectiveSubTab === 'recipes' && (
         <div class="stack">
-          <div class="card stack">
-            <div class="row between" style={{ flexWrap: 'wrap', gap: '8px' }}>
-              <div>
-                <strong>{t('store.shareTitle')}</strong>
-                <div class="small muted">{t('store.shareDesc')}</div>
-              </div>
-              <button disabled={busy} onClick={() => void exportShareCode()}>{t('store.shareExportBtn')}</button>
-            </div>
-            {exportedCode && (
-              <div class="stack" style={{ gap: '4px' }}>
-                <span class="small muted">{t('store.shareExported', { bytes: exportedBytes })}</span>
-                <div class="row" style={{ gap: '8px' }}>
-                  <input
-                    type="text"
-                    readOnly
-                    value={exportedCode}
-                    onClick={(e) => (e.target as HTMLInputElement).select()}
-                    style={{ flex: 1, fontFamily: 'monospace', fontSize: '12px' }}
-                  />
-                  <button type="button" onClick={copyShareCode}>
-                    {shareCopied ? t('common.copied') : t('common.copy')}
-                  </button>
+          {isPro && (
+            <div class="card stack">
+              <div class="row between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+                <div>
+                  <strong>{t('store.shareTitle')}</strong>
+                  <div class="small muted">{t('store.shareDesc')}</div>
                 </div>
+                <button disabled={busy} onClick={() => void exportShareCode()}>{t('store.shareExportBtn')}</button>
               </div>
-            )}
-            <div class="row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-              <input
-                type="text"
-                placeholder={t('store.shareImportPlaceholder')}
-                value={importCode}
-                onInput={(e) => setImportCode((e.target as HTMLInputElement).value)}
-                style={{ flex: 1, minWidth: '240px', fontFamily: 'monospace', fontSize: '12px' }}
-              />
-              <button
-                class="primary"
-                disabled={busy || !importCode.trim() || Boolean(data?.expired)}
-                onClick={() => void requestPlan({ shareCode: importCode.trim() }, t('store.shareTitle'))}
-              >
-                {t('store.shareImportBtn')}
-              </button>
+              {exportedCode && (
+                <div class="stack" style={{ gap: '4px' }}>
+                  <span class="small muted">{t('store.shareExported', { bytes: exportedBytes })}</span>
+                  <div class="row" style={{ gap: '8px' }}>
+                    <input
+                      type="text"
+                      readOnly
+                      value={exportedCode}
+                      onClick={(e) => (e.target as HTMLInputElement).select()}
+                      style={{ flex: 1, fontFamily: 'monospace', fontSize: '12px' }}
+                    />
+                    <button type="button" onClick={copyShareCode}>
+                      {shareCopied ? t('common.copied') : t('common.copy')}
+                    </button>
+                  </div>
+                </div>
+              )}
+              <div class="row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                <input
+                  type="text"
+                  placeholder={t('store.shareImportPlaceholder')}
+                  value={importCode}
+                  onInput={(e) => setImportCode((e.target as HTMLInputElement).value)}
+                  style={{ flex: 1, minWidth: '240px', fontFamily: 'monospace', fontSize: '12px' }}
+                />
+                <button
+                  class="primary"
+                  disabled={busy || !importCode.trim() || Boolean(data?.expired)}
+                  onClick={() => void requestPlan({ shareCode: importCode.trim() }, t('store.shareTitle'))}
+                >
+                  {t('store.shareImportBtn')}
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 340px), 1fr))', gap: '12px' }}>
             {recipes.map((rec) => {
               const loc = pickRecipeText(rec, locale);
               const osOpts = rec.osOptions?.[data?.os || 'linux'] || {};
               const mergedOpts = { ...(rec.options || {}), ...osOpts };
+              const optEntries = Object.entries(mergedOpts);
               const recipeReady = !data?.previewOnly && rec.packages.every((pid) => {
                 const p = pkgById[pid];
                 return Boolean(p && hasInstallableArtifact(p, data?.os, data?.arch));
               });
               return (
                 <div key={rec.id} class="card stack" style={{ justifyContent: 'space-between' }}>
-                  <div class="stack" style={{ gap: '8px' }}>
+                  <div class="stack" style={{ gap: '10px' }}>
                     <div class="row between">
                       <h3 style={{ margin: 0 }}>{loc.name}</h3>
-                      <span class="badge">{rec.id}</span>
+                      {isPro && <span class="badge">{rec.id}</span>}
                     </div>
                     <div class="small muted">{loc.description}</div>
                     <div>
-                      <div class="small muted" style={{ marginBottom: '4px' }}>{t('store.recipeIncludes')}</div>
+                      <div class="small muted" style={{ marginBottom: '5px' }}>{t('store.recipeIncludes')}</div>
                       <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-                        {rec.packages.map((pid) => (
-                          <span key={pid} class="badge">{pid}</span>
-                        ))}
+                        {rec.packages.map((pid) => {
+                          const p = pkgById[pid];
+                          const label = (!isPro && p) ? pickPkgText(p, locale).name : pid;
+                          return <span key={pid} class="badge">{label}</span>;
+                        })}
                       </div>
                     </div>
-                    {Object.keys(mergedOpts).length > 0 && (
-                      <div>
-                        <div class="small muted" style={{ marginBottom: '4px' }}>
-                          {t('store.recipeOpts', { os: data?.os || 'linux' })}
+                    {optEntries.length > 0 && (
+                      isPro ? (
+                        <div>
+                          <div class="small muted" style={{ marginBottom: '4px' }}>
+                            {t('store.recipeOpts', { os: data?.os || 'linux' })}
+                          </div>
+                          <div class="small" style={{ background: 'var(--panel-inset)', borderRadius: '8px', padding: '8px 10px', fontFamily: 'monospace' }}>
+                            {optEntries.map(([k, v]) => (
+                              <div key={k}>{k}={v}</div>
+                            ))}
+                          </div>
                         </div>
-                        <div class="small" style={{ background: '#10141c', borderRadius: '6px', padding: '8px', fontFamily: 'monospace' }}>
-                          {Object.entries(mergedOpts).map(([k, v]) => (
-                            <div key={k}>{k}={v}</div>
-                          ))}
-                        </div>
-                      </div>
+                      ) : (
+                        <details class="disclosure">
+                          <summary>▸ {t('store.recipeToggleOpts', { count: optEntries.length })}</summary>
+                          <div class="small" style={{ background: 'var(--panel-inset)', borderRadius: '8px', padding: '8px 10px', fontFamily: 'monospace', marginTop: '6px' }}>
+                            {optEntries.map(([k, v]) => (
+                              <div key={k}>{k}={v}</div>
+                            ))}
+                          </div>
+                        </details>
+                      )
                     )}
                   </div>
                   <div class="row between" style={{ paddingTop: '8px', borderTop: '1px solid var(--border)' }}>
@@ -889,7 +935,7 @@ export default function StorePanel({
       )}
 
       {/* Sub-tab 3: Installed & L1/L2 Script-Opts */}
-      {subTab === 'installed' && (
+      {effectiveSubTab === 'installed' && (
         <div class="stack">
           <div class="card stack">
             <h3 style={{ margin: 0 }}>{t('store.installedHeading', { count: installedList.length })}</h3>
@@ -1105,40 +1151,42 @@ export default function StorePanel({
                 })}
               </div>
 
-              {/* L0 Raw KV append */}
-              <div class="row" style={{ paddingTop: '6px' }}>
-                <input
-                  type="text"
-                  placeholder={t('store.optRawKeyPlaceholder')}
-                  value={newOptKey}
-                  onInput={(e) => setNewOptKey((e.target as HTMLInputElement).value)}
-                  style={{ maxWidth: '200px' }}
-                />
-                <input
-                  type="text"
-                  placeholder={t('store.optRawValPlaceholder')}
-                  value={newOptVal}
-                  onInput={(e) => setNewOptVal((e.target as HTMLInputElement).value)}
-                  style={{ maxWidth: '200px' }}
-                />
-                <button
-                  onClick={() => {
-                    const k = newOptKey.trim();
-                    if (!k) return;
-                    setOptDraft({ ...optDraft, [k]: newOptVal.trim() });
-                    if (!optForm.fields.some((f) => f.key === k)) {
-                      setOptForm({
-                        ...optForm,
-                        fields: [...optForm.fields, { key: k, label: k, type: 'string', value: newOptVal.trim(), source: 'raw-kv' }],
-                      });
-                    }
-                    setNewOptKey('');
-                    setNewOptVal('');
-                  }}
-                >
-                  {t('store.optRawAdd')}
-                </button>
-              </div>
+              {/* L0 Raw KV append (Pro only) */}
+              {isPro && (
+                <div class="row" style={{ paddingTop: '6px' }}>
+                  <input
+                    type="text"
+                    placeholder={t('store.optRawKeyPlaceholder')}
+                    value={newOptKey}
+                    onInput={(e) => setNewOptKey((e.target as HTMLInputElement).value)}
+                    style={{ maxWidth: '200px' }}
+                  />
+                  <input
+                    type="text"
+                    placeholder={t('store.optRawValPlaceholder')}
+                    value={newOptVal}
+                    onInput={(e) => setNewOptVal((e.target as HTMLInputElement).value)}
+                    style={{ maxWidth: '200px' }}
+                  />
+                  <button
+                    onClick={() => {
+                      const k = newOptKey.trim();
+                      if (!k) return;
+                      setOptDraft({ ...optDraft, [k]: newOptVal.trim() });
+                      if (!optForm.fields.some((f) => f.key === k)) {
+                        setOptForm({
+                          ...optForm,
+                          fields: [...optForm.fields, { key: k, label: k, type: 'string', value: newOptVal.trim(), source: 'raw-kv' }],
+                        });
+                      }
+                      setNewOptKey('');
+                      setNewOptVal('');
+                    }}
+                  >
+                    {t('store.optRawAdd')}
+                  </button>
+                </div>
+              )}
 
               <div class="row between">
                 <span class="small muted">{t('store.optFooterHint')}</span>
@@ -1151,8 +1199,8 @@ export default function StorePanel({
         </div>
       )}
 
-      {/* Sub-tab 4: Taps */}
-      {subTab === 'taps' && (
+      {/* Sub-tab 4: Taps (Pro only) */}
+      {isPro && effectiveSubTab === 'taps' && (
         <div class="stack">
           <div class="card stack">
             <h3 style={{ margin: 0 }}>{t('store.tapsHeading')}</h3>
@@ -1231,19 +1279,8 @@ export default function StorePanel({
 
       {/* Single-Confirmation Atomic ChangePlan Modal */}
       {pendingPlan && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(5, 8, 14, 0.78)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '16px',
-            zIndex: 100,
-          }}
-        >
-          <div class="card stack" style={{ maxWidth: '680px', width: '100%', maxHeight: '86vh', overflow: 'auto' }}>
+        <div class="modal-backdrop">
+          <div class="card modal-card stack" role="dialog" aria-modal="true">
             <div class="row between">
               <h3 style={{ margin: 0 }}>{t('store.modalTitle', { title: pendingPlan.title })}</h3>
               <button disabled={busy} onClick={() => { setPendingPlan(null); setErrMsg(''); }}>{t('common.cancel')}</button>

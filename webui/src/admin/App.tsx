@@ -5,6 +5,9 @@ import type { PreviewStatus } from './MpvConfPanel';
 import type { StoreProgress } from './StorePanel';
 import type { PublicInstance } from '../shared/types';
 import { LocaleSwitcher, translate, useI18n } from '../i18n';
+import { UiModeSwitcher, useUiMode } from './uiMode';
+import SetupWizard from './SetupWizard';
+import { IconDoctor, IconHome, IconPhone, IconPuzzle, IconSliders, IconSparkles, IconStore } from '../shared/Icons';
 
 type ExtPanelModule = typeof import('./ExtPanel');
 type DoctorPanelModule = typeof import('./DoctorPanel');
@@ -32,6 +35,7 @@ type NavKey = 'overview' | 'doctor' | 'mpvconf' | 'companion' | 'store' | `ext:$
 
 export function App() {
   const { t } = useI18n();
+  const { isSimple, isPro, onboardingDone } = useUiMode();
   const [authState, setAuthState] = useState<'loading' | 'ready' | 'unauth'>('loading');
   const [status, setStatus] = useState<AdminStatus | null>(null);
   const [activeNav, setActiveNav] = useState<NavKey>('overview');
@@ -41,6 +45,7 @@ export function App() {
   const [bridgeBusy, setBridgeBusy] = useState(false);
   const [bridgeMsg, setBridgeMsg] = useState('');
   const [bridgeErr, setBridgeErr] = useState('');
+  const [manualWizardOpen, setManualWizardOpen] = useState(false);
   const [telemetry, setTelemetry] = useState<PreviewStatus | null>(null);
   const [storeProgress, setStoreProgress] = useState<StoreProgress | null>(null);
   const [storeVersion, setStoreVersion] = useState<number>(0);
@@ -76,13 +81,15 @@ export function App() {
         setStatus((prev) => prev ? { ...prev, instances: parsed.payload?.instances || [] } : prev);
       } catch { /* ignore */ }
     });
-    es.addEventListener('companion.status', (ev) => {
+    es.addEventListener('companion.changed', (ev) => {
       try {
         const parsed = JSON.parse((ev as MessageEvent).data);
-        setStatus((prev) => prev ? { ...prev, companion: parsed.payload } : prev);
+        if (parsed.payload) {
+          setStatus((prev) => prev ? { ...prev, companion: parsed.payload } : prev);
+        }
       } catch { /* ignore */ }
     });
-    es.addEventListener('telemetry', (ev) => {
+    es.addEventListener('preview.telemetry', (ev) => {
       try {
         const parsed = JSON.parse((ev as MessageEvent).data);
         if (parsed.payload) setTelemetry(parsed.payload);
@@ -188,90 +195,102 @@ export function App() {
   const selectedExtId = activeNav.startsWith('ext:') ? activeNav.slice(4) : '';
   const selectedExt = activeExtensions.find((e) => e.pluginId === selectedExtId) || null;
 
-  const installBridge = async () => {
+  const installBridge = async (bindKeyOverride?: boolean): Promise<boolean> => {
+    const useKey = bindKeyOverride !== undefined ? bindKeyOverride : bridgeBindKey;
     setBridgeBusy(true);
     setBridgeMsg('');
     setBridgeErr('');
     try {
       const res = await adminPost<{ ok: boolean; bridge: BridgeStatus }>('/api/admin/init', {
-        bindKey: bridgeBindKey ? 'Ctrl+,' : '',
+        bindKey: useKey ? 'Ctrl+,' : '',
       });
       setStatus((prev) => (prev ? { ...prev, bridge: res.bridge } : prev));
       setBridgeMsg(t('overview.bridgeDone', { path: res.bridge.scriptPath || 'scripts/mpvhub.lua' }));
+      return true;
     } catch (e) {
       setBridgeErr((e as Error).message);
+      return false;
     } finally {
       setBridgeBusy(false);
     }
   };
 
+  const autoShowWizard = Boolean(status && !onboardingDone && !status.bridge?.installed && instances.length === 0);
+  const showWizard = manualWizardOpen || autoShowWizard;
+  const showBridgeCard = Boolean(!showWizard && status?.mpvConfigDir && status?.bridge && (!status.bridge.installed || !status.bridge.upToDate));
+
   return (
     <div class="admin-shell">
-      <aside class="admin-aside stack">
-        <div class="stack" style={{ gap: '6px' }}>
-          <div class="row between">
-            <div style={{ fontSize: '18px', fontWeight: 700 }}>mpvhub Studio</div>
-            <LocaleSwitcher compact />
+      <aside class="admin-aside">
+        <div class="stack" style={{ gap: '14px' }}>
+          <div class="admin-brand stack" style={{ gap: '3px' }}>
+            <div style={{ fontSize: '17px', fontWeight: 700, letterSpacing: '-0.01em' }}>mpvhub Studio</div>
+            <div class="small muted">{t('admin.subtitle')}</div>
           </div>
-          <div class="small muted">{t('admin.subtitle')}</div>
+
+          <nav class="stack" style={{ gap: '3px' }}>
+            <button
+              class={`nav-item ${activeNav === 'overview' ? 'active' : ''}`}
+              onClick={() => setActiveNav('overview')}
+            >
+              <IconHome />
+              <span>{t('admin.nav.overview', { count: instances.length })}</span>
+            </button>
+            <button
+              class={`nav-item ${activeNav === 'doctor' ? 'active' : ''}`}
+              onClick={() => setActiveNav('doctor')}
+            >
+              <IconDoctor />
+              <span>{t('admin.nav.doctor')}</span>
+            </button>
+            <button
+              class={`nav-item ${activeNav === 'mpvconf' ? 'active' : ''}`}
+              onClick={() => setActiveNav('mpvconf')}
+            >
+              <IconSliders />
+              <span>{t('admin.nav.mpvconf')}</span>
+            </button>
+            <button
+              class={`nav-item ${activeNav === 'store' ? 'active' : ''}`}
+              onClick={() => setActiveNav('store')}
+            >
+              <IconStore />
+              <span>{t('admin.nav.store')}</span>
+            </button>
+            <button
+              class={`nav-item ${activeNav === 'companion' ? 'active' : ''}`}
+              onClick={() => setActiveNav('companion')}
+            >
+              <IconPhone />
+              <span>{t('admin.nav.companion')}</span>
+              {status?.companion?.running && <span class="badge ok" style={{ marginLeft: 'auto', padding: '1px 6px' }}>ON</span>}
+            </button>
+          </nav>
+
+          {activeExtensions.length > 0 && (
+            <div class="stack" style={{ gap: '4px', paddingTop: '10px', borderTop: '1px solid var(--border)' }}>
+              <div class="small muted" style={{ padding: '0 8px' }}>{t('admin.nav.extensions')}</div>
+              {activeExtensions.map((ext) => (
+                <button
+                  key={ext.pluginId}
+                  class={`nav-item ${activeNav === `ext:${ext.pluginId}` ? 'active' : ''}`}
+                  onClick={() => setActiveNav(`ext:${ext.pluginId}`)}
+                >
+                  <IconPuzzle />
+                  <span>{ext.displayName}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
-        <nav class="stack" style={{ gap: '6px' }}>
-          <button
-            class={activeNav === 'overview' ? 'primary' : ''}
-            style={{ textAlign: 'left' }}
-            onClick={() => setActiveNav('overview')}
-          >
-            {t('admin.nav.overview', { count: instances.length })}
-          </button>
-          <button
-            class={activeNav === 'doctor' ? 'primary' : ''}
-            style={{ textAlign: 'left' }}
-            onClick={() => setActiveNav('doctor')}
-          >
-            {t('admin.nav.doctor')}
-          </button>
-          <button
-            class={activeNav === 'mpvconf' ? 'primary' : ''}
-            style={{ textAlign: 'left' }}
-            onClick={() => setActiveNav('mpvconf')}
-          >
-            {t('admin.nav.mpvconf')}
-          </button>
-          <button
-            class={activeNav === 'companion' ? 'primary' : ''}
-            style={{ textAlign: 'left' }}
-            onClick={() => setActiveNav('companion')}
-          >
-            {t('admin.nav.companion')} {status?.companion?.running ? '●' : ''}
-          </button>
-          <button
-            class={activeNav === 'store' ? 'primary' : ''}
-            style={{ textAlign: 'left' }}
-            onClick={() => setActiveNav('store')}
-          >
-            {t('admin.nav.store')}
-          </button>
-        </nav>
-
-        {activeExtensions.length > 0 && (
-          <div class="stack" style={{ gap: '6px', marginTop: '8px', paddingTop: '12px', borderTop: '1px solid var(--border)' }}>
-            <div class="small muted">{t('admin.nav.extensions')}</div>
-            {activeExtensions.map((ext) => (
-              <button
-                key={ext.pluginId}
-                class={activeNav === `ext:${ext.pluginId}` ? 'primary' : ''}
-                style={{ textAlign: 'left' }}
-                onClick={() => setActiveNav(`ext:${ext.pluginId}`)}
-              >
-                {ext.displayName}
-              </button>
-            ))}
-          </div>
-        )}
+        <div class="aside-footer">
+          <UiModeSwitcher />
+          <LocaleSwitcher />
+        </div>
       </aside>
 
-      <main style={{ padding: '20px', maxWidth: '1080px', width: '100%' }} class="stack">
+      <main class="admin-main stack">
         {sseBanner && (
           <div class="banner err row between">
             <span>{sseBanner}</span>
@@ -299,11 +318,24 @@ export function App() {
 
         {activeNav === 'overview' && (
           <div class="stack">
-            {status?.mpvConfigDir && status?.bridge && (!status.bridge.installed || !status.bridge.upToDate) && (
-              <div class="card stack" style={{ borderColor: 'rgba(95, 168, 255, 0.45)' }}>
+            {showWizard && (
+              <SetupWizard
+                hasConfigDir={Boolean(status?.mpvConfigDir)}
+                bridgeInstalled={Boolean(status?.bridge?.installed)}
+                onInstallBridge={(bk) => installBridge(bk)}
+                onApplyPreset={(opts, reason) => {
+                  setPendingFix({ options: opts, reason });
+                  setActiveNav('mpvconf');
+                }}
+                onClose={() => setManualWizardOpen(false)}
+              />
+            )}
+
+            {showBridgeCard && (
+              <div class="wizard-card stack">
                 <div class="row between">
-                  <strong>{status.bridge.installed ? t('overview.bridgeUpdateTitle') : t('overview.bridgeTitle')}</strong>
-                  <code class="small muted">scripts/mpvhub.lua</code>
+                  <strong>{status!.bridge!.installed ? t('overview.bridgeUpdateTitle') : t('overview.bridgeTitle')}</strong>
+                  {isPro && <code class="small muted">scripts/mpvhub.lua</code>}
                 </div>
                 <div class="small muted">{t('overview.bridgeDesc')}</div>
                 <div class="row between" style={{ flexWrap: 'wrap', gap: '8px' }}>
@@ -316,43 +348,88 @@ export function App() {
                     <span>{t('overview.bridgeBindKey')}</span>
                   </label>
                   <button class="primary" disabled={bridgeBusy} onClick={() => void installBridge()}>
-                    {status.bridge.installed ? t('overview.bridgeBtnUpdate') : t('overview.bridgeBtnInstall')}
+                    {status!.bridge!.installed ? t('overview.bridgeBtnUpdate') : t('overview.bridgeBtnInstall')}
                   </button>
                 </div>
                 {bridgeErr && <div class="banner err small">{bridgeErr}</div>}
-                {bridgeMsg && <div class="banner small">{bridgeMsg}</div>}
+                {bridgeMsg && <div class="banner ok small">{bridgeMsg}</div>}
               </div>
             )}
 
             <div class="card stack">
-              <h2 style={{ margin: 0 }}>{t('overview.title')}</h2>
+              <div class="row between">
+                <h2 style={{ margin: 0 }}>{t('overview.title')}</h2>
+                {!showWizard && (
+                  <button class="ghost small" onClick={() => setManualWizardOpen(true)}>
+                    <IconSparkles size={13} />
+                    <span>{t('wizard.reopenBtn')}</span>
+                  </button>
+                )}
+              </div>
+
               <div class="row" style={{ flexWrap: 'wrap' }}>
-                <span class="badge">{t('overview.configDir', { dir: status?.mpvConfigDir || t('overview.configDirOffline') })}</span>
-                <span class="badge ok">{t('overview.localSafePlane')}</span>
+                {isPro && (
+                  <>
+                    <span class="badge">{t('overview.configDir', { dir: status?.mpvConfigDir || t('overview.configDirOffline') })}</span>
+                    <span class="badge ok">{t('overview.localSafePlane')}</span>
+                  </>
+                )}
                 <span class="badge">{t('overview.activeCount', { count: instances.length })}</span>
                 {status?.bridge?.installed && status.bridge.upToDate && (
                   <span class="badge ok">{t('overview.bridgeInstalled')}</span>
                 )}
               </div>
+
+              {bridgeErr && !showBridgeCard && <div class="banner err small">{bridgeErr}</div>}
               {bridgeMsg && status?.bridge?.installed && status.bridge.upToDate && (
-                <div class="banner small">{bridgeMsg}</div>
+                <div class="banner ok small">{bridgeMsg}</div>
               )}
+
               {instances.length === 0 ? (
                 <div class="stack">
-                  <p class="muted" style={{ margin: 0 }}>{t('overview.noInstancesHint')}</p>
-                  <div class="row" style={{ flexWrap: 'wrap' }}>
-                    <button class="primary" onClick={() => setActiveNav('doctor')}>{t('overview.btnDoctor')}</button>
-                    <button onClick={() => setActiveNav('store')}>{t('overview.btnStore')}</button>
-                    <button onClick={() => setActiveNav('mpvconf')}>{t('overview.btnMpvConf')}</button>
+                  <p class="small muted" style={{ margin: 0 }}>
+                    {isSimple ? t('overview.simpleHint') : t('overview.noInstancesHint')}
+                  </p>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
+                    <button type="button" class="task-card" onClick={() => setActiveNav('mpvconf')}>
+                      <div class="row" style={{ color: 'var(--accent)' }}>
+                        <IconSliders />
+                        <strong style={{ color: 'var(--text)' }}>{t('overview.taskConfigTitle')}</strong>
+                      </div>
+                      <span class="small muted">{t('overview.taskConfigDesc')}</span>
+                    </button>
+                    <button type="button" class="task-card" onClick={() => setActiveNav('store')}>
+                      <div class="row" style={{ color: 'var(--accent)' }}>
+                        <IconStore />
+                        <strong style={{ color: 'var(--text)' }}>{t('overview.taskStoreTitle')}</strong>
+                      </div>
+                      <span class="small muted">{t('overview.taskStoreDesc')}</span>
+                    </button>
+                    <button type="button" class="task-card" onClick={() => setActiveNav('doctor')}>
+                      <div class="row" style={{ color: 'var(--accent)' }}>
+                        <IconDoctor />
+                        <strong style={{ color: 'var(--text)' }}>{t('overview.taskDoctorTitle')}</strong>
+                      </div>
+                      <span class="small muted">{t('overview.taskDoctorDesc')}</span>
+                    </button>
+                    <button type="button" class="task-card" onClick={() => setActiveNav('companion')}>
+                      <div class="row" style={{ color: 'var(--accent)' }}>
+                        <IconPhone />
+                        <strong style={{ color: 'var(--text)' }}>{t('overview.taskPhoneTitle')}</strong>
+                      </div>
+                      <span class="small muted">{t('overview.taskPhoneDesc')}</span>
+                    </button>
                   </div>
                 </div>
               ) : (
                 <div class="stack">
                   {instances.map((inst) => (
-                    <div key={inst.instanceId} class="card row between" style={{ background: '#11151e' }}>
+                    <div key={inst.instanceId} class="card inset row between">
                       <div>
                         <strong>{inst.displayName}</strong>
-                        <div class="small muted">{t('overview.instanceMeta', { pid: inst.mpvPid, id: inst.instanceId })}</div>
+                        {isPro && (
+                          <div class="small muted">{t('overview.instanceMeta', { pid: inst.mpvPid, id: inst.instanceId })}</div>
+                        )}
                       </div>
                       <div class="row">
                         {(inst.extensions || []).filter((e) => e.capabilities?.adminSchema).map((ext) => (

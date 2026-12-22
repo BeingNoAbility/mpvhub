@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { adminGet, adminPost } from './api';
 import { useI18n } from '../i18n';
+import { useUiMode } from './uiMode';
 
 export interface CompanionStatus {
   running: boolean;
@@ -25,6 +26,7 @@ export function CompanionPanel({
   onStatusChange: (next: CompanionStatus) => void;
 }) {
   const { t } = useI18n();
+  const { isPro } = useUiMode();
   const [busy, setBusy] = useState(false);
   const [selectedIp, setSelectedIp] = useState(status?.selectedIp || '');
   const [nowMs, setNowMs] = useState(Date.now());
@@ -38,8 +40,8 @@ export function CompanionPanel({
 
   useEffect(() => {
     if (!status?.running || !status.pairing) return;
-    const t = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(t);
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
   }, [status?.running, status?.pairing?.expiresAt]);
 
   const remainSec = status?.pairing ? Math.max(0, Math.ceil((status.pairing.expiresAt - nowMs) / 1000)) : 0;
@@ -99,12 +101,28 @@ export function CompanionPanel({
     ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(status.pairing.qrSvg)}`
     : '';
 
+  const networkControls = status && (
+    <div class="stack" style={{ gap: '10px', marginTop: isPro ? 0 : '10px' }}>
+      <div class="stack" style={{ gap: '6px' }}>
+        <label class="small muted">{t('compAdmin.selectLan')}</label>
+        <select value={selectedIp} onChange={(e) => void refreshForIp((e.target as HTMLSelectElement).value)}>
+          {(status.lanInterfaces || []).map((ni) => (
+            <option key={ni.ip} value={ni.ip}>
+              {ni.ip} ({ni.name}){ni.default ? t('compAdmin.defaultNic') : ''}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div class="small muted">{t('compAdmin.firewallTip', { port: status.port })}</div>
+    </div>
+  );
+
   return (
     <div class="stack">
       <div class="card row between">
-        <div>
-          <h2 style={{ margin: '0 0 4px' }}>{t('compAdmin.title')}</h2>
-          <div class="small muted">{t('compAdmin.desc')}</div>
+        <div style={{ flex: '1 1 320px' }}>
+          <h2 style={{ margin: '0 0 4px' }}>{isPro ? t('compAdmin.title') : t('compAdmin.simpleTitle')}</h2>
+          <div class="small muted">{isPro ? t('compAdmin.desc') : t('compAdmin.simpleDesc')}</div>
         </div>
         <div class="row">
           <span class={status?.running ? 'badge ok' : 'badge'}>
@@ -119,7 +137,7 @@ export function CompanionPanel({
       {msg && <div class="banner">{msg}</div>}
 
       {status?.running && (
-        <div class="card" style={{ display: 'grid', gridTemplateColumns: 'minmax(220px, 240px) 1fr', gap: '20px', alignItems: 'start' }}>
+        <div class="card" style={{ display: 'grid', gridTemplateColumns: 'minmax(220px, 240px) 1fr', gap: '22px', alignItems: 'start' }}>
           <div class="stack" style={{ alignItems: 'center' }}>
             {qrSrc && remainSec > 0 ? (
               <img
@@ -128,7 +146,7 @@ export function CompanionPanel({
                 style={{ width: '220px', height: '220px', borderRadius: '10px', background: '#fff', padding: '6px' }}
               />
             ) : (
-              <div class="card small muted" style={{ width: '220px', height: '220px', display: 'grid', placeItems: 'center', textAlign: 'center' }}>
+              <div class="card inset small muted" style={{ width: '220px', height: '220px', display: 'grid', placeItems: 'center', textAlign: 'center' }}>
                 {t('compAdmin.qrExpired')}
               </div>
             )}
@@ -138,33 +156,22 @@ export function CompanionPanel({
           </div>
 
           <div class="stack">
-            <div class="stack" style={{ gap: '6px' }}>
-              <label class="small muted">{t('compAdmin.selectLan')}</label>
-              <select value={selectedIp} onChange={(e) => void refreshForIp((e.target as HTMLSelectElement).value)}>
-                {(status.lanInterfaces || []).map((ni) => (
-                  <option key={ni.ip} value={ni.ip}>
-                    {ni.ip} ({ni.name}){ni.default ? t('compAdmin.defaultNic') : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {status.pairing && remainSec > 0 && (
+              <div class="row between card inset">
+                <div>
+                  <div class="small muted">{t('compAdmin.shortCodeLabel')}</div>
+                  <div style={{ fontSize: '26px', fontWeight: 700, letterSpacing: '6px', marginTop: '4px', fontFamily: 'monospace' }}>
+                    {status.pairing.shortCode}
+                  </div>
+                </div>
+                <span class="badge warn">{t('compAdmin.remainSec', { sec: remainSec })}</span>
+              </div>
+            )}
 
             {status.baseUrl && (
               <div class="stack" style={{ gap: '4px' }}>
                 <label class="small muted">{t('compAdmin.phoneUrl')}</label>
                 <input type="text" readOnly value={status.baseUrl} onClick={(e) => (e.target as HTMLInputElement).select()} />
-              </div>
-            )}
-
-            {status.pairing && remainSec > 0 && (
-              <div class="row between card" style={{ background: '#11151e' }}>
-                <div>
-                  <div class="small muted">{t('compAdmin.shortCodeLabel')}</div>
-                  <div style={{ fontSize: '26px', fontWeight: 700, letterSpacing: '6px', marginTop: '4px' }}>
-                    {status.pairing.shortCode}
-                  </div>
-                </div>
-                <span class="badge warn">{t('compAdmin.remainSec', { sec: remainSec })}</span>
               </div>
             )}
 
@@ -175,7 +182,12 @@ export function CompanionPanel({
               </button>
             </div>
 
-            <div class="small muted">{t('compAdmin.firewallTip', { port: status.port })}</div>
+            {isPro ? networkControls : (
+              <details class="disclosure">
+                <summary>▸ {t('compAdmin.advNetwork')}</summary>
+                {networkControls}
+              </details>
+            )}
           </div>
         </div>
       )}

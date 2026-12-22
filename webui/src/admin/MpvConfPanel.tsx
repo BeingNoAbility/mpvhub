@@ -2,13 +2,17 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { adminGet, adminPost } from './api';
 import { DiffView } from './DiffView';
 import { useI18n, type MessageKey } from '../i18n';
+import { useUiMode } from './uiMode';
+import { IconBolt, IconRefresh } from '../shared/Icons';
 import type { CASConflictPayload, FileRevision, PublicInstance } from '../shared/types';
 
 interface ChoiceOption {
   value: string;
   label: string;
+  labelEn?: string;
   supported: boolean;
   unsupportedReason?: string;
+  unsupportedReasonEn?: string;
 }
 
 interface EnrichedOption {
@@ -18,6 +22,7 @@ interface EnrichedOption {
   labelZh: string;
   labelEn: string;
   description: string;
+  descriptionEn?: string;
   aliases?: string[];
   control: 'select' | 'bool' | 'number' | 'string';
   default: string;
@@ -107,11 +112,13 @@ export default function MpvConfPanel({
   onClearPendingFix: () => void;
 }) {
   const { t, locale } = useI18n();
+  const { isSimple, isPro } = useUiMode();
   const [data, setData] = useState<MpvConfResp | null>(null);
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [tier, setTier] = useState<'basic' | 'standard' | 'all'>('basic');
   const [group, setGroup] = useState('all');
   const [query, setQuery] = useState('');
+  const [modifiedOnly, setModifiedOnly] = useState(false);
   const [allOpts, setAllOpts] = useState<DynamicOpt[]>([]);
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -131,6 +138,9 @@ export default function MpvConfPanel({
   const previewTimersRef = useRef<Record<string, number>>({});
   const targetInstance = activeInstance || instances[0] || null;
   const preview = telemetry || data?.preview || { active: false, mode: 'none', hwdecFallback: false, deltaDrops3s: 0, estimatedVfFps: 0, paused: false, telemetryGray: true, timePos: 0 };
+
+  // Clamp tier to basic when switching to Simple mode so newcomers stay in the clean Top 20 view
+  const effectiveTier = isSimple ? 'basic' : tier;
 
   const loadConf = async () => {
     setLoading(true);
@@ -166,7 +176,7 @@ export default function MpvConfPanel({
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // Receive 1-click fix proposals from Config Doctor and immediately stage Diff + Dry-run
+  // Receive 1-click fix proposals from Config Doctor or Setup Wizard and immediately open Diff + Dry-run modal
   useEffect(() => {
     if (!pendingFix || !data) return;
     const nextDraft = { ...draft, ...pendingFix.options };
@@ -178,15 +188,15 @@ export default function MpvConfPanel({
 
   // Dynamic mpv --list-options search when in 'all' mode
   useEffect(() => {
-    if (tier !== 'all') return;
-    const t = window.setTimeout(async () => {
+    if (effectiveTier !== 'all') return;
+    const timer = window.setTimeout(async () => {
       try {
         const res = await adminGet<{ options?: DynamicOpt[] }>(`/api/admin/env?all=1&limit=80&q=${encodeURIComponent(query)}`);
         setAllOpts(res.options || []);
       } catch { /* ignore */ }
     }, 150);
-    return () => window.clearTimeout(t);
-  }, [tier, query]);
+    return () => window.clearTimeout(timer);
+  }, [effectiveTier, query]);
 
   const runStage = async (targetDraft: Record<string, string> = draft) => {
     setBusy(true);
@@ -233,6 +243,7 @@ export default function MpvConfPanel({
         };
       };
       if (err.status === 409 && err.body) {
+        setStaged(null);
         setConflict(err.body);
       } else if (err.status === 422 && err.body?.dryRun) {
         setStaged((prev) => prev ? { ...prev, dryRun: err.body?.dryRun } : { mpvConfDiff: '', managedDiff: '', stagedManagedText: '', dryRun: err.body?.dryRun });
@@ -273,12 +284,21 @@ export default function MpvConfPanel({
     }
   };
 
+  const catalogByKey = useMemo(() => {
+    const m: Record<string, EnrichedOption> = {};
+    for (const o of data?.catalog || []) m[o.key] = o;
+    return m;
+  }, [data]);
+
+  const modifiedCount = Object.keys(draft).length;
+
   const filteredCatalog = useMemo(() => {
     if (!data) return [];
     const q = query.trim().toLowerCase();
     return data.catalog.filter((opt) => {
-      if (q === '' && tier === 'basic' && opt.tier !== 'basic') return false;
+      if (q === '' && effectiveTier === 'basic' && opt.tier !== 'basic') return false;
       if (group !== 'all' && opt.group !== group) return false;
+      if (isPro && modifiedOnly && !(opt.key in draft)) return false;
       if (q === '') return true;
       return (
         opt.key.toLowerCase().includes(q) ||
@@ -287,116 +307,128 @@ export default function MpvConfPanel({
         (opt.aliases || []).some((a) => a.toLowerCase().includes(q))
       );
     });
-  }, [data, tier, group, query]);
+  }, [data, effectiveTier, group, query, isPro, modifiedOnly, draft]);
 
   if (loading) return <div class="card muted">{t('mpvconf.loading')}</div>;
   if (!data) return <div class="card banner err">{msg?.text || t('mpvconf.loadEmpty')}</div>;
 
+  const showPreviewBar = isPro || preview.active || Boolean(targetInstance);
+
   return (
-    <div class="stack" style={{ paddingBottom: '64px' }}>
+    <div class="stack">
       {/* Header + Telemetry Status Lights */}
-      <div class="card stack" style={{ gap: '10px' }}>
+      <div class="card stack" style={{ gap: '12px' }}>
         <div class="row between">
           <div>
-            <h2 style={{ margin: '0 0 4px' }}>{t('mpvconf.title')}</h2>
+            <h2 style={{ margin: '0 0 4px' }}>{isPro ? t('mpvconf.title') : t('mpvconf.simpleTitle')}</h2>
             <div class="small muted">
-              {t('mpvconf.subtitle', {
-                dir: data.env.configDir,
-                ver: data.capabilities?.version || t('mpvconf.unknownVer'),
-                count: data.capabilities?.optionCount || 0,
-              })}
+              {isPro
+                ? t('mpvconf.subtitle', {
+                  dir: data.env.configDir,
+                  ver: data.capabilities?.version || t('mpvconf.unknownVer'),
+                  count: data.capabilities?.optionCount || 0,
+                })
+                : t('mpvconf.simpleSubtitle')}
             </div>
           </div>
           <div class="row">
-            <button onClick={() => setShowSnaps((v) => !v)}>{t('mpvconf.snapshotsBtn', { count: data.snapshots?.length || 0 })}</button>
+            {isPro && (
+              <button onClick={() => setShowSnaps((v) => !v)}>{t('mpvconf.snapshotsBtn', { count: data.snapshots?.length || 0 })}</button>
+            )}
             <button class="primary" onClick={() => void runStage()} disabled={busy}>
-              {t('mpvconf.stageBtn')}
+              {isPro ? t('mpvconf.stageBtn') : t('mpvconf.simpleStageBtn')}
             </button>
           </div>
         </div>
 
-        {/* Live Preview & 3-Metric Telemetry Bar */}
-        <div class="row between card" style={{ background: '#11151e', padding: '10px 12px' }}>
-          <div class="row small">
-            <span class={preview.active ? 'badge ok' : 'badge'}>
-              {preview.active ? (preview.mode === 'sandbox' ? t('mpvconf.previewSandbox') : t('mpvconf.previewExternal')) : t('mpvconf.previewIdle')}
-            </span>
-            {preview.active && (
-              <>
-                <span class={preview.hwdecFallback ? 'badge warn' : 'badge ok'}>
-                  {t('mpvconf.hwdecLabel', {
-                    val: `${preview.hwdecCurrent || t('mpvconf.hwdecSoft')}${preview.hwdecFallback ? t('mpvconf.hwdecFallback') : ''}`,
-                  })}
-                </span>
-                <span class={preview.telemetryGray ? 'badge' : preview.deltaDrops3s > 3 ? 'badge err' : 'badge ok'}>
-                  {t('mpvconf.dropsLabel', { val: preview.telemetryGray ? t('mpvconf.dropsGray') : preview.deltaDrops3s })}
-                </span>
-                <span class="badge">{t('mpvconf.fpsLabel', { val: preview.estimatedVfFps || 0 })}</span>
-              </>
-            )}
-          </div>
-          <div class="row">
-            {!preview.active ? (
-              <>
-                {targetInstance && (
-                  <button
-                    onClick={async () => {
-                      try {
-                        await adminPost('/api/admin/preview/attach', { instanceId: targetInstance.instanceId });
-                        setMsg({ kind: 'ok', text: t('mpvconf.attachOk', { name: targetInstance.displayName }) });
-                      } catch (e) { setMsg({ kind: 'err', text: (e as Error).message }); }
-                    }}
-                  >
-                    {t('mpvconf.attachBtn', { name: targetInstance.displayName })}
-                  </button>
-                )}
+        {/* Live Preview & 3-Metric Telemetry Bar (shown in Pro, or when live window/preview is active) */}
+        {showPreviewBar && (
+          <div class="row between card inset" style={{ padding: '10px 14px' }}>
+            <div class="row small">
+              <span class={preview.active ? 'badge ok' : 'badge'}>
+                {preview.active ? (preview.mode === 'sandbox' ? t('mpvconf.previewSandbox') : t('mpvconf.previewExternal')) : t('mpvconf.previewIdle')}
+              </span>
+              {preview.active && (
+                <>
+                  <span class={preview.hwdecFallback ? 'badge warn' : 'badge ok'}>
+                    {t('mpvconf.hwdecLabel', {
+                      val: `${preview.hwdecCurrent || t('mpvconf.hwdecSoft')}${preview.hwdecFallback ? t('mpvconf.hwdecFallback') : ''}`,
+                    })}
+                  </span>
+                  <span class={preview.telemetryGray ? 'badge' : preview.deltaDrops3s > 3 ? 'badge err' : 'badge ok'}>
+                    {t('mpvconf.dropsLabel', { val: preview.telemetryGray ? t('mpvconf.dropsGray') : preview.deltaDrops3s })}
+                  </span>
+                  <span class="badge">{t('mpvconf.fpsLabel', { val: preview.estimatedVfFps || 0 })}</span>
+                </>
+              )}
+            </div>
+            <div class="row">
+              {!preview.active ? (
+                <>
+                  {targetInstance && (
+                    <button
+                      onClick={async () => {
+                        try {
+                          await adminPost('/api/admin/preview/attach', { instanceId: targetInstance.instanceId });
+                          setMsg({ kind: 'ok', text: t('mpvconf.attachOk', { name: targetInstance.displayName }) });
+                        } catch (e) { setMsg({ kind: 'err', text: (e as Error).message }); }
+                      }}
+                    >
+                      <IconBolt size={13} />
+                      <span>{t('mpvconf.attachBtn', { name: targetInstance.displayName }).replace(/^⚡\s*/, '')}</span>
+                    </button>
+                  )}
+                  {isPro && (
+                    <button
+                      onClick={async () => {
+                        try {
+                          await adminPost('/api/admin/preview/sandbox', {
+                            globalOptions: draft,
+                            instanceId: targetInstance?.instanceId || '',
+                          });
+                          setMsg({ kind: 'ok', text: t('mpvconf.sandboxOk') });
+                        } catch (e) { setMsg({ kind: 'err', text: (e as Error).message }); }
+                      }}
+                    >
+                      <IconRefresh size={13} />
+                      <span>{t('mpvconf.sandboxBtn').replace(/^🔄\s*/, '')}</span>
+                    </button>
+                  )}
+                </>
+              ) : (
                 <button
+                  class="danger"
                   onClick={async () => {
                     try {
-                      await adminPost('/api/admin/preview/sandbox', {
-                        globalOptions: draft,
-                        instanceId: targetInstance?.instanceId || '',
-                      });
-                      setMsg({ kind: 'ok', text: t('mpvconf.sandboxOk') });
-                    } catch (e) { setMsg({ kind: 'err', text: (e as Error).message }); }
+                      await adminPost('/api/admin/preview/stop', { commit: false });
+                      setMsg({ kind: 'ok', text: preview.mode === 'external' ? t('mpvconf.stopExternalOk') : t('mpvconf.stopSandboxOk') });
+                    } catch (e) {
+                      setMsg({ kind: 'err', text: t('mpvconf.stopErr', { msg: (e as Error).message }) });
+                    }
                   }}
                 >
-                  {t('mpvconf.sandboxBtn')}
+                  {t('mpvconf.stopBtn')}
                 </button>
-              </>
-            ) : (
-              <button
-                class="danger"
-                onClick={async () => {
-                  try {
-                    await adminPost('/api/admin/preview/stop', { commit: false });
-                    setMsg({ kind: 'ok', text: preview.mode === 'external' ? t('mpvconf.stopExternalOk') : t('mpvconf.stopSandboxOk') });
-                  } catch (e) {
-                    setMsg({ kind: 'err', text: t('mpvconf.stopErr', { msg: (e as Error).message }) });
-                  }
-                }}
-              >
-                {t('mpvconf.stopBtn')}
-              </button>
-            )}
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
-      {msg && <div class={msg.kind === 'err' ? 'banner err' : 'banner'}>{msg.text}</div>}
+      {msg && <div class={msg.kind === 'err' ? 'banner err' : 'banner ok'}>{msg.text}</div>}
 
       {/* Snapshot Rollback Drawer */}
-      {showSnaps && (
+      {isPro && showSnaps && (
         <div class="card stack">
           <div class="row between">
             <strong>{t('mpvconf.snapsTitle')}</strong>
-            <button onClick={() => setShowSnaps(false)}>{t('common.collapse')}</button>
+            <button class="ghost small" onClick={() => setShowSnaps(false)}>{t('common.collapse')}</button>
           </div>
           {!data.snapshots?.length ? (
             <div class="small muted">{t('mpvconf.snapsEmpty')}</div>
           ) : (
             data.snapshots.map((sn) => (
-              <div key={sn.id} class="row between small card" style={{ background: '#11151e', padding: '8px 12px' }}>
+              <div key={sn.id} class="row between small card inset" style={{ padding: '8px 12px' }}>
                 <div><strong>{sn.id}</strong> · <span class="muted">{sn.reason}</span></div>
                 <button
                   onClick={async () => {
@@ -458,48 +490,42 @@ export default function MpvConfPanel({
         </div>
       )}
 
-      {/* Staging Diff + Real mpv Dry-run Drawer */}
-      {staged && (
-        <div class="card stack" style={{ borderColor: 'var(--accent)' }}>
-          <div class="row between">
-            <strong>{t('mpvconf.stageTitle')}</strong>
-            <div class="row">
-              {staged.dryRun && (
-                <span class={staged.dryRun.ok ? 'badge ok' : 'badge err'}>
-                  {staged.dryRun.ok ? t('mpvconf.dryRunOk') : t('mpvconf.dryRunFail', { count: staged.dryRun.issues?.length || 1 })}
-                </span>
+      {/* Filter Bar: Pro Tier Segmented Control + Search + Groups */}
+      <div class="card stack" style={{ gap: '10px', padding: '14px 16px' }}>
+        <div class="row between" style={{ gap: '10px' }}>
+          {isPro ? (
+            <div class="row" style={{ gap: '8px' }}>
+              <div class="seg-group">
+                <button type="button" class={`seg-btn ${tier === 'basic' ? 'active' : ''}`} onClick={() => setTier('basic')}>{t('mpvconf.tierBasic')}</button>
+                <button type="button" class={`seg-btn ${tier === 'standard' ? 'active' : ''}`} onClick={() => setTier('standard')}>{t('mpvconf.tierStandard')}</button>
+                <button type="button" class={`seg-btn ${tier === 'all' ? 'active' : ''}`} onClick={() => setTier('all')}>{t('mpvconf.tierAll')}</button>
+              </div>
+              {tier !== 'all' && (
+                <button
+                  type="button"
+                  class={modifiedOnly ? 'primary' : 'ghost small'}
+                  onClick={() => setModifiedOnly((v) => !v)}
+                >
+                  {t('mpvconf.modifiedOnly', { count: modifiedCount })}
+                </button>
               )}
-              <button onClick={() => setStaged(null)}>{t('mpvconf.stageClose')}</button>
-              <button
-                class="primary"
-                disabled={busy || (staged.dryRun && !staged.dryRun.ok)}
-                onClick={() => void runCommit()}
-              >
-                {t('mpvconf.commitBtn')}
-              </button>
             </div>
-          </div>
-          {staged.dryRun?.issues && staged.dryRun.issues.length > 0 && (
-            <div class="banner err stack small" style={{ gap: '4px' }}>
-              {staged.dryRun.issues.map((iss, idx) => (
-                <div key={idx}>[{iss.severity}] {iss.file ? `${iss.file}:L${iss.line} ` : ''}{iss.message}</div>
+          ) : (
+            <div class="row" style={{ gap: '6px' }}>
+              {GROUPS.map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  class={group === g.id ? 'primary' : 'ghost'}
+                  style={{ padding: '5px 10px', fontSize: '12.5px' }}
+                  onClick={() => setGroup(g.id)}
+                >
+                  {t(g.labelKey)}
+                </button>
               ))}
             </div>
           )}
-          <DiffView diff={staged.mpvConfDiff} title={t('mpvconf.mpvConfDiffTitle')} />
-          <DiffView diff={staged.managedDiff} title={t('mpvconf.managedDiffTitle')} />
-        </div>
-      )}
-
-      {/* Filter Bar: Tier + Ctrl+K Search + Groups */}
-      <div class="card stack" style={{ gap: '10px' }}>
-        <div class="row between">
-          <div class="row">
-            <button class={tier === 'basic' ? 'primary' : ''} onClick={() => setTier('basic')}>{t('mpvconf.tierBasic')}</button>
-            <button class={tier === 'standard' ? 'primary' : ''} onClick={() => setTier('standard')}>{t('mpvconf.tierStandard')}</button>
-            <button class={tier === 'all' ? 'primary' : ''} onClick={() => setTier('all')}>{t('mpvconf.tierAll')}</button>
-          </div>
-          <div style={{ minWidth: '260px', flex: 1, maxWidth: '380px' }}>
+          <div style={{ minWidth: '260px', flex: isPro ? '0 1 320px' : '0 1 280px' }}>
             <input
               ref={searchRef}
               type="search"
@@ -509,10 +535,16 @@ export default function MpvConfPanel({
             />
           </div>
         </div>
-        {tier !== 'all' && (
+        {isPro && effectiveTier !== 'all' && (
           <div class="row" style={{ gap: '6px' }}>
             {GROUPS.map((g) => (
-              <button key={g.id} class={group === g.id ? 'primary' : ''} onClick={() => setGroup(g.id)}>
+              <button
+                key={g.id}
+                type="button"
+                class={group === g.id ? 'primary' : 'ghost'}
+                style={{ padding: '5px 10px', fontSize: '12.5px' }}
+                onClick={() => setGroup(g.id)}
+              >
                 {t(g.labelKey)}
               </button>
             ))}
@@ -521,8 +553,8 @@ export default function MpvConfPanel({
       </div>
 
       {/* Mode A/B: Curated Option Grid */}
-      {tier !== 'all' ? (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '12px' }}>
+      {effectiveTier !== 'all' ? (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))', gap: '12px' }}>
           {filteredCatalog.map((opt) => {
             const hasDraft = opt.key in draft;
             const fallbackVal = opt.userValue || opt.mpvDefault || opt.default || '';
@@ -531,87 +563,102 @@ export default function MpvConfPanel({
             const sourceLabel = hasDraft
               ? t('mpvconf.srcManaged')
               : hasUserVal
-                ? t('mpvconf.srcUser', { loc: opt.sourceLocation || '' }).trim()
+                ? (isPro ? t('mpvconf.srcUser', { loc: opt.sourceLocation || '' }).trim() : t('mpvconf.srcUser', { loc: '' }).trim())
                 : t('mpvconf.srcDefault');
             const sourceClass = hasDraft ? 'badge ok' : hasUserVal ? 'badge warn' : 'badge';
             const parsedNum = Number(curVal);
             const sliderVal = curVal !== '' && Number.isFinite(parsedNum) ? parsedNum : (opt.min ?? 0);
             const primaryLabel = locale === 'en' ? opt.labelEn : opt.labelZh;
-            const secondaryLabel = locale === 'en' ? opt.labelZh : opt.labelEn;
+            const desc = locale === 'en' ? (opt.descriptionEn || '') : opt.description;
 
             return (
-              <div key={opt.key} class="card stack" style={{ gap: '8px', opacity: opt.supportedByMpv ? 1 : 0.6 }}>
-                <div class="row between">
-                  <div>
-                    <strong>{primaryLabel}</strong>
-                    <div class="small muted"><code>{opt.key}</code>{secondaryLabel && locale !== 'en' ? ` · ${secondaryLabel}` : ''}</div>
+              <div key={opt.key} class="card stack" style={{ gap: '10px', justifyContent: 'space-between', opacity: opt.supportedByMpv ? 1 : 0.58 }}>
+                <div class="stack" style={{ gap: '6px' }}>
+                  <div class="row between" style={{ flexWrap: 'nowrap', alignItems: 'flex-start', gap: '8px' }}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <strong style={{ display: 'block' }}>{primaryLabel}</strong>
+                      {isPro && (
+                        <div class="small muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          <code>{opt.key}</code>
+                        </div>
+                      )}
+                    </div>
+                    <div class="row" style={{ gap: '4px', flexWrap: 'nowrap', flexShrink: 0 }}>
+                      {(isPro || hasDraft || hasUserVal) && <span class={sourceClass}>{sourceLabel}</span>}
+                      {isPro && (
+                        <span class="badge" title={opt.livePreview ? t('mpvconf.tipLive') : t('mpvconf.tipRestart')}>
+                          {opt.livePreview ? <IconBolt size={11} /> : <IconRefresh size={11} />}
+                        </span>
+                      )}
+                      {hasDraft && (
+                        <button
+                          type="button"
+                          class="ghost"
+                          title={t('mpvconf.tipUnmanage')}
+                          style={{ padding: '2px 6px', lineHeight: 1 }}
+                          onClick={() => setOptValue(opt, '', true)}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div class="row" style={{ gap: '4px' }}>
-                    <span class={sourceClass}>{sourceLabel}</span>
-                    <span class="badge" title={opt.livePreview ? t('mpvconf.tipLive') : t('mpvconf.tipRestart')}>
-                      {opt.livePreview ? '⚡' : '🔄'}
-                    </span>
-                    {hasDraft && (
-                      <button
-                        title={t('mpvconf.tipUnmanage')}
-                        style={{ padding: '2px 7px' }}
-                        onClick={() => setOptValue(opt, '', true)}
-                      >
-                        ×
-                      </button>
-                    )}
-                  </div>
+                  {desc && <div class="small muted">{desc}</div>}
                 </div>
 
-                {locale !== 'en' && <div class="small muted">{opt.description}</div>}
-
-                {opt.control === 'bool' && (
-                  <select value={curVal} disabled={!opt.supportedByMpv} onChange={(e) => setOptValue(opt, (e.target as HTMLSelectElement).value)}>
-                    <option value="yes">{t('common.yesOn')}</option>
-                    <option value="no">{t('common.noOff')}</option>
-                  </select>
-                )}
-                {opt.control === 'select' && (
-                  <select value={curVal} disabled={!opt.supportedByMpv} onChange={(e) => setOptValue(opt, (e.target as HTMLSelectElement).value)}>
-                    {!opt.choices?.some((c) => c.value === curVal) && curVal && (
-                      <option value={curVal}>{t('mpvconf.currentVal', { val: curVal })}</option>
-                    )}
-                    {(opt.choices || []).map((c) => (
-                      <option key={c.value} value={c.value} disabled={!c.supported}>
-                        {locale === 'en' ? c.value : c.label}{!c.supported ? t('mpvconf.unavailable', { reason: c.unsupportedReason || '' }) : ''}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                {opt.control === 'number' && (
-                  <div class="row">
+                <div>
+                  {opt.control === 'bool' && (
+                    <select value={curVal} disabled={!opt.supportedByMpv} onChange={(e) => setOptValue(opt, (e.target as HTMLSelectElement).value)}>
+                      <option value="yes">{t('common.yesOn')}</option>
+                      <option value="no">{t('common.noOff')}</option>
+                    </select>
+                  )}
+                  {opt.control === 'select' && (
+                    <select value={curVal} disabled={!opt.supportedByMpv} onChange={(e) => setOptValue(opt, (e.target as HTMLSelectElement).value)}>
+                      {!opt.choices?.some((c) => c.value === curVal) && curVal && (
+                        <option value={curVal}>{t('mpvconf.currentVal', { val: curVal })}</option>
+                      )}
+                      {(opt.choices || []).map((c) => {
+                        const cLabel = locale === 'en' ? (c.labelEn || c.value) : c.label;
+                        const unReason = locale === 'en' ? (c.unsupportedReasonEn || c.unsupportedReason || '') : (c.unsupportedReason || '');
+                        return (
+                          <option key={c.value} value={c.value} disabled={!c.supported}>
+                            {cLabel}{!c.supported ? t('mpvconf.unavailable', { reason: unReason }) : ''}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  )}
+                  {opt.control === 'number' && (
+                    <div class="row">
+                      <input
+                        type="range"
+                        disabled={!opt.supportedByMpv}
+                        min={opt.min ?? 0}
+                        max={opt.max ?? 100}
+                        step={opt.step ?? 1}
+                        value={sliderVal}
+                        onInput={(e) => setOptValue(opt, (e.target as HTMLInputElement).value)}
+                        style={{ flex: 1 }}
+                      />
+                      <span class="badge">{curVal}</span>
+                    </div>
+                  )}
+                  {opt.control === 'string' && (
                     <input
-                      type="range"
+                      type="text"
                       disabled={!opt.supportedByMpv}
-                      min={opt.min ?? 0}
-                      max={opt.max ?? 100}
-                      step={opt.step ?? 1}
-                      value={sliderVal}
+                      value={curVal}
                       onInput={(e) => setOptValue(opt, (e.target as HTMLInputElement).value)}
-                      style={{ flex: 1 }}
                     />
-                    <span class="badge">{curVal}</span>
-                  </div>
-                )}
-                {opt.control === 'string' && (
-                  <input
-                    type="text"
-                    disabled={!opt.supportedByMpv}
-                    value={curVal}
-                    onInput={(e) => setOptValue(opt, (e.target as HTMLInputElement).value)}
-                  />
-                )}
+                  )}
+                </div>
               </div>
             );
           })}
         </div>
       ) : (
-        /* Mode C: Full Dynamic `mpv --list-options` Search */
+        /* Mode C (Pro): Full Dynamic `mpv --list-options` Search */
         <div class="card stack">
           <div class="small muted">{t('mpvconf.allHint')}</div>
           {allOpts.map((o) => (
@@ -638,6 +685,79 @@ export default function MpvConfPanel({
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Centered Modal: Staging Diff & Real mpv Dry-run (never jumps/pushes the option grid!) */}
+      {staged && (
+        <div class="modal-backdrop">
+          <div class="card modal-card stack" role="dialog" aria-modal="true">
+            <div class="row between">
+              <div class="row">
+                <h3 style={{ margin: 0 }}>{isPro ? t('mpvconf.stageTitle') : t('mpvconf.simpleModalTitle')}</h3>
+                {staged.dryRun && (
+                  <span class={staged.dryRun.ok ? 'badge ok' : 'badge err'}>
+                    {staged.dryRun.ok ? t('mpvconf.dryRunOk') : t('mpvconf.dryRunFail', { count: staged.dryRun.issues?.length || 1 })}
+                  </span>
+                )}
+              </div>
+              <button class="ghost small" onClick={() => setStaged(null)}>{t('common.close')}</button>
+            </div>
+
+            {staged.dryRun?.issues && staged.dryRun.issues.length > 0 && (
+              <div class="banner err stack small" style={{ gap: '4px' }}>
+                {staged.dryRun.issues.map((iss, idx) => (
+                  <div key={idx}>[{iss.severity}] {iss.file ? `${iss.file}:L${iss.line} ` : ''}{iss.message}</div>
+                ))}
+              </div>
+            )}
+
+            {isSimple ? (
+              <div class="stack">
+                <div class="small muted">{t('mpvconf.simpleChangedCount', { count: modifiedCount })}</div>
+                {modifiedCount > 0 && (
+                  <div class="card inset stack" style={{ gap: '6px', padding: '12px' }}>
+                    {Object.entries(draft).map(([k, v]) => {
+                      const opt = catalogByKey[k];
+                      const lbl = opt ? (locale === 'en' ? opt.labelEn : opt.labelZh) : k;
+                      return (
+                        <div key={k} class="row between small">
+                          <span>{lbl}</span>
+                          <span class="badge ok">{v}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                <details class="disclosure">
+                  <summary>▸ {t('mpvconf.showRawDiff')}</summary>
+                  <div class="stack" style={{ marginTop: '10px' }}>
+                    <DiffView diff={staged.mpvConfDiff} title={t('mpvconf.mpvConfDiffTitle')} />
+                    <DiffView diff={staged.managedDiff} title={t('mpvconf.managedDiffTitle')} />
+                  </div>
+                </details>
+              </div>
+            ) : (
+              <div class="stack">
+                <DiffView diff={staged.mpvConfDiff} title={t('mpvconf.mpvConfDiffTitle')} />
+                <DiffView diff={staged.managedDiff} title={t('mpvconf.managedDiffTitle')} />
+              </div>
+            )}
+
+            <div class="row between" style={{ paddingTop: '6px', borderTop: '1px solid var(--border)' }}>
+              <span class="small muted">{t('store.modalFooterHint')}</span>
+              <div class="row">
+                <button disabled={busy} onClick={() => setStaged(null)}>{t('common.cancel')}</button>
+                <button
+                  class="primary"
+                  disabled={busy || (staged.dryRun && !staged.dryRun.ok)}
+                  onClick={() => void runCommit()}
+                >
+                  {busy ? t('common.saving') : (isPro ? t('mpvconf.commitBtn') : t('mpvconf.simpleCommitBtn'))}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>
