@@ -1,42 +1,53 @@
+schemaVersion: 1
 id: po5/thumbfast
 namespace: po5
 slug: thumbfast
 name: thumbfast
-displayNameZh: thumbfast 进度条缩略图
 summary: High-performance on-the-fly thumbnailer script for mpv
-summaryZh: 高性能零缓存进度条实时预览缩略图引擎
+l10n:
+  zh-CN:
+    name: thumbfast 进度条缩略图
+    summary: 高性能零缓存进度条实时预览缩略图引擎
 category: ui
 version: 1.0.0
 homepage: https://github.com/po5/thumbfast
 license: MPL-2.0
 provides:
 - slot:thumbnailer
-artifacts: []
 scriptOptsName: thumbfast
 optionsSchema:
 - key: max_height
   label: Max Height
-  labelZh: 缩略图最大高度
   type: number
   default: '200'
   min: 80
   max: 480
+  l10n:
+    zh-CN:
+      label: 缩略图最大高度
 - key: max_width
   label: Max Width
-  labelZh: 缩略图最大宽度
   type: number
   default: '200'
   min: 80
   max: 640
+  l10n:
+    zh-CN:
+      label: 缩略图最大宽度
 - key: hwdec
   label: Hardware Decode
-  labelZh: 缩略图硬解加速
   type: bool
   default: 'yes'
+  l10n:
+    zh-CN:
+      label: 缩略图硬解加速
 - key: network
   label: Enable on Network/NAS
-  labelZh: 网络/SMB 路径启用缩略图
   type: bool
   default: 'no'
+  l10n:
+    zh-CN:
+      label: 网络/SMB 路径启用缩略图
+artifacts: []
 riskBadges:
 - subprocess-network

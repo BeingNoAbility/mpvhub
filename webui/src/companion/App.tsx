@@ -8,34 +8,52 @@ import {
   setCompanionUnauthorizedHandler,
 } from './api';
 import { RichTextView } from '../shared/RichTextView';
-import { formatTime, formatUnixTs, type PublicInstance, type RichText } from '../shared/types';
+import {
+  formatTime,
+  formatUnixTs,
+  normalizeOptionChoice,
+  type CompanionPublicInstance,
+  type OptionChoice,
+  type RichText,
+} from '../shared/types';
 
-interface CompanionState {
+// Window playback state owned directly by Studio via mpvSocket (never mixed with plugin state).
+interface MpvWindowState {
+  windowId: string;
   displayName: string;
+  mediaTitle: string;
   paused: boolean;
   timePos: number;
   duration: number;
   volume: number;
-  [key: string]: unknown;
+  speed: number;
 }
 
-interface SearchTargetSpec {
+// Extension-private live state served by GET /ext/v1/companion/state.
+type ExtState = Record<string, unknown>;
+
+interface BrowseTargetSpec {
   id: string;
   label: string;
+  searchable?: boolean;
+  initialLoad?: boolean;
   placeholder?: string;
-  twoLevel?: boolean;
-  selectField?: string;
-  backLabel?: string;
   switchToTabId?: string;
 }
 
-interface QuickToggleSpec {
+interface ControlMetricSpec {
+  label: string;
+  stateKey: string;
+  unit?: string;
+}
+
+interface ControlToggleSpec {
   key: string;
   onLabel: string;
   offLabel: string;
 }
 
-interface QuickSliderSpec {
+interface ControlSliderSpec {
   key: string;
   label: string;
   min: number;
@@ -45,104 +63,142 @@ interface QuickSliderSpec {
   unit?: string;
 }
 
-interface QuickStepperSpec {
+interface ControlSelectSpec {
+  key: string;
+  label: string;
+  options: (string | OptionChoice)[];
+}
+
+interface ControlStepperSpec {
   label: string;
   stateKey: string;
-  action: string;
+  actionId: string;
   step: number;
   unit?: string;
 }
 
+interface ControlActionSpec {
+  actionId: string;
+  label: string;
+  value?: number;
+  variant?: 'default' | 'primary' | 'danger';
+}
+
 interface QuickActionSpec {
-  action: string;
+  actionId: string;
   stateKey?: string;
+  value?: number;
   onLabel: string;
   offLabel?: string;
+}
+
+interface SortOptionSpec {
+  value: string;
+  label: string;
 }
 
 interface ManifestTab {
   id: string;
   label: string;
-  primitive: 'thread-list' | 'article-list' | 'search-picker' | 'quick-sliders';
+  primitive: string; // 'thread-list' | 'article-list' | 'browser' | 'controls' (or unknown future primitive)
   endpoint?: string;
   detailEndpoint?: string;
-  searchEndpoint?: string;
-  childrenEndpoint?: string;
+  browseEndpoint?: string;
   selectEndpoint?: string;
   title?: string;
+  sortOptions?: SortOptionSpec[];
+  spoilerToggle?: boolean;
   emptyMessage?: string;
   conflictMessage?: string;
-  searchActionLabel?: string;
-  searchTarget?: string;
-  targets?: SearchTargetSpec[];
-  toggles?: QuickToggleSpec[];
-  sliders?: QuickSliderSpec[];
-  steppers?: QuickStepperSpec[];
+  emptyActionLabel?: string;
+  emptyActionTabId?: string;
+  emptyActionTarget?: string;
+  targets?: BrowseTargetSpec[];
+  searchable?: boolean;
+  initialLoad?: boolean;
+  placeholder?: string;
+  switchToTabId?: string;
+  metrics?: ControlMetricSpec[];
+  toggles?: ControlToggleSpec[];
+  sliders?: ControlSliderSpec[];
+  selects?: ControlSelectSpec[];
+  steppers?: ControlStepperSpec[];
+  actions?: ControlActionSpec[];
 }
 
 interface CompanionManifest {
+  protocolVersion?: string;
+  schemaVersion?: number;
   pluginId: string;
   displayName: string;
-  statusMetric?: { label: string; stateKey: string };
+  statusMetric?: { label: string; stateKey: string; unit?: string };
   quickActions?: QuickActionSpec[];
   tabs: ManifestTab[];
 }
 
 interface ReplyItem {
-  id: number;
-  author: string;
-  createdAt: number;
+  id: string;
+  author?: string;
+  createdAt?: number;
   content: RichText;
 }
 
 interface ThreadItem {
-  id: number;
-  author: string;
-  createdAt: number;
+  id: string;
+  author?: string;
+  createdAt?: number;
   content: RichText;
-  replies: ReplyItem[];
-  reactionCount: number;
+  replies?: ReplyItem[];
+  reactionCount?: number;
 }
 
 interface ThreadListResp {
   status: 'loading' | 'ready' | 'unmatched' | 'conflict' | 'error';
   error?: string;
   metaLabel?: string;
-  sortMode: string;
-  total: number;
+  sortMode?: string;
+  total?: number;
   items: ThreadItem[];
 }
 
 interface ArticleSummary {
-  itemId: number;
-  author: string;
+  id: string;
   title: string;
-  summary: string;
-  replies: number;
-  updatedAt: number;
+  summary?: string;
+  author?: string;
+  replies?: number;
+  updatedAt?: number;
 }
 
 interface ArticleListResp {
   status: 'loading' | 'ready' | 'unmatched' | 'conflict' | 'error';
   error?: string;
   metaLabel?: string;
-  total: number;
-  hasMore: boolean;
+  total?: number;
+  nextCursor?: string;
   items: ArticleSummary[];
 }
 
 interface ArticleDetail {
-  itemId: number;
+  id: string;
   title: string;
-  author: string;
+  author?: string;
   content: RichText;
-  comments: ReplyItem[];
+  comments?: ReplyItem[];
 }
 
-interface ChildPickItem {
-  itemId: number;
-  itemCode: string;
-  itemTitle: string;
+interface BrowseNode {
+  id: string;
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  expandable?: boolean;
+  active?: boolean;
+}
+
+interface Breadcrumb {
+  id: string;
+  title: string;
 }
 
 const MAX_LOADING_POLLS = 8;
@@ -153,23 +209,25 @@ export function App() {
   const [pairErr, setPairErr] = useState('');
   const [sseErr, setSseErr] = useState('');
   const [actionErr, setActionErr] = useState('');
+  const [actionMsg, setActionMsg] = useState('');
 
-  const [instances, setInstances] = useState<PublicInstance[]>([]);
+  const [instances, setInstances] = useState<CompanionPublicInstance[]>([]);
   const [selectedId, setSelectedId] = useState('');
   const [selectedExtId, setSelectedExtId] = useState('');
   const [offlineReading, setOfflineReading] = useState(false);
 
-  const [state, setState] = useState<CompanionState | null>(null);
+  const [mpvState, setMpvState] = useState<MpvWindowState | null>(null);
+  const [extState, setExtState] = useState<ExtState>({});
   const [manifest, setManifest] = useState<CompanionManifest | null>(null);
   const [activeTabId, setActiveTabId] = useState('');
 
   // Generic thread-list state
-  const [sortMode, setSortMode] = useState<'default' | 'hot' | 'latest'>('default');
+  const [sortMode, setSortMode] = useState<string>('');
   const [revealSpoilers, setRevealSpoilers] = useState(false);
   const [threads, setThreads] = useState<ThreadListResp | null>(null);
   const [loadingPolls, setLoadingPolls] = useState(0);
 
-  // Generic article-list / detail reader state (preserved in offline mode if mpv closes)
+  // Generic article-list / detail reader state (stateless cursor pagination, preserved in offline mode)
   const [articles, setArticles] = useState<ArticleListResp | null>(null);
   const [selectedArticle, setSelectedArticle] = useState<ArticleDetail | null>(null);
   const selectedArticleRef = useRef<ArticleDetail | null>(null);
@@ -177,13 +235,12 @@ export function App() {
   const selectedIdRef = useRef<string>('');
   selectedIdRef.current = selectedId;
 
-  // Generic 1-level / 2-level search-picker state
-  const [searchTarget, setSearchTarget] = useState('');
-  const [searchKw, setSearchKw] = useState('');
-  const [searchItems, setSearchItems] = useState<{ id: number; title: string; subtitle?: string }[]>([]);
-  const [pickedGroup, setPickedGroup] = useState<{ id: number; title: string } | null>(null);
-  const [subItems, setSubItems] = useState<ChildPickItem[]>([]);
-  const [searchMsg, setSearchMsg] = useState('');
+  // Generic N-level browser primitive state
+  const [browseTarget, setBrowseTarget] = useState('');
+  const [browseQuery, setBrowseQuery] = useState('');
+  const [breadcrumbs, setBreadcrumbs] = useState<Breadcrumb[]>([]);
+  const [browseNodes, setBrowseNodes] = useState<BrowseNode[]>([]);
+  const [browseMsg, setBrowseMsg] = useState('');
 
   const esRef = useRef<EventSource | null>(null);
   const sseFailCountRef = useRef(0);
@@ -219,7 +276,7 @@ export function App() {
     const es = new EventSource('/api/companion/events');
     esRef.current = es;
 
-    const handleInstances = (list: PublicInstance[]) => {
+    const handleInstances = (list: CompanionPublicInstance[]) => {
       sseFailCountRef.current = 0;
       setSseErr('');
       setInstances(list);
@@ -228,7 +285,6 @@ export function App() {
         setOfflineReading(false);
         return;
       }
-      // Preserve offline reader cleanly using latest ref (no stale closure, no side-effects in state updater!)
       if (curId && selectedArticleRef.current) {
         setOfflineReading(true);
         return;
@@ -258,7 +314,6 @@ export function App() {
             setSseErr('与电脑端副屏连接已断开（可能已停止副屏或网络切换），请点击重试或重新配对。');
           })
           .catch(() => {
-            // 401 is intercepted globally by compGet -> returns cleanly to pairing screen.
             setSseErr('与电脑端副屏连接已断开（可能已停止副屏或网络切换），请点击重试或重新配对。');
           });
       }
@@ -271,7 +326,8 @@ export function App() {
     setCompanionUnauthorizedHandler(() => {
       closeSSE();
       clearCompanionCsrf();
-      setState(null);
+      setMpvState(null);
+      setExtState({});
       setManifest(null);
       setSelectedArticle(null);
       setOfflineReading(false);
@@ -288,7 +344,7 @@ export function App() {
       }
       setAuth('ready');
       try {
-        const res = await compGet<{ instances: PublicInstance[] }>('/api/companion/instances');
+        const res = await compGet<{ instances: CompanionPublicInstance[] }>('/api/companion/instances');
         setInstances(res.instances || []);
         if (res.instances?.[0]) setSelectedId(res.instances[0].instanceId);
       } catch { /* wait for SSE */ }
@@ -308,145 +364,248 @@ export function App() {
     }
   }, [activeExt?.pluginId]);
 
+  // Poll window mpv playback state (always directly from mpvSocket) + active extension private state cleanly separated!
   useEffect(() => {
     if (auth !== 'ready' || !selectedId || offlineReading) return;
     let alive = true;
-    const refreshState = async () => {
-      if (Date.now() < draggingUntilRef.current) return;
+    const refreshStates = async () => {
       try {
-        const st = await compGet<CompanionState>(`/api/companion/instances/${encodeURIComponent(selectedId)}/state`);
-        if (alive && Date.now() >= draggingUntilRef.current) setState(st);
+        const st = await compGet<MpvWindowState>(`/api/companion/instances/${encodeURIComponent(selectedId)}/state`);
+        if (alive) setMpvState(st);
       } catch { /* handled by 401 handler / SSE */ }
+
+      if (extBase && activeExt?.companionState && Date.now() >= draggingUntilRef.current) {
+        try {
+          const est = await compGet<ExtState>(`${extBase}/ext/v1/companion/state`);
+          if (alive && Date.now() >= draggingUntilRef.current) setExtState(est || {});
+        } catch { /* extension may not be ready */ }
+      }
     };
-    void refreshState();
+    void refreshStates();
     const timer = window.setInterval(() => {
-      if (!document.hidden) void refreshState();
+      if (!document.hidden) void refreshStates();
     }, 2500);
     return () => {
       alive = false;
       window.clearInterval(timer);
     };
-  }, [auth, selectedId, offlineReading]);
+  }, [auth, selectedId, extBase, activeExt?.companionState, offlineReading]);
 
+  // Load extension Companion manifest from fixed canonical /ext/v1/companion/manifest.
+  // Immediately clear stale extension state and cancel in-flight tune timers on extension switch to prevent cross-plugin 403/bleed!
   useEffect(() => {
-    if (!extBase || !activeExt?.companionManifestEndpoint) {
-      setManifest(null);
-      setThreads(null);
-      setArticles(null);
+    if (tuneTimerRef.current !== null) {
+      window.clearTimeout(tuneTimerRef.current);
+      tuneTimerRef.current = null;
+    }
+    pendingTuneRef.current = {};
+    clientSeqRef.current += 1;
+    setManifest(null);
+    setExtState({});
+    setActiveTabId('');
+    setThreads(null);
+    setArticles(null);
+    setBrowseNodes([]);
+    setBreadcrumbs([]);
+    setBrowseMsg('');
+    setActionMsg('');
+
+    if (!extBase || !activeExt?.companionManifest) {
       return;
     }
     let alive = true;
     (async () => {
       try {
-        const m = await compGet<CompanionManifest>(`${extBase}${activeExt.companionManifestEndpoint}`);
+        const m = await compGet<CompanionManifest>(`${extBase}/ext/v1/companion/manifest`);
         if (!alive) return;
         setManifest(m);
-        setActiveTabId((prev) => (m.tabs.some((t) => t.id === prev) ? prev : m.tabs[0]?.id || ''));
-        const pickerTab = m.tabs.find((t) => t.primitive === 'search-picker');
-        if (pickerTab?.targets?.length) {
-          setSearchTarget((prev) => (pickerTab.targets!.some((tg) => tg.id === prev) ? prev : pickerTab.targets![0].id));
+        const nextTab = m.tabs[0] || null;
+        setActiveTabId(nextTab?.id || '');
+        if (nextTab?.sortOptions?.length) {
+          setSortMode(nextTab.sortOptions[0].value);
+        } else {
+          setSortMode('');
+        }
+        const bTab = m.tabs.find((t) => t.primitive === 'browser');
+        if (bTab?.targets?.length) {
+          setBrowseTarget(bTab.targets[0].id);
+        } else {
+          setBrowseTarget('');
         }
       } catch (e) {
         if (alive) setActionErr(`加载扩展清单失败：${(e as Error).message}`);
       }
     })();
     return () => { alive = false; };
-  }, [extBase, activeExt?.companionManifestEndpoint]);
+  }, [extBase, activeExt?.companionManifest]);
 
-  const activeTab = manifest?.tabs.find((t) => t.id === activeTabId) || null;
-  const activeSearchTarget = activeTab?.targets?.find((tg) => tg.id === searchTarget) || activeTab?.targets?.[0] || null;
+  const manifestReady = Boolean(manifest && activeExt && manifest.pluginId === activeExt.pluginId);
+  const activeTab = manifestReady ? (manifest!.tabs.find((t) => t.id === activeTabId) || null) : null;
+  const activeBrowseTarget = activeTab?.targets?.find((tg) => tg.id === browseTarget) || activeTab?.targets?.[0] || null;
+  const browseSearchable = activeBrowseTarget ? (activeBrowseTarget.searchable ?? true) : (activeTab?.searchable ?? true);
+  const browseInitialLoad = activeBrowseTarget ? Boolean(activeBrowseTarget.initialLoad) : Boolean(activeTab?.initialLoad);
+  const browsePlaceholder = activeBrowseTarget?.placeholder || activeTab?.placeholder || '输入关键词搜索';
+  const browseSwitchToTabId = activeBrowseTarget?.switchToTabId || activeTab?.switchToTabId;
 
   const loadThreads = async (refresh = false) => {
     if (!extBase || !activeTab?.endpoint) return;
     setActionErr('');
     try {
-      const q = `?sort=${sortMode}${refresh ? '&refresh=1' : ''}`;
-      const data = await compGet<ThreadListResp>(`${extBase}${activeTab.endpoint}${q}`);
+      const qs = new URLSearchParams();
+      if (sortMode) qs.set('sort', sortMode);
+      if (refresh) qs.set('refresh', '1');
+      const suffix = qs.toString() ? `?${qs.toString()}` : '';
+      const data = await compGet<ThreadListResp>(`${extBase}${activeTab.endpoint}${suffix}`);
       setThreads(data);
       if (data.status !== 'loading') setLoadingPolls(0);
     } catch (e) {
-      setThreads({ status: 'error', error: (e as Error).message, sortMode, total: 0, items: [] });
+      setThreads({ status: 'error', error: (e as Error).message, total: 0, items: [] });
     }
   };
 
-  const loadArticles = async (more = false) => {
+  const loadArticles = async (cursor = '') => {
     if (!extBase || !activeTab?.endpoint) return;
     setActionErr('');
     try {
-      const data = await compGet<ArticleListResp>(`${extBase}${activeTab.endpoint}${more ? '?more=1' : ''}`);
-      setArticles(data);
+      const suffix = cursor ? `?cursor=${encodeURIComponent(cursor)}` : '';
+      const data = await compGet<ArticleListResp>(`${extBase}${activeTab.endpoint}${suffix}`);
+      if (!cursor) {
+        setArticles(data);
+      } else {
+        setArticles((prev) => {
+          if (!prev) return data;
+          const seen = new Set(prev.items.map((it) => it.id));
+          const merged = [...prev.items];
+          for (const it of data.items || []) {
+            if (!seen.has(it.id)) {
+              seen.add(it.id);
+              merged.push(it);
+            }
+          }
+          return { ...data, items: merged };
+        });
+      }
       if (data.status !== 'loading') setLoadingPolls(0);
     } catch (e) {
-      setArticles({ status: 'error', error: (e as Error).message, total: 0, hasMore: false, items: [] });
+      setArticles({ status: 'error', error: (e as Error).message, total: 0, items: [] });
+    }
+  };
+
+  const loadBrowse = async (opts: { targetId?: string; q?: string; parentId?: string }) => {
+    if (!extBase || !activeTab?.browseEndpoint) return;
+    setBrowseMsg('');
+    setActionErr('');
+    try {
+      const qs = new URLSearchParams();
+      const tg = opts.targetId ?? activeBrowseTarget?.id ?? '';
+      if (tg) qs.set('target', tg);
+      if (opts.q) qs.set('q', opts.q);
+      if (opts.parentId) qs.set('parentId', opts.parentId);
+      const suffix = qs.toString() ? `?${qs.toString()}` : '';
+      const res = await compGet<{ items: BrowseNode[]; message?: string }>(`${extBase}${activeTab.browseEndpoint}${suffix}`);
+      setBrowseNodes(res.items || []);
+      if (res.message) setBrowseMsg(res.message);
+      else if (!res.items?.length) setBrowseMsg('未找到可选项');
+    } catch (e) {
+      setBrowseMsg((e as Error).message);
     }
   };
 
   useEffect(() => {
-    if (!activeTab || offlineReading) return;
+    if (!manifestReady || !activeTab || offlineReading) return;
     setLoadingPolls(0);
     if (activeTab.primitive === 'thread-list') {
+      if (activeTab.sortOptions?.length && !activeTab.sortOptions.some((s) => s.value === sortMode)) {
+        setSortMode(activeTab.sortOptions[0].value);
+        return;
+      }
       void loadThreads(false);
     } else if (activeTab.primitive === 'article-list') {
-      void loadArticles(false);
+      void loadArticles('');
+    } else if (activeTab.primitive === 'browser') {
+      setBreadcrumbs([]);
+      if (browseInitialLoad) {
+        void loadBrowse({ targetId: activeBrowseTarget?.id || '' });
+      }
     }
-  }, [activeTab?.id, activeTab?.primitive, sortMode, selectedId, activeExt?.pluginId, offlineReading]);
+  }, [manifestReady, activeTab?.id, activeTab?.primitive, activeBrowseTarget?.id, browseInitialLoad, sortMode, selectedId, activeExt?.pluginId, offlineReading]);
 
-  // Bounded auto-recheck while extension lazy-loads remote metadata (stops after MAX_LOADING_POLLS).
+  // Bounded auto-recheck while extension lazy-loads remote metadata
   useEffect(() => {
     if (threads?.status !== 'loading' && articles?.status !== 'loading') return;
     if (loadingPolls >= MAX_LOADING_POLLS) return;
     const t = window.setTimeout(() => {
       setLoadingPolls((n) => n + 1);
       if (activeTab?.primitive === 'thread-list') void loadThreads(false);
-      if (activeTab?.primitive === 'article-list') void loadArticles(false);
+      if (activeTab?.primitive === 'article-list') void loadArticles('');
     }, 1500);
     return () => window.clearTimeout(t);
   }, [threads?.status, articles?.status, activeTab?.primitive, loadingPolls]);
 
+  // Direct mpvSocket window transport action
   const sendPlayback = async (action: string, value?: number) => {
     if (!selectedId || offlineReading) return;
     setActionErr('');
     try {
-      const next = await compPost<CompanionState>(
+      const next = await compPost<MpvWindowState>(
         `/api/companion/instances/${encodeURIComponent(selectedId)}/playback`,
         { action, value },
       );
-      setState(next);
+      setMpvState(next);
     } catch (e) {
       setActionErr(`播控操作失败：${(e as Error).message}`);
     }
   };
 
-  const flushQuickTune = async () => {
-    if (!extBase || !activeTab?.endpoint) return;
+  // Extension-owned Companion action -> POST /ext/v1/companion/action
+  const sendExtAction = async (actionId: string, value?: number) => {
+    if (!extBase || offlineReading) return;
+    setActionErr('');
+    try {
+      const res = await compPost<{ ok?: boolean; message?: string; state?: ExtState }>(
+        `${extBase}/ext/v1/companion/action`,
+        { actionId, value },
+      );
+      if (res.state) setExtState(res.state);
+      if (res.message) setActionMsg(res.message);
+    } catch (e) {
+      setActionErr(`扩展动作失败：${(e as Error).message}`);
+    }
+  };
+
+  // Extension-owned Companion live tune -> POST /ext/v1/companion/tune (100ms throttled + drag suppression)
+  const flushExtTune = async () => {
+    if (!extBase) return;
     const patch = { ...pendingTuneRef.current };
     if (Object.keys(patch).length === 0) return;
     pendingTuneRef.current = {};
     const seq = ++clientSeqRef.current;
     try {
-      const res = await compPost<{ state: CompanionState }>(`${extBase}${activeTab.endpoint}`, { ...patch, clientSeq: seq });
-      if (res.state && seq === clientSeqRef.current && Object.keys(pendingTuneRef.current).length === 0) setState(res.state);
+      const res = await compPost<{ state?: ExtState }>(`${extBase}/ext/v1/companion/tune`, { ...patch, clientSeq: seq });
+      if (res.state && seq === clientSeqRef.current && Object.keys(pendingTuneRef.current).length === 0) {
+        setExtState(res.state);
+      }
     } catch (e) {
       setActionErr(`微调失败：${(e as Error).message}`);
     }
   };
 
-  const queueQuickTune = (patch: Record<string, unknown>, immediate = false) => {
+  const queueExtTune = (patch: Record<string, unknown>, immediate = false) => {
     draggingUntilRef.current = Date.now() + 800;
-    setState((prev) => (prev ? { ...prev, ...patch } : prev));
+    setExtState((prev) => ({ ...prev, ...patch }));
     pendingTuneRef.current = { ...pendingTuneRef.current, ...patch };
     if (immediate) {
       if (tuneTimerRef.current !== null) {
         window.clearTimeout(tuneTimerRef.current);
         tuneTimerRef.current = null;
       }
-      void flushQuickTune();
+      void flushExtTune();
       return;
     }
     if (tuneTimerRef.current === null) {
       tuneTimerRef.current = window.setTimeout(() => {
         tuneTimerRef.current = null;
-        void flushQuickTune();
+        void flushExtTune();
       }, 100);
     }
   };
@@ -467,7 +626,7 @@ export function App() {
         return;
       }
       setAuth('ready');
-      const res = await compGet<{ instances: PublicInstance[] }>('/api/companion/instances');
+      const res = await compGet<{ instances: CompanionPublicInstance[] }>('/api/companion/instances');
       setInstances(res.instances || []);
       if (res.instances?.[0]) setSelectedId(res.instances[0].instanceId);
       connectSSE();
@@ -502,14 +661,16 @@ export function App() {
     );
   }
 
-  const jumpToSearch = (target?: string) => {
-    const tab = manifest?.tabs.find((t) => t.primitive === 'search-picker');
-    if (target) setSearchTarget(target);
-    else if (tab?.targets?.[0]) setSearchTarget(tab.targets[0].id);
+  const jumpToActionTab = (tabId?: string, target?: string) => {
+    const tab = (tabId ? manifest?.tabs.find((t) => t.id === tabId) : null)
+      || manifest?.tabs.find((t) => t.primitive === 'browser');
+    if (target) setBrowseTarget(target);
+    else if (tab?.targets?.[0]) setBrowseTarget(tab.targets[0].id);
     if (tab) setActiveTabId(tab.id);
   };
 
-  const metricVal = manifest?.statusMetric && state ? state[manifest.statusMetric.stateKey] : undefined;
+  const metricVal = manifest?.statusMetric ? extState[manifest.statusMetric.stateKey] : undefined;
+  const knownPrimitives = new Set(['thread-list', 'article-list', 'browser', 'controls']);
 
   return (
     <div style={{ paddingBottom: '104px', maxWidth: '720px', margin: '0 auto', padding: '12px 12px 110px' }} class="stack">
@@ -535,9 +696,9 @@ export function App() {
         )}
       </div>
 
-      {/* Multi-extension selector when an instance exposes >1 Companion extension */}
+      {/* Multi-extension selector when 1 mpv window mounts N concurrent L3 plugins */}
       {instanceExts.length > 1 && !selectedArticle && (
-        <div class="row small" style={{ gap: '6px' }}>
+        <div class="row small" style={{ gap: '6px', overflowX: 'auto' }}>
           <span class="muted">扩展：</span>
           {instanceExts.map((ext) => (
             <button
@@ -565,6 +726,13 @@ export function App() {
         </div>
       )}
 
+      {actionMsg && (
+        <div class="banner row between small">
+          <span>{actionMsg}</span>
+          <button onClick={() => setActionMsg('')}>关闭</button>
+        </div>
+      )}
+
       {offlineReading && (
         <div class="banner row between small">
           <span>原 mpv 窗口已关闭，当前保留只读离线阅读模式。</span>
@@ -578,7 +746,7 @@ export function App() {
 
       {/* Extension-declared tabs */}
       {manifest && manifest.tabs.length > 0 && !selectedArticle && (
-        <div class="row" style={{ gap: '6px' }}>
+        <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
           {manifest.tabs.map((tab) => (
             <button
               key={tab.id}
@@ -603,20 +771,24 @@ export function App() {
         <div class="card stack">
           <div class="row between">
             <button onClick={() => setSelectedArticle(null)}>← 返回列表</button>
-            <button onClick={() => setRevealSpoilers((v) => !v)}>{revealSpoilers ? '隐藏剧透' : '显示全部剧透'}</button>
+            {(selectedArticle.content?.hasSpoiler || selectedArticle.comments?.some((c) => c.content?.hasSpoiler) || activeTab?.spoilerToggle) && (
+              <button onClick={() => setRevealSpoilers((v) => !v)}>{revealSpoilers ? '隐藏剧透' : '显示全部剧透'}</button>
+            )}
           </div>
           <h2 style={{ margin: '4px 0' }}>{selectedArticle.title}</h2>
-          <div class="small muted">作者：{selectedArticle.author}</div>
+          {selectedArticle.author && <div class="small muted">作者：{selectedArticle.author}</div>}
           <RichTextView value={selectedArticle.content} revealSpoilers={revealSpoilers} />
-          {selectedArticle.comments.length > 0 && (
+          {selectedArticle.comments && selectedArticle.comments.length > 0 && (
             <div class="stack" style={{ borderTop: '1px solid var(--border)', paddingTop: '12px' }}>
               <strong>评论 ({selectedArticle.comments.length})</strong>
               {selectedArticle.comments.map((c) => (
                 <div key={c.id} class="card" style={{ background: '#11151e', padding: '10px' }}>
-                  <div class="row between small muted">
-                    <span>{c.author}</span>
-                    <span>{formatUnixTs(c.createdAt)}</span>
-                  </div>
+                  {(c.author || c.createdAt) && (
+                    <div class="row between small muted">
+                      <span>{c.author || ''}</span>
+                      <span>{c.createdAt ? formatUnixTs(c.createdAt) : ''}</span>
+                    </div>
+                  )}
                   <RichTextView value={c.content} revealSpoilers={revealSpoilers} />
                 </div>
               ))}
@@ -625,26 +797,28 @@ export function App() {
         </div>
       )}
 
-      {/* Primitive: thread-list */}
+      {/* Primitive 1: thread-list */}
       {!selectedArticle && activeTab?.primitive === 'thread-list' && (
         <div class="stack">
           <div class="row between">
             <div class="row" style={{ gap: '6px' }}>
-              {(['default', 'hot', 'latest'] as const).map((m) => (
-                <button key={m} class={sortMode === m ? 'primary' : ''} onClick={() => setSortMode(m)}>
-                  {m === 'default' ? '默认' : m === 'hot' ? '热门' : '最新'}
+              {(activeTab.sortOptions || []).map((opt) => (
+                <button key={opt.value} class={sortMode === opt.value ? 'primary' : ''} onClick={() => setSortMode(opt.value)}>
+                  {opt.label}
                 </button>
               ))}
             </div>
             <div class="row" style={{ gap: '6px' }}>
-              <button onClick={() => setRevealSpoilers((v) => !v)}>{revealSpoilers ? '隐剧透' : '显剧透'}</button>
+              {activeTab.spoilerToggle && (
+                <button onClick={() => setRevealSpoilers((v) => !v)}>{revealSpoilers ? '隐剧透' : '显剧透'}</button>
+              )}
               <button onClick={() => { setLoadingPolls(0); void loadThreads(true); }}>刷新</button>
             </div>
           </div>
 
           {threads?.status === 'loading' && (
             <div class="card row between muted">
-              <span>{loadingPolls >= MAX_LOADING_POLLS ? '匹配超时，请手动刷新或搜索绑定。' : '正在自动匹配并加载内容...'}</span>
+              <span>{loadingPolls >= MAX_LOADING_POLLS ? '加载超时，请手动刷新或重新绑定。' : '正在加载内容...'}</span>
               {loadingPolls >= MAX_LOADING_POLLS && (
                 <button onClick={() => { setLoadingPolls(0); void loadThreads(true); }}>重试</button>
               )}
@@ -656,30 +830,36 @@ export function App() {
               <div>
                 {threads.status === 'conflict'
                   ? (activeTab.conflictMessage || '检测到条目冲突，请手动确认：')
-                  : (activeTab.emptyMessage || '尚未匹配内容条目')}
+                  : (activeTab.emptyMessage || '暂无匹配内容')}
               </div>
-              <button class="primary" onClick={() => jumpToSearch(activeTab.searchTarget)}>
-                {activeTab.searchActionLabel || '手动搜索绑定'}
-              </button>
+              {activeTab.emptyActionLabel && (
+                <button class="primary" onClick={() => jumpToActionTab(activeTab.emptyActionTabId, activeTab.emptyActionTarget)}>
+                  {activeTab.emptyActionLabel}
+                </button>
+              )}
             </div>
           )}
           {threads?.status === 'ready' && (
             <div class="stack">
-              <div class="small muted">
-                {threads.metaLabel}（共 {threads.total} 条）
-              </div>
+              {(threads.metaLabel || threads.total !== undefined) && (
+                <div class="small muted">
+                  {threads.metaLabel || ''}{threads.total !== undefined ? `（共 ${threads.total} 条）` : ''}
+                </div>
+              )}
               {(threads.items || []).map((th) => (
                 <div key={th.id} class="card stack" style={{ gap: '8px' }}>
-                  <div class="row between small muted">
-                    <strong>{th.author}</strong>
-                    <span>{formatUnixTs(th.createdAt)}</span>
-                  </div>
+                  {(th.author || th.createdAt) && (
+                    <div class="row between small muted">
+                      <strong>{th.author || ''}</strong>
+                      <span>{th.createdAt ? formatUnixTs(th.createdAt) : ''}</span>
+                    </div>
+                  )}
                   <RichTextView value={th.content} revealSpoilers={revealSpoilers} />
-                  {th.replies.length > 0 && (
+                  {th.replies && th.replies.length > 0 && (
                     <div class="stack" style={{ paddingLeft: '10px', borderLeft: '2px solid var(--border)', gap: '6px' }}>
                       {th.replies.map((rep) => (
                         <div key={rep.id} class="small">
-                          <span class="muted">{rep.author}：</span>
+                          {rep.author && <span class="muted">{rep.author}：</span>}
                           <RichTextView value={rep.content} revealSpoilers={revealSpoilers} />
                         </div>
                       ))}
@@ -692,38 +872,42 @@ export function App() {
         </div>
       )}
 
-      {/* Primitive: article-list */}
+      {/* Primitive 2: article-list (stateless cursor pagination + ?id= query detail) */}
       {!selectedArticle && activeTab?.primitive === 'article-list' && (
         <div class="stack">
           {articles?.status === 'loading' && (
             <div class="card row between muted">
-              <span>{loadingPolls >= MAX_LOADING_POLLS ? '加载超时，请手动重试。' : '正在加载文章列表...'}</span>
+              <span>{loadingPolls >= MAX_LOADING_POLLS ? '加载超时，请手动重试。' : '正在加载列表...'}</span>
               {loadingPolls >= MAX_LOADING_POLLS && (
-                <button onClick={() => { setLoadingPolls(0); void loadArticles(false); }}>重试</button>
+                <button onClick={() => { setLoadingPolls(0); void loadArticles(''); }}>重试</button>
               )}
             </div>
           )}
           {articles?.status === 'error' && <div class="banner err">{articles.error}</div>}
           {(articles?.status === 'unmatched' || articles?.status === 'conflict') && (
             <div class="card stack">
-              <div>{activeTab.emptyMessage || '尚未绑定内容条目'}</div>
-              <button class="primary" onClick={() => jumpToSearch(activeTab.searchTarget)}>
-                {activeTab.searchActionLabel || '手动搜索绑定'}
-              </button>
+              <div>{activeTab.emptyMessage || '暂无关联文章'}</div>
+              {activeTab.emptyActionLabel && (
+                <button class="primary" onClick={() => jumpToActionTab(activeTab.emptyActionTabId, activeTab.emptyActionTarget)}>
+                  {activeTab.emptyActionLabel}
+                </button>
+              )}
             </div>
           )}
           {articles?.status === 'ready' && (
             <div class="stack">
               {(articles.items || []).map((rv) => (
                 <div
-                  key={rv.itemId}
+                  key={rv.id}
                   class="card stack"
-                  style={{ cursor: 'pointer', gap: '6px' }}
+                  style={{ cursor: activeTab.detailEndpoint ? 'pointer' : 'default', gap: '6px' }}
                   onClick={async () => {
                     if (!extBase || !activeTab.detailEndpoint) return;
                     setActionErr('');
                     try {
-                      const d = await compGet<ArticleDetail>(`${extBase}${activeTab.detailEndpoint}${rv.itemId}`);
+                      const d = await compGet<ArticleDetail>(
+                        `${extBase}${activeTab.detailEndpoint}?id=${encodeURIComponent(rv.id)}`,
+                      );
                       setSelectedArticle(d);
                     } catch (e) {
                       setActionErr(`加载全文失败：${(e as Error).message}`);
@@ -731,150 +915,161 @@ export function App() {
                   }}
                 >
                   <strong>{rv.title}</strong>
-                  <div class="small muted">{rv.author} · {rv.replies} 回复</div>
-                  <div class="small">{rv.summary}</div>
+                  {(rv.author || rv.replies !== undefined) && (
+                    <div class="small muted">
+                      {rv.author || ''}{rv.author && rv.replies !== undefined ? ' · ' : ''}{rv.replies !== undefined ? `${rv.replies} 回复` : ''}
+                    </div>
+                  )}
+                  {rv.summary && <div class="small">{rv.summary}</div>}
                 </div>
               ))}
-              {articles.hasMore && <button onClick={() => void loadArticles(true)}>加载更多</button>}
+              {articles.nextCursor && (
+                <button onClick={() => void loadArticles(articles.nextCursor)}>加载更多</button>
+              )}
             </div>
           )}
         </div>
       )}
 
-      {/* Primitive: search-picker (1-level or 2-level, 100% neutral wire schema) */}
-      {!selectedArticle && activeTab?.primitive === 'search-picker' && (
+      {/* Primitive 3: browser (searchable?, initialLoad?, N-level breadcrumbs, leaf select) */}
+      {!selectedArticle && activeTab?.primitive === 'browser' && (
         <div class="card stack">
           {activeTab.targets && activeTab.targets.length > 0 && (
-            <div class="row">
+            <div class="row" style={{ flexWrap: 'wrap' }}>
               {activeTab.targets.map((tg) => (
                 <button
                   key={tg.id}
-                  class={activeSearchTarget?.id === tg.id ? 'primary' : ''}
-                  onClick={() => { setSearchTarget(tg.id); setPickedGroup(null); setSearchItems([]); }}
+                  class={activeBrowseTarget?.id === tg.id ? 'primary' : ''}
+                  onClick={() => {
+                    setBrowseTarget(tg.id);
+                    setBreadcrumbs([]);
+                    setBrowseNodes([]);
+                    setBrowseMsg('');
+                  }}
                 >
                   {tg.label}
                 </button>
               ))}
             </div>
           )}
-          <form
-            class="row"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (!extBase || !activeTab.searchEndpoint || !searchKw.trim()) return;
-              setSearchMsg('');
-              setActionErr('');
-              setPickedGroup(null);
-              try {
-                const res = await compPost<{ items: { id: number; title: string; subtitle?: string }[] }>(
-                  `${extBase}${activeTab.searchEndpoint}`,
-                  { target: activeSearchTarget?.id || '', keyword: searchKw.trim() },
-                );
-                setSearchItems(res.items || []);
-                if (!res.items?.length) setSearchMsg('未找到匹配结果');
-              } catch (err) {
-                setSearchMsg((err as Error).message);
-              }
-            }}
-          >
-            <input
-              type="search"
-              placeholder={activeSearchTarget?.placeholder || '输入关键词搜索'}
-              value={searchKw}
-              onInput={(e) => setSearchKw((e.target as HTMLInputElement).value)}
-              style={{ flex: 1 }}
-            />
-            <button type="submit" class="primary">搜索</button>
-          </form>
-          {searchMsg && <div class="banner small">{searchMsg}</div>}
 
-          {pickedGroup ? (
-            <div class="stack">
-              <div class="row between">
-                <strong>选择子项：{pickedGroup.title}</strong>
-                <button onClick={() => setPickedGroup(null)}>{activeSearchTarget?.backLabel || '返回列表'}</button>
-              </div>
-              {subItems.map((ch) => (
+          {browseSearchable && (
+            <form
+              class="row"
+              onSubmit={(e) => {
+                e.preventDefault();
+                setBreadcrumbs([]);
+                void loadBrowse({ q: browseQuery.trim() });
+              }}
+            >
+              <input
+                type="search"
+                placeholder={browsePlaceholder}
+                value={browseQuery}
+                onInput={(e) => setBrowseQuery((e.target as HTMLInputElement).value)}
+                style={{ flex: 1 }}
+              />
+              <button type="submit" class="primary">搜索</button>
+            </form>
+          )}
+
+          {breadcrumbs.length > 0 && (
+            <div class="row small" style={{ gap: '6px', flexWrap: 'wrap' }}>
+              <button
+                onClick={() => {
+                  setBreadcrumbs([]);
+                  if (browseInitialLoad || browseQuery.trim()) {
+                    void loadBrowse({ q: browseQuery.trim() });
+                  } else {
+                    setBrowseNodes([]);
+                  }
+                }}
+              >
+                根目录
+              </button>
+              {breadcrumbs.map((bc, idx) => (
                 <button
-                  key={ch.itemId}
-                  style={{ textAlign: 'left' }}
-                  onClick={async () => {
-                    if (!extBase || !activeTab.selectEndpoint) return;
-                    setActionErr('');
-                    try {
-                      await compPost(`${extBase}${activeTab.selectEndpoint}`, {
-                        target: activeSearchTarget?.id || '',
-                        groupId: pickedGroup.id,
-                        groupTitle: pickedGroup.title,
-                        itemId: ch.itemId,
-                        itemCode: ch.itemCode,
-                        itemTitle: ch.itemTitle,
-                      });
-                      setSearchMsg(`已绑定：${pickedGroup.title} · #${ch.itemCode}`);
-                      setPickedGroup(null);
-                    } catch (err) {
-                      setActionErr(`绑定失败：${(err as Error).message}`);
-                    }
+                  key={bc.id}
+                  class={idx === breadcrumbs.length - 1 ? 'primary' : ''}
+                  onClick={() => {
+                    const next = breadcrumbs.slice(0, idx + 1);
+                    setBreadcrumbs(next);
+                    void loadBrowse({ parentId: bc.id });
                   }}
                 >
-                  #{ch.itemCode} · {ch.itemTitle}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div class="stack">
-              {searchItems.map((it) => (
-                <button
-                  key={it.id}
-                  style={{ textAlign: 'left' }}
-                  onClick={async () => {
-                    if (!extBase || !activeTab.selectEndpoint) return;
-                    setActionErr('');
-                    try {
-                      if (activeSearchTarget?.twoLevel && activeTab.childrenEndpoint) {
-                        const res = await compGet<{ children: ChildPickItem[] }>(
-                          `${extBase}${activeTab.childrenEndpoint}${it.id}`,
-                        );
-                        setPickedGroup({ id: it.id, title: it.title });
-                        setSubItems(res.children || []);
-                      } else {
-                        const field = activeSearchTarget?.selectField || 'itemId';
-                        await compPost(`${extBase}${activeTab.selectEndpoint}`, {
-                          target: activeSearchTarget?.id || '',
-                          [field]: it.id,
-                        });
-                        setSearchMsg(`已绑定：${it.title}`);
-                        if (activeSearchTarget?.switchToTabId) {
-                          setActiveTabId(activeSearchTarget.switchToTabId);
-                        }
-                      }
-                    } catch (err) {
-                      setActionErr(`操作失败：${(err as Error).message}`);
-                    }
-                  }}
-                >
-                  <div><strong>{it.title}</strong></div>
-                  {it.subtitle && <div class="small muted">{it.subtitle}</div>}
+                  / {bc.title}
                 </button>
               ))}
             </div>
           )}
+
+          {browseMsg && <div class="banner small">{browseMsg}</div>}
+
+          <div class="stack">
+            {browseNodes.map((node) => (
+              <button
+                key={node.id}
+                class={node.active ? 'primary' : ''}
+                style={{ textAlign: 'left' }}
+                onClick={async () => {
+                  if (!extBase) return;
+                  if (node.expandable) {
+                    setBreadcrumbs((prev) => [...prev, { id: node.id, title: node.title }]);
+                    void loadBrowse({ parentId: node.id });
+                    return;
+                  }
+                  if (!activeTab.selectEndpoint) return;
+                  setActionErr('');
+                  try {
+                    const parent = breadcrumbs[breadcrumbs.length - 1];
+                    const res = await compPost<{ ok?: boolean; message?: string; state?: ExtState }>(
+                      `${extBase}${activeTab.selectEndpoint}`,
+                      {
+                        target: activeBrowseTarget?.id || '',
+                        id: node.id,
+                        parentId: parent?.id || '',
+                        parentTitle: parent?.title || '',
+                        title: node.title,
+                        badge: node.badge || '',
+                      },
+                    );
+                    if (res.state) setExtState(res.state);
+                    setBrowseMsg(res.message || `已选择：${node.title}`);
+                    if (browseSwitchToTabId) {
+                      setActiveTabId(browseSwitchToTabId);
+                    }
+                  } catch (err) {
+                    setActionErr(`选择失败：${(err as Error).message}`);
+                  }
+                }}
+              >
+                <div class="row between" style={{ gap: '8px' }}>
+                  <div class="row" style={{ gap: '6px' }}>
+                    {node.badge && <span class="badge">{node.badge}</span>}
+                    <strong>{node.title}</strong>
+                  </div>
+                  {node.expandable && <span class="small muted">→</span>}
+                </div>
+                {node.subtitle && <div class="small muted">{node.subtitle}</div>}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
-      {/* Primitive: quick-sliders (in-memory only, 100ms throttled + drag suppression) */}
-      {!selectedArticle && activeTab?.primitive === 'quick-sliders' && state && (
+      {/* Primitive 4: controls (metrics + toggles + sliders + selects + steppers + actions) */}
+      {!selectedArticle && activeTab?.primitive === 'controls' && (
         <div class="card stack">
           <div class="row between">
             <strong>{activeTab.title || activeTab.label}</strong>
-            <div class="row">
+            <div class="row" style={{ gap: '6px' }}>
               {(activeTab.toggles || []).map((tg) => {
-                const cur = Boolean(state[tg.key]);
+                const cur = Boolean(extState[tg.key]);
                 return (
                   <button
                     key={tg.key}
                     class={cur ? 'primary' : ''}
-                    onClick={() => queueQuickTune({ [tg.key]: !cur }, true)}
+                    onClick={() => queueExtTune({ [tg.key]: !cur }, true)}
                   >
                     {cur ? tg.onLabel : tg.offLabel}
                   </button>
@@ -883,8 +1078,18 @@ export function App() {
             </div>
           </div>
 
+          {activeTab.metrics && activeTab.metrics.length > 0 && (
+            <div class="row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+              {activeTab.metrics.map((m) => (
+                <span key={m.stateKey} class="badge">
+                  {m.label}：{String(extState[m.stateKey] ?? '-')}{m.unit || ''}
+                </span>
+              ))}
+            </div>
+          )}
+
           {(activeTab.sliders || []).map((sl) => {
-            const raw = Number(state[sl.key] ?? sl.min);
+            const raw = Number(extState[sl.key] ?? sl.min);
             const display = sl.format === 'percent'
               ? `${Math.round(raw * 100)}%`
               : `${raw}${sl.unit || ''}`;
@@ -900,30 +1105,72 @@ export function App() {
                   max={sl.max}
                   step={sl.step}
                   value={raw}
-                  onInput={(e) => queueQuickTune({ [sl.key]: Number((e.target as HTMLInputElement).value) })}
+                  onInput={(e) => queueExtTune({ [sl.key]: Number((e.target as HTMLInputElement).value) })}
                 />
               </div>
             );
           })}
 
+          {(activeTab.selects || []).map((sel) => {
+            const opts = (sel.options || []).map(normalizeOptionChoice);
+            const cur = String(extState[sel.key] ?? '');
+            return (
+              <div key={sel.key} class="row between">
+                <span class="small">{sel.label}</span>
+                <select
+                  style={{ width: 'auto', minWidth: '140px' }}
+                  value={cur}
+                  onChange={(e) => {
+                    const raw = (e.target as HTMLSelectElement).value;
+                    const matched = opts.find((o) => String(o.value) === raw);
+                    queueExtTune({ [sel.key]: matched ? matched.value : raw }, true);
+                  }}
+                >
+                  {opts.map((o) => <option key={String(o.value)} value={String(o.value)}>{o.label}</option>)}
+                </select>
+              </div>
+            );
+          })}
+
           {(activeTab.steppers || []).map((st) => {
-            const cur = Number(state[st.stateKey] ?? 0);
+            const cur = Number(extState[st.stateKey] ?? 0);
             const u = st.unit || '';
             return (
               <div key={st.stateKey} class="row between">
                 <span class="small">{st.label}：{cur >= 0 ? '+' : ''}{cur.toFixed(1)}{u}</span>
                 <div class="row">
-                  <button onClick={() => void sendPlayback(st.action, -st.step)}>-{st.step}{u}</button>
-                  <button onClick={() => void sendPlayback(st.action, st.step)}>+{st.step}{u}</button>
+                  <button onClick={() => void sendExtAction(st.actionId, -st.step)}>-{st.step}{u}</button>
+                  <button onClick={() => void sendExtAction(st.actionId, st.step)}>+{st.step}{u}</button>
                 </div>
               </div>
             );
           })}
+
+          {activeTab.actions && activeTab.actions.length > 0 && (
+            <div class="row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+              {activeTab.actions.map((act) => (
+                <button
+                  key={act.actionId}
+                  class={act.variant === 'primary' ? 'primary' : act.variant === 'danger' ? 'danger' : ''}
+                  onClick={() => void sendExtAction(act.actionId, act.value)}
+                >
+                  {act.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
-      {/* Sticky neutral bottom mini-remote */}
-      {state && !offlineReading && (
+      {/* Unknown future primitive graceful downgrade */}
+      {!selectedArticle && activeTab && !knownPrimitives.has(activeTab.primitive) && (
+        <div class="card small muted">
+          当前 Companion 版本暂不支持原语「<code>{activeTab.primitive}</code>」，请升级 mpvhub 以获得完整视图。
+        </div>
+      )}
+
+      {/* Sticky neutral bottom mini-remote (window playback via direct mpvSocket + ext quickActions via /ext/v1/companion/action) */}
+      {mpvState && !offlineReading && (
         <div
           style={{
             position: 'fixed',
@@ -937,22 +1184,24 @@ export function App() {
         >
           <div style={{ maxWidth: '720px', margin: '0 auto' }} class="row between">
             <div class="small" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '42%' }}>
-              <div><strong>{formatTime(state.timePos)}</strong> / {formatTime(state.duration)}</div>
+              <div><strong>{formatTime(mpvState.timePos)}</strong> / {formatTime(mpvState.duration)}</div>
               <div class="muted">
-                音量 {Math.round(state.volume)}%
-                {manifest?.statusMetric && metricVal !== undefined ? ` · ${manifest.statusMetric.label} ${String(metricVal)}` : ''}
+                音量 {Math.round(mpvState.volume)}%
+                {manifest?.statusMetric && metricVal !== undefined
+                  ? ` · ${manifest.statusMetric.label} ${String(metricVal)}${manifest.statusMetric.unit || ''}`
+                  : ''}
               </div>
             </div>
             <div class="row" style={{ gap: '6px' }}>
               <button onClick={() => void sendPlayback('seek_rel', -5)}>-5s</button>
               <button class="primary" onClick={() => void sendPlayback('toggle_pause')}>
-                {state.paused ? '播放' : '暂停'}
+                {mpvState.paused ? '播放' : '暂停'}
               </button>
               <button onClick={() => void sendPlayback('seek_rel', 5)}>+5s</button>
               {(manifest?.quickActions || []).map((qa) => {
-                const on = qa.stateKey ? Boolean(state[qa.stateKey]) : true;
+                const on = qa.stateKey ? Boolean(extState[qa.stateKey]) : true;
                 return (
-                  <button key={qa.action} onClick={() => void sendPlayback(qa.action)}>
+                  <button key={qa.actionId} onClick={() => void sendExtAction(qa.actionId, qa.value)}>
                     {on ? qa.onLabel : (qa.offLabel || qa.onLabel)}
                   </button>
                 );

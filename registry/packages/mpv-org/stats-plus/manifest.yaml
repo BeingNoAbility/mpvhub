@@ -1,10 +1,13 @@
+schemaVersion: 1
 id: mpv-org/stats-plus
 namespace: mpv-org
 slug: stats-plus
 name: stats-plus
-displayNameZh: 增强画质信息面板
 summary: Enhanced playback & GPU telemetry overlay
-summaryZh: 按 i 展示详细解码/着色器/掉帧统计
+l10n:
+  zh-CN:
+    name: 增强画质信息面板
+    summary: 按 i 展示详细解码/着色器/掉帧统计
 category: script
 version: 1.0.0
 homepage: https://github.com/mpv-player/mpv

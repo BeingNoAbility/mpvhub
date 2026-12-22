@@ -86,7 +86,7 @@ export function App() {
       if (failCountRef.current >= 3) {
         es.close();
         esRef.current = null;
-        setSseBanner('与 mpvhub Studio 连接已断开（可能因空闲自动退出），请在 mpv 按 Ctrl+, 或重新运行 mpvhub studio。');
+        setSseBanner('与 mpvhub Studio 连接已断开（可能因空闲自动退出），请在 mpv 触发 mpvhub-open 或重新运行 mpvhub studio。');
       }
     };
   };
@@ -160,14 +160,14 @@ export function App() {
         <div class="card stack">
           <h2 style={{ margin: 0 }}>本地会话已过期或未授权</h2>
           <p class="muted" style={{ margin: 0 }}>
-            mpvhub 控制面仅接受由本机 mpv 或 CLI 签发的一次性启动令牌访问。请在 mpv 窗口按 <code>Ctrl+,</code> 或在终端运行 <code>mpvhub studio</code> 重新打开。
+            mpvhub 控制面仅接受由本机 mpv 或 CLI 签发的一次性启动令牌访问。请在 mpv 触发 <code>script-message mpvhub-open</code> 或在终端运行 <code>mpvhub studio</code> 重新打开。
           </p>
         </div>
       </div>
     );
   }
 
-  const activeExtensions = activeInstance?.extensions || [];
+  const activeExtensions = (activeInstance?.extensions || []).filter((e) => e.capabilities?.adminSchema);
   const selectedExtId = activeNav.startsWith('ext:') ? activeNav.slice(4) : '';
   const selectedExt = activeExtensions.find((e) => e.pluginId === selectedExtId) || null;
 
@@ -289,7 +289,7 @@ export function App() {
                         <div class="small muted">mpv PID {inst.mpvPid} · 实例 {inst.instanceId}</div>
                       </div>
                       <div class="row">
-                        {(inst.extensions || []).map((ext) => (
+                        {(inst.extensions || []).filter((e) => e.capabilities?.adminSchema).map((ext) => (
                           <button
                             key={ext.pluginId}
                             class="primary"

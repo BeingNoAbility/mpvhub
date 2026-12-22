@@ -1,0 +1,37 @@
+schemaVersion: 1
+id: example/lyrics-demo
+namespace: example
+slug: lyrics-demo
+name: Lyrics Demo
+summary: Minimal zero-dependency Python ext-v1 extension demonstrating Admin, Companion, and non-JSON .conf save
+l10n:
+  zh-CN:
+    name: 歌词伴侣极简示例 (Python)
+    summary: 零依赖 Python ext-v1 参考实现（含 Admin 实时调参、非 JSON .conf 写盘与 Companion 副屏）
+category: extension
+version: 0.1.0
+homepage: https://github.com/BeingNoAbility/mpvhub
+license: MIT
+provides:
+- slot:lyrics
+scriptOptsName: lyrics_demo
+extension:
+  protocol: ext-v1
+  configFile: script-opts/lyrics_demo.conf
+  configMode: '0644'
+optionsSchema:
+- key: enabled
+  label: Enable Lyrics
+  type: bool
+  default: 'yes'
+- key: font_size
+  label: Font Size
+  type: range
+  default: '32'
+  min: 16
+  max: 64
+  step: 2
+  unit: px
+artifacts: []
+riskBadges:
+- subprocess-network

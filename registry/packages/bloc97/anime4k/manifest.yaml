@@ -1,10 +1,13 @@
+schemaVersion: 1
 id: bloc97/anime4k
 namespace: bloc97
 slug: anime4k
 name: Anime4K v4
-displayNameZh: Anime4K 动漫实时超分着色器
 summary: High-quality real-time anime upscaling GLSL shaders
-summaryZh: 1080p 番剧实时 4K 线条锐化与去模糊着色器
+l10n:
+  zh-CN:
+    name: Anime4K 动漫实时超分着色器
+    summary: 1080p 番剧实时 4K 线条锐化与去模糊着色器
 category: shader
 version: 4.0.1
 homepage: https://github.com/bloc97/Anime4K

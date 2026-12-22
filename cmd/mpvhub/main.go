@@ -5,18 +5,23 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/BeingNoAbility/mpvhub/internal/studio"
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvconf"
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
 	"github.com/BeingNoAbility/mpvhub/pkg/registry"
 	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
+	"github.com/BeingNoAbility/mpvhub/pkg/watchdog"
 	"github.com/BeingNoAbility/mpvhub/webui"
 )
 
@@ -39,7 +44,7 @@ func main() {
 		return
 
 	case "version":
-		fmt.Printf("mpvhub 0.2.0-m2 (embeddedWebUI=%v)\n", webui.IsEmbedded())
+		fmt.Printf("mpvhub %s (embeddedWebUI=%v)\n", registry.AppVersion, webui.IsEmbedded())
 		return
 
 	case "doctor":
@@ -120,12 +125,35 @@ func main() {
 		mpvBin := fs.String("mpv-bin", "", "optional explicit mpv executable path")
 		tapID := fs.String("tap", "official", "registry tap id")
 		recipeID := fs.String("recipe", "", "optional starter recipe id")
+		local := fs.Bool("local", false, "install a local developer package: mpvhub install --local <manifest.yaml|json> <archive.tar.gz|zip>")
 		force := fs.Bool("force-overwrite-modified", false, "allow overwriting user-modified non-script-opts files on upgrade")
 		_ = fs.Parse(args)
 
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
 		env := mpvenv.Discover(*mpvConfigDir, *mpvBin)
+		if *local {
+			if fs.NArg() != 2 {
+				fmt.Fprintf(os.Stderr, "usage: mpvhub install --local [--mpv-config-dir=...] <manifest.yaml|json> <archive.tar.gz|zip>\n")
+				os.Exit(2)
+			}
+			pkg, perr := registry.LoadPackageManifestFile(fs.Arg(0))
+			if perr != nil {
+				fmt.Fprintf(os.Stderr, "mpvhub install --local: %v\n", perr)
+				os.Exit(1)
+			}
+			if _, err := registry.InstallLocalPackage(ctx, registry.ApplyOptions{
+				MpvConfigDir:           env.ConfigDir,
+				MpvBin:                 env.MpvBin,
+				ForceOverwriteModified: *force,
+				OnProgress:             func(step, detail string) { fmt.Printf("[%s] %s\n", step, detail) },
+			}, pkg, fs.Arg(1)); err != nil {
+				fmt.Fprintf(os.Stderr, "mpvhub install --local failed: %v\n", err)
+				os.Exit(1)
+			}
+			fmt.Printf("OK: locally installed %s@%s into %s\n", pkg.ID, pkg.Version, env.ConfigDir)
+			return
+		}
 		eff := registry.FetchEffectiveIndex(ctx, env.ConfigDir, *tapID)
 		if eff.SecurityError != "" {
 			fmt.Fprintf(os.Stderr, "mpvhub install security block: %s\n", eff.SecurityError)
@@ -149,10 +177,28 @@ func main() {
 			}
 		}
 		lf := registry.LoadLockfile(env.ConfigDir)
-		plan, err := registry.PlanInstall(eff.Index, lf, fs.Args(), recipe, runtime.GOOS, runtime.GOARCH)
+		inputRaw, _, _ := mpvconf.ReadFileWithRevision(filepath.Join(env.ConfigDir, "input.conf"))
+		mpvVer := ""
+		if env.MpvBin != "" {
+			if caps, cerr := mpvenv.Introspect(ctx, env.MpvBin); cerr == nil && caps != nil {
+				mpvVer = caps.Version
+			}
+		}
+		plan, err := registry.PlanInstall(eff.Index, lf, fs.Args(), recipe, runtime.GOOS, runtime.GOARCH, registry.PlanContext{
+			SourceID:      eff.Tap.ID,
+			MpvVersion:    mpvVer,
+			MpvhubVersion: registry.AppVersion,
+			UserInputKeys: mpvconf.ParseUserInputKeys(inputRaw),
+		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "mpvhub install plan error: %v\n", err)
 			os.Exit(1)
+		}
+		for _, w := range plan.Warnings {
+			fmt.Printf("WARN: %s\n", w)
+		}
+		if len(plan.Recommendations) > 0 {
+			fmt.Printf("INFO: recommended optional packages: %s\n", strings.Join(plan.Recommendations, ", "))
 		}
 		_, err = registry.ApplyChangePlan(ctx, registry.ApplyOptions{
 			MpvConfigDir:           env.ConfigDir,
@@ -241,6 +287,22 @@ func main() {
 		}
 		return
 
+	case "unregister-mpv":
+		fs := flag.NewFlagSet("unregister-mpv", flag.ExitOnError)
+		runtimeDir := fs.String("runtime-dir", "", "optional override runtime directory")
+		mpvPID := fs.Int("mpv-pid", 0, "mpv process PID")
+		_ = fs.Parse(args)
+		rtDir := *runtimeDir
+		if rtDir == "" {
+			rtDir, _ = runtimehub.EnsureRuntimeDir()
+		}
+		studio.UnregisterPlainMpvInstance(rtDir, *mpvPID)
+		return
+
+	case "ext-check":
+		runExtCheck(args)
+		return
+
 	case "studio":
 		fs := flag.NewFlagSet("studio", flag.ExitOnError)
 		mpvConfigDir := fs.String("mpv-config-dir", "", "mpv config root (expanded ~~/)")
@@ -300,7 +362,196 @@ func main() {
 		return
 
 	default:
-		fmt.Fprintf(os.Stderr, "mpvhub: unknown subcommand %q (usage: mpvhub [studio|companion|doctor|list|install|remove|enable|disable|print-runtime-dir|version])\n", sub)
+		fmt.Fprintf(os.Stderr, "mpvhub: unknown subcommand %q (usage: mpvhub [studio|companion|doctor|list|install|remove|enable|disable|ext-check|print-runtime-dir|version])\n", sub)
 		os.Exit(2)
 	}
+}
+
+// runExtCheck verifies live L3 extensions against the frozen ext-v1 contract (Gate B developer DX).
+func runExtCheck(args []string) {
+	fs := flag.NewFlagSet("ext-check", flag.ExitOnError)
+	runtimeDir := fs.String("runtime-dir", "", "optional override runtime directory")
+	asJSON := fs.Bool("json", false, "output machine-readable JSON report")
+	_ = fs.Parse(args)
+	target := ""
+	if fs.NArg() > 0 {
+		target = strings.TrimSpace(fs.Arg(0))
+	}
+	rtDir := *runtimeDir
+	if rtDir == "" {
+		var err error
+		rtDir, err = runtimehub.EnsureRuntimeDir()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "mpvhub ext-check: %v\n", err)
+			os.Exit(1)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// Strictly read-only scan of <runtimeDir>/instances/*.json (NEVER calling ListLive/Unregister)
+	// so misconfigured third-party extensions still surface exact [FAIL] contract diagnostics!
+	rawRecs, err := runtimehub.ListRawRecords(rtDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mpvhub ext-check: %v\n", err)
+		os.Exit(1)
+	}
+	type extCheckReport struct {
+		WindowID  string   `json:"windowId"`
+		ServiceID string   `json:"serviceId"`
+		PluginID  string   `json:"pluginId"`
+		Transport string   `json:"transport"`
+		OK        bool     `json:"ok"`
+		Checks    []string `json:"checks"`
+		Errors    []string `json:"errors,omitempty"`
+	}
+	var reports []extCheckReport
+	checked := 0
+	failures := 0
+	callJSON := func(svc runtimehub.InstanceRecord, method, path string) (int, map[string]any, error) {
+		cl := runtimehub.NewRPCClient(svc, 3*time.Second)
+		req, err := http.NewRequestWithContext(ctx, method, runtimehub.RPCBaseURL(svc)+path, nil)
+		if err != nil {
+			return 0, nil, err
+		}
+		if svc.RPCSecret != "" {
+			req.Header.Set("Authorization", "Bearer "+svc.RPCSecret)
+		}
+		resp, err := cl.Do(req)
+		if err != nil {
+			return 0, nil, err
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
+		var obj map[string]any
+		_ = json.Unmarshal(raw, &obj)
+		return resp.StatusCode, obj, nil
+	}
+
+	for _, svc := range rawRecs {
+		if svc.Role != "extension" {
+			continue
+		}
+		if svc.PID <= 0 || !watchdog.IsParentAlive(svc.PID) {
+			continue
+		}
+		winID := svc.InstanceID
+		if svc.MpvPID > 0 {
+			winID = fmt.Sprintf("mpv-%d", svc.MpvPID)
+		}
+		decls := svc.Extensions
+		if len(decls) == 0 {
+			decls = []runtimehub.ExtensionDecl{{PluginID: "(missing)"}}
+		}
+		for _, decl := range decls {
+			if target != "" && target != winID && target != decl.PluginID && target != svc.InstanceID {
+				continue
+			}
+			checked++
+			rep := extCheckReport{
+				WindowID:  winID,
+				ServiceID: svc.InstanceID,
+				PluginID:  decl.PluginID,
+				Transport: svc.RPCNetwork,
+				OK:        true,
+			}
+			if !*asJSON {
+				fmt.Printf("Checking %s (window=%s service=%s transport=%s)\n", decl.PluginID, winID, svc.InstanceID, svc.RPCNetwork)
+			}
+			fail := func(msg string) {
+				failures++
+				rep.OK = false
+				rep.Errors = append(rep.Errors, msg)
+				if !*asJSON {
+					fmt.Printf("  [FAIL] %s\n", msg)
+				}
+			}
+			pass := func(msg string) {
+				rep.Checks = append(rep.Checks, msg)
+				if !*asJSON {
+					fmt.Printf("  [PASS] %s\n", msg)
+				}
+			}
+			if len(svc.Extensions) == 0 {
+				fail("Extensions list is empty")
+			} else if err := runtimehub.ValidateExtensionDecl(decl); err != nil {
+				fail("ExtensionDecl: " + err.Error())
+			} else {
+				pass("ExtensionDecl protocolVersion=ext-v1 & pluginId valid")
+			}
+			transportOK := true
+			if err := runtimehub.ValidateRPCTransport(svc.RPCNetwork, svc.RPCAddr, svc.RPCSecret); err != nil {
+				transportOK = false
+				fail("RPCTransport: " + err.Error())
+			} else {
+				pass("RPCTransport loopback/secret security verified")
+			}
+			if transportOK {
+				st, obj, perr := callJSON(svc, http.MethodGet, "/ext/v1/ping")
+				if perr != nil || st != 200 {
+					fail(fmt.Sprintf("GET /ext/v1/ping failed (status=%d err=%v)", st, perr))
+				} else if obj["protocolVersion"] != "ext-v1" {
+					fail(fmt.Sprintf("GET /ext/v1/ping returned protocolVersion=%v (expected ext-v1)", obj["protocolVersion"]))
+				} else if obj["instanceId"] != svc.InstanceID {
+					fail(fmt.Sprintf("GET /ext/v1/ping instanceId mismatch: got %v want %q", obj["instanceId"], svc.InstanceID))
+				} else if svc.StartedAt > 0 && obj["startedAt"] != nil {
+					if sa, ok := obj["startedAt"].(float64); !ok || int64(sa) != svc.StartedAt {
+						fail(fmt.Sprintf("GET /ext/v1/ping startedAt mismatch: got %v want %d", obj["startedAt"], svc.StartedAt))
+					} else {
+						pass("GET /ext/v1/ping -> 200 protocolVersion=ext-v1 instanceId/startedAt verified")
+					}
+				} else {
+					pass("GET /ext/v1/ping -> 200 protocolVersion=ext-v1 instanceId/startedAt verified")
+				}
+				if decl.Capabilities.AdminSchema {
+					st, obj, err := callJSON(svc, http.MethodGet, "/ext/v1/admin/schema")
+					if err != nil || st != 200 {
+						fail(fmt.Sprintf("GET /ext/v1/admin/schema failed (status=%d err=%v)", st, err))
+					} else if obj["protocolVersion"] != "ext-v1" || obj["schemaVersion"] != float64(1) {
+						fail("GET /ext/v1/admin/schema missing protocolVersion=ext-v1 or schemaVersion=1")
+					} else {
+						pass("GET /ext/v1/admin/schema -> 200 schemaVersion=1")
+					}
+				}
+				if decl.Capabilities.CompanionManifest {
+					st, obj, err := callJSON(svc, http.MethodGet, "/ext/v1/companion/manifest")
+					if err != nil || st != 200 {
+						fail(fmt.Sprintf("GET /ext/v1/companion/manifest failed (status=%d err=%v)", st, err))
+					} else if obj["protocolVersion"] != "ext-v1" || obj["schemaVersion"] != float64(1) {
+						fail("GET /ext/v1/companion/manifest missing protocolVersion=ext-v1 or schemaVersion=1")
+					} else {
+						pass("GET /ext/v1/companion/manifest -> 200 schemaVersion=1")
+					}
+				}
+				if decl.Capabilities.CompanionState {
+					if st, _, err := callJSON(svc, http.MethodGet, "/ext/v1/companion/state"); err != nil || st != 200 {
+						fail(fmt.Sprintf("GET /ext/v1/companion/state failed (status=%d err=%v)", st, err))
+					} else {
+						pass("GET /ext/v1/companion/state -> 200")
+					}
+				}
+			}
+			reports = append(reports, rep)
+		}
+	}
+	if *asJSON {
+		if reports == nil {
+			reports = []extCheckReport{}
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(reports)
+		if checked == 0 || failures > 0 {
+			os.Exit(1)
+		}
+		return
+	}
+	if checked == 0 {
+		fmt.Println("No matching live ext-v1 extensions found.")
+		os.Exit(1)
+	}
+	if failures > 0 {
+		fmt.Fprintf(os.Stderr, "ext-check FAILED (%d issue(s) across %d extension(s))\n", failures, checked)
+		os.Exit(1)
+	}
+	fmt.Printf("ext-check OK: %d extension(s) passed all ext-v1 contract checks.\n", checked)
 }

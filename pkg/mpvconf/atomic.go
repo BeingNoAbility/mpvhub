@@ -40,7 +40,8 @@ type CASConflictError struct {
 	ExpectedRevision     FileRevision `json:"expectedRevision"`
 	ActualRevision       FileRevision `json:"actualRevision"`
 	DiskDiffFromExpected string       `json:"diskDiffFromExpected,omitempty"`
-	CurrentDiskText      string       `json:"currentDiskText"`
+	CurrentDiskText      string       `json:"currentDiskText,omitempty"`
+	SecretsRedacted      bool         `json:"secretsRedacted,omitempty"`
 }
 
 func (e *CASConflictError) Error() string {
@@ -136,6 +137,12 @@ func ReadFileWithRevision(path string) ([]byte, FileRevision, error) {
 
 // AtomicWriteFile writes content to a temp file in the real target directory with fsync and atomically replaces it.
 func AtomicWriteFile(targetPath string, content []byte) (FileRevision, error) {
+	return AtomicWriteFileMode(targetPath, content, 0)
+}
+
+// AtomicWriteFileMode writes content atomically; when forceMode != 0 (e.g. 0o600 for secret configs),
+// it strictly applies forceMode instead of inheriting prior world-readable permissions.
+func AtomicWriteFileMode(targetPath string, content []byte, forceMode os.FileMode) (FileRevision, error) {
 	realTarget, err := ResolveWriteTarget(targetPath)
 	if err != nil {
 		return FileRevision{}, err
@@ -162,7 +169,9 @@ func AtomicWriteFile(targetPath string, content []byte) (FileRevision, error) {
 		_ = tmpFile.Close()
 		_ = os.Remove(tmpPath)
 	}
-	if existingMode != 0 {
+	if forceMode != 0 {
+		_ = tmpFile.Chmod(forceMode)
+	} else if existingMode != 0 {
 		_ = tmpFile.Chmod(existingMode)
 	} else {
 		_ = tmpFile.Chmod(0o644)
@@ -190,6 +199,12 @@ func AtomicWriteFile(targetPath string, content []byte) (FileRevision, error) {
 // AtomicWriteWithCAS checks expected revision, creates a snapshot backup relative to mpvConfigDir
 // (if snapshotRoot != ""), and atomically writes content while preserving symlinks & permissions.
 func AtomicWriteWithCAS(mpvConfigDir, targetPath, snapshotRoot, reason string, content []byte, expected *FileRevision) (FileRevision, *CASConflictError, error) {
+	return AtomicWriteWithCASMode(mpvConfigDir, targetPath, snapshotRoot, reason, content, expected, 0, false)
+}
+
+// AtomicWriteWithCASMode extends AtomicWriteWithCAS with explicit file permission enforcement
+// (e.g. 0o600) and optional 409 conflict redaction so secret-bearing files never leak plaintext on conflict.
+func AtomicWriteWithCASMode(mpvConfigDir, targetPath, snapshotRoot, reason string, content []byte, expected *FileRevision, forceMode os.FileMode, redactSecretsOnConflict bool) (FileRevision, *CASConflictError, error) {
 	curBytes, curRev, err := ReadFileWithRevision(targetPath)
 	if err != nil {
 		return FileRevision{}, nil, err
@@ -197,12 +212,17 @@ func AtomicWriteWithCAS(mpvConfigDir, targetPath, snapshotRoot, reason string, c
 	if expected != nil {
 		if expected.Exists != curRev.Exists ||
 			(curRev.Exists && (expected.SHA256 != curRev.SHA256 || (expected.MtimeUnixNano != 0 && expected.MtimeUnixNano != curRev.MtimeUnixNano))) {
-			return FileRevision{}, &CASConflictError{
-				ExpectedRevision:     *expected,
-				ActualRevision:       curRev,
-				DiskDiffFromExpected: ComputeUnifiedDiff(string(curBytes), string(content), filepath.Base(targetPath)),
-				CurrentDiskText:      string(curBytes),
-			}, nil
+			conflict := &CASConflictError{
+				ExpectedRevision: *expected,
+				ActualRevision:   curRev,
+			}
+			if redactSecretsOnConflict {
+				conflict.SecretsRedacted = true
+			} else {
+				conflict.DiskDiffFromExpected = ComputeUnifiedDiff(string(curBytes), string(content), filepath.Base(targetPath))
+				conflict.CurrentDiskText = string(curBytes)
+			}
+			return FileRevision{}, conflict, nil
 		}
 	}
 
@@ -220,7 +240,7 @@ func AtomicWriteWithCAS(mpvConfigDir, targetPath, snapshotRoot, reason string, c
 		}
 		_, _ = CreateSnapshot(baseDir, snapshotRoot, reason, []string{relPath})
 	}
-	rev, werr := AtomicWriteFile(targetPath, content)
+	rev, werr := AtomicWriteFileMode(targetPath, content, forceMode)
 	return rev, nil, werr
 }
 

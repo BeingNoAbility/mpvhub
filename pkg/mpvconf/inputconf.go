@@ -2,27 +2,59 @@ package mpvconf
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
 // InputBinding represents one managed keybinding line for input.conf.
 type InputBinding struct {
-	Key     string `json:"key"`
-	Command string `json:"command"`
-	Comment string `json:"comment,omitempty"`
+	PluginID string `json:"pluginId,omitempty"`
+	Key      string `json:"key"`
+	Command  string `json:"command"`
+	Comment  string `json:"comment,omitempty"`
+}
+
+// ParseUserInputKeys extracts hand-written key -> command bindings OUTSIDE the mpvhub managed anchor
+// so package installs can detect and warn about conflicts with user-customized shortcuts.
+func ParseUserInputKeys(existingRaw []byte) map[string]string {
+	norm, _ := DetectFormat(existingRaw)
+	out := make(map[string]string)
+	inAnchor := false
+	for _, line := range strings.Split(norm, "\n") {
+		trim := strings.TrimSpace(line)
+		if trim == ManagedAnchorBegin {
+			inAnchor = true
+			continue
+		}
+		if trim == ManagedAnchorEnd {
+			inAnchor = false
+			continue
+		}
+		if inAnchor || trim == "" || strings.HasPrefix(trim, "#") {
+			continue
+		}
+		fields := strings.Fields(trim)
+		if len(fields) >= 2 {
+			out[fields[0]] = strings.Join(fields[1:], " ")
+		}
+	}
+	return out
 }
 
 // UpdateInputConf updates ONLY the anchored mpvhub-managed block inside input.conf,
+// grouping bindings cleanly under `# --- Plugin: <id> ---` when PluginID is set, while
 // leaving all user bindings and special comments (including uosc #menu: / #! metadata)
 // outside the anchors 100% untouched byte-for-byte (with BOM and CRLF preservation).
-// Returns an error if any binding contains disallowed control characters or invalid keys.
 func UpdateInputConf(existingRaw []byte, bindings []InputBinding) ([]byte, error) {
 	norm, fmtInfo := DetectFormat(existingRaw)
 
-	var blockLines []string
-	blockLines = append(blockLines, ManagedAnchorBegin)
+	type cleanBinding struct {
+		pluginID string
+		line     string
+	}
+	var cleaned []cleanBinding
 	for _, b := range bindings {
-		if hasControlChar(b.Key) || hasControlChar(b.Command) || hasControlChar(b.Comment) {
+		if hasControlChar(b.PluginID) || hasControlChar(b.Key) || hasControlChar(b.Command) || hasControlChar(b.Comment) {
 			return nil, fmt.Errorf("input binding for key %q contains disallowed control characters", b.Key)
 		}
 		k := strings.TrimSpace(b.Key)
@@ -37,7 +69,22 @@ func UpdateInputConf(existingRaw []byte, bindings []InputBinding) ([]byte, error
 		if c := strings.TrimSpace(b.Comment); c != "" {
 			line += " # " + c
 		}
-		blockLines = append(blockLines, line)
+		cleaned = append(cleaned, cleanBinding{pluginID: strings.TrimSpace(b.PluginID), line: line})
+	}
+
+	sort.SliceStable(cleaned, func(i, j int) bool {
+		return cleaned[i].pluginID < cleaned[j].pluginID
+	})
+
+	var blockLines []string
+	blockLines = append(blockLines, ManagedAnchorBegin)
+	lastPlugin := ""
+	for _, item := range cleaned {
+		if item.pluginID != "" && item.pluginID != lastPlugin {
+			blockLines = append(blockLines, "# --- Plugin: "+item.pluginID+" ---")
+			lastPlugin = item.pluginID
+		}
+		blockLines = append(blockLines, item.line)
 	}
 	blockLines = append(blockLines, ManagedAnchorEnd)
 	block := strings.Join(blockLines, "\n")
@@ -47,8 +94,7 @@ func UpdateInputConf(existingRaw []byte, bindings []InputBinding) ([]byte, error
 	var updated string
 	if beginIdx >= 0 && endIdx > beginIdx {
 		afterEnd := endIdx + len(ManagedAnchorEnd)
-		if len(bindings) == 0 {
-			// Remove empty anchor cleanly
+		if len(cleaned) == 0 {
 			before := strings.TrimRight(norm[:beginIdx], "\n")
 			after := strings.TrimLeft(norm[afterEnd:], "\n")
 			if before == "" {
@@ -62,7 +108,7 @@ func UpdateInputConf(existingRaw []byte, bindings []InputBinding) ([]byte, error
 			updated = norm[:beginIdx] + block + norm[afterEnd:]
 		}
 	} else {
-		if len(bindings) == 0 {
+		if len(cleaned) == 0 {
 			return existingRaw, nil
 		}
 		trimmed := strings.TrimRight(norm, "\n")

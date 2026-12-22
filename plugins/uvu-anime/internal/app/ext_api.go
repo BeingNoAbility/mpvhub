@@ -6,28 +6,113 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/bangumi"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/config"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/dandan"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/match"
-	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
 )
 
-// LiveStateSnapshot is the sanitized live state of a 1:1 playback instance.
+// SecretFieldState reports write-only credential status without ever exposing plaintext values.
+type SecretFieldState struct {
+	Configured bool   `json:"configured"`
+	Source     string `json:"source,omitempty"`     // "file" | "env"
+	MaskedHint string `json:"maskedHint,omitempty"` // e.g. "••••abcd"
+}
+
+// MaskSecretHint returns a short non-reversible tail hint for display only.
+func MaskSecretHint(val string) string {
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" {
+		return ""
+	}
+	runes := []rune(trimmed)
+	if len(runes) <= 4 {
+		return "••••"
+	}
+	return "••••" + string(runes[len(runes)-4:])
+}
+
+type secretKeyDef struct {
+	jsonKey string
+	envKey  string
+	get     func(c config.Config) string
+	set     func(c *config.Config, v string)
+}
+
+var secretKeyDefs = []secretKeyDef{
+	{
+		jsonKey: "dandanplayAppSecret",
+		envKey:  "UVU_DANDANPLAY_APP_SECRET",
+		get:     func(c config.Config) string { return c.DandanplayAppSecret },
+		set:     func(c *config.Config, v string) { c.DandanplayAppSecret = v },
+	},
+	{
+		jsonKey: "dandanplayProxyApiKey",
+		envKey:  "UVU_DANDANPLAY_PROXY_API_KEY",
+		get:     func(c config.Config) string { return c.DandanplayProxyAPIKey },
+		set:     func(c *config.Config, v string) { c.DandanplayProxyAPIKey = v },
+	},
+	{
+		jsonKey: "bangumiGatewayApiKey",
+		envKey:  "UVU_BANGUMI_GATEWAY_API_KEY",
+		get:     func(c config.Config) string { return c.BangumiGatewayAPIKey },
+		set:     func(c *config.Config, v string) { c.BangumiGatewayAPIKey = v },
+	},
+}
+
+// BuildSecretState reports configured status, source ("env" vs "file"), and maskedHint for all secret keys.
+func BuildSecretState(cfg config.Config) map[string]SecretFieldState {
+	out := make(map[string]SecretFieldState, len(secretKeyDefs))
+	for _, def := range secretKeyDefs {
+		if envVal := strings.TrimSpace(os.Getenv(def.envKey)); envVal != "" {
+			out[def.jsonKey] = SecretFieldState{
+				Configured: true,
+				Source:     "env",
+				MaskedHint: MaskSecretHint(envVal),
+			}
+			continue
+		}
+		if fileVal := strings.TrimSpace(def.get(cfg)); fileVal != "" {
+			out[def.jsonKey] = SecretFieldState{
+				Configured: true,
+				Source:     "file",
+				MaskedHint: MaskSecretHint(fileVal),
+			}
+			continue
+		}
+		out[def.jsonKey] = SecretFieldState{Configured: false}
+	}
+	return out
+}
+
+// SanitizedConfigMap returns cfg serialized as JSON values with all secret fields blanked out.
+func SanitizedConfigMap(cfg config.Config) map[string]any {
+	clean := cfg
+	for _, def := range secretKeyDefs {
+		def.set(&clean, "")
+	}
+	raw, _ := json.Marshal(clean)
+	out := map[string]any{}
+	_ = json.Unmarshal(raw, &out)
+	for _, def := range secretKeyDefs {
+		out[def.jsonKey] = ""
+	}
+	return out
+}
+
+// LiveStateSnapshot is the internal sanitized live state of a 1:1 playback instance.
 type LiveStateSnapshot struct {
 	DisplayName         string        `json:"displayName"`
 	MediaTitle          string        `json:"mediaTitle"`
 	SanitizedPath       string        `json:"sanitizedPath,omitempty"`
-	Paused              bool          `json:"paused"`
-	TimePos             float64       `json:"timePos"`
-	Duration            float64       `json:"duration"`
-	Volume              float64       `json:"volume"`
-	Speed               float64       `json:"speed"`
 	RenderMode          string        `json:"renderMode"`
 	DanmakuEnabled      bool          `json:"danmakuEnabled"`
 	DanmakuCount        int           `json:"danmakuCount"`
@@ -41,18 +126,12 @@ type LiveStateSnapshot struct {
 	BangumiEpisodeSort  *int          `json:"bangumiEpisodeSort,omitempty"`
 	BangumiConflict     bool          `json:"bangumiConflict"`
 	BangumiLoading      bool          `json:"bangumiLoading"`
-	Config              config.Config `json:"config"`
+	Config              config.Config `json:"-"`
 }
 
-// CompanionStateSnapshot omits local paths and sensitive config fields for LAN clients.
-type CompanionStateSnapshot struct {
-	DisplayName         string  `json:"displayName"`
-	MediaTitle          string  `json:"mediaTitle"`
-	Paused              bool    `json:"paused"`
-	TimePos             float64 `json:"timePos"`
-	Duration            float64 `json:"duration"`
-	Volume              float64 `json:"volume"`
-	Speed               float64 `json:"speed"`
+// ExtensionStateSnapshot is the frozen ext-v1 Companion state owned strictly by this plugin
+// (window playback/transport state is owned directly by Studio via mpvSocket).
+type ExtensionStateSnapshot struct {
 	RenderMode          string  `json:"renderMode"`
 	DanmakuEnabled      bool    `json:"danmakuEnabled"`
 	DanmakuCount        int     `json:"danmakuCount"`
@@ -60,24 +139,25 @@ type CompanionStateSnapshot struct {
 	DanmakuFontSize     float64 `json:"danmakuFontSize"`
 	OffsetSec           float64 `json:"offsetSec"`
 	MatchTitle          string  `json:"matchTitle"`
-	BangumiSubjectID    int64   `json:"bangumiSubjectId"`
-	BangumiSubjectTitle string  `json:"bangumiSubjectTitle"`
-	BangumiEpisodeID    int64   `json:"bangumiEpisodeId"`
-	BangumiEpisodeTitle string  `json:"bangumiEpisodeTitle"`
+	MatchMethod         string  `json:"matchMethod,omitempty"`
+	BangumiSubjectID    string  `json:"bangumiSubjectId,omitempty"`
+	BangumiSubjectTitle string  `json:"bangumiSubjectTitle,omitempty"`
+	BangumiEpisodeID    string  `json:"bangumiEpisodeId,omitempty"`
+	BangumiEpisodeTitle string  `json:"bangumiEpisodeTitle,omitempty"`
 	BangumiEpisodeSort  *int    `json:"bangumiEpisodeSort,omitempty"`
 	BangumiConflict     bool    `json:"bangumiConflict"`
 	BangumiLoading      bool    `json:"bangumiLoading"`
 }
 
-func (s LiveStateSnapshot) ToCompanion() CompanionStateSnapshot {
-	return CompanionStateSnapshot{
-		DisplayName:         s.DisplayName,
-		MediaTitle:          s.MediaTitle,
-		Paused:              s.Paused,
-		TimePos:             s.TimePos,
-		Duration:            s.Duration,
-		Volume:              s.Volume,
-		Speed:               s.Speed,
+func (s LiveStateSnapshot) ToExtensionState() ExtensionStateSnapshot {
+	var subjID, epID string
+	if s.BangumiSubjectID > 0 {
+		subjID = strconv.FormatInt(s.BangumiSubjectID, 10)
+	}
+	if s.BangumiEpisodeID > 0 {
+		epID = strconv.FormatInt(s.BangumiEpisodeID, 10)
+	}
+	return ExtensionStateSnapshot{
 		RenderMode:          s.RenderMode,
 		DanmakuEnabled:      s.DanmakuEnabled,
 		DanmakuCount:        s.DanmakuCount,
@@ -85,9 +165,10 @@ func (s LiveStateSnapshot) ToCompanion() CompanionStateSnapshot {
 		DanmakuFontSize:     s.Config.DanmakuFontSize,
 		OffsetSec:           s.OffsetSec,
 		MatchTitle:          s.MatchTitle,
-		BangumiSubjectID:    s.BangumiSubjectID,
+		MatchMethod:         s.MatchMethod,
+		BangumiSubjectID:    subjID,
 		BangumiSubjectTitle: s.BangumiSubjectTitle,
-		BangumiEpisodeID:    s.BangumiEpisodeID,
+		BangumiEpisodeID:    epID,
 		BangumiEpisodeTitle: s.BangumiEpisodeTitle,
 		BangumiEpisodeSort:  s.BangumiEpisodeSort,
 		BangumiConflict:     s.BangumiConflict,
@@ -120,21 +201,50 @@ type DanmakuTunePatch struct {
 	CommentsAutoPause      *bool     `json:"commentsAutoPause,omitempty"`
 }
 
-type PlaybackAction struct {
-	Action string  `json:"action"` // toggle_pause | set_pause | seek_rel | seek_abs | volume_delta | set_volume | offset_delta | toggle_danmaku
-	Value  float64 `json:"value,omitempty"`
-	Bool   *bool   `json:"bool,omitempty"`
+// ExtensionActionRequest triggers plugin-owned Companion actions via POST /ext/v1/companion/action.
+type ExtensionActionRequest struct {
+	ActionID string  `json:"actionId"` // toggle_danmaku | offset_delta
+	Value    float64 `json:"value,omitempty"`
+}
+
+// AdminActionRequest triggers plugin-owned Admin actions via POST /ext/v1/admin/action.
+type AdminActionRequest struct {
+	ActionID    string         `json:"actionId"` // clear_cache | test_connection
+	DraftValues map[string]any `json:"draftValues,omitempty"`
+}
+
+type AdminActionResult struct {
+	OK            bool              `json:"ok"`
+	Message       string            `json:"message"`
+	FieldErrors   map[string]string `json:"fieldErrors,omitempty"`
+	RefreshSchema bool              `json:"refreshSchema,omitempty"`
+}
+
+type AdminValidateRequest struct {
+	Values          json.RawMessage `json:"values"`
+	CurrentDiskText string          `json:"currentDiskText"`
+	ClearSecrets    []string        `json:"clearSecrets,omitempty"`
+}
+
+type AdminValidateResult struct {
+	Valid        bool              `json:"valid"`
+	Code         string            `json:"code,omitempty"`
+	Error        string            `json:"error,omitempty"`
+	FieldErrors  map[string]string `json:"fieldErrors,omitempty"`
+	Errors       []string          `json:"errors,omitempty"`
+	RenderedText string            `json:"renderedText,omitempty"`
+	HasSecrets   bool              `json:"hasSecrets,omitempty"`
 }
 
 type ReplyPayload struct {
-	ID        int64            `json:"id"`
+	ID        string           `json:"id"`
 	Author    string           `json:"author"`
 	CreatedAt int64            `json:"createdAt"`
 	Content   bangumi.RichText `json:"content"`
 }
 
 type ThreadPayload struct {
-	ID            int64            `json:"id"`
+	ID            string           `json:"id"`
 	Author        string           `json:"author"`
 	CreatedAt     int64            `json:"createdAt"`
 	Content       bangumi.RichText `json:"content"`
@@ -156,8 +266,7 @@ type CommentsSnapshot struct {
 }
 
 type ReviewSummaryPayload struct {
-	ID        int64  `json:"id"`
-	BlogID    int64  `json:"blogId"`
+	ID        string `json:"id"`
 	Author    string `json:"author"`
 	Title     string `json:"title"`
 	Summary   string `json:"summary"`
@@ -168,15 +277,14 @@ type ReviewSummaryPayload struct {
 type ReviewsSnapshot struct {
 	Status       string                 `json:"status"` // loading | ready | unmatched | conflict | error
 	Error        string                 `json:"error,omitempty"`
-	SubjectID    int64                  `json:"subjectId,omitempty"`
 	SubjectTitle string                 `json:"subjectTitle,omitempty"`
 	Total        int                    `json:"total"`
-	HasMore      bool                   `json:"hasMore"`
+	NextCursor   string                 `json:"nextCursor,omitempty"`
 	Reviews      []ReviewSummaryPayload `json:"reviews"`
 }
 
 type ReviewDetailPayload struct {
-	BlogID   int64            `json:"blogId"`
+	ID       string           `json:"id"`
 	Title    string           `json:"title"`
 	Author   string           `json:"author"`
 	Content  bangumi.RichText `json:"content"`
@@ -267,11 +375,6 @@ func (e *Engine) buildLiveStateLocked() LiveStateSnapshot {
 		DisplayName:         display,
 		MediaTitle:          e.mediaTitle,
 		SanitizedPath:       safePath,
-		Paused:              e.paused,
-		TimePos:             e.currentVideoTime(),
-		Duration:            e.durationSec,
-		Volume:              e.volume,
-		Speed:               e.speed,
 		RenderMode:          string(e.renderMode),
 		DanmakuEnabled:      e.cfg.DanmakuEnabled,
 		DanmakuCount:        len(e.entries),
@@ -434,7 +537,22 @@ func (e *Engine) ReloadConfigFromFile(ctx context.Context, configPath string) (L
 		if e.cfg.CacheDir != "" && newCfg.CacheDir == "" {
 			newCfg.CacheDir = e.cfg.CacheDir
 		}
+		netChanged := newCfg.NetworkProxyURL != e.cfg.NetworkProxyURL ||
+			newCfg.DandanplayUseProxy != e.cfg.DandanplayUseProxy ||
+			newCfg.DandanplayProxyURL != e.cfg.DandanplayProxyURL ||
+			newCfg.DandanplayProxyAPIKey != e.cfg.DandanplayProxyAPIKey ||
+			newCfg.DandanplayAppID != e.cfg.DandanplayAppID ||
+			newCfg.DandanplayAppSecret != e.cfg.DandanplayAppSecret ||
+			newCfg.BangumiSourcePreset != e.cfg.BangumiSourcePreset ||
+			newCfg.BangumiGatewayURL != e.cfg.BangumiGatewayURL ||
+			newCfg.BangumiGatewayAPIKey != e.cfg.BangumiGatewayAPIKey
 		e.cfg = newCfg
+		if netChanged {
+			e.dandan = dandan.NewClient(newCfg)
+			e.catalog = bangumi.NewHTTPCatalog(newCfg)
+			e.comments = bangumi.NewHTTPCommentClient(newCfg)
+			e.resolver = bangumi.NewStandaloneResolver(e.catalog, e.comments, e.cache)
+		}
 		e.sessionOffsetSec = config.ClampOffsetSec(newCfg.DanmakuOffsetSec)
 		e.prepared = nil
 		e.assDirty = true
@@ -446,139 +564,283 @@ func (e *Engine) ReloadConfigFromFile(ctx context.Context, configPath string) (L
 	return snap, err
 }
 
-// ValidateConfigJSON validates and normalizes candidate uvu_plugin.json content on behalf of Studio.
-func ValidateConfigJSON(raw json.RawMessage) ([]byte, []string, error) {
-	cfg := config.DefaultConfig()
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return nil, nil, fmt.Errorf("invalid JSON config: %w", err)
-	}
-	var errs []string
-	if cfg.DanmakuOpacity < 0 || cfg.DanmakuOpacity > 1 {
-		errs = append(errs, "danmakuOpacity must be between 0.0 and 1.0")
-	}
-	if cfg.DanmakuFontSize < 12 || cfg.DanmakuFontSize > 96 {
-		errs = append(errs, "danmakuFontSize must be between 12 and 96")
-	}
-	if cfg.DanmakuDurationSec < 2 || cfg.DanmakuDurationSec > 20 {
-		errs = append(errs, "danmakuDurationSec must be between 2 and 20")
-	}
-	if cfg.DanmakuMaxLines < 1 || cfg.DanmakuMaxLines > 30 {
-		errs = append(errs, "danmakuMaxLines must be between 1 and 30")
-	}
-	if cfg.DanmakuAreaRatio < 0.25 || cfg.DanmakuAreaRatio > 1.0 {
-		errs = append(errs, "danmakuAreaRatio must be between 0.25 and 1.0")
-	}
-	if cfg.DanmakuOffsetSec < -60 || cfg.DanmakuOffsetSec > 60 {
-		errs = append(errs, "danmakuOffsetSec must be between -60 and 60")
-	}
-	if cfg.DanmakuChConvert < 0 || cfg.DanmakuChConvert > 2 {
-		errs = append(errs, "danmakuChConvert must be 0, 1, or 2")
-	}
-	if strings.TrimSpace(cfg.NetworkProxyURL) != "" {
-		if norm, ok := config.ValidateNetworkProxyURL(cfg.NetworkProxyURL); !ok {
-			errs = append(errs, "networkProxyUrl must be http://host:port or socks5://host:port without credentials")
-		} else {
-			cfg.NetworkProxyURL = norm
+// ValidateAndRenderConfig validates candidate Admin form values against currentDiskText,
+// merges unexposed fields + write-only 3-state secrets without ever leaking env secrets to disk,
+// and returns the final UTF-8 JSON document as renderedText for Studio's CAS atomic write.
+func ValidateAndRenderConfig(req AdminValidateRequest) AdminValidateResult {
+	base := config.DefaultConfig()
+	if strings.TrimSpace(req.CurrentDiskText) != "" {
+		if err := json.Unmarshal([]byte(req.CurrentDiskText), &base); err != nil {
+			return AdminValidateResult{
+				Valid: false,
+				Code:  "invalid_disk_json",
+				Error: fmt.Sprintf("existing disk config is not valid JSON: %v", err),
+			}
 		}
 	}
-	switch strings.ToUpper(strings.TrimSpace(cfg.BangumiSourcePreset)) {
-	case "", "GATEWAY", "OFFICIAL", "CUSTOM":
-		if strings.TrimSpace(cfg.BangumiSourcePreset) == "" {
-			cfg.BangumiSourcePreset = "GATEWAY"
+	diskSecrets := map[string]string{}
+	for _, def := range secretKeyDefs {
+		diskSecrets[def.jsonKey] = def.get(base)
+	}
+
+	patchMap := map[string]json.RawMessage{}
+	if err := json.Unmarshal(req.Values, &patchMap); err != nil {
+		return AdminValidateResult{
+			Valid: false,
+			Code:  "invalid_json",
+			Error: fmt.Sprintf("invalid JSON values: %v", err),
+		}
+	}
+
+	// Merge non-secret keys from values onto base (preserving all unexposed fields in base).
+	secretSet := map[string]struct{}{}
+	for _, def := range secretKeyDefs {
+		secretSet[def.jsonKey] = struct{}{}
+	}
+	filteredPatch := make(map[string]json.RawMessage, len(patchMap))
+	for k, v := range patchMap {
+		if _, isSec := secretSet[k]; isSec {
+			continue
+		}
+		filteredPatch[k] = v
+	}
+	if len(filteredPatch) > 0 {
+		patchBytes, err := json.Marshal(filteredPatch)
+		if err != nil {
+			return AdminValidateResult{Valid: false, Code: "invalid_values", Error: err.Error()}
+		}
+		if err := json.Unmarshal(patchBytes, &base); err != nil {
+			return AdminValidateResult{Valid: false, Code: "invalid_values", Error: fmt.Sprintf("invalid field types: %v", err)}
+		}
+	}
+
+	// Apply 3-state write-only secret policy:
+	// 1) In clearSecrets -> clear to ""
+	// 2) Non-empty string in values -> set new secret
+	// 3) Empty/absent -> preserve diskSecrets[key] (never pull from env!)
+	clearMap := map[string]bool{}
+	for _, k := range req.ClearSecrets {
+		clearMap[strings.TrimSpace(k)] = true
+	}
+	for _, def := range secretKeyDefs {
+		if clearMap[def.jsonKey] {
+			def.set(&base, "")
+			continue
+		}
+		if rawVal, exists := patchMap[def.jsonKey]; exists {
+			var strVal string
+			if err := json.Unmarshal(rawVal, &strVal); err == nil && strings.TrimSpace(strVal) != "" {
+				def.set(&base, strings.TrimSpace(strVal))
+				continue
+			}
+		}
+		def.set(&base, diskSecrets[def.jsonKey])
+	}
+
+	fieldErrors := map[string]string{}
+	var errs []string
+	addErr := func(field, msg string) {
+		fieldErrors[field] = msg
+		errs = append(errs, msg)
+	}
+
+	if base.DanmakuOpacity < 0 || base.DanmakuOpacity > 1 {
+		addErr("danmakuOpacity", "不透明度必须在 0.0 到 1.0 之间")
+	}
+	if base.DanmakuFontSize < 12 || base.DanmakuFontSize > 96 {
+		addErr("danmakuFontSize", "字号必须在 12 到 96 之间")
+	}
+	if base.DanmakuStrokeWidth < 0 || base.DanmakuStrokeWidth > 8 {
+		addErr("danmakuStrokeWidth", "描边宽度必须在 0 到 8 之间")
+	}
+	if base.DanmakuDurationSec < 2 || base.DanmakuDurationSec > 20 {
+		addErr("danmakuDurationSec", "滚动时长必须在 2 到 20 秒之间")
+	}
+	if base.DanmakuMaxLines < 1 || base.DanmakuMaxLines > 30 {
+		addErr("danmakuMaxLines", "最大同屏行数必须在 1 到 30 之间")
+	}
+	if base.DanmakuAreaRatio < 0.25 || base.DanmakuAreaRatio > 1.0 {
+		addErr("danmakuAreaRatio", "显示区域占比必须在 0.25 到 1.0 之间")
+	}
+	if base.DanmakuOffsetSec < -60 || base.DanmakuOffsetSec > 60 {
+		addErr("danmakuOffsetSec", "时间偏移必须在 -60 到 60 秒之间")
+	}
+	if base.DanmakuChConvert < 0 || base.DanmakuChConvert > 2 {
+		addErr("danmakuChConvert", "简繁转换仅支持 0、1 或 2")
+	}
+	if strings.TrimSpace(base.NetworkProxyURL) != "" {
+		if norm, ok := config.ValidateNetworkProxyURL(base.NetworkProxyURL); !ok {
+			addErr("networkProxyUrl", "代理地址必须为 http://host:port 或 socks5://host:port（禁止携带账号密码）")
 		} else {
-			cfg.BangumiSourcePreset = strings.ToUpper(strings.TrimSpace(cfg.BangumiSourcePreset))
+			base.NetworkProxyURL = norm
+		}
+	}
+	switch strings.ToUpper(strings.TrimSpace(base.BangumiSourcePreset)) {
+	case "", "GATEWAY", "OFFICIAL", "CUSTOM":
+		if strings.TrimSpace(base.BangumiSourcePreset) == "" {
+			base.BangumiSourcePreset = "GATEWAY"
+		} else {
+			base.BangumiSourcePreset = strings.ToUpper(strings.TrimSpace(base.BangumiSourcePreset))
 		}
 	default:
-		errs = append(errs, "bangumiSourcePreset must be GATEWAY, OFFICIAL, or CUSTOM")
+		addErr("bangumiSourcePreset", "Bangumi 预设必须为 GATEWAY、OFFICIAL 或 CUSTOM")
 	}
+
 	if len(errs) > 0 {
-		return nil, errs, errors.New(strings.Join(errs, "; "))
+		return AdminValidateResult{
+			Valid:       false,
+			Code:        "validation_failed",
+			Error:       strings.Join(errs, "；"),
+			FieldErrors: fieldErrors,
+			Errors:      errs,
+		}
 	}
-	if strings.TrimSpace(cfg.DanmakuFontName) == "" {
-		cfg.DanmakuFontName = config.DefaultFontNameForOS()
+
+	if strings.TrimSpace(base.DanmakuFontName) == "" {
+		base.DanmakuFontName = config.DefaultFontNameForOS()
 	}
-	if strings.TrimSpace(cfg.HUDFontName) == "" {
-		cfg.HUDFontName = cfg.DanmakuFontName
+	if strings.TrimSpace(base.HUDFontName) == "" {
+		base.HUDFontName = base.DanmakuFontName
 	}
-	out, err := json.MarshalIndent(cfg, "", "  ")
+
+	out, err := json.MarshalIndent(base, "", "  ")
 	if err != nil {
-		return nil, nil, err
+		return AdminValidateResult{Valid: false, Code: "marshal_failed", Error: err.Error()}
 	}
-	return append(out, '\n'), nil, nil
+	return AdminValidateResult{
+		Valid:        true,
+		RenderedText: string(append(out, '\n')),
+		HasSecrets:   true,
+	}
 }
 
-// ExecutePlaybackAction executes strictly whitelisted safe playback commands.
-func (e *Engine) ExecutePlaybackAction(ctx context.Context, act PlaybackAction) (LiveStateSnapshot, error) {
+// ExecuteExtensionAction executes plugin-owned Companion actions (NOT mpv window playback).
+func (e *Engine) ExecuteExtensionAction(ctx context.Context, act ExtensionActionRequest) (LiveStateSnapshot, string, error) {
 	var snap LiveStateSnapshot
+	var msg string
 	var actErr error
 	err := e.runSync(ctx, func() {
 		runCtx := e.runCtx
 		if runCtx == nil {
 			runCtx = ctx
 		}
-		switch act.Action {
-		case "toggle_pause":
-			next := !e.paused
-			if serr := e.ipc.SetProperty(runCtx, "pause", next); serr != nil {
-				actErr = serr
-			} else {
-				e.paused = next
-			}
-		case "set_pause":
-			if act.Bool == nil {
-				actErr = errors.New("missing bool for set_pause")
-				return
-			}
-			if serr := e.ipc.SetProperty(runCtx, "pause", *act.Bool); serr != nil {
-				actErr = serr
-			} else {
-				e.paused = *act.Bool
-			}
-		case "seek_rel":
-			delta := math.Max(-600, math.Min(600, act.Value))
-			_, actErr = e.ipc.Command(runCtx, []any{"seek", delta, "relative"})
-		case "seek_abs":
-			pos := math.Max(0, act.Value)
-			_, actErr = e.ipc.Command(runCtx, []any{"seek", pos, "absolute"})
-		case "volume_delta":
-			next := math.Max(0, math.Min(150, e.volume+act.Value))
-			if serr := e.ipc.SetProperty(runCtx, "volume", next); serr != nil {
-				actErr = serr
-			} else {
-				e.volume = next
-			}
-		case "set_volume":
-			next := math.Max(0, math.Min(150, act.Value))
-			if serr := e.ipc.SetProperty(runCtx, "volume", next); serr != nil {
-				actErr = serr
-			} else {
-				e.volume = next
-			}
+		switch act.ActionID {
 		case "offset_delta":
 			delta := math.Max(-10, math.Min(10, act.Value))
 			e.applyOffsetDelta(runCtx, delta)
+			msg = fmt.Sprintf("时间偏移 %.1fs", config.ClampOffsetSec(e.sessionOffsetSec))
 		case "toggle_danmaku":
 			e.dispatchCommand(runCtx, "toggle_danmaku", "")
+			if e.cfg.DanmakuEnabled {
+				msg = "弹幕已开启"
+			} else {
+				msg = "弹幕已关闭"
+			}
 		default:
-			actErr = fmt.Errorf("unsupported playback action %q", act.Action)
+			actErr = fmt.Errorf("unsupported extension action %q", act.ActionID)
 			return
 		}
-		if actErr == nil {
-			e.notifyObserver("anime.state")
-		}
+		e.notifyObserver("anime.state")
 		snap = e.buildLiveStateLocked()
 	})
 	if err != nil {
-		return snap, err
+		return snap, "", err
 	}
-	return snap, actErr
+	return snap, msg, actErr
+}
+
+// ExecuteAdminAction handles Admin quick actions (clear_cache / test_connection).
+func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest) AdminActionResult {
+	switch req.ActionID {
+	case "clear_cache":
+		if e.cache != nil {
+			e.cache.Clear()
+		}
+		_ = e.runSync(ctx, func() {
+			e.commentsState.SubjectID = nil
+			e.commentsState.EpisodeID = nil
+			e.commentsState.SubjectTitle = ""
+			e.commentsState.EpisodeTitle = ""
+			e.commentsState.EpisodeSort = nil
+			e.commentsState.Conflict = false
+			e.commentsState.ErrorText = ""
+			e.commentsState.Threads = nil
+			e.commentsState.Reviews = nil
+			e.rawThreads = nil
+		})
+		return AdminActionResult{
+			OK:            true,
+			Message:       "已清空本地弹幕与 Bangumi 条目匹配缓存",
+			RefreshSchema: true,
+		}
+
+	case "test_connection":
+		snap, err := e.SnapshotLiveState(ctx)
+		if err != nil {
+			return AdminActionResult{OK: false, Message: err.Error()}
+		}
+		proxyURL := snap.Config.NetworkProxyURL
+		targetURL := snap.Config.BangumiOfficialBaseURL
+		if req.DraftValues != nil {
+			if rawProxy, ok := req.DraftValues["networkProxyUrl"].(string); ok {
+				if strings.TrimSpace(rawProxy) != "" {
+					norm, valid := config.ValidateNetworkProxyURL(rawProxy)
+					if !valid {
+						return AdminActionResult{
+							OK:      false,
+							Message: "全局代理格式错误",
+							FieldErrors: map[string]string{
+								"networkProxyUrl": "代理地址必须为 http://host:port 或 socks5://host:port（禁止携带账号密码）",
+							},
+						}
+					}
+					proxyURL = norm
+				} else {
+					proxyURL = ""
+				}
+			}
+			if preset, ok := req.DraftValues["bangumiSourcePreset"].(string); ok && strings.EqualFold(strings.TrimSpace(preset), "GATEWAY") {
+				if gw, ok2 := req.DraftValues["bangumiGatewayUrl"].(string); ok2 && strings.TrimSpace(gw) != "" {
+					targetURL = strings.TrimSpace(gw)
+				}
+			}
+		}
+		if strings.TrimSpace(targetURL) == "" {
+			targetURL = config.DefaultBangumiOfficialBase
+		}
+		client := config.BuildHTTPClient(4*time.Second, proxyURL)
+		tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		httpReq, rerr := http.NewRequestWithContext(tctx, http.MethodHead, targetURL, nil)
+		if rerr != nil {
+			return AdminActionResult{OK: false, Message: fmt.Sprintf("无效目标地址：%v", rerr)}
+		}
+		httpReq.Header.Set("User-Agent", config.DefaultUserAgent)
+		start := time.Now()
+		resp, derr := client.Do(httpReq)
+		if derr != nil {
+			return AdminActionResult{OK: false, Message: fmt.Sprintf("连接 %s 失败：%v", targetURL, derr)}
+		}
+		_ = resp.Body.Close()
+		ms := time.Since(start).Milliseconds()
+		return AdminActionResult{
+			OK:      true,
+			Message: fmt.Sprintf("连接成功：%s（HTTP %d，%dms）", targetURL, resp.StatusCode, ms),
+		}
+
+	default:
+		return AdminActionResult{
+			OK:      false,
+			Message: fmt.Sprintf("未知动作：%s", req.ActionID),
+		}
+	}
 }
 
 func toRepliesPayload(in []bangumi.EpisodeReply) []ReplyPayload {
 	out := make([]ReplyPayload, 0, len(in))
 	for _, r := range in {
 		out = append(out, ReplyPayload{
-			ID:        r.ID,
+			ID:        strconv.FormatInt(r.ID, 10),
 			Author:    r.Author,
 			CreatedAt: r.CreatedAt,
 			Content:   r.Content,
@@ -608,8 +870,7 @@ func sortThreadsCopy(in []bangumi.EpisodeCommentThread, mode string) []bangumi.E
 }
 
 // GetCommentsOrTriggerLazyLoad explicitly triggers Bangumi lazy attribution if needed
-// (solving the empty companion screen when desktop C HUD hasn't been opened yet)
-// and returns a 5-state snapshot with typed RichText ASTs.
+// and returns a 5-state snapshot with typed RichText ASTs and string IDs.
 func (e *Engine) GetCommentsOrTriggerLazyLoad(ctx context.Context, sortMode string, forceRefresh bool) (CommentsSnapshot, error) {
 	if sortMode != "hot" && sortMode != "latest" {
 		sortMode = "default"
@@ -646,7 +907,7 @@ func (e *Engine) GetCommentsOrTriggerLazyLoad(ctx context.Context, sortMode stri
 		threads := make([]ThreadPayload, 0, len(sorted))
 		for _, th := range sorted {
 			threads = append(threads, ThreadPayload{
-				ID:            th.ID,
+				ID:            strconv.FormatInt(th.ID, 10),
 				Author:        th.Author,
 				CreatedAt:     th.CreatedAt,
 				Content:       th.Content,
@@ -678,9 +939,23 @@ func (e *Engine) GetCommentsOrTriggerLazyLoad(ctx context.Context, sortMode stri
 	return out, err
 }
 
-// GetReviewsOrTriggerLazyLoad triggers lazy Bangumi attribution or subject review loading.
-func (e *Engine) GetReviewsOrTriggerLazyLoad(ctx context.Context, loadMore bool) (ReviewsSnapshot, error) {
-	var out ReviewsSnapshot
+// GetReviewsPage implements stateless cursor-based pagination safe for multiple concurrent Companion devices.
+func (e *Engine) GetReviewsPage(ctx context.Context, cursor string) (ReviewsSnapshot, error) {
+	const pageSize = 20
+	offset := 0
+	if c := strings.TrimSpace(cursor); c != "" {
+		if n, perr := strconv.Atoi(c); perr == nil && n >= 0 {
+			offset = n
+		}
+	}
+
+	var sid int64
+	var subjectTitle string
+	var status string
+	var errText string
+	var cachedPage []bangumi.SubjectReviewSummary
+	var cachedTotal int
+
 	err := e.runSync(ctx, func() {
 		runCtx := e.runCtx
 		if runCtx == nil {
@@ -688,55 +963,89 @@ func (e *Engine) GetReviewsOrTriggerLazyLoad(ctx context.Context, loadMore bool)
 		}
 		if e.currentPath != "" && e.commentsState.SubjectID == nil && !e.commentsState.Loading && !e.commentsState.Conflict {
 			e.reloadCommentsAttribution(runCtx)
-		} else if e.commentsState.SubjectID != nil && *e.commentsState.SubjectID > 0 && !e.commentsState.Loading {
-			if len(e.commentsState.Reviews) == 0 {
-				e.loadReviewsAsync(runCtx)
-			} else if loadMore && len(e.commentsState.Reviews) < e.commentsState.ReviewTotal {
-				e.loadReviewsPageAsync(runCtx, true)
-			}
 		}
-
-		var status string
+		subjectTitle = e.commentsState.SubjectTitle
+		errText = e.commentsState.ErrorText
+		if e.commentsState.SubjectID != nil && *e.commentsState.SubjectID > 0 {
+			sid = *e.commentsState.SubjectID
+			status = "ready"
+			if offset == 0 && len(e.commentsState.Reviews) > 0 {
+				end := pageSize
+				if end > len(e.commentsState.Reviews) {
+					end = len(e.commentsState.Reviews)
+				}
+				cachedPage = append([]bangumi.SubjectReviewSummary(nil), e.commentsState.Reviews[:end]...)
+				cachedTotal = e.commentsState.ReviewTotal
+			}
+			return
+		}
 		switch {
-		case e.commentsState.Loading && len(e.commentsState.Reviews) == 0:
+		case e.commentsState.Loading:
 			status = "loading"
-		case e.commentsState.ErrorText != "" && len(e.commentsState.Reviews) == 0:
+		case e.commentsState.ErrorText != "":
 			status = "error"
 		case e.commentsState.Conflict:
 			status = "conflict"
-		case e.commentsState.SubjectID != nil && *e.commentsState.SubjectID > 0:
-			status = "ready"
 		default:
 			status = "unmatched"
 		}
+	})
+	if err != nil {
+		return ReviewsSnapshot{}, err
+	}
+	if status != "ready" || sid <= 0 {
+		return ReviewsSnapshot{
+			Status:       status,
+			Error:        errText,
+			SubjectTitle: subjectTitle,
+		}, nil
+	}
 
-		revs := make([]ReviewSummaryPayload, 0, len(e.commentsState.Reviews))
-		for _, r := range e.commentsState.Reviews {
-			revs = append(revs, ReviewSummaryPayload{
-				ID:        r.ID,
-				BlogID:    r.BlogID,
-				Author:    r.Author,
-				Title:     r.Title,
-				Summary:   r.Summary,
-				Replies:   r.Replies,
-				UpdatedAt: r.UpdatedAt,
+	pageItems := cachedPage
+	total := cachedTotal
+	if len(pageItems) == 0 {
+		fetched, fetchedTotal, ferr := e.comments.GetSubjectReviews(ctx, sid, pageSize, offset)
+		if ferr != nil {
+			return ReviewsSnapshot{
+				Status:       "error",
+				Error:        ferr.Error(),
+				SubjectTitle: subjectTitle,
+			}, nil
+		}
+		pageItems = fetched
+		total = fetchedTotal
+		if offset == 0 {
+			_ = e.runSync(ctx, func() {
+				if e.commentsState.SubjectID != nil && *e.commentsState.SubjectID == sid && len(e.commentsState.Reviews) == 0 {
+					e.commentsState.Reviews = append([]bangumi.SubjectReviewSummary(nil), fetched...)
+					e.commentsState.ReviewTotal = fetchedTotal
+				}
 			})
 		}
-		var subjID int64
-		if e.commentsState.SubjectID != nil {
-			subjID = *e.commentsState.SubjectID
-		}
-		out = ReviewsSnapshot{
-			Status:       status,
-			Error:        e.commentsState.ErrorText,
-			SubjectID:    subjID,
-			SubjectTitle: e.commentsState.SubjectTitle,
-			Total:        e.commentsState.ReviewTotal,
-			HasMore:      len(revs) < e.commentsState.ReviewTotal,
-			Reviews:      revs,
-		}
-	})
-	return out, err
+	}
+
+	revs := make([]ReviewSummaryPayload, 0, len(pageItems))
+	for _, r := range pageItems {
+		revs = append(revs, ReviewSummaryPayload{
+			ID:        strconv.FormatInt(r.BlogID, 10),
+			Author:    r.Author,
+			Title:     r.Title,
+			Summary:   r.Summary,
+			Replies:   r.Replies,
+			UpdatedAt: r.UpdatedAt,
+		})
+	}
+	nextCursor := ""
+	if len(revs) > 0 && offset+len(revs) < total {
+		nextCursor = strconv.Itoa(offset + len(revs))
+	}
+	return ReviewsSnapshot{
+		Status:       "ready",
+		SubjectTitle: subjectTitle,
+		Total:        total,
+		NextCursor:   nextCursor,
+		Reviews:      revs,
+	}, nil
 }
 
 func (e *Engine) GetReviewDetailByID(ctx context.Context, blogID int64) (*ReviewDetailPayload, error) {
@@ -751,7 +1060,7 @@ func (e *Engine) GetReviewDetailByID(ctx context.Context, blogID int64) (*Review
 		return nil, errors.New("review not found")
 	}
 	return &ReviewDetailPayload{
-		BlogID:   detail.BlogID,
+		ID:       strconv.FormatInt(detail.BlogID, 10),
 		Title:    detail.Title,
 		Author:   detail.Author,
 		Content:  detail.Content,
@@ -759,7 +1068,7 @@ func (e *Engine) GetReviewDetailByID(ctx context.Context, blogID int64) (*Review
 	}, nil
 }
 
-// SearchMatch searches Bangumi subjects or Dandanplay anime entries for two-level companion binding.
+// SearchMatch searches Bangumi subjects or Dandanplay anime entries for Companion browser drill-down.
 func (e *Engine) SearchMatch(ctx context.Context, target, keyword string) ([]MatchSearchItem, error) {
 	kw := strings.TrimSpace(keyword)
 	if kw == "" {
@@ -803,7 +1112,7 @@ func (e *Engine) SearchMatch(ctx context.Context, target, keyword string) ([]Mat
 	return out, nil
 }
 
-// ListMatchEpisodes returns episodes for a Dandanplay anime entry (level 2 of two-level search/select).
+// ListMatchEpisodes returns episodes for a Dandanplay anime entry (level 2 of browser drill-down).
 func (e *Engine) ListMatchEpisodes(ctx context.Context, animeID int64) (string, []MatchEpisodeItem, error) {
 	if animeID <= 0 {
 		return "", nil, errors.New("invalid animeId")
@@ -964,5 +1273,4 @@ func (e *Engine) SelectMatch(ctx context.Context, req MatchSelectRequest) (LiveS
 	return LiveStateSnapshot{}, fmt.Errorf("unsupported match target %q", req.Target)
 }
 
-// Keep unused dandan import referenced cleanly if needed.
 var _ = dandan.ModeScroll

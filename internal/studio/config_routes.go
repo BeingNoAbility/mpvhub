@@ -16,10 +16,10 @@ import (
 func (s *Server) resolveEnvAndCaps(ctx context.Context) (mpvenv.EnvInfo, *mpvenv.Capabilities) {
 	cfgDir := strings.TrimSpace(s.mpvConfigDir)
 	if cfgDir == "" {
-		if live, err := runtimehub.ListLive(ctx, s.runtimeDir); err == nil {
-			for _, inst := range live {
-				if strings.TrimSpace(inst.MpvConfigDir) != "" {
-					cfgDir = strings.TrimSpace(inst.MpvConfigDir)
+		if wins, err := runtimehub.ListWindows(ctx, s.runtimeDir); err == nil {
+			for _, win := range wins {
+				if strings.TrimSpace(win.MpvConfigDir) != "" {
+					cfgDir = strings.TrimSpace(win.MpvConfigDir)
 					break
 				}
 			}
@@ -420,12 +420,12 @@ func (s *Server) handlePreviewAttach(w http.ResponseWriter, r *http.Request) {
 	}
 	sock := strings.TrimSpace(req.MpvSocket)
 	if sock == "" && req.InstanceID != "" {
-		rec, err := runtimehub.FindLive(r.Context(), s.runtimeDir, req.InstanceID)
+		win, err := runtimehub.FindWindow(r.Context(), s.runtimeDir, req.InstanceID)
 		if err != nil {
 			writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "instance_not_found"})
 			return
 		}
-		sock = rec.MpvSocket
+		sock = win.MpvSocket
 	}
 	st, err := s.previewMgr.AttachExternal(r.Context(), sock, req.InstanceID)
 	if err != nil {
@@ -465,10 +465,10 @@ func (s *Server) handlePreviewSandbox(w http.ResponseWriter, r *http.Request) {
 
 	mediaPath := strings.TrimSpace(req.MediaPath)
 	timePos := req.TimePos
-	// When an explicit instanceId is requested, prioritize querying that instance first
+	// When an explicit instanceId is requested, prioritize querying that window first
 	if mediaPath == "" && strings.TrimSpace(req.InstanceID) != "" {
-		if rec, err := runtimehub.FindLive(r.Context(), s.runtimeDir, strings.TrimSpace(req.InstanceID)); err == nil && rec != nil && strings.TrimSpace(rec.MpvSocket) != "" {
-			if curPath, curPos := QueryInstanceMediaInfo(r.Context(), rec.MpvSocket); curPath != "" {
+		if win, err := runtimehub.FindWindow(r.Context(), s.runtimeDir, strings.TrimSpace(req.InstanceID)); err == nil && win != nil && strings.TrimSpace(win.MpvSocket) != "" {
+			if curPath, curPos := QueryInstanceMediaInfo(r.Context(), win.MpvSocket); curPath != "" {
 				mediaPath = curPath
 				if timePos <= 0 {
 					timePos = curPos
@@ -485,10 +485,10 @@ func (s *Server) handlePreviewSandbox(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if mediaPath == "" {
-		if live, err := runtimehub.ListLive(r.Context(), s.runtimeDir); err == nil {
-			for _, rec := range live {
-				if strings.TrimSpace(rec.MpvSocket) != "" {
-					if curPath, curPos := QueryInstanceMediaInfo(r.Context(), rec.MpvSocket); curPath != "" {
+		if wins, err := runtimehub.ListWindows(r.Context(), s.runtimeDir); err == nil {
+			for _, win := range wins {
+				if strings.TrimSpace(win.MpvSocket) != "" {
+					if curPath, curPos := QueryInstanceMediaInfo(r.Context(), win.MpvSocket); curPath != "" {
 						mediaPath = curPath
 						if timePos <= 0 {
 							timePos = curPos

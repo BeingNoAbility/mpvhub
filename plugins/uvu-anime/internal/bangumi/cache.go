@@ -455,3 +455,19 @@ func (c *LocalCache) ClearFolderConsensusIfAuto(folderKey string) bool {
 	}
 	return true
 }
+
+// Clear wipes all cached danmaku & Bangumi attribution entries in memory and on disk.
+func (c *LocalCache) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.manualMap = make(map[string]ManualDanmakuEntry)
+	c.folderDanmakuMap = make(map[string]FolderDanmakuBinding)
+	c.attribMap = make(map[string]AttributionCacheEntry)
+	c.folderMap = make(map[string]FolderConsensusEntry)
+	if c.dir != "" {
+		_ = os.Remove(c.manualPath())
+		_ = os.Remove(c.folderDanmakuPath())
+		_ = os.Remove(c.attribPath())
+		_ = os.Remove(c.folderPath())
+	}
+}

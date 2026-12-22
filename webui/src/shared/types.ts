@@ -1,22 +1,51 @@
+export interface ExtensionCapabilities {
+  adminSchema?: boolean;
+  adminTune?: boolean;
+  adminSave?: boolean;
+  adminAction?: boolean;
+  companionManifest?: boolean;
+  companionState?: boolean;
+  companionTune?: boolean;
+  companionAction?: boolean;
+}
+
 export interface ExtensionDecl {
+  protocolVersion: string;
   pluginId: string;
   displayName: string;
   configFile?: string;
-  adminSchemaEndpoint?: string;
-  adminValidateEndpoint?: string;
-  adminReloadEndpoint?: string;
-  companionManifestEndpoint?: string;
+  configMode?: '0600' | '0644';
+  capabilities: ExtensionCapabilities;
+  allowedCompanionRoutes?: string[];
+}
+
+export interface CompanionExtensionDecl {
+  protocolVersion: string;
+  pluginId: string;
+  displayName: string;
+  companionManifest?: boolean;
+  companionState?: boolean;
+  companionTune?: boolean;
+  companionAction?: boolean;
   allowedCompanionRoutes?: string[];
 }
 
 export interface PublicInstance {
   instanceId: string;
-  kind: string;
-  pid: number;
+  role: string;
   mpvPid: number;
   mediaTitle: string;
   displayName: string;
   extensions?: ExtensionDecl[];
+  startedAt: number;
+}
+
+export interface CompanionPublicInstance {
+  instanceId: string;
+  mpvPid: number;
+  mediaTitle: string;
+  displayName: string;
+  extensions?: CompanionExtensionDecl[];
   startedAt: number;
 }
 
@@ -31,6 +60,26 @@ export interface CASConflictPayload {
   expectedRevision: FileRevision;
   actualRevision: FileRevision;
   currentDiskText: string;
+  diskDiffFromExpected?: string;
+  secretsRedacted?: boolean;
+}
+
+export interface SecretFieldState {
+  configured: boolean;
+  source?: 'file' | 'env';
+  maskedHint?: string;
+}
+
+export interface OptionChoice {
+  value: string | number;
+  label: string;
+}
+
+export function normalizeOptionChoice(opt: string | OptionChoice): OptionChoice {
+  if (typeof opt === 'string') {
+    return { value: opt, label: opt };
+  }
+  return { value: opt.value, label: opt.label || String(opt.value) };
 }
 
 export interface RichTextNode {

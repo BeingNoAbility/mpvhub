@@ -1,10 +1,13 @@
+schemaVersion: 1
 id: occivink/crop
 namespace: occivink
 slug: crop
 name: crop
-displayNameZh: 可视化画面裁切
 summary: Interactive video cropping tool
-summaryZh: 鼠标框选裁切视频黑边
+l10n:
+  zh-CN:
+    name: 可视化画面裁切
+    summary: 鼠标框选裁切视频黑边
 category: script
 version: 1.0.0
 homepage: https://github.com/occivink/mpv-scripts

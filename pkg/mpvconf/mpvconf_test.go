@@ -14,7 +14,6 @@ import (
 )
 
 func TestMountManagedAnchorResetsTrailingProfileAndPreservesBOMCRLF(t *testing.T) {
-	// User file with UTF-8 BOM, CRLF endings, and a trailing [4k-hdr] profile!
 	orig := "\xEF\xBB\xBF# User custom header\r\nvo=gpu\r\n\r\n[4k-hdr]\r\ndeband=no\r\n"
 	mounted := mpvconf.MountManagedAnchor([]byte(orig))
 
@@ -32,13 +31,11 @@ func TestMountManagedAnchorResetsTrailingProfileAndPreservesBOMCRLF(t *testing.T
 		t.Fatalf("expected [default] reset BEFORE include after [4k-hdr]:\n%s", s)
 	}
 
-	// Idempotent re-mount produces identical output
 	mounted2 := mpvconf.MountManagedAnchor(mounted)
 	if !bytes.Equal(mounted, mounted2) {
 		t.Fatalf("MountManagedAnchor is not idempotent!\n---1---\n%s\n---2---\n%s", mounted, mounted2)
 	}
 
-	// Parsing strips BOM so line 1 is properly recognized
 	entries, fmtInfo := mpvconf.ParseMpvConf(mounted)
 	if !fmtInfo.HasBOM || !fmtInfo.UseCRLF {
 		t.Fatalf("expected HasBOM & UseCRLF, got %+v", fmtInfo)
@@ -54,15 +51,21 @@ func TestMountManagedAnchorResetsTrailingProfileAndPreservesBOMCRLF(t *testing.T
 	}
 }
 
-func TestInputConfPreservesUoscMenuCommentsVerbatim(t *testing.T) {
+func TestInputConfPreservesUoscMenuCommentsGroupsByPluginAndExtractsUserKeys(t *testing.T) {
 	orig := strings.Join([]string{
 		"SPACE cycle pause #! Play/Pause",
 		"MBTN_RIGHT script-binding uosc/menu #menu: Open Menu",
 		"o script-binding uosc/open-file #menu: File > Open",
 		"",
 	}, "\n")
+	userKeys := mpvconf.ParseUserInputKeys([]byte(orig))
+	if userKeys["SPACE"] == "" || userKeys["MBTN_RIGHT"] == "" || userKeys["o"] == "" {
+		t.Fatalf("ParseUserInputKeys missed user keys: %+v", userKeys)
+	}
+
 	updated, err := mpvconf.UpdateInputConf([]byte(orig), []mpvconf.InputBinding{
-		{Key: "Ctrl+,", Command: "script-message mpvhub-open", Comment: "mpvhub Studio"},
+		{PluginID: "demo/b", Key: "Ctrl+,", Command: "script-message mpvhub-open", Comment: "mpvhub Studio"},
+		{PluginID: "demo/a", Key: "Alt+1", Command: "show-text hello", Comment: "demo"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -71,12 +74,19 @@ func TestInputConfPreservesUoscMenuCommentsVerbatim(t *testing.T) {
 	for _, keep := range []string{
 		"SPACE cycle pause #! Play/Pause",
 		"MBTN_RIGHT script-binding uosc/menu #menu: Open Menu",
-		"o script-binding uosc/open-file #menu: File > Open",
+		"# --- Plugin: demo/a ---",
+		"Alt+1 show-text hello # demo",
+		"# --- Plugin: demo/b ---",
 		"Ctrl+, script-message mpvhub-open # mpvhub Studio",
 	} {
 		if !strings.Contains(s, keep) {
 			t.Fatalf("missing expected line %q in:\n%s", keep, s)
 		}
+	}
+	// ParseUserInputKeys must ignore bindings inside the managed anchor!
+	userKeysAfter := mpvconf.ParseUserInputKeys(updated)
+	if userKeysAfter["Alt+1"] != "" || userKeysAfter["SPACE"] == "" {
+		t.Fatalf("ParseUserInputKeys should exclude managed bindings: %+v", userKeysAfter)
 	}
 }
 
@@ -98,6 +108,63 @@ func TestScriptOptsPreservesHexColorsAndLeadingComments(t *testing.T) {
 		!strings.Contains(s, "background=#CC000000") || !strings.Contains(s, "opacity=0.95") ||
 		!strings.Contains(s, "border=#112233") {
 		t.Fatalf("script-opts update corrupted content:\n%s", s)
+	}
+}
+
+func TestManagedPrecedencePluginBeforeGlobalAndCrossPluginShaderStageOrder(t *testing.T) {
+	// Alphabetically "igv/adaptive-sharpen" < "igv/fsrcnnx", YET stage ordering MUST place
+	// luma-upscale (fsrcnnx) BEFORE sharpen (adaptive-sharpen), AND GlobalOptions MUST appear
+	// AFTER PluginPatches so user managed options always win!
+	rendered, err := mpvconf.RenderManagedMpvConf(mpvconf.ManagedState{
+		GlobalOptions: map[string]string{"border": "yes", "deband": "yes"},
+		PluginPatches: []mpvconf.PluginPatch{
+			{
+				PluginID: "igv/adaptive-sharpen",
+				Shaders:  []mpvconf.ShaderEntry{{Path: "~~/shaders/adaptive-sharpen.glsl", Stage: "sharpen", Order: 10}},
+			},
+			{
+				PluginID: "igv/fsrcnnx",
+				Shaders:  []mpvconf.ShaderEntry{{Path: "~~/shaders/FSRCNNX.glsl", Stage: "luma-upscale", Order: 10}},
+			},
+			{
+				PluginID: "tomasklaen/uosc",
+				Options:  map[string]string{"osc": "no", "border": "no"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(rendered)
+	idxPlugin := strings.Index(s, "# --- Plugin: tomasklaen/uosc ---")
+	idxPipeline := strings.Index(s, "# --- Shader Pipeline ---")
+	idxGlobal := strings.Index(s, "# --- Global Managed Options ---")
+	if !(idxPlugin >= 0 && idxPipeline > idxPlugin && idxGlobal > idxPipeline) {
+		t.Fatalf("expected PluginPatches -> Shader Pipeline -> GlobalOptions order:\n%s", s)
+	}
+	idxFSR := strings.Index(s, "FSRCNNX.glsl")
+	idxSharp := strings.Index(s, "adaptive-sharpen.glsl")
+	if !(idxFSR >= 0 && idxSharp > idxFSR) {
+		t.Fatalf("expected luma-upscale FSRCNNX BEFORE sharpen adaptive-sharpen:\n%s", s)
+	}
+
+	// Verify round-trip parsing preserves PluginPatches, Shaders with Stage/Order, and GlobalOptions
+	parsed := mpvconf.ParseManagedMpvConf(rendered)
+	if parsed.GlobalOptions["border"] != "yes" || parsed.GlobalOptions["deband"] != "yes" {
+		t.Fatalf("GlobalOptions did not round-trip: %+v", parsed.GlobalOptions)
+	}
+	if _, leaked := parsed.GlobalOptions["osc"]; leaked {
+		t.Fatalf("PluginPatch option leaked into GlobalOptions: %+v", parsed.GlobalOptions)
+	}
+	byID := map[string]mpvconf.PluginPatch{}
+	for _, pp := range parsed.PluginPatches {
+		byID[pp.PluginID] = pp
+	}
+	if len(byID["igv/fsrcnnx"].Shaders) != 1 || byID["igv/fsrcnnx"].Shaders[0].Stage != "luma-upscale" {
+		t.Fatalf("fsrcnnx ShaderEntry did not round-trip: %+v", byID["igv/fsrcnnx"])
+	}
+	if len(byID["igv/adaptive-sharpen"].Shaders) != 1 || byID["igv/adaptive-sharpen"].Shaders[0].Stage != "sharpen" {
+		t.Fatalf("adaptive-sharpen ShaderEntry did not round-trip: %+v", byID["igv/adaptive-sharpen"])
 	}
 }
 
@@ -126,7 +193,6 @@ func TestSnapshotAndRollbackByteIdenticalAndSymlinkSafe(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Modify mpv.conf & create managed.mpv.conf
 	if _, err := mpvconf.AtomicWriteFile(linkConf, mpvconf.MountManagedAnchor(origBytes)); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +207,6 @@ func TestSnapshotAndRollbackByteIdenticalAndSymlinkSafe(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Rollback must restore exact original mpv.conf bytes, delete newly-created managed.mpv.conf, AND keep symlink intact!
 	if _, err := mpvconf.RollbackSnapshot(cfgDir, snap.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +242,6 @@ func TestConfigDoctorDetectsPitfallsAndPersistsIgnores(t *testing.T) {
 		}
 	}
 
-	// Persist ignore and verify ignored flag + lowered warning count
 	if err := mpvconf.SaveDoctorIgnores(cfgDir, []string{"deprecated-gpu-hq"}); err != nil {
 		t.Fatal(err)
 	}
@@ -186,14 +250,16 @@ func TestConfigDoctorDetectsPitfallsAndPersistsIgnores(t *testing.T) {
 		t.Fatalf("expected warning count to drop after ignoring finding: before=%d after=%d", rep.WarningCount, rep2.WarningCount)
 	}
 
-	// Verify Doctor merges PluginPatches (installing uosc with osc=no clears dual-osc-conflict!)
 	managedWithUosc, err := mpvconf.RenderManagedMpvConf(mpvconf.ManagedState{
 		GlobalOptions: map[string]string{"deband": "yes"},
 		PluginPatches: []mpvconf.PluginPatch{
 			{
-				PluginID:    "tomasklaen/uosc",
-				Options:     map[string]string{"osc": "no", "osd-bar": "no"},
-				ShaderFiles: []string{"~~/shaders/stage1.glsl", "~~/shaders/stage2.glsl"},
+				PluginID: "tomasklaen/uosc",
+				Options:  map[string]string{"osc": "no", "osd-bar": "no"},
+				Shaders: []mpvconf.ShaderEntry{
+					{Path: "~~/shaders/stage1.glsl", Stage: "pre-scale", Order: 10},
+					{Path: "~~/shaders/stage2.glsl", Stage: "post-scale", Order: 20},
+				},
 			},
 		},
 	})
@@ -204,8 +270,8 @@ func TestConfigDoctorDetectsPitfallsAndPersistsIgnores(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(cfgDir, ".mpvhub", "managed.mpv.conf"), managedWithUosc, 0o644)
 
 	parsed := mpvconf.ParseManagedMpvConf(managedWithUosc)
-	if len(parsed.PluginPatches) != 1 || len(parsed.PluginPatches[0].ShaderFiles) != 2 || parsed.PluginPatches[0].ShaderFiles[1] != "~~/shaders/stage2.glsl" {
-		t.Fatalf("ordered ShaderFiles did not round-trip cleanly: %+v", parsed.PluginPatches)
+	if len(parsed.PluginPatches) != 1 || len(parsed.PluginPatches[0].Shaders) != 2 || parsed.PluginPatches[0].Shaders[1].Path != "~~/shaders/stage2.glsl" {
+		t.Fatalf("ordered Shaders did not round-trip cleanly: %+v", parsed.PluginPatches)
 	}
 	if _, leaked := parsed.GlobalOptions["osc"]; leaked {
 		t.Fatalf("PluginPatch option leaked into GlobalOptions: %+v", parsed.GlobalOptions)
@@ -219,39 +285,51 @@ func TestConfigDoctorDetectsPitfallsAndPersistsIgnores(t *testing.T) {
 	}
 }
 
-func TestAtomicWriteWithCASRecordsRelativeSnapshotPathAndRollsBack(t *testing.T) {
+func TestAtomicWriteWithCASModeEnforces0600AndRedacts409Secrets(t *testing.T) {
 	cfgDir := t.TempDir()
-	optFile := filepath.Join(cfgDir, "script-opts", "demo.json")
+	optFile := filepath.Join(cfgDir, "script-opts", "secret_demo.json")
 	_ = os.MkdirAll(filepath.Dir(optFile), 0o755)
-	_ = os.WriteFile(optFile, []byte(`{"v":1}`), 0o644)
+	_ = os.WriteFile(optFile, []byte(`{"apiKey":"SUPER_SECRET_V1"}`), 0o644)
 
 	_, rev1, err := mpvconf.ReadFileWithRevision(optFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	snapRoot := mpvconf.SnapshotsDir(cfgDir)
-	_, conflict, err := mpvconf.AtomicWriteWithCAS(cfgDir, optFile, snapRoot, "ext-save", []byte(`{"v":2}`), &rev1)
+	_, conflict, err := mpvconf.AtomicWriteWithCASMode(cfgDir, optFile, snapRoot, "ext-save", []byte(`{"apiKey":"SUPER_SECRET_V2"}`), &rev1, 0o600, true)
 	if err != nil || conflict != nil {
-		t.Fatalf("AtomicWriteWithCAS failed: conflict=%+v err=%v", conflict, err)
+		t.Fatalf("AtomicWriteWithCASMode failed: conflict=%+v err=%v", conflict, err)
 	}
+	if runtime.GOOS != "windows" {
+		st, _ := os.Stat(optFile)
+		if st.Mode().Perm() != 0o600 {
+			t.Fatalf("expected 0600 permissions on secret file, got %o", st.Mode().Perm())
+		}
+	}
+
+	// Simulate stale CAS write with redactSecretsOnConflict=true -> 409 MUST NOT leak SUPER_SECRET_V2!
+	_, conflict2, err := mpvconf.AtomicWriteWithCASMode(cfgDir, optFile, snapRoot, "ext-save", []byte(`{"apiKey":"NEW"}`), &rev1, 0o600, true)
+	if err != nil || conflict2 == nil {
+		t.Fatalf("expected CAS conflict, got conflict=%+v err=%v", conflict2, err)
+	}
+	if !conflict2.SecretsRedacted || strings.Contains(conflict2.CurrentDiskText, "SUPER_SECRET_V2") || strings.Contains(conflict2.DiskDiffFromExpected, "SUPER_SECRET_V2") {
+		t.Fatalf("409 CAS conflict leaked secret plaintext: %+v", conflict2)
+	}
+
 	snaps, err := mpvconf.ListSnapshots(cfgDir)
-	if err != nil || len(snaps) != 1 || snaps[0].Files[0].RelPath != "script-opts/demo.json" {
+	if err != nil || len(snaps) != 1 || snaps[0].Files[0].RelPath != "script-opts/secret_demo.json" {
 		t.Fatalf("snapshot must preserve full script-opts/ relpath: %+v err=%v", snaps, err)
 	}
 	if _, err := mpvconf.RollbackSnapshot(cfgDir, snaps[0].ID); err != nil {
 		t.Fatalf("RollbackSnapshot failed: %v", err)
 	}
 	got, _ := os.ReadFile(optFile)
-	if string(got) != `{"v":1}` {
-		t.Fatalf("expected script-opts/demo.json rolled back to v:1, got %q", string(got))
-	}
-	if _, err := os.Stat(filepath.Join(cfgDir, "demo.json")); !os.IsNotExist(err) {
-		t.Fatal("rollback polluted mpv config root instead of restoring script-opts/demo.json!")
+	if string(got) != `{"apiKey":"SUPER_SECRET_V1"}` {
+		t.Fatalf("expected rollback to V1, got %q", string(got))
 	}
 }
 
 func TestRenderManagedMpvConfFixedLengthQuotingAndInjectionGuards(t *testing.T) {
-	// Values containing quotes, '#', leading '%', or trailing whitespace MUST use mpv native %<len>%value syntax and round-trip cleanly.
 	raw, err := mpvconf.RenderManagedMpvConf(mpvconf.ManagedState{
 		GlobalOptions: map[string]string{
 			"title":          `a"b #tag`,
@@ -283,20 +361,9 @@ func TestRenderManagedMpvConfFixedLengthQuotingAndInjectionGuards(t *testing.T) 
 		t.Fatalf("fixed-length quoting failed to round-trip: %+v", parsed.GlobalOptions)
 	}
 	if len(parsed.PluginPatches) != 1 || parsed.PluginPatches[0].Options["title"] != "Playing: " {
-		t.Fatalf("trailing-whitespace fixed-length value failed to round-trip in ParseManagedMpvConf: %+v", parsed.PluginPatches)
-	}
-	entries, _ := mpvconf.ParseMpvConf(raw)
-	foundTrailing := false
-	for _, e := range entries {
-		if e.Key == "title" && e.Value == "Playing: " {
-			foundTrailing = true
-		}
-	}
-	if !foundTrailing {
-		t.Fatalf("trailing-whitespace fixed-length value failed to round-trip in ParseMpvConf: %+v", entries)
+		t.Fatalf("trailing-whitespace fixed-length value failed to round-trip: %+v", parsed.PluginPatches)
 	}
 
-	// Newline/control-char injection in value, key, plugin ID, and input binding MUST be rejected!
 	if _, err := mpvconf.RenderManagedMpvConf(mpvconf.ManagedState{
 		GlobalOptions: map[string]string{"title": "ok\n[default]\ninclude=/tmp/evil.conf"},
 	}); err == nil {

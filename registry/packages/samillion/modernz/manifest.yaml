@@ -1,44 +1,55 @@
+schemaVersion: 1
 id: samillion/modernz
 namespace: samillion
 slug: modernz
 name: ModernZ
-displayNameZh: ModernZ 现代底栏
 summary: Sleek modern OSC replacing deprecated ModernX with active maintenance
-summaryZh: 活跃维护的现代化底栏 OSC（替代停更的 ModernX）
+l10n:
+  zh-CN:
+    name: ModernZ 现代底栏
+    summary: 活跃维护的现代化底栏 OSC（替代停更的 ModernX）
 category: ui
 version: 0.2.5
 homepage: https://github.com/Samillion/ModernZ
 license: MIT
 provides:
 - slot:osc
-requires:
+recommends:
 - po5/thumbfast
-artifacts: []
+scriptOptsName: modernz
 mpvConfPatches:
   osc: 'no'
-scriptOptsName: modernz
 optionsSchema:
 - key: showwindowed
   label: Show in Windowed Mode
-  labelZh: 窗口模式显示控制栏
   type: bool
   default: 'yes'
+  l10n:
+    zh-CN:
+      label: 窗口模式显示控制栏
 - key: showfullscreen
   label: Show in Fullscreen
-  labelZh: 全屏模式显示控制栏
   type: bool
   default: 'yes'
+  l10n:
+    zh-CN:
+      label: 全屏模式显示控制栏
 - key: hidetimeout
   label: Hide Timeout (ms)
-  labelZh: 自动隐藏延迟(毫秒)
   type: number
   default: '2000'
   min: 300
   max: 10000
+  l10n:
+    zh-CN:
+      label: 自动隐藏延迟(毫秒)
 - key: seekbarfg_color
   label: Seekbar Color
-  labelZh: 进度条高亮色
   type: color
   default: '#E39C42'
+  l10n:
+    zh-CN:
+      label: 进度条高亮色
+artifacts: []
 riskBadges:
 - pure-script

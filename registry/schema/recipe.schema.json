@@ -1,20 +1,30 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://mpvhub.local/registry/schema/recipe.schema.json",
-  "title": "mpvhub Curated Starter Recipe (recipes/*.yaml)",
+  "$id": "https://mpvhub.dev/schemas/recipe.v1.schema.json",
+  "title": "mpvhub Curated Starter Recipe v1 (recipes/*.yaml)",
   "type": "object",
   "additionalProperties": false,
-  "required": ["id", "name", "description", "packages"],
+  "required": ["schemaVersion", "id", "name", "description", "packages"],
   "properties": {
-    "id": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" },
     "name": { "type": "string", "minLength": 1 },
-    "nameZh": { "type": "string" },
     "description": { "type": "string", "minLength": 1 },
-    "descriptionZh": { "type": "string" },
+    "l10n": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "description": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
     "packages": {
       "type": "array",
       "minItems": 1,
-      "items": { "type": "string", "pattern": "^[a-z0-9-]+/[a-z0-9-]+$" }
+      "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9_-]{0,63}$" }
     },
     "options": {
       "type": "object",

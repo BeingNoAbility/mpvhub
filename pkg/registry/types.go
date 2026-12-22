@@ -1,12 +1,15 @@
 package registry
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvconf"
 )
 
 const (
+	AppVersion                = "0.2.0"
 	IndexSignDomain           = "mpvhub-index-v1\n"
 	MaxIndexUncompressedBytes = 16 * 1024 * 1024  // 16 MiB anti-gzip-bomb limit
 	MaxArchiveUnpackedBytes   = 128 * 1024 * 1024 // 128 MiB unpacked safety limit
@@ -79,21 +82,81 @@ type ArtifactSpec struct {
 	MirrorPath  string   `json:"mirrorPath,omitempty"` // e.g. blobs/sha256/<hex>.tar.gz
 	SHA256      string   `json:"sha256"`
 	Size        int64    `json:"size,omitempty"`
-	Format      string   `json:"format,omitempty"` // tar.gz | zip
+	Format      string   `json:"format,omitempty"` // tar.gz | tgz | zip
 	Executables []string `json:"executables,omitempty"`
+	NativeLibs  []string `json:"nativeLibs,omitempty"` // .so / .dylib / .dll (not chmod +x)
 }
 
-// OptionSchemaField defines one L2 curated UI field for a plugin's script-opts/<id>.conf.
+// PackageL10n provides optional localized display text keyed by BCP-47 tag (e.g. "zh-CN").
+type PackageL10n struct {
+	Name    string `json:"name,omitempty"`
+	Summary string `json:"summary,omitempty"`
+}
+
+// RecipeL10n provides optional localized recipe text keyed by BCP-47 tag.
+type RecipeL10n struct {
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// OptionL10n provides optional localized option field text keyed by BCP-47 tag.
+type OptionL10n struct {
+	Label       string `json:"label,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// OptionChoice represents one select option, supporting both compact string ("foo")
+// and labeled object ({"value":"foo","label":"Foo"}) forms cleanly isomorphic with L3 ExtPanel.
+type OptionChoice struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
+}
+
+func (c *OptionChoice) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		c.Value = s
+		c.Label = s
+		return nil
+	}
+	var obj struct {
+		Value any    `json:"value"`
+		Label string `json:"label"`
+	}
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return err
+	}
+	c.Value = fmt.Sprintf("%v", obj.Value)
+	c.Label = strings.TrimSpace(obj.Label)
+	if c.Label == "" {
+		c.Label = c.Value
+	}
+	return nil
+}
+
+// OptionSchemaField defines one L2 curated UI field for a plugin's script-opts/<id>.conf,
+// isomorphic with L3 ExtPanel's FieldSpec.
 type OptionSchemaField struct {
-	Key         string   `json:"key"`
-	Label       string   `json:"label"`
-	LabelZH     string   `json:"labelZh,omitempty"`
-	Description string   `json:"description,omitempty"`
-	Type        string   `json:"type"` // bool | number | string | color | select
-	Default     string   `json:"default,omitempty"`
-	Choices     []string `json:"choices,omitempty"`
-	Min         *float64 `json:"min,omitempty"`
-	Max         *float64 `json:"max,omitempty"`
+	Key         string                `json:"key"`
+	Label       string                `json:"label"`
+	Description string                `json:"description,omitempty"`
+	Placeholder string                `json:"placeholder,omitempty"`
+	Type        string                `json:"type"` // bool | number | range | string | secret | color | select
+	Default     string                `json:"default,omitempty"`
+	Options     []OptionChoice        `json:"options,omitempty"`
+	Min         *float64              `json:"min,omitempty"`
+	Max         *float64              `json:"max,omitempty"`
+	Step        *float64              `json:"step,omitempty"`
+	Unit        string                `json:"unit,omitempty"`
+	L10n        map[string]OptionL10n `json:"l10n,omitempty"`
+}
+
+// ExtensionSpec declares that a package ships a Studio/Companion L3 extension speaking ext-v1.
+// Its pluginId is always strictly equal to the package's id (<ns>/<slug>).
+type ExtensionSpec struct {
+	Protocol   string `json:"protocol"`             // "ext-v1"
+	ConfigFile string `json:"configFile,omitempty"` // e.g. "script-opts/my_plugin.json"
+	ConfigMode string `json:"configMode,omitempty"` // "0600" | "0644"
 }
 
 // RiskFinding captures one concrete finding from static Lua/JS/binary scanning.
@@ -113,39 +176,42 @@ type RiskReport struct {
 	Findings        []RiskFinding `json:"findings,omitempty"`
 }
 
-// PackageManifest describes one curated mpv plugin, shader, font pack, or flagship companion.
+// PackageManifest describes one curated mpv plugin, shader, font pack, or L3 extension.
 type PackageManifest struct {
-	ID              string                 `json:"id"` // "<namespace>/<slug>"
-	Namespace       string                 `json:"namespace"`
-	Slug            string                 `json:"slug"`
-	Name            string                 `json:"name"`
-	DisplayNameZH   string                 `json:"displayNameZh,omitempty"`
-	Summary         string                 `json:"summary"`
-	SummaryZH       string                 `json:"summaryZh,omitempty"`
-	Category        string                 `json:"category"` // ui | script | shader | flagship
-	Version         string                 `json:"version"`
-	Homepage        string                 `json:"homepage,omitempty"`
-	License         string                 `json:"license,omitempty"`
-	Provides        []string               `json:"provides,omitempty"` // e.g. ["slot:osc"]
-	Requires        []string               `json:"requires,omitempty"` // package IDs
-	Artifacts       []ArtifactSpec         `json:"artifacts"`
-	MpvConfPatches  map[string]string      `json:"mpvConfPatches,omitempty"`
-	ShaderFiles     []string               `json:"shaderFiles,omitempty"` // ordered ~~/-relative GLSL shaders -> glsl-shaders-append
-	InputBindings   []mpvconf.InputBinding `json:"inputBindings,omitempty"`
-	ScriptOptsName  string                 `json:"scriptOptsName,omitempty"`
-	OptionsSchema   []OptionSchemaField    `json:"optionsSchema,omitempty"`
-	RiskBadges      []string               `json:"riskBadges,omitempty"`
-	RiskFindings    []RiskFinding          `json:"riskFindings,omitempty"`
-	StudioExtension bool                   `json:"studioExtension,omitempty"`
+	SchemaVersion    int                    `json:"schemaVersion,omitempty"` // 1
+	ID               string                 `json:"id"`                      // "<namespace>/<slug>"
+	Namespace        string                 `json:"namespace"`
+	Slug             string                 `json:"slug"`
+	Name             string                 `json:"name"`
+	Summary          string                 `json:"summary"`
+	L10n             map[string]PackageL10n `json:"l10n,omitempty"`
+	Category         string                 `json:"category"` // ui | script | shader | font | extension
+	Version          string                 `json:"version"`  // SemVer 2.0.0
+	MinMpvVersion    string                 `json:"minMpvVersion,omitempty"`
+	MinMpvhubVersion string                 `json:"minMpvhubVersion,omitempty"`
+	Homepage         string                 `json:"homepage,omitempty"`
+	License          string                 `json:"license,omitempty"`
+	Provides         []string               `json:"provides,omitempty"`   // e.g. ["slot:osc"]
+	Requires         []string               `json:"requires,omitempty"`   // "<ns>/<slug>" or "<ns>/<slug>>=X.Y.Z"
+	Recommends       []string               `json:"recommends,omitempty"` // soft optional recommendations
+	Artifacts        []ArtifactSpec         `json:"artifacts"`
+	MpvConfPatches   map[string]string      `json:"mpvConfPatches,omitempty"`
+	Shaders          []mpvconf.ShaderEntry  `json:"shaders,omitempty"`
+	InputBindings    []mpvconf.InputBinding `json:"inputBindings,omitempty"`
+	ScriptOptsName   string                 `json:"scriptOptsName,omitempty"`
+	OptionsSchema    []OptionSchemaField    `json:"optionsSchema,omitempty"`
+	RiskBadges       []string               `json:"riskBadges,omitempty"`
+	RiskFindings     []RiskFinding          `json:"riskFindings,omitempty"`
+	Extension        *ExtensionSpec         `json:"extension,omitempty"`
 }
 
 // RecipeSpec describes an OS/capability-aware curated starter bundle.
 type RecipeSpec struct {
+	SchemaVersion int                          `json:"schemaVersion,omitempty"` // 1
 	ID            string                       `json:"id"`
 	Name          string                       `json:"name"`
-	NameZH        string                       `json:"nameZh,omitempty"`
 	Description   string                       `json:"description"`
-	DescriptionZH string                       `json:"descriptionZh,omitempty"`
+	L10n          map[string]RecipeL10n        `json:"l10n,omitempty"`
 	Packages      []string                     `json:"packages"`
 	Options       map[string]string            `json:"options,omitempty"`
 	OSOptions     map[string]map[string]string `json:"osOptions,omitempty"`
@@ -162,10 +228,11 @@ type RegistryIndex struct {
 
 // OwnedFile tracks one installed file under mpvConfigDir with its expected content hash.
 type OwnedFile struct {
-	Path       string `json:"path"` // slash-normalized relative to mpvConfigDir
-	SHA256     string `json:"sha256"`
-	Kind       string `json:"kind"` // script | script-opts | shader | font | binary | other
-	Executable bool   `json:"executable,omitempty"`
+	Path        string `json:"path"` // slash-normalized relative to mpvConfigDir
+	SHA256      string `json:"sha256"`
+	Kind        string `json:"kind"` // script | script-opts | script-module | shader | font | doc | other
+	Executable  bool   `json:"executable,omitempty"`
+	Preexisting bool   `json:"preexisting,omitempty"` // true when user already had this script-opts file before first install
 }
 
 // LockedPackage captures full package governance state in ~~/.mpvhub/lockfile.json.
@@ -179,10 +246,14 @@ type LockedPackage struct {
 	Provides       []string               `json:"provides,omitempty"`
 	Files          []OwnedFile            `json:"files"`
 	MpvConfPatches map[string]string      `json:"mpvConfPatches,omitempty"`
-	ShaderFiles    []string               `json:"shaderFiles,omitempty"`
+	Shaders        []mpvconf.ShaderEntry  `json:"shaders,omitempty"`
 	InputBindings  []mpvconf.InputBinding `json:"inputBindings,omitempty"`
 	ScriptOptsName string                 `json:"scriptOptsName,omitempty"`
+	OptionsSchema  []OptionSchemaField    `json:"optionsSchema,omitempty"`
+	Extension      *ExtensionSpec         `json:"extension,omitempty"`
 	DisabledDir    string                 `json:"disabledDir,omitempty"`
+	TemplateDir    string                 `json:"templateDir,omitempty"`
+	DocsDir        string                 `json:"docsDir,omitempty"`
 	InstalledAt    int64                  `json:"installedAt"`
 }
 

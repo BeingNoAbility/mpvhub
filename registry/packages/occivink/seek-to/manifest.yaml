@@ -1,10 +1,13 @@
+schemaVersion: 1
 id: occivink/seek-to
 namespace: occivink
 slug: seek-to
 name: seek-to
-displayNameZh: 精准时间点跳转
 summary: Jump directly to HH:MM:SS timestamp
-summaryZh: 键入时分秒精准空降时间点
+l10n:
+  zh-CN:
+    name: 精准时间点跳转
+    summary: 键入时分秒精准空降时间点
 category: script
 version: 1.0.0
 homepage: https://github.com/occivink/mpv-scripts

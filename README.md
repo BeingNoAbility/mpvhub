@@ -30,6 +30,18 @@
 
 ---
 
+## 插件开发与规范文档（v1 冻结版）
+
+| 文档 / 资产 | 路径 | 说明 |
+| --- | --- | --- |
+| **插件开发总指南** | [docs/plugin-dev-guide.md](docs/plugin-dev-guide.md) | L1/L2/L3 渐进接入指南、跨平台 IPC 约定与 4 步本地调试闭环 |
+| **`ext-v1` 协议规范** | [docs/ext-v1-spec.md](docs/ext-v1-spec.md) | 冻结运行时扩展协议：多插件并发、固定规范路由、写只三态 `secret`、非 JSON 写盘与 Companion 4 原语 |
+| **`ext-v1` JSON Schema** | [docs/schemas/ext-v1.schema.json](docs/schemas/ext-v1.schema.json) | 语言无关 JSON Schema（Draft 2020-12），供任意语言校验与代码生成 |
+| **`mpv-pkg` 打包与清单规范** | [docs/mpv-pkg-spec.md](docs/mpv-pkg-spec.md) | `manifest.yaml`、SemVer 2.0.0、虚拟槽位词表、5 阶段着色器管线与 `mpvhub-regtool` 参考 |
+| **Python 极简 `ext-v1` 示例** | [examples/minimal-ext-py/](examples/minimal-ext-py/) | `<100` 行零外部依赖可运行示例，可直接通过 `mpvhub ext-check` 验证 |
+
+---
+
 ## 核心特性
 
 ### 1. 无损 `mpv.conf` 可视化配置与 `Config Doctor`
@@ -64,6 +76,8 @@
 ├── lua/mpvhub.lua          # 纯净无抢键 mpv 桥接脚本
 ├── webui/                  # Preact + TypeScript 双入口前端与 Go embed 封装
 ├── registry/               # 签名市场 Schema、编译脚本、26 款生态清单与 4 套开箱配方
+├── docs/                   # 冻结 v1 插件开发指南、ext-v1 协议规范、mpv-pkg 规范与 JSON Schema
+├── examples/               # 零依赖极简 ext-v1 扩展参考示例
 ├── scripts/                # 原版 mpv 端到端集成测试
 └── plugins/                # 第一方独立插件目录（各自含独立 README、源码与测试）
     ├── README.md
@@ -119,12 +133,18 @@ mpvhub companion [--lan=true] [--addr=0.0.0.0:18765]
 # 零写入配置体检
 mpvhub doctor [--mpv-config-dir=<dir>] [--json]
 
-# 包管理与配方 CLI
+# 包管理与本地开发调试 CLI
 mpvhub list [--mpv-config-dir=<dir>] [--json]
 mpvhub install [--recipe=minimal-modern] [namespace/slug ...]
+mpvhub install --local [--mpv-config-dir=<dir>] <manifest.yaml|json> <archive.tar.gz|zip>
 mpvhub enable <namespace/slug>
 mpvhub disable <namespace/slug>
 mpvhub remove <namespace/slug>
+
+# 运行期 ext-v1 契约自检与包清单检查
+mpvhub ext-check [--runtime-dir=<dir>] [--json] [windowId|pluginId]
+mpvhub-regtool lint --draft <manifest.yaml|pkg-dir>
+mpvhub-regtool pack --src <dir> --out <pkg.tar.gz> [--exclude="tests/*"]
 
 # 查看版本与运行时安全目录
 mpvhub version

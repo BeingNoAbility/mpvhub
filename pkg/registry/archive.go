@@ -27,18 +27,53 @@ type ExtractedFile struct {
 	Executable bool
 }
 
+// PackOptions controls deterministic .tar.gz archive packing.
+type PackOptions struct {
+	Prefix         string
+	Excludes       []string
+	ValidateLayout bool // when true, enforces IsAllowedPackageInstallPath on every entry before packing
+}
+
 // PackDeterministicTarGz builds a 100% byte-for-byte reproducible .tar.gz from srcDir
 // (mtime=0, uid=gid=0, sorted lexical paths, zero gzip header timestamp).
 func PackDeterministicTarGz(srcDir, dstPath string) (string, int64, error) {
-	return PackDeterministicTarGzWithPrefix(srcDir, dstPath, "")
+	return PackDeterministicTarGzWithOptions(srcDir, dstPath, PackOptions{})
 }
 
 // PackDeterministicTarGzWithPrefix packs srcDir into a deterministic .tar.gz, optionally prepending
 // a normalized path prefix (e.g. "scripts") to every entry so archives match ~~/ root layout.
 func PackDeterministicTarGzWithPrefix(srcDir, dstPath, prefix string) (string, int64, error) {
-	cleanPrefix := strings.Trim(filepath.ToSlash(strings.TrimSpace(prefix)), "/")
+	return PackDeterministicTarGzWithOptions(srcDir, dstPath, PackOptions{Prefix: prefix})
+}
+
+// MatchesExcludePattern checks whether a slash-normalized relative path matches any exclude glob pattern.
+func MatchesExcludePattern(rel string, patterns []string) bool {
+	base := path.Base(rel)
+	for _, pat := range patterns {
+		pat = strings.TrimSpace(pat)
+		if pat == "" {
+			continue
+		}
+		if ok, _ := path.Match(pat, rel); ok {
+			return true
+		}
+		if ok, _ := path.Match(pat, base); ok {
+			return true
+		}
+		for _, seg := range strings.Split(rel, "/") {
+			if ok, _ := path.Match(pat, seg); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// PackDeterministicTarGzWithOptions packs srcDir with optional prefix, exclude globs, and layout allowlist validation.
+func PackDeterministicTarGzWithOptions(srcDir, dstPath string, opts PackOptions) (string, int64, error) {
+	cleanPrefix := strings.Trim(filepath.ToSlash(strings.TrimSpace(opts.Prefix)), "/")
 	if strings.Contains(cleanPrefix, "..") {
-		return "", 0, fmt.Errorf("invalid archive prefix %q", prefix)
+		return "", 0, fmt.Errorf("invalid archive prefix %q", opts.Prefix)
 	}
 	var rels []string
 	err := filepath.WalkDir(srcDir, func(p string, d fs.DirEntry, werr error) error {
@@ -48,17 +83,31 @@ func PackDeterministicTarGzWithPrefix(srcDir, dstPath, prefix string) (string, i
 		if p == srcDir {
 			return nil
 		}
+		rel, rerr := filepath.Rel(srcDir, p)
+		if rerr != nil {
+			return rerr
+		}
+		slashRel := filepath.ToSlash(rel)
+		if MatchesExcludePattern(slashRel, opts.Excludes) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if d.Type()&os.ModeSymlink != 0 {
 			return fmt.Errorf("refusing symlink in package source: %s", p)
 		}
 		if d.IsDir() {
 			return nil
 		}
-		rel, rerr := filepath.Rel(srcDir, p)
-		if rerr != nil {
-			return rerr
+		entryName := slashRel
+		if cleanPrefix != "" {
+			entryName = cleanPrefix + "/" + slashRel
 		}
-		rels = append(rels, filepath.ToSlash(rel))
+		if opts.ValidateLayout && !IsAllowedPackageInstallPath(entryName) {
+			return fmt.Errorf("archive entry %q is outside allowed package layout (scripts/, script-opts/, script-modules/, shaders/, fonts/, or top-level LICENSE/README); use --prefix or --exclude", entryName)
+		}
+		rels = append(rels, slashRel)
 		return nil
 	})
 	if err != nil {

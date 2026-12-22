@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { adminGet, adminPost } from './api';
 import { DiffView } from './DiffView';
+import {
+  normalizeOptionChoice,
+  type CASConflictPayload,
+  type FileRevision,
+  type OptionChoice,
+  type SecretFieldState,
+} from '../shared/types';
 
 interface TrustedKey {
   keyId: string;
@@ -19,32 +26,62 @@ interface TapConfig {
   official?: boolean;
 }
 
+interface PackageL10n {
+  name?: string;
+  summary?: string;
+}
+
+interface RecipeL10n {
+  name?: string;
+  description?: string;
+}
+
+interface OptionL10n {
+  label?: string;
+  description?: string;
+}
+
+interface ExtensionSpec {
+  protocol: string;
+  configFile?: string;
+  configMode?: string;
+}
+
+interface ShaderEntry {
+  path: string;
+  stage: string;
+  order?: number;
+}
+
 interface PackageManifest {
+  schemaVersion?: number;
   id: string;
   namespace: string;
   slug: string;
   name: string;
-  displayNameZh?: string;
   summary: string;
-  summaryZh?: string;
-  category: 'ui' | 'script' | 'shader' | 'extension';
+  l10n?: Record<string, PackageL10n>;
+  category: 'ui' | 'script' | 'shader' | 'extension' | 'font';
   version: string;
   homepage?: string;
   license?: string;
+  minMpvVersion?: string;
+  minMpvhubVersion?: string;
   provides?: string[];
   requires?: string[];
+  recommends?: string[];
+  shaders?: ShaderEntry[];
   scriptOptsName?: string;
   riskBadges?: string[];
-  studioExtension?: boolean;
+  extension?: ExtensionSpec;
   artifacts?: unknown[];
 }
 
 interface RecipeSpec {
   id: string;
   name: string;
-  nameZh?: string;
   description: string;
-  descriptionZh?: string;
+  l10n?: Record<string, RecipeL10n>;
   packages: string[];
   options?: Record<string, string>;
   osOptions?: Record<string, Record<string, string>>;
@@ -66,6 +103,7 @@ interface LockedPackage {
   provides?: string[];
   files: OwnedFile[];
   scriptOptsName?: string;
+  extension?: ExtensionSpec;
 }
 
 interface Lockfile {
@@ -112,6 +150,7 @@ interface ChangePlan {
   recipeId?: string;
   managedOptions?: Record<string, string>;
   warnings?: string[];
+  recommendations?: string[];
   riskBadges?: string[];
   hasNativeBinary: boolean;
 }
@@ -122,26 +161,25 @@ interface PlanResponse {
   freezeWarning?: string;
   previewOnly?: boolean;
   managedDiff?: string;
-}
-
-interface FileRevision {
-  path: string;
-  exists: boolean;
-  mtimeUnixNano: number;
-  sha256: string;
+  inputConfDiff?: string;
 }
 
 interface ScriptOptField {
   key: string;
   label: string;
   description?: string;
-  type: 'bool' | 'number' | 'color' | 'select' | 'string';
+  placeholder?: string;
+  type: string; // bool | number | range | string | secret | color | select
   value: string;
   default?: string;
   source: string;
-  choices?: string[];
+  options?: (string | OptionChoice)[];
   min?: number;
   max?: number;
+  step?: number;
+  unit?: string;
+  secretState?: SecretFieldState;
+  l10n?: Record<string, OptionL10n>;
 }
 
 interface ScriptOptsForm {
@@ -149,6 +187,7 @@ interface ScriptOptsForm {
   scriptOptsName: string;
   confPath: string;
   fileRevision: FileRevision;
+  hasSecrets?: boolean;
   fields: ScriptOptField[];
 }
 
@@ -157,10 +196,61 @@ export interface StoreProgress {
   detail: string;
 }
 
+function pickPkgText(pkg: PackageManifest): { name: string; summary: string } {
+  const loc = pkg.l10n?.['zh-CN'] || pkg.l10n?.['zh'];
+  return {
+    name: loc?.name || pkg.name,
+    summary: loc?.summary || pkg.summary,
+  };
+}
+
+function pickRecipeText(rec: RecipeSpec): { name: string; description: string } {
+  const loc = rec.l10n?.['zh-CN'] || rec.l10n?.['zh'];
+  return {
+    name: loc?.name || rec.name,
+    description: loc?.description || rec.description,
+  };
+}
+
+function pickOptText(f: ScriptOptField): { label: string; description?: string } {
+  const loc = f.l10n?.['zh-CN'] || f.l10n?.['zh'];
+  return {
+    label: loc?.label || f.label,
+    description: loc?.description || f.description,
+  };
+}
+
+function isNewerSemVer(candidate: string, installed: string): boolean {
+  const parse = (v: string) => {
+    const [core] = v.trim().replace(/^v/, '').split('+');
+    const [nums, pre] = core.split('-');
+    const parts = nums.split('.').map((n) => parseInt(n, 10) || 0);
+    return { maj: parts[0] || 0, min: parts[1] || 0, pat: parts[2] || 0, pre: pre || '' };
+  };
+  const a = parse(candidate);
+  const b = parse(installed);
+  if (a.maj !== b.maj) return a.maj > b.maj;
+  if (a.min !== b.min) return a.min > b.min;
+  if (a.pat !== b.pat) return a.pat > b.pat;
+  if (a.pre === b.pre) return false;
+  if (!a.pre && b.pre) return true;
+  if (a.pre && !b.pre) return false;
+  return a.pre > b.pre;
+}
+
+function normalizeColorHex(v: string): string {
+  const s = v.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) return s;
+  if (/^#[0-9a-fA-F]{8}$/.test(s)) return s.slice(0, 7);
+  return '#ffffff';
+}
+
 function riskLabel(badge: string): { text: string; cls: string } {
   switch (badge) {
     case 'native-binary':
       return { text: '含原生二进制', cls: 'badge err' };
+    case 'native-lib':
+      return { text: '含原生动态库', cls: 'badge warn' };
     case 'subprocess-network':
       return { text: '子进程/网络', cls: 'badge warn' };
     default:
@@ -212,9 +302,14 @@ export default function StorePanel({
   // L1/L2 script-opts editor
   const [optForm, setOptForm] = useState<ScriptOptsForm | null>(null);
   const [optDraft, setOptDraft] = useState<Record<string, string>>({});
+  const [optClearSecrets, setOptClearSecrets] = useState<Record<string, boolean>>({});
   const [newOptKey, setNewOptKey] = useState('');
   const [newOptVal, setNewOptVal] = useState('');
-  const [optConflict, setOptConflict] = useState<{ diskDiff: string; actualRevision: FileRevision } | null>(null);
+  const [optConflict, setOptConflict] = useState<{
+    diskDiff: string;
+    actualRevision: FileRevision;
+    secretsRedacted?: boolean;
+  } | null>(null);
 
   // Add Tap form
   const [tapForm, setTapForm] = useState({
@@ -256,7 +351,8 @@ export default function StorePanel({
     return packages.filter((p) => {
       if (category !== 'all' && p.category !== category) return false;
       if (!q) return true;
-      const hay = `${p.id} ${p.name} ${p.displayNameZh || ''} ${p.summary} ${p.summaryZh || ''} ${(p.provides || []).join(' ')}`.toLowerCase();
+      const loc = pickPkgText(p);
+      const hay = `${p.id} ${p.name} ${loc.name} ${p.summary} ${loc.summary} ${(p.provides || []).join(' ')}`.toLowerCase();
       return hay.includes(q);
     });
   }, [packages, category, query]);
@@ -302,6 +398,17 @@ export default function StorePanel({
     );
   };
 
+  const hydrateOptForm = (form: ScriptOptsForm) => {
+    setOptForm(form);
+    const draft: Record<string, string> = {};
+    for (const f of form.fields || []) {
+      draft[f.key] = f.type === 'secret' ? '' : (f.value ?? f.default ?? '');
+    }
+    setOptDraft(draft);
+    setOptClearSecrets({});
+    setOptConflict(null);
+  };
+
   const openScriptOpts = async (pkgId: string) => {
     setBusy(true);
     setErrMsg('');
@@ -310,12 +417,7 @@ export default function StorePanel({
       const form = await adminGet<ScriptOptsForm>(
         `/api/admin/store/script-opts?packageId=${encodeURIComponent(pkgId)}&tap=${encodeURIComponent(tapId)}`,
       );
-      setOptForm(form);
-      const draft: Record<string, string> = {};
-      for (const f of form.fields || []) {
-        draft[f.key] = f.value ?? f.default ?? '';
-      }
-      setOptDraft(draft);
+      hydrateOptForm(form);
       setSubTab('installed');
     } catch (e) {
       setErrMsg((e as Error).message || '读取插件 script-opts 失败');
@@ -330,22 +432,26 @@ export default function StorePanel({
     setErrMsg('');
     setOkMsg('');
     try {
+      const clearList = Object.entries(optClearSecrets)
+        .filter(([, on]) => on)
+        .map(([k]) => k);
       const next = await adminPost<ScriptOptsForm>('/api/admin/store/script-opts', {
         packageId: optForm.packageId,
         tapId,
         scriptOptsName: optForm.scriptOptsName,
         updates: optDraft,
+        clearSecrets: clearList.length > 0 ? clearList : undefined,
         expectedRevision: overrideRev || optForm.fileRevision,
       });
-      setOptForm(next);
-      setOptConflict(null);
-      setOkMsg(`已无损保存 script-opts/${next.scriptOptsName}.conf`);
+      hydrateOptForm(next);
+      setOkMsg(`已无损保存 script-opts/${next.scriptOptsName}.conf${next.hasSecrets ? '（0600 权限）' : ''}`);
     } catch (e: unknown) {
-      const err = e as { status?: number; message?: string; body?: { diskDiffFromExpected?: string; actualRevision?: FileRevision } };
+      const err = e as { status?: number; message?: string; body?: CASConflictPayload };
       if (err.status === 409 && err.body?.actualRevision) {
         setOptConflict({
           diskDiff: err.body.diskDiffFromExpected || '',
           actualRevision: err.body.actualRevision,
+          secretsRedacted: err.body.secretsRedacted,
         });
       } else {
         setErrMsg(err.message || '保存 script-opts 失败');
@@ -405,7 +511,7 @@ export default function StorePanel({
           <div>
             <h2 style={{ margin: 0 }}>Ed25519 签名插件与配方市场</h2>
             <div class="small muted">
-              分离式防回滚/防冻结签名 · 虚拟槽位互斥 · 单所有权原子事务 · L1/L2 插件配置
+              分离式防回滚/防冻结签名 · 虚拟槽位互斥 · 着色器管线阶段排序 · L1/L2 同构配置
             </div>
           </div>
           <div class="row">
@@ -473,6 +579,7 @@ export default function StorePanel({
                 ['ui', '现代界面'],
                 ['script', '体验脚本'],
                 ['shader', '画质着色器'],
+                ['font', '字体包'],
               ].map(([k, label]) => (
                 <button key={k} class={category === k ? 'primary' : ''} onClick={() => setCategory(k)}>
                   {label}
@@ -494,19 +601,20 @@ export default function StorePanel({
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))', gap: '12px' }}>
               {filteredPackages.map((pkg) => {
                 const locked = lockedMap[pkg.id];
-                const canUpgrade = locked && locked.version !== pkg.version;
+                const canUpgrade = Boolean(locked && isNewerSemVer(pkg.version, locked.version));
+                const loc = pickPkgText(pkg);
                 return (
                   <div key={pkg.id} class="card stack" style={{ justifyContent: 'space-between' }}>
                     <div class="stack" style={{ gap: '6px' }}>
                       <div class="row between">
-                        <strong>{pkg.displayNameZh || pkg.name}</strong>
+                        <strong>{loc.name}</strong>
                         <span class="small muted">v{pkg.version}</span>
                       </div>
                       <div class="small muted">
                         <code>{pkg.id}</code>{pkg.license ? ` · ${pkg.license}` : ''}
                       </div>
-                      <div class="small">{pkg.summaryZh || pkg.summary}</div>
-                      <div class="row" style={{ gap: '6px' }}>
+                      <div class="small">{loc.summary}</div>
+                      <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
                         {(pkg.riskBadges && pkg.riskBadges.length > 0 ? pkg.riskBadges : ['pure-script']).map((b) => {
                           const r = riskLabel(b);
                           return <span key={b} class={r.cls}>{r.text}</span>;
@@ -514,10 +622,16 @@ export default function StorePanel({
                         {(pkg.provides || []).map((slot) => (
                           <span key={slot} class="badge">{slot}</span>
                         ))}
-                        {pkg.studioExtension && <span class="badge ok">L3 Studio 扩展</span>}
+                        {pkg.extension && <span class="badge ok">L3 {pkg.extension.protocol}</span>}
+                        {(pkg.shaders || []).map((sh) => (
+                          <span key={sh.path} class="badge">{sh.stage}</span>
+                        ))}
                       </div>
                       {pkg.requires && pkg.requires.length > 0 && (
                         <div class="small muted">依赖：{pkg.requires.join(', ')}</div>
+                      )}
+                      {pkg.recommends && pkg.recommends.length > 0 && (
+                        <div class="small muted">推荐搭配：{pkg.recommends.join(', ')}</div>
                       )}
                     </div>
 
@@ -537,7 +651,7 @@ export default function StorePanel({
                           <button
                             class="primary"
                             disabled={busy || Boolean(data?.expired)}
-                            onClick={() => void requestPlan({ packages: [pkg.id] }, `${canUpgrade ? '升级' : '安装'} ${pkg.displayNameZh || pkg.name}`)}
+                            onClick={() => void requestPlan({ packages: [pkg.id] }, `${canUpgrade ? '升级' : '安装'} ${loc.name}`)}
                           >
                             {canUpgrade ? '升级' : '安装'}
                           </button>
@@ -556,19 +670,20 @@ export default function StorePanel({
       {subTab === 'recipes' && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 340px), 1fr))', gap: '12px' }}>
           {recipes.map((rec) => {
+            const loc = pickRecipeText(rec);
             const osOpts = rec.osOptions?.[data?.os || 'linux'] || {};
             const mergedOpts = { ...(rec.options || {}), ...osOpts };
             return (
               <div key={rec.id} class="card stack" style={{ justifyContent: 'space-between' }}>
                 <div class="stack" style={{ gap: '8px' }}>
                   <div class="row between">
-                    <h3 style={{ margin: 0 }}>{rec.nameZh || rec.name}</h3>
+                    <h3 style={{ margin: 0 }}>{loc.name}</h3>
                     <span class="badge">{rec.id}</span>
                   </div>
-                  <div class="small muted">{rec.descriptionZh || rec.description}</div>
+                  <div class="small muted">{loc.description}</div>
                   <div>
                     <div class="small muted" style={{ marginBottom: '4px' }}>包含插件 / 着色器：</div>
-                    <div class="row" style={{ gap: '6px' }}>
+                    <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
                       {rec.packages.map((pid) => (
                         <span key={pid} class="badge">{pid}</span>
                       ))}
@@ -592,7 +707,7 @@ export default function StorePanel({
                   <button
                     class="primary"
                     disabled={busy || Boolean(data?.expired)}
-                    onClick={() => void requestPlan({ recipeId: rec.id }, `应用配方：${rec.nameZh || rec.name}`)}
+                    onClick={() => void requestPlan({ recipeId: rec.id }, `应用配方：${loc.name}`)}
                   >
                     预览配方安装计划
                   </button>
@@ -621,11 +736,14 @@ export default function StorePanel({
                         {lp.status === 'enabled' ? '已启用' : '已停用'}
                       </span>
                       <span class="badge">{lp.installReason}</span>
+                      {lp.sourceId && <span class="badge">{lp.sourceId}</span>}
+                      {lp.extension && <span class="badge ok">L3 {lp.extension.protocol}</span>}
                       {(lp.provides || []).map((s) => <span key={s} class="badge">{s}</span>)}
                     </div>
                     <div class="small muted">
                       拥有 {lp.files?.length || 0} 个文件
                       {lp.requiredBy && lp.requiredBy.length > 0 ? ` · 被依赖：${lp.requiredBy.join(', ')}` : ''}
+                      {lp.extension ? ' · 启动 mpv 后可在左侧扩展面板实时调参' : ''}
                     </div>
                   </div>
                   <div class="row">
@@ -655,7 +773,7 @@ export default function StorePanel({
                 <div>
                   <h3 style={{ margin: 0 }}>插件配置：{optForm.packageId}</h3>
                   <div class="small muted">
-                    文件：<code>script-opts/{optForm.scriptOptsName}.conf</code>（行级保真 · 保留 #RRGGBB 与所有注释 · CAS 乐观锁）
+                    文件：<code>script-opts/{optForm.scriptOptsName}.conf</code>（行级保真 · 保留 #RRGGBB 与注释 · CAS 乐观锁{optForm.hasSecrets ? ' · 0600 凭证保护' : ''}）
                   </div>
                 </div>
                 <button onClick={() => { setOptForm(null); setOptConflict(null); }}>关闭</button>
@@ -664,7 +782,11 @@ export default function StorePanel({
               {optConflict && (
                 <div class="banner err stack">
                   <div><strong>检测到外部文件并发修改（CAS 409）</strong>：未清空你的当前草稿。</div>
-                  <DiffView diff={optConflict.diskDiff} title="磁盘现状 vs 你的草稿" />
+                  {optConflict.secretsRedacted ? (
+                    <div class="small">此配置含敏感字段，已自动脱敏隐藏磁盘 Diff。</div>
+                  ) : (
+                    <DiffView diff={optConflict.diskDiff} title="磁盘现状 vs 你的草稿" />
+                  )}
                   <div class="row">
                     <button onClick={() => void openScriptOpts(optForm.packageId)}>放弃草稿并重载</button>
                     <button class="primary" onClick={() => void saveScriptOpts(optConflict.actualRevision)}>
@@ -677,17 +799,29 @@ export default function StorePanel({
               <div class="stack">
                 {(optForm.fields || []).map((f) => {
                   const val = optDraft[f.key] ?? '';
+                  const txt = pickOptText(f);
+                  const normOpts = (f.options || []).map(normalizeOptionChoice);
+                  const isClearing = Boolean(optClearSecrets[f.key]);
                   return (
-                    <div key={f.key} class="row between" style={{ padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
+                    <div key={f.key} class="row between" style={{ padding: '8px 0', borderBottom: '1px solid var(--border)', gap: '12px' }}>
                       <div style={{ flex: '1 1 260px' }}>
-                        <div class="row" style={{ gap: '6px' }}>
-                          <strong>{f.label}</strong>
+                        <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                          <strong>{txt.label}{f.unit ? ` (${f.unit})` : ''}</strong>
                           <code class="small muted">{f.key}</code>
                           <span class="badge">{f.source}</span>
+                          {f.type === 'secret' && (
+                            <span class={f.secretState?.configured ? 'badge ok' : 'badge'}>
+                              {isClearing
+                                ? '待清空'
+                                : f.secretState?.configured
+                                  ? `已配置 ${f.secretState.maskedHint || ''}`
+                                  : '未配置'}
+                            </span>
+                          )}
                         </div>
-                        {f.description && <div class="small muted">{f.description}</div>}
+                        {txt.description && <div class="small muted">{txt.description}</div>}
                       </div>
-                      <div style={{ width: '240px' }}>
+                      <div style={{ width: '260px' }}>
                         {f.type === 'bool' ? (
                           <select
                             value={val === 'true' ? 'yes' : val === 'false' ? 'no' : (val || 'no')}
@@ -696,28 +830,92 @@ export default function StorePanel({
                             <option value="yes">yes (开启)</option>
                             <option value="no">no (关闭)</option>
                           </select>
-                        ) : f.type === 'select' && f.choices && f.choices.length > 0 ? (
+                        ) : f.type === 'select' && normOpts.length > 0 ? (
                           <select
                             value={val}
                             onChange={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLSelectElement).value })}
                           >
-                            {val && !f.choices.includes(val) && (
+                            {val && !normOpts.some((o) => String(o.value) === val) && (
                               <option value={val}>{val} (当前磁盘值)</option>
                             )}
-                            {f.choices.map((c) => <option key={c} value={c}>{c}</option>)}
+                            {normOpts.map((opt) => (
+                              <option key={String(opt.value)} value={String(opt.value)}>{opt.label}</option>
+                            ))}
                           </select>
+                        ) : f.type === 'range' ? (
+                          <div class="row" style={{ gap: '8px' }}>
+                            <input
+                              type="range"
+                              min={f.min ?? 0}
+                              max={f.max ?? 100}
+                              step={f.step ?? 1}
+                              value={Number(val || f.default || f.min || 0)}
+                              onInput={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value })}
+                            />
+                            <span class="badge">{val}{f.unit || ''}</span>
+                          </div>
                         ) : f.type === 'number' ? (
                           <input
                             type="number"
-                            step="any"
+                            step={f.step ?? 'any'}
                             min={f.min}
                             max={f.max}
+                            placeholder={f.placeholder}
                             value={val}
                             onInput={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value })}
                           />
+                        ) : f.type === 'color' ? (
+                          <div class="row" style={{ gap: '6px' }}>
+                            <input
+                              type="color"
+                              style={{ width: '42px', padding: '2px', height: '32px' }}
+                              value={normalizeColorHex(val || f.default || '#ffffff')}
+                              onInput={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value })}
+                            />
+                            <input
+                              type="text"
+                              placeholder={f.placeholder || '#RRGGBB'}
+                              value={val}
+                              onInput={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value })}
+                            />
+                          </div>
+                        ) : f.type === 'secret' ? (
+                          <div class="stack" style={{ gap: '6px' }}>
+                            <input
+                              type="password"
+                              autoComplete="new-password"
+                              disabled={isClearing}
+                              placeholder={
+                                isClearing
+                                  ? '保存后将清空'
+                                  : f.secretState?.configured
+                                    ? '留空保留原值；输入新值覆盖'
+                                    : (f.placeholder || '输入密钥（写只保护）')
+                              }
+                              value={val}
+                              onInput={(e) => {
+                                setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value });
+                                if (isClearing) setOptClearSecrets({ ...optClearSecrets, [f.key]: false });
+                              }}
+                            />
+                            {f.secretState?.configured && (
+                              <button
+                                type="button"
+                                class={isClearing ? 'primary' : 'danger'}
+                                onClick={() => {
+                                  const next = !isClearing;
+                                  setOptClearSecrets({ ...optClearSecrets, [f.key]: next });
+                                  if (next) setOptDraft({ ...optDraft, [f.key]: '' });
+                                }}
+                              >
+                                {isClearing ? '取消清空' : '清空磁盘密钥'}
+                              </button>
+                            )}
+                          </div>
                         ) : (
                           <input
                             type="text"
+                            placeholder={f.placeholder}
                             value={val}
                             onInput={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value })}
                           />
@@ -878,6 +1076,12 @@ export default function StorePanel({
               </div>
             )}
 
+            {pendingPlan.resp.plan.recommendations && pendingPlan.resp.plan.recommendations.length > 0 && (
+              <div class="card small" style={{ background: '#11151e' }}>
+                推荐搭配安装（可选）：{pendingPlan.resp.plan.recommendations.join(', ')}
+              </div>
+            )}
+
             <div class="stack" style={{ gap: '6px' }}>
               {pendingPlan.resp.plan.actions.map((act, i) => {
                 const a = actionLabel(act.kind);
@@ -907,6 +1111,10 @@ export default function StorePanel({
 
             {pendingPlan.resp.managedDiff && (
               <DiffView diff={pendingPlan.resp.managedDiff} title="managed.mpv.conf 变更预览" />
+            )}
+
+            {pendingPlan.resp.inputConfDiff && (
+              <DiffView diff={pendingPlan.resp.inputConfDiff} title="input.conf 快捷键变更预览" />
             )}
 
             {pendingPlan.resp.previewOnly && !pendingPlan.req.removePackageId && !pendingPlan.req.togglePackageId && (

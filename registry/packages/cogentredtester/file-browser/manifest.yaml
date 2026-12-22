@@ -1,15 +1,20 @@
+schemaVersion: 1
 id: cogentredtester/file-browser
 namespace: cogentredtester
 slug: file-browser
 name: file-browser
-displayNameZh: 多协议文件浏览器
 summary: Browse local & remote directories inside mpv
-summaryZh: 在 mpv 内浏览本地与 FTP/WebDAV 目录
+l10n:
+  zh-CN:
+    name: 多协议文件浏览器
+    summary: 在 mpv 内浏览本地与 FTP/WebDAV 目录
 category: script
 version: 1.5.0
 homepage: https://github.com/CogentRedTester/mpv-file-browser
 license: MIT
-artifacts: []
+provides:
+- slot:media-browser
 scriptOptsName: file_browser
+artifacts: []
 riskBadges:
 - pure-script

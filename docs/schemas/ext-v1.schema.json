@@ -1,0 +1,475 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://beingnoability.github.io/mpvhub/schemas/ext-v1.schema.json",
+  "title": "mpvhub ext-v1 Protocol Schema",
+  "description": "Language-agnostic JSON Schema (Draft 2020-12) covering all frozen mpvhub ext-v1 registration, Admin, and Companion wire payloads.",
+  "type": "object",
+  "$defs": {
+    "pluginId": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9_-]{0,63}$"
+    },
+    "optionChoice": {
+      "oneOf": [
+        { "type": "string" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["value", "label"],
+          "properties": {
+            "value": { "type": ["string", "number"] },
+            "label": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    },
+    "secretFieldState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["configured"],
+      "properties": {
+        "configured": { "type": "boolean" },
+        "source": { "type": "string", "enum": ["file", "env"] },
+        "maskedHint": { "type": "string" }
+      }
+    },
+    "errorEnvelope": {
+      "type": "object",
+      "required": ["error"],
+      "properties": {
+        "code": { "type": "string" },
+        "error": { "type": "string" },
+        "fieldErrors": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "errors": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "extensionCapabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "adminSchema": { "type": "boolean" },
+        "adminTune": { "type": "boolean" },
+        "adminSave": { "type": "boolean" },
+        "adminAction": { "type": "boolean" },
+        "companionManifest": { "type": "boolean" },
+        "companionState": { "type": "boolean" },
+        "companionTune": { "type": "boolean" },
+        "companionAction": { "type": "boolean" }
+      }
+    },
+    "extensionDecl": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocolVersion", "pluginId", "displayName", "capabilities"],
+      "properties": {
+        "protocolVersion": { "const": "ext-v1" },
+        "pluginId": { "$ref": "#/$defs/pluginId" },
+        "displayName": { "type": "string", "minLength": 1 },
+        "configFile": { "type": "string", "pattern": "^script-opts/[A-Za-z0-9._/-]+$" },
+        "configMode": { "type": "string", "enum": ["0600", "0644"] },
+        "capabilities": { "$ref": "#/$defs/extensionCapabilities" },
+        "allowedCompanionRoutes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(GET|POST) /ext/v1/companion/[a-z0-9][a-z0-9_-]{0,63}$"
+          }
+        }
+      }
+    },
+    "instanceRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instanceId", "role", "pid", "mpvPid", "startedAt"],
+      "properties": {
+        "instanceId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "role": { "type": "string", "enum": ["mpv", "extension"] },
+        "pid": { "type": "integer", "minimum": 1 },
+        "mpvPid": { "type": "integer", "minimum": 1 },
+        "mpvSocket": { "type": "string" },
+        "mpvConfigDir": { "type": "string" },
+        "rpcNetwork": { "type": "string", "enum": ["unix", "tcp"] },
+        "rpcAddr": { "type": "string" },
+        "rpcSecret": { "type": "string", "pattern": "^[0-9a-fA-F]{64,}$" },
+        "mediaTitle": { "type": "string" },
+        "sanitizedPath": { "type": "string" },
+        "extensions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/extensionDecl" }
+        },
+        "startedAt": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "pingResponse": {
+      "type": "object",
+      "required": ["protocolVersion", "instanceId", "startedAt"],
+      "properties": {
+        "protocolVersion": { "const": "ext-v1" },
+        "instanceId": { "type": "string", "minLength": 1 },
+        "startedAt": { "type": "integer", "minimum": 1 },
+        "pluginId": { "$ref": "#/$defs/pluginId" }
+      }
+    },
+    "adminFieldSpec": {
+      "type": "object",
+      "required": ["key", "label", "type"],
+      "properties": {
+        "key": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" },
+        "placeholder": { "type": "string" },
+        "type": {
+          "type": "string",
+          "enum": ["bool", "number", "range", "string", "secret", "color", "select", "tags"]
+        },
+        "default": {},
+        "min": { "type": "number" },
+        "max": { "type": "number" },
+        "step": { "type": "number" },
+        "unit": { "type": "string" },
+        "live": { "type": "boolean" },
+        "readonly": { "type": "boolean" },
+        "options": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/optionChoice" }
+        }
+      }
+    },
+    "adminSchemaResponse": {
+      "type": "object",
+      "required": ["protocolVersion", "schemaVersion", "pluginId", "displayName", "values", "groups"],
+      "properties": {
+        "protocolVersion": { "const": "ext-v1" },
+        "schemaVersion": { "type": "integer", "const": 1 },
+        "pluginId": { "$ref": "#/$defs/pluginId" },
+        "displayName": { "type": "string", "minLength": 1 },
+        "configFile": { "type": "string" },
+        "configMode": { "type": "string", "enum": ["0600", "0644"] },
+        "statusItems": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["label", "value"],
+            "properties": {
+              "label": { "type": "string" },
+              "value": { "type": "string" }
+            }
+          }
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "label"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "label": { "type": "string", "minLength": 1 },
+              "description": { "type": "string" },
+              "variant": { "type": "string", "enum": ["default", "primary", "danger"] },
+              "passDraftValues": { "type": "boolean" }
+            }
+          }
+        },
+        "values": { "type": "object" },
+        "secretState": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/secretFieldState" }
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "title", "fields"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "title": { "type": "string", "minLength": 1 },
+              "fields": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/adminFieldSpec" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "adminValidateRequest": {
+      "type": "object",
+      "required": ["values", "currentDiskText"],
+      "properties": {
+        "values": { "type": "object" },
+        "currentDiskText": { "type": "string" },
+        "clearSecrets": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "adminValidateResponse": {
+      "type": "object",
+      "required": ["valid"],
+      "properties": {
+        "valid": { "type": "boolean" },
+        "code": { "type": "string" },
+        "error": { "type": "string" },
+        "fieldErrors": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "errors": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "renderedText": { "type": "string" },
+        "hasSecrets": { "type": "boolean" },
+        "normalizedValues": { "type": "object" }
+      }
+    },
+    "adminActionRequest": {
+      "type": "object",
+      "required": ["actionId"],
+      "properties": {
+        "actionId": { "type": "string", "minLength": 1 },
+        "draftValues": { "type": "object" }
+      }
+    },
+    "adminActionResponse": {
+      "type": "object",
+      "required": ["ok", "message"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "message": { "type": "string" },
+        "fieldErrors": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "refreshSchema": { "type": "boolean" }
+      }
+    },
+    "richTextNode": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["text", "styled", "link", "image", "emoji"] },
+        "text": { "type": "string" },
+        "style": { "type": "string" },
+        "value": { "type": "string" },
+        "url": { "type": "string" },
+        "hasUrl": { "type": "boolean" },
+        "emoji": { "type": "string" },
+        "children": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/richTextNode" }
+        }
+      }
+    },
+    "richText": {
+      "type": "object",
+      "required": ["nodes", "hasSpoiler"],
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/richTextNode" }
+        },
+        "hasSpoiler": { "type": "boolean" }
+      }
+    },
+    "companionTab": {
+      "type": "object",
+      "required": ["id", "label", "primitive"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "primitive": {
+          "type": "string",
+          "enum": ["browser", "controls", "thread-list", "article-list"]
+        },
+        "endpoint": { "type": "string", "pattern": "^/ext/v1/companion/[a-z0-9][a-z0-9_-]{0,63}$" },
+        "detailEndpoint": { "type": "string", "pattern": "^/ext/v1/companion/[a-z0-9][a-z0-9_-]{0,63}$" },
+        "browseEndpoint": { "type": "string", "pattern": "^/ext/v1/companion/[a-z0-9][a-z0-9_-]{0,63}$" },
+        "selectEndpoint": { "type": "string", "pattern": "^/ext/v1/companion/[a-z0-9][a-z0-9_-]{0,63}$" },
+        "title": { "type": "string" },
+        "searchable": { "type": "boolean" },
+        "initialLoad": { "type": "boolean" },
+        "placeholder": { "type": "string" },
+        "switchToTabId": { "type": "string" },
+        "sortOptions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["value", "label"],
+            "properties": {
+              "value": { "type": "string" },
+              "label": { "type": "string" }
+            }
+          }
+        },
+        "spoilerToggle": { "type": "boolean" },
+        "emptyMessage": { "type": "string" },
+        "conflictMessage": { "type": "string" },
+        "emptyActionLabel": { "type": "string" },
+        "emptyActionTabId": { "type": "string" },
+        "emptyActionTarget": { "type": "string" },
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "label"],
+            "properties": {
+              "id": { "type": "string" },
+              "label": { "type": "string" },
+              "searchable": { "type": "boolean" },
+              "initialLoad": { "type": "boolean" },
+              "placeholder": { "type": "string" },
+              "switchToTabId": { "type": "string" }
+            }
+          }
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["label", "stateKey"],
+            "properties": {
+              "label": { "type": "string" },
+              "stateKey": { "type": "string" },
+              "unit": { "type": "string" }
+            }
+          }
+        },
+        "toggles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["key", "onLabel", "offLabel"],
+            "properties": {
+              "key": { "type": "string" },
+              "onLabel": { "type": "string" },
+              "offLabel": { "type": "string" }
+            }
+          }
+        },
+        "sliders": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["key", "label", "min", "max", "step"],
+            "properties": {
+              "key": { "type": "string" },
+              "label": { "type": "string" },
+              "min": { "type": "number" },
+              "max": { "type": "number" },
+              "step": { "type": "number" },
+              "format": { "type": "string", "enum": ["percent", "number"] },
+              "unit": { "type": "string" }
+            }
+          }
+        },
+        "selects": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["key", "label", "options"],
+            "properties": {
+              "key": { "type": "string" },
+              "label": { "type": "string" },
+              "options": { "type": "array", "items": { "$ref": "#/$defs/optionChoice" } }
+            }
+          }
+        },
+        "steppers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["label", "stateKey", "actionId", "step"],
+            "properties": {
+              "label": { "type": "string" },
+              "stateKey": { "type": "string" },
+              "actionId": { "type": "string" },
+              "step": { "type": "number" },
+              "unit": { "type": "string" }
+            }
+          }
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["actionId", "label"],
+            "properties": {
+              "actionId": { "type": "string" },
+              "label": { "type": "string" },
+              "value": { "type": "number" },
+              "variant": { "type": "string", "enum": ["default", "primary", "danger"] }
+            }
+          }
+        }
+      }
+    },
+    "companionManifestResponse": {
+      "type": "object",
+      "required": ["protocolVersion", "schemaVersion", "pluginId", "displayName", "tabs"],
+      "properties": {
+        "protocolVersion": { "const": "ext-v1" },
+        "schemaVersion": { "type": "integer", "const": 1 },
+        "pluginId": { "$ref": "#/$defs/pluginId" },
+        "displayName": { "type": "string", "minLength": 1 },
+        "statusMetric": {
+          "type": "object",
+          "required": ["label", "stateKey"],
+          "properties": {
+            "label": { "type": "string" },
+            "stateKey": { "type": "string" },
+            "unit": { "type": "string" }
+          }
+        },
+        "quickActions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["actionId", "onLabel"],
+            "properties": {
+              "actionId": { "type": "string" },
+              "stateKey": { "type": "string" },
+              "value": { "type": "number" },
+              "onLabel": { "type": "string" },
+              "offLabel": { "type": "string" }
+            }
+          }
+        },
+        "tabs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/companionTab" }
+        }
+      }
+    },
+    "browseResponse": {
+      "type": "object",
+      "required": ["items"],
+      "properties": {
+        "parentTitle": { "type": "string" },
+        "message": { "type": "string" },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "title"],
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" },
+              "subtitle": { "type": "string" },
+              "badge": { "type": "string" },
+              "expandable": { "type": "boolean" },
+              "active": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

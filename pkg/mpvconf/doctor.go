@@ -132,7 +132,7 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 	userEntries, _ := ParseMpvConf(userRaw)
 	managedState := ParseManagedMpvConf(managedRaw)
 
-	// Build effective top-level option map (managed overrides user)
+	// Build effective top-level option map (PluginPatches -> GlobalOptions, so user managed choices always win!)
 	eff := make(map[string]string)
 	userLoc := make(map[string]string)
 	for _, e := range userEntries {
@@ -141,13 +141,13 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 			userLoc[e.Key] = fmt.Sprintf("mpv.conf:L%d", e.Line)
 		}
 	}
-	for k, v := range managedState.GlobalOptions {
-		eff[k] = v
-	}
 	for _, pp := range managedState.PluginPatches {
 		for k, v := range pp.Options {
 			eff[k] = v
 		}
+	}
+	for k, v := range managedState.GlobalOptions {
+		eff[k] = v
 	}
 
 	// Scan scripts/ for installed plugins (read-only)

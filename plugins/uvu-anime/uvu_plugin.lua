@@ -12,7 +12,7 @@ local opts = {
     cache_dir = "",
     debug_state = false,
     prefer_external_prompt = false,
-    key_studio = "Ctrl+,",
+    key_studio = "",
     key_comments = "C",
     key_manual = "M",
     key_danmaku = "D",
@@ -158,15 +158,24 @@ local function find_mpvhub_binary()
     return exe_name
 end
 
+local function expand_path(p)
+    if not p or p == "" then return "" end
+    local ok, expanded = pcall(mp.command_native, { "expand-path", p })
+    if ok and type(expanded) == "string" and expanded ~= "" then
+        return expanded
+    end
+    return p
+end
+
 local function ensure_ipc_socket(bin)
     local existing = mp.get_property("input-ipc-server")
     if existing and existing ~= "" then
-        return existing
+        return expand_path(existing)
     end
     local pid = utils.getpid and utils.getpid() or math.random(10000, 99999)
     local sock
     if is_windows then
-        sock = string.format("\\\\.\\pipe\\uvu-anime-%d", pid)
+        sock = string.format("\\\\.\\pipe\\mpvhub-%d", pid)
     else
         local res = mp.command_native({
             name = "subprocess",
@@ -431,12 +440,24 @@ bind_if_set(opts.key_sec_sub_prev, "uvu-cycle-secondary-sub-prev", function()
 end)
 
 local function open_studio()
+    if mp.get_property("user-data/mpvhub-ready") == "1" then
+        mp.commandv("script-message", "mpvhub-open")
+        return
+    end
     local hub_bin = find_mpvhub_binary()
     local args = { hub_bin, "studio" }
     local cfg_dir = resolve_mpv_config_dir()
     if cfg_dir ~= "" then
         table.insert(args, "--mpv-config-dir")
         table.insert(args, cfg_dir)
+    end
+    local sock = expand_path(mp.get_property("input-ipc-server"))
+    local pid = utils.getpid and utils.getpid() or 0
+    if sock ~= "" and pid > 0 then
+        table.insert(args, "--attach-socket")
+        table.insert(args, sock)
+        table.insert(args, "--attach-pid")
+        table.insert(args, tostring(pid))
     end
     mp.command_native_async({
         name = "subprocess",

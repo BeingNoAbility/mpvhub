@@ -1,45 +1,61 @@
+schemaVersion: 1
 id: uvu/uvu-anime
 namespace: uvu
 slug: uvu-anime
 name: UvU Anime
-displayNameZh: UvU 弹幕与 Bangumi 评论
 summary: Cross-platform Danmaku (Dandanplay) + Bangumi Comments HUD & Phone Companion
-summaryZh: 三档无损弹幕渲染 + Bangumi 单集评论/长评 + 手机副屏联动扩展
+l10n:
+  zh-CN:
+    name: UvU 弹幕与 Bangumi 评论
+    summary: 三档无损弹幕渲染 + Bangumi 单集评论/长评 + 手机副屏联动扩展
 category: extension
 version: 0.2.0
 homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/uvu-anime
 license: GPL-3.0
 provides:
 - slot:danmaku
-artifacts: []
 scriptOptsName: uvu_plugin
+extension:
+  protocol: ext-v1
+  configFile: script-opts/uvu_plugin.json
+  configMode: '0600'
 optionsSchema:
 - key: prefer_external_prompt
   label: Prefer Native OS Search Dialog
-  labelZh: 使用系统原生搜索框（Linux 中文输入法）
   type: bool
   default: 'no'
+  l10n:
+    zh-CN:
+      label: 使用系统原生搜索框（Linux 中文输入法）
 - key: key_comments
   label: Comments HUD Key
-  labelZh: 评论抽屉快捷键
   type: string
   default: C
+  l10n:
+    zh-CN:
+      label: 评论抽屉快捷键
 - key: key_manual
   label: Manual Match Key
-  labelZh: 手动匹配快捷键
   type: string
   default: M
+  l10n:
+    zh-CN:
+      label: 手动匹配快捷键
 - key: key_danmaku
   label: Toggle Danmaku Key
-  labelZh: 弹幕开关快捷键
   type: string
   default: D
+  l10n:
+    zh-CN:
+      label: 弹幕开关快捷键
 - key: key_studio
   label: Open Studio Key
-  labelZh: 打开控制中心快捷键
   type: string
-  default: Ctrl+,
+  default: ''
+  l10n:
+    zh-CN:
+      label: 打开控制中心快捷键
+artifacts: []
 riskBadges:
 - native-binary
 - subprocess-network
-studioExtension: true

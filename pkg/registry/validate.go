@@ -3,6 +3,7 @@ package registry
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path"
 	"regexp"
 	"strings"
@@ -11,11 +12,62 @@ import (
 var (
 	ErrIndexValidation = errors.New("registry index validation failed")
 
-	reValidPkgID     = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$`)
-	reValidRecipeID  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
-	reValidPatchKey  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
-	reValidShaderRef = regexp.MustCompile(`^~~/shaders/[A-Za-z0-9._/-]+$`)
+	// Frozen system-wide v1 identifier regexes (strictly synced with mpv-pkg.schema.json & runtimehub):
+	// - namespace: lowercase alphanumeric + hyphen
+	// - slug:      lowercase alphanumeric + hyphen + underscore (NO dots, zero traversal ambiguity)
+	reValidNamespace  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+	reValidSlug       = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	reValidPkgID      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9_-]{0,63}$`)
+	reValidRecipeID   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	reValidPatchKey   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	reValidShaderRef  = regexp.MustCompile(`^~~/shaders/[A-Za-z0-9._/-]+$`)
+	reValidCustomSlot = regexp.MustCompile(`^slot:[a-z0-9][a-z0-9-]{0,31}\.[a-z0-9][a-z0-9-]{0,31}$`)
+	reValidOptKey     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
+	reValidSHA256     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
+
+var validArtifactOS = map[string]bool{"any": true, "linux": true, "darwin": true, "windows": true}
+var validArtifactArch = map[string]bool{"any": true, "amd64": true, "arm64": true}
+var validRiskBadges = map[string]bool{"pure-script": true, "subprocess-network": true, "native-binary": true, "native-lib": true}
+
+// OfficialReservedSlots is the frozen v1 official virtual slot taxonomy.
+// Third-party slots must use namespaced `slot:<ns>.<name>` syntax.
+var OfficialReservedSlots = map[string]bool{
+	"slot:osc":             true,
+	"slot:thumbnailer":     true,
+	"slot:subtitle-search": true,
+	"slot:danmaku":         true,
+	"slot:playlist":        true,
+	"slot:media-browser":   true,
+	"slot:sponsor-skip":    true,
+	"slot:lyrics":          true,
+}
+
+var validCategories = map[string]bool{
+	"ui":        true,
+	"script":    true,
+	"shader":    true,
+	"font":      true,
+	"extension": true,
+}
+
+var validShaderStages = map[string]bool{
+	"pre-scale":      true,
+	"chroma-upscale": true,
+	"luma-upscale":   true,
+	"post-scale":     true,
+	"sharpen":        true,
+}
+
+var validL2FieldTypes = map[string]bool{
+	"bool":   true,
+	"number": true,
+	"range":  true,
+	"string": true,
+	"secret": true,
+	"color":  true,
+	"select": true,
+}
 
 func hasControlChar(s string) bool {
 	for i := 0; i < len(s); i++ {
@@ -24,6 +76,15 @@ func hasControlChar(s string) bool {
 		}
 	}
 	return false
+}
+
+// ValidateSlot checks whether a provides slot matches either the frozen official slot taxonomy
+// or a third-party namespaced slot (`slot:<ns>.<name>`).
+func ValidateSlot(slot string) error {
+	if OfficialReservedSlots[slot] || reValidCustomSlot.MatchString(slot) {
+		return nil
+	}
+	return fmt.Errorf("%w: invalid virtual slot %q (must be an official slot:* or namespaced slot:<ns>.<name>)", ErrIndexValidation, slot)
 }
 
 // NormalizeArchiveFormat validates and normalizes an artifact archive format strictly against
@@ -147,20 +208,104 @@ func validateOptionMap(scope string, opts map[string]string) error {
 	return nil
 }
 
-// ValidatePackageManifest validates a package manifest's ID, artifacts, mpvConfPatches, shaderFiles,
-// inputBindings, and scriptOptsName so untrusted/3rd-party indexes cannot inject arbitrary
-// mpv config lines, escape staging via artifact.format, or bypass static scanning and single-owner tracking.
+// ValidatePackageManifest validates a package manifest 100% consistently with mpv-pkg.schema.json,
+// enforcing ID/namespace/slug identity, SemVer 2.0.0, category, slot taxonomy, dependency syntax,
+// extension metadata, shader pipeline stages, L2 optionsSchema, artifacts, and injection defenses.
 func ValidatePackageManifest(pkg PackageManifest) error {
-	if !reValidPkgID.MatchString(pkg.ID) || strings.Contains(pkg.ID, "..") || hasControlChar(pkg.ID) {
+	if pkg.SchemaVersion != 0 && pkg.SchemaVersion != 1 {
+		return fmt.Errorf("%w: unsupported manifest schemaVersion %d", ErrIndexValidation, pkg.SchemaVersion)
+	}
+	if !reValidPkgID.MatchString(pkg.ID) || hasControlChar(pkg.ID) {
 		return fmt.Errorf("%w: invalid package id %q", ErrIndexValidation, pkg.ID)
 	}
 	scope := "package " + pkg.ID
+	if pkg.Namespace != "" || pkg.Slug != "" {
+		if !reValidNamespace.MatchString(pkg.Namespace) || !reValidSlug.MatchString(pkg.Slug) {
+			return fmt.Errorf("%w: %s has invalid namespace=%q or slug=%q", ErrIndexValidation, scope, pkg.Namespace, pkg.Slug)
+		}
+		if pkg.ID != pkg.Namespace+"/"+pkg.Slug {
+			return fmt.Errorf("%w: %s id mismatches namespace/slug (%s/%s)", ErrIndexValidation, scope, pkg.Namespace, pkg.Slug)
+		}
+	}
+	if pkg.Category != "" && !validCategories[pkg.Category] {
+		return fmt.Errorf("%w: %s has invalid category %q", ErrIndexValidation, scope, pkg.Category)
+	}
+	if strings.TrimSpace(pkg.Version) == "" {
+		return fmt.Errorf("%w: %s missing required SemVer version", ErrIndexValidation, scope)
+	}
+	if _, err := ParseSemVer(pkg.Version); err != nil {
+		return fmt.Errorf("%w: %s: %v", ErrIndexValidation, scope, err)
+	}
+	if pkg.Homepage != "" && !strings.HasPrefix(pkg.Homepage, "https://") {
+		return fmt.Errorf("%w: %s homepage %q must start with https://", ErrIndexValidation, scope, pkg.Homepage)
+	}
+	for _, badge := range pkg.RiskBadges {
+		if !validRiskBadges[badge] {
+			return fmt.Errorf("%w: %s has invalid riskBadge %q", ErrIndexValidation, scope, badge)
+		}
+	}
+	if pkg.MinMpvVersion != "" {
+		if _, err := ParseSemVer(pkg.MinMpvVersion); err != nil {
+			return fmt.Errorf("%w: %s invalid minMpvVersion: %v", ErrIndexValidation, scope, err)
+		}
+	}
+	if pkg.MinMpvhubVersion != "" {
+		if _, err := ParseSemVer(pkg.MinMpvhubVersion); err != nil {
+			return fmt.Errorf("%w: %s invalid minMpvhubVersion: %v", ErrIndexValidation, scope, err)
+		}
+	}
+	for _, slot := range pkg.Provides {
+		if err := ValidateSlot(slot); err != nil {
+			return fmt.Errorf("%s: %w", scope, err)
+		}
+	}
+	for _, dep := range pkg.Requires {
+		if _, _, err := ParseDepSpec(dep); err != nil {
+			return fmt.Errorf("%w: %s: %v", ErrIndexValidation, scope, err)
+		}
+	}
+	for _, rec := range pkg.Recommends {
+		if !reValidPkgID.MatchString(rec) {
+			return fmt.Errorf("%w: %s has invalid recommends package id %q", ErrIndexValidation, scope, rec)
+		}
+	}
 	if pkg.ScriptOptsName != "" {
 		if !reSafeScriptOptName.MatchString(pkg.ScriptOptsName) || strings.Contains(pkg.ScriptOptsName, "..") {
 			return fmt.Errorf("%w: %s has invalid scriptOptsName %q", ErrIndexValidation, scope, pkg.ScriptOptsName)
 		}
 	}
+	if pkg.Extension != nil {
+		if pkg.Extension.Protocol != "ext-v1" {
+			return fmt.Errorf("%w: %s has unsupported extension.protocol %q (expected ext-v1)", ErrIndexValidation, scope, pkg.Extension.Protocol)
+		}
+		if pkg.Extension.ConfigFile != "" {
+			if err := validateSafeRelFragment(scope, "extension.configFile", pkg.Extension.ConfigFile); err != nil {
+				return err
+			}
+			if !strings.HasPrefix(pkg.Extension.ConfigFile, "script-opts/") {
+				return fmt.Errorf("%w: %s extension.configFile %q must be inside script-opts/", ErrIndexValidation, scope, pkg.Extension.ConfigFile)
+			}
+		}
+		if pkg.Extension.ConfigMode != "" && pkg.Extension.ConfigMode != "0600" && pkg.Extension.ConfigMode != "0644" {
+			return fmt.Errorf("%w: %s has invalid extension.configMode %q", ErrIndexValidation, scope, pkg.Extension.ConfigMode)
+		}
+	}
+	allowLoopback := os.Getenv("MPVHUB_REGISTRY_ALLOW_LOOPBACK") == "1"
 	for _, art := range pkg.Artifacts {
+		if art.OS != "" && !validArtifactOS[art.OS] {
+			return fmt.Errorf("%w: %s has invalid artifact os %q", ErrIndexValidation, scope, art.OS)
+		}
+		if art.Arch != "" && !validArtifactArch[art.Arch] {
+			return fmt.Errorf("%w: %s has invalid artifact arch %q", ErrIndexValidation, scope, art.Arch)
+		}
+		if art.URL != "" {
+			if !strings.HasPrefix(art.URL, "https://") && !(allowLoopback && (strings.HasPrefix(art.URL, "http://127.0.0.1:") || strings.HasPrefix(art.URL, "http://[::1]:"))) {
+				return fmt.Errorf("%w: %s artifact url %q must start with https://", ErrIndexValidation, scope, art.URL)
+			}
+		}
+		if art.SHA256 != "" && !reValidSHA256.MatchString(strings.ToLower(art.SHA256)) {
+			return fmt.Errorf("%w: %s artifact sha256 %q must be 64 hex chars", ErrIndexValidation, scope, art.SHA256)
+		}
 		if _, err := NormalizeArchiveFormat(art.Format); err != nil {
 			return fmt.Errorf("%s: %w", scope, err)
 		}
@@ -175,13 +320,24 @@ func ValidatePackageManifest(pkg PackageManifest) error {
 				return err
 			}
 		}
+		for _, lib := range art.NativeLibs {
+			if strings.TrimSpace(lib) == "" {
+				return fmt.Errorf("%w: %s has empty nativeLibs entry", ErrIndexValidation, scope)
+			}
+			if err := validateSafeRelFragment(scope, "nativeLib", lib); err != nil {
+				return err
+			}
+		}
 	}
 	if err := validateOptionMap(scope, pkg.MpvConfPatches); err != nil {
 		return err
 	}
-	for _, sh := range pkg.ShaderFiles {
-		if hasControlChar(sh) || !reValidShaderRef.MatchString(sh) || strings.Contains(sh, "..") || strings.Contains(sh, "//") {
-			return fmt.Errorf("%w: %s has invalid shaderFile %q", ErrIndexValidation, scope, sh)
+	for _, sh := range pkg.Shaders {
+		if hasControlChar(sh.Path) || !reValidShaderRef.MatchString(sh.Path) || strings.Contains(sh.Path, "..") || strings.Contains(sh.Path, "//") {
+			return fmt.Errorf("%w: %s has invalid shader path %q", ErrIndexValidation, scope, sh.Path)
+		}
+		if !validShaderStages[sh.Stage] {
+			return fmt.Errorf("%w: %s shader %q has invalid stage %q", ErrIndexValidation, scope, sh.Path, sh.Stage)
 		}
 	}
 	for _, b := range pkg.InputBindings {
@@ -197,13 +353,56 @@ func ValidatePackageManifest(pkg PackageManifest) error {
 			return err
 		}
 	}
+	for _, f := range pkg.OptionsSchema {
+		if !reValidOptKey.MatchString(f.Key) || hasControlChar(f.Key) {
+			return fmt.Errorf("%w: %s has invalid optionsSchema key %q", ErrIndexValidation, scope, f.Key)
+		}
+		if strings.TrimSpace(f.Label) == "" {
+			return fmt.Errorf("%w: %s option %q missing required label", ErrIndexValidation, scope, f.Key)
+		}
+		if !validL2FieldTypes[f.Type] {
+			return fmt.Errorf("%w: %s option %q has invalid type %q", ErrIndexValidation, scope, f.Key, f.Type)
+		}
+		if hasControlChar(f.Label) || hasControlChar(f.Description) || hasControlChar(f.Default) {
+			return fmt.Errorf("%w: %s option %q contains disallowed control characters", ErrIndexValidation, scope, f.Key)
+		}
+	}
 	return nil
+}
+
+// ValidateManifestStrict enforces full authoring-time required fields (for regtool lint & CI checks).
+func ValidateManifestStrict(pkg PackageManifest, allowEmptyArtifacts bool) error {
+	if pkg.SchemaVersion != 1 {
+		return fmt.Errorf("%w: schemaVersion must be 1", ErrIndexValidation)
+	}
+	if pkg.Namespace == "" || pkg.Slug == "" || pkg.Name == "" || pkg.Summary == "" || pkg.Category == "" || pkg.Version == "" {
+		return fmt.Errorf("%w: package %q missing required fields (namespace/slug/name/summary/category/version)", ErrIndexValidation, pkg.ID)
+	}
+	if !allowEmptyArtifacts {
+		if len(pkg.Artifacts) == 0 {
+			return fmt.Errorf("%w: package %q must declare at least one artifact", ErrIndexValidation, pkg.ID)
+		}
+		for i, art := range pkg.Artifacts {
+			if art.OS == "" || art.Arch == "" || art.URL == "" || art.SHA256 == "" || art.Format == "" {
+				return fmt.Errorf("%w: package %q artifact[%d] missing required os/arch/url/sha256/format", ErrIndexValidation, pkg.ID, i)
+			}
+		}
+	}
+	return ValidatePackageManifest(pkg)
 }
 
 // ValidateRecipe validates a recipe's ID, package references, and options/osOptions maps.
 func ValidateRecipe(rec RecipeSpec) error {
-	if !reValidRecipeID.MatchString(rec.ID) || strings.Contains(rec.ID, "..") || hasControlChar(rec.ID) {
+	if rec.SchemaVersion != 0 && rec.SchemaVersion != 1 {
+		return fmt.Errorf("%w: unsupported recipe schemaVersion %d", ErrIndexValidation, rec.SchemaVersion)
+	}
+	if !reValidRecipeID.MatchString(rec.ID) || hasControlChar(rec.ID) {
 		return fmt.Errorf("%w: invalid recipe id %q", ErrIndexValidation, rec.ID)
+	}
+	for _, pkgID := range rec.Packages {
+		if !reValidPkgID.MatchString(pkgID) {
+			return fmt.Errorf("%w: recipe %s references invalid package id %q", ErrIndexValidation, rec.ID, pkgID)
+		}
 	}
 	if err := validateOptionMap("recipe "+rec.ID, rec.Options); err != nil {
 		return err

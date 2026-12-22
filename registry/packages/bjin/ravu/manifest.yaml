@@ -1,10 +1,13 @@
+schemaVersion: 1
 id: bjin/ravu
 namespace: bjin
 slug: ravu
 name: RAVU Lite
-displayNameZh: RAVU 轻量超分
 summary: Rapid and accurate video upscaling shaders
-summaryZh: 低功耗中端核显友好的实时超分着色器
+l10n:
+  zh-CN:
+    name: RAVU 轻量超分
+    summary: 低功耗中端核显友好的实时超分着色器
 category: shader
 version: 1.0.0
 homepage: https://github.com/bjin/mpv-prescalers

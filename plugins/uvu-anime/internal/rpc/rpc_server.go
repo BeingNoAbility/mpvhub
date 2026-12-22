@@ -14,13 +14,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/app"
 	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
+	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/app"
 )
 
 const PluginID = "uvu/uvu-anime"
 
-// RPCServer exposes a strictly local-only, zero-config-write ext-v1 RPC server for one 1:1 anime engine.
+// RPCServer exposes a strictly local-only, zero-config-write frozen ext-v1 RPC server
+// for one 1:1 anime engine attached to an mpv window.
 type RPCServer struct {
 	engine       *app.Engine
 	runtimeDir   string
@@ -35,12 +36,10 @@ type RPCServer struct {
 	rpcAddr    string
 	rpcSecret  string
 
-	listener  net.Listener
-	server    *http.Server
-	mu        sync.Mutex
-	closed    bool
-	lastTitle string
-	lastPath  string
+	listener net.Listener
+	server   *http.Server
+	mu       sync.Mutex
+	closed   bool
 }
 
 type ServerOptions struct {
@@ -65,11 +64,12 @@ func StartRPCServer(opts ServerOptions) (*RPCServer, error) {
 		}
 	}
 
-	id := runtimehub.NewID(4) // 8 hex chars -> keeps unix socket filename tiny (r-xxxxxxxx.sock)
+	id := runtimehub.NewID(4) // 8 hex chars -> keeps unix socket filename short (r-xxxxxxxx.sock)
 	startedAt := time.Now().UnixMilli()
+	rpcSecret := runtimehub.NewID(32) // 64 hex chars (32 bytes)
 
 	var ln net.Listener
-	var rpcNet, rpcAddr, rpcSecret string
+	var rpcNet, rpcAddr string
 	var err error
 	if runtime.GOOS == "windows" {
 		rpcNet = "tcp"
@@ -78,7 +78,6 @@ func StartRPCServer(opts ServerOptions) (*RPCServer, error) {
 			return nil, err
 		}
 		rpcAddr = ln.Addr().String()
-		rpcSecret = runtimehub.NewID(32)
 	} else {
 		rpcNet = "unix"
 		rpcAddr, err = runtimehub.SocketPath(rtDir, "r-"+id+".sock")
@@ -113,20 +112,23 @@ func StartRPCServer(opts ServerOptions) (*RPCServer, error) {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/ping", s.withAuth(s.handlePing))
-	mux.HandleFunc("/v1/state", s.withAuth(s.handleState))
-	mux.HandleFunc("/v1/playback", s.withAuth(s.handlePlayback))
-	mux.HandleFunc("/v1/extension/schema", s.withAuth(s.handleAdminSchema))
-	mux.HandleFunc("/v1/config/validate", s.withAuth(s.handleConfigValidate))
-	mux.HandleFunc("/v1/config/reload", s.withAuth(s.handleConfigReload))
-	mux.HandleFunc("/v1/companion/manifest", s.withAuth(s.handleCompanionManifest))
-	mux.HandleFunc("/v1/ext/danmaku/tune", s.withAuth(s.handleDanmakuTune))
-	mux.HandleFunc("/v1/ext/comments", s.withAuth(s.handleComments))
-	mux.HandleFunc("/v1/ext/reviews", s.withAuth(s.handleReviews))
-	mux.HandleFunc("/v1/ext/reviews/", s.withAuth(s.handleReviewDetail))
-	mux.HandleFunc("/v1/ext/match/search", s.withAuth(s.handleMatchSearch))
-	mux.HandleFunc("/v1/ext/match/episodes/", s.withAuth(s.handleMatchEpisodes))
-	mux.HandleFunc("/v1/ext/match/select", s.withAuth(s.handleMatchSelect))
+	// Frozen canonical ext-v1 endpoints
+	mux.HandleFunc("/ext/v1/ping", s.withAuth(s.handlePing))
+	mux.HandleFunc("/ext/v1/admin/schema", s.withAuth(s.handleAdminSchema))
+	mux.HandleFunc("/ext/v1/admin/tune", s.withAuth(s.handleAdminTune))
+	mux.HandleFunc("/ext/v1/admin/action", s.withAuth(s.handleAdminAction))
+	mux.HandleFunc("/ext/v1/admin/validate", s.withAuth(s.handleAdminValidate))
+	mux.HandleFunc("/ext/v1/admin/reload", s.withAuth(s.handleAdminReload))
+	mux.HandleFunc("/ext/v1/companion/manifest", s.withAuth(s.handleCompanionManifest))
+	mux.HandleFunc("/ext/v1/companion/state", s.withAuth(s.handleCompanionState))
+	mux.HandleFunc("/ext/v1/companion/tune", s.withAuth(s.handleCompanionTune))
+	mux.HandleFunc("/ext/v1/companion/action", s.withAuth(s.handleCompanionAction))
+	// Custom exact-matched Companion data routes (all entity IDs as string query/body params, zero path wildcards)
+	mux.HandleFunc("/ext/v1/companion/comments", s.withAuth(s.handleComments))
+	mux.HandleFunc("/ext/v1/companion/reviews", s.withAuth(s.handleReviews))
+	mux.HandleFunc("/ext/v1/companion/review-detail", s.withAuth(s.handleReviewDetail))
+	mux.HandleFunc("/ext/v1/companion/browse", s.withAuth(s.handleBrowse))
+	mux.HandleFunc("/ext/v1/companion/select", s.withAuth(s.handleSelect))
 
 	s.server = &http.Server{
 		Handler:           mux,
@@ -136,23 +138,11 @@ func StartRPCServer(opts ServerOptions) (*RPCServer, error) {
 		_ = s.server.Serve(ln)
 	}()
 
-	if err := s.registerMetadata("", ""); err != nil {
+	// Write registration ONCE on startup; delete ONCE on Close (zero rewrite churn on episode switch).
+	if err := s.registerOnce(); err != nil {
 		s.Close()
 		return nil, err
 	}
-
-	opts.Engine.SetStateObserver(func(event string) {
-		if event != "anime.state" {
-			return
-		}
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-			defer cancel()
-			if snap, serr := opts.Engine.SnapshotLiveState(ctx); serr == nil {
-				_ = s.registerMetadata(snap.DisplayName, snap.SanitizedPath)
-			}
-		}()
-	})
 
 	return s, nil
 }
@@ -161,49 +151,41 @@ func (s *RPCServer) InstanceID() string { return s.instanceID }
 func (s *RPCServer) RPCNetwork() string { return s.rpcNetwork }
 func (s *RPCServer) RPCAddr() string    { return s.rpcAddr }
 
-func (s *RPCServer) registerMetadata(mediaTitle, sanitizedPath string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return nil
-	}
-	if s.lastTitle == mediaTitle && s.lastPath == sanitizedPath && s.lastTitle != "" {
-		return nil
-	}
-	s.lastTitle = mediaTitle
-	s.lastPath = sanitizedPath
-
+func (s *RPCServer) registerOnce() error {
 	rec := runtimehub.InstanceRecord{
-		InstanceID:    s.instanceID,
-		Kind:          "anime",
-		PID:           os.Getpid(),
-		MpvPID:        s.mpvPID,
-		MpvSocket:     s.mpvSocket,
-		MpvConfigDir:  s.mpvConfigDir,
-		RPCNetwork:    s.rpcNetwork,
-		RPCAddr:       s.rpcAddr,
-		RPCSecret:     s.rpcSecret,
-		MediaTitle:    mediaTitle,
-		SanitizedPath: sanitizedPath,
-		StartedAt:     s.startedAt,
+		InstanceID:   s.instanceID,
+		Role:         "extension",
+		PID:          os.Getpid(),
+		MpvPID:       s.mpvPID,
+		MpvSocket:    s.mpvSocket,
+		MpvConfigDir: s.mpvConfigDir,
+		RPCNetwork:   s.rpcNetwork,
+		RPCAddr:      s.rpcAddr,
+		RPCSecret:    s.rpcSecret,
+		StartedAt:    s.startedAt,
 		Extensions: []runtimehub.ExtensionDecl{
 			{
-				PluginID:                  PluginID,
-				DisplayName:               "UvU 弹幕与评论",
-				ConfigFile:                "script-opts/uvu_plugin.json",
-				AdminSchemaEndpoint:       "/v1/extension/schema",
-				AdminValidateEndpoint:     "/v1/config/validate",
-				AdminReloadEndpoint:       "/v1/config/reload",
-				CompanionManifestEndpoint: "/v1/companion/manifest",
+				ProtocolVersion: runtimehub.ProtocolVersionV1,
+				PluginID:        PluginID,
+				DisplayName:     "UvU 弹幕与评论",
+				ConfigFile:      "script-opts/uvu_plugin.json",
+				ConfigMode:      "0600",
+				Capabilities: runtimehub.ExtensionCapabilities{
+					AdminSchema:       true,
+					AdminTune:         true,
+					AdminSave:         true,
+					AdminAction:       true,
+					CompanionManifest: true,
+					CompanionState:    true,
+					CompanionTune:     true,
+					CompanionAction:   true,
+				},
 				AllowedCompanionRoutes: []string{
-					"GET /v1/companion/manifest",
-					"GET /v1/ext/comments",
-					"GET /v1/ext/reviews",
-					"GET /v1/ext/reviews/*",
-					"POST /v1/ext/danmaku/tune",
-					"POST /v1/ext/match/search",
-					"GET /v1/ext/match/episodes/*",
-					"POST /v1/ext/match/select",
+					"GET /ext/v1/companion/comments",
+					"GET /ext/v1/companion/reviews",
+					"GET /ext/v1/companion/review-detail",
+					"GET /ext/v1/companion/browse",
+					"POST /ext/v1/companion/select",
 				},
 			},
 		},
@@ -234,7 +216,7 @@ func (s *RPCServer) withAuth(next http.HandlerFunc) http.HandlerFunc {
 			want := "Bearer " + s.rpcSecret
 			got := r.Header.Get("Authorization")
 			if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
-				writeRPCJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+				writeRPCJSON(w, http.StatusUnauthorized, map[string]string{"code": "unauthorized", "error": "unauthorized"})
 				return
 			}
 		}
@@ -250,127 +232,164 @@ func writeRPCJSON(w http.ResponseWriter, status int, payload any) {
 
 func (s *RPCServer) handlePing(w http.ResponseWriter, r *http.Request) {
 	writeRPCJSON(w, http.StatusOK, map[string]any{
-		"instanceId": s.instanceID,
-		"startedAt":  s.startedAt,
-		"pluginId":   PluginID,
+		"protocolVersion": runtimehub.ProtocolVersionV1,
+		"instanceId":      s.instanceID,
+		"startedAt":       s.startedAt,
+		"pluginId":        PluginID,
 	})
 }
 
-func (s *RPCServer) handleState(w http.ResponseWriter, r *http.Request) {
-	snap, err := s.engine.SnapshotLiveState(r.Context())
-	if err != nil {
-		writeRPCJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
-		return
-	}
-	if r.URL.Query().Get("scope") == "companion" {
-		writeRPCJSON(w, http.StatusOK, snap.ToCompanion())
-		return
-	}
-	writeRPCJSON(w, http.StatusOK, snap)
-}
-
-func (s *RPCServer) handlePlayback(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
-		return
-	}
-	var act app.PlaybackAction
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&act); err != nil {
-		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
-		return
-	}
-	snap, err := s.engine.ExecutePlaybackAction(r.Context(), act)
-	if err != nil {
-		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	writeRPCJSON(w, http.StatusOK, snap.ToCompanion())
-}
-
-// handleAdminSchema returns a self-describing Studio extension form schema + current live values
-// so pure mpvhub renders the Danmaku tuner dynamically with zero hardcoded anime UI logic.
+// handleAdminSchema returns a frozen ext-v1 Admin form schema with write-only secretState,
+// top-level statusItems, and executable actions (zero plaintext secrets ever transmitted).
 func (s *RPCServer) handleAdminSchema(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "method_not_allowed"})
+		return
+	}
 	snap, err := s.engine.SnapshotLiveState(r.Context())
 	if err != nil {
-		writeRPCJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		writeRPCJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "engine_unavailable", "error": err.Error()})
 		return
+	}
+	matchText := snap.MatchTitle
+	if matchText == "" {
+		matchText = "未匹配"
 	}
 	writeRPCJSON(w, http.StatusOK, map[string]any{
-		"pluginId":     PluginID,
-		"displayName":  "UvU 弹幕与评论",
-		"configFile":   "script-opts/uvu_plugin.json",
-		"tuneEndpoint": "/v1/ext/danmaku/tune",
-		"liveState":    snap,
-		"values":       snap.Config,
+		"protocolVersion": runtimehub.ProtocolVersionV1,
+		"schemaVersion":   1,
+		"pluginId":        PluginID,
+		"displayName":     "UvU 弹幕与评论",
+		"configFile":      "script-opts/uvu_plugin.json",
+		"configMode":      "0600",
+		"statusItems": []map[string]any{
+			{"label": "渲染模式", "value": snap.RenderMode},
+			{"label": "已载入弹幕", "value": fmt.Sprintf("%d 条", snap.DanmakuCount)},
+			{"label": "当前匹配", "value": matchText},
+		},
+		"actions": []map[string]any{
+			{"id": "test_connection", "label": "测试接口连通性", "description": "校验当前表单代理与数据源连通性", "passDraftValues": true},
+			{"id": "clear_cache", "label": "清理本地匹配缓存", "description": "清除弹幕与 Bangumi 缓存并重新归属", "variant": "danger"},
+		},
+		"values":      app.SanitizedConfigMap(snap.Config),
+		"secretState": app.BuildSecretState(snap.Config),
 		"groups": []map[string]any{
 			{
 				"id":    "danmaku-appearance",
 				"title": "弹幕外观与排版",
 				"fields": []map[string]any{
-					{"key": "danmakuEnabled", "label": "启用弹幕", "type": "bool", "live": true},
-					{"key": "danmakuOpacity", "label": "不透明度", "type": "range", "min": 0.1, "max": 1.0, "step": 0.02, "live": true},
-					{"key": "danmakuFontSize", "label": "字号 (px)", "type": "range", "min": 16, "max": 72, "step": 1, "live": true},
-					{"key": "danmakuStrokeWidth", "label": "描边宽度", "type": "range", "min": 0, "max": 6, "step": 0.2, "live": true},
-					{"key": "danmakuBold", "label": "粗体字", "type": "bool", "live": true},
-					{"key": "danmakuDurationSec", "label": "滚动时长 (秒)", "type": "range", "min": 3, "max": 16, "step": 0.5, "live": true},
-					{"key": "danmakuMaxLines", "label": "最大同屏行数", "type": "range", "min": 2, "max": 24, "step": 1, "live": true},
-					{"key": "danmakuAreaRatio", "label": "显示区域占比", "type": "range", "min": 0.25, "max": 1.0, "step": 0.05, "live": true},
-					{"key": "danmakuOffsetSec", "label": "时间偏移 (秒)", "type": "range", "min": -30, "max": 30, "step": 0.5, "live": true},
-					{"key": "danmakuFontName", "label": "弹幕字体", "type": "string", "live": true},
-					{"key": "hudFontName", "label": "HUD 字体", "type": "string", "live": true},
+					{"key": "danmakuEnabled", "label": "启用弹幕", "type": "bool", "default": true, "live": true},
+					{"key": "danmakuOpacity", "label": "不透明度", "type": "range", "default": 0.88, "min": 0.1, "max": 1.0, "step": 0.02, "live": true},
+					{"key": "danmakuFontSize", "label": "字号", "type": "range", "default": 38, "min": 16, "max": 72, "step": 1, "unit": "px", "live": true},
+					{"key": "danmakuStrokeWidth", "label": "描边宽度", "type": "range", "default": 2.2, "min": 0, "max": 6, "step": 0.2, "unit": "px", "live": true},
+					{"key": "danmakuBold", "label": "粗体字", "type": "bool", "default": true, "live": true},
+					{"key": "danmakuDurationSec", "label": "滚动时长", "type": "range", "default": 8, "min": 3, "max": 16, "step": 0.5, "unit": "s", "live": true},
+					{"key": "danmakuMaxLines", "label": "最大同屏行数", "type": "range", "default": 12, "min": 2, "max": 24, "step": 1, "live": true},
+					{"key": "danmakuAreaRatio", "label": "显示区域占比", "type": "range", "default": 0.78, "min": 0.25, "max": 1.0, "step": 0.05, "live": true},
+					{"key": "danmakuOffsetSec", "label": "时间偏移", "type": "range", "default": 0, "min": -30, "max": 30, "step": 0.5, "unit": "s", "live": true},
+					{"key": "danmakuFontName", "label": "弹幕字体", "type": "string", "placeholder": "系统默认无衬线字体", "live": true},
+					{"key": "hudFontName", "label": "HUD 字体", "type": "string", "placeholder": "留空跟随弹幕字体", "live": true},
 				},
 			},
 			{
 				"id":    "danmaku-filter",
 				"title": "过滤与显示开关",
 				"fields": []map[string]any{
-					{"key": "danmakuShowScroll", "label": "滚动弹幕", "type": "bool", "live": true},
-					{"key": "danmakuShowTop", "label": "顶部弹幕", "type": "bool", "live": true},
-					{"key": "danmakuShowBottom", "label": "底部弹幕", "type": "bool", "live": true},
-					{"key": "danmakuShowColored", "label": "彩色弹幕", "type": "bool", "live": true},
-					{"key": "danmakuMergeDuplicates", "label": "合并重复弹幕", "type": "bool", "live": true},
-					{"key": "danmakuChConvert", "label": "简繁转换", "type": "select", "live": true, "options": []map[string]any{
+					{"key": "danmakuShowScroll", "label": "滚动弹幕", "type": "bool", "default": true, "live": true},
+					{"key": "danmakuShowTop", "label": "顶部弹幕", "type": "bool", "default": true, "live": true},
+					{"key": "danmakuShowBottom", "label": "底部弹幕", "type": "bool", "default": true, "live": true},
+					{"key": "danmakuShowColored", "label": "彩色弹幕", "type": "bool", "default": true, "live": true},
+					{"key": "danmakuMergeDuplicates", "label": "合并重复弹幕", "type": "bool", "default": true, "live": true},
+					{"key": "danmakuChConvert", "label": "简繁转换", "type": "select", "default": 1, "live": true, "options": []map[string]any{
 						{"value": 0, "label": "不转换"},
 						{"value": 1, "label": "转为简体"},
 						{"value": 2, "label": "转为繁体"},
 					}},
-					{"key": "danmakuBlockedKeywords", "label": "屏蔽关键词（逗号或换行分隔，支持 re: 正则）", "type": "tags", "live": true},
-					{"key": "danmakuBlockedSources", "label": "屏蔽弹幕来源（如 Bilibili, AcFun）", "type": "tags", "live": true},
-					{"key": "commentsAutoPause", "label": "打开评论 HUD 时自动暂停", "type": "bool", "live": true},
+					{"key": "danmakuBlockedKeywords", "label": "屏蔽关键词", "description": "逗号或换行分隔，支持 re: 前缀正则", "placeholder": "剧透, re:^刷屏", "type": "tags", "live": true},
+					{"key": "danmakuBlockedSources", "label": "屏蔽弹幕来源", "description": "逗号或换行分隔，如 Bilibili, AcFun", "placeholder": "Bilibili, AcFun", "type": "tags", "live": true},
+					{"key": "commentsAutoPause", "label": "打开评论 HUD 时自动暂停", "type": "bool", "default": false, "live": true},
+				},
+			},
+			{
+				"id":    "network-sources",
+				"title": "数据源与凭证（写只保护）",
+				"fields": []map[string]any{
+					{"key": "dandanplayUseProxy", "label": "使用弹弹play 代理", "type": "bool", "default": true},
+					{"key": "dandanplayProxyUrl", "label": "弹弹play 代理地址", "type": "string", "placeholder": "https://..."},
+					{"key": "dandanplayProxyApiKey", "label": "弹弹play 代理 API Key", "type": "secret", "description": "0600 落盘保护；留空保留磁盘原值"},
+					{"key": "dandanplayAppId", "label": "弹弹play AppID", "type": "string", "placeholder": "直连官方接口时填写"},
+					{"key": "dandanplayAppSecret", "label": "弹弹play AppSecret", "type": "secret", "description": "0600 落盘保护；环境变量注入时绝不落盘"},
+					{"key": "bangumiSourcePreset", "label": "Bangumi 数据源预设", "type": "select", "default": "GATEWAY", "options": []map[string]any{
+						{"value": "GATEWAY", "label": "网关加速 (GATEWAY)"},
+						{"value": "OFFICIAL", "label": "官方接口 (OFFICIAL)"},
+						{"value": "CUSTOM", "label": "自定义 (CUSTOM)"},
+					}},
+					{"key": "bangumiGatewayUrl", "label": "Bangumi 网关地址", "type": "string", "placeholder": "https://..."},
+					{"key": "bangumiGatewayApiKey", "label": "Bangumi 网关 API Key", "type": "secret", "description": "0600 落盘保护；留空保留磁盘原值"},
+					{"key": "networkProxyUrl", "label": "全局 HTTP/SOCKS5 代理", "type": "string", "placeholder": "http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"},
 				},
 			},
 		},
 	})
 }
 
-func (s *RPCServer) handleConfigValidate(w http.ResponseWriter, r *http.Request) {
+func (s *RPCServer) handleAdminTune(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "method_not_allowed"})
 		return
 	}
-	var raw json.RawMessage
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256*1024)).Decode(&raw); err != nil {
-		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+	var patch app.DanmakuTunePatch
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&patch); err != nil {
+		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_json", "error": "invalid_json"})
 		return
 	}
-	normalized, errs, err := app.ValidateConfigJSON(raw)
+	snap, err := s.engine.ApplyLiveDanmakuTune(r.Context(), patch)
 	if err != nil {
-		writeRPCJSON(w, http.StatusBadRequest, map[string]any{
-			"valid":  false,
-			"error":  err.Error(),
-			"errors": errs,
-		})
+		writeRPCJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "engine_unavailable", "error": err.Error()})
 		return
 	}
 	writeRPCJSON(w, http.StatusOK, map[string]any{
-		"valid":      true,
-		"normalized": json.RawMessage(normalized),
+		"ok":        true,
+		"clientSeq": patch.ClientSeq,
+		"state":     snap.ToExtensionState(),
 	})
 }
 
-func (s *RPCServer) handleConfigReload(w http.ResponseWriter, r *http.Request) {
+func (s *RPCServer) handleAdminAction(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "method_not_allowed"})
+		return
+	}
+	var req app.AdminActionRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
+		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_json", "error": "invalid_json"})
+		return
+	}
+	res := s.engine.ExecuteAdminAction(r.Context(), req)
+	writeRPCJSON(w, http.StatusOK, res)
+}
+
+func (s *RPCServer) handleAdminValidate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "method_not_allowed"})
+		return
+	}
+	var req app.AdminValidateRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256*1024)).Decode(&req); err != nil {
+		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_json", "error": "invalid_json"})
+		return
+	}
+	res := app.ValidateAndRenderConfig(req)
+	if !res.Valid {
+		writeRPCJSON(w, http.StatusBadRequest, res)
+		return
+	}
+	writeRPCJSON(w, http.StatusOK, res)
+}
+
+func (s *RPCServer) handleAdminReload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "method_not_allowed"})
 		return
 	}
 	var req struct {
@@ -383,72 +402,91 @@ func (s *RPCServer) handleConfigReload(w http.ResponseWriter, r *http.Request) {
 	}
 	snap, err := s.engine.ReloadConfigFromFile(r.Context(), cfgPath)
 	if err != nil {
-		writeRPCJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeRPCJSON(w, http.StatusInternalServerError, map[string]string{"code": "reload_failed", "error": err.Error()})
 		return
 	}
-	writeRPCJSON(w, http.StatusOK, snap)
+	writeRPCJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"state": snap.ToExtensionState(),
+	})
 }
 
 func (s *RPCServer) handleCompanionManifest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "method_not_allowed"})
+		return
+	}
 	writeRPCJSON(w, http.StatusOK, map[string]any{
-		"pluginId":     PluginID,
-		"displayName":  "Bangumi 评论 & 弹幕",
-		"statusMetric": map[string]any{"label": "弹幕", "stateKey": "danmakuCount"},
+		"protocolVersion": runtimehub.ProtocolVersionV1,
+		"schemaVersion":   1,
+		"pluginId":        PluginID,
+		"displayName":     "Bangumi 评论 & 弹幕",
+		"statusMetric":    map[string]any{"label": "弹幕", "stateKey": "danmakuCount"},
 		"quickActions": []map[string]any{
-			{"action": "toggle_danmaku", "stateKey": "danmakuEnabled", "onLabel": "关弹", "offLabel": "开弹"},
+			{"actionId": "toggle_danmaku", "stateKey": "danmakuEnabled", "onLabel": "关弹", "offLabel": "开弹"},
 		},
 		"tabs": []map[string]any{
 			{
-				"id":                "comments",
-				"label":             "单集评论",
-				"primitive":         "thread-list",
-				"endpoint":          "/v1/ext/comments",
+				"id":        "comments",
+				"label":     "单集评论",
+				"primitive": "thread-list",
+				"endpoint":  "/ext/v1/companion/comments",
+				"sortOptions": []map[string]any{
+					{"value": "default", "label": "默认"},
+					{"value": "hot", "label": "热门"},
+					{"value": "latest", "label": "最新"},
+				},
+				"spoilerToggle":     true,
 				"emptyMessage":      "当前集尚未匹配 Bangumi 条目",
 				"conflictMessage":   "检测到条目归属冲突，请手动确认：",
-				"searchActionLabel": "中文搜番绑定",
-				"searchTarget":      "bangumi",
+				"emptyActionLabel":  "中文搜番绑定",
+				"emptyActionTabId":  "match",
+				"emptyActionTarget": "bangumi",
 			},
 			{
 				"id":                "reviews",
 				"label":             "条目长评",
 				"primitive":         "article-list",
-				"endpoint":          "/v1/ext/reviews",
-				"detailEndpoint":    "/v1/ext/reviews/",
+				"endpoint":          "/ext/v1/companion/reviews",
+				"detailEndpoint":    "/ext/v1/companion/review-detail",
 				"emptyMessage":      "尚未绑定 Bangumi 条目",
-				"searchActionLabel": "中文搜番绑定",
-				"searchTarget":      "bangumi",
+				"emptyActionLabel":  "中文搜番绑定",
+				"emptyActionTabId":  "match",
+				"emptyActionTarget": "bangumi",
 			},
 			{
-				"id":               "match",
-				"label":            "搜番改绑",
-				"primitive":        "search-picker",
-				"searchEndpoint":   "/v1/ext/match/search",
-				"childrenEndpoint": "/v1/ext/match/episodes/",
-				"selectEndpoint":   "/v1/ext/match/select",
+				"id":             "match",
+				"label":          "搜番改绑",
+				"primitive":      "browser",
+				"browseEndpoint": "/ext/v1/companion/browse",
+				"selectEndpoint": "/ext/v1/companion/select",
 				"targets": []map[string]any{
 					{
 						"id":            "bangumi",
 						"label":         "Bangumi 评论条目标定",
+						"searchable":    true,
+						"initialLoad":   false,
 						"placeholder":   "输入中文番剧名或 Bangumi 条目 ID",
-						"twoLevel":      false,
-						"selectField":   "itemId",
 						"switchToTabId": "comments",
 					},
 					{
 						"id":          "danmaku",
 						"label":       "弹弹play 弹幕源",
+						"searchable":  true,
+						"initialLoad": false,
 						"placeholder": "输入动画名搜索弹幕库",
-						"twoLevel":    true,
-						"backLabel":   "返回条目列表",
 					},
 				},
 			},
 			{
 				"id":        "tune",
 				"label":     "弹幕微调",
-				"primitive": "quick-sliders",
-				"endpoint":  "/v1/ext/danmaku/tune",
+				"primitive": "controls",
 				"title":     "实时弹幕微调（仅内存，不改盘）",
+				"metrics": []map[string]any{
+					{"label": "渲染模式", "stateKey": "renderMode"},
+					{"label": "弹幕数", "stateKey": "danmakuCount", "unit": "条"},
+				},
 				"toggles": []map[string]any{
 					{"key": "danmakuEnabled", "onLabel": "弹幕：开", "offLabel": "弹幕：关"},
 				},
@@ -457,31 +495,67 @@ func (s *RPCServer) handleCompanionManifest(w http.ResponseWriter, r *http.Reque
 					{"key": "danmakuFontSize", "label": "字号", "min": 18, "max": 64, "step": 2, "unit": "px"},
 				},
 				"steppers": []map[string]any{
-					{"label": "时间偏移", "stateKey": "offsetSec", "action": "offset_delta", "step": 0.5, "unit": "s"},
+					{"label": "时间偏移", "stateKey": "offsetSec", "actionId": "offset_delta", "step": 0.5, "unit": "s"},
 				},
 			},
 		},
 	})
 }
 
-func (s *RPCServer) handleDanmakuTune(w http.ResponseWriter, r *http.Request) {
+func (s *RPCServer) handleCompanionState(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "method_not_allowed"})
+		return
+	}
+	snap, err := s.engine.SnapshotLiveState(r.Context())
+	if err != nil {
+		writeRPCJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "engine_unavailable", "error": err.Error()})
+		return
+	}
+	writeRPCJSON(w, http.StatusOK, snap.ToExtensionState())
+}
+
+func (s *RPCServer) handleCompanionTune(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "method_not_allowed"})
 		return
 	}
 	var patch app.DanmakuTunePatch
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&patch); err != nil {
-		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_json", "error": "invalid_json"})
 		return
 	}
 	snap, err := s.engine.ApplyLiveDanmakuTune(r.Context(), patch)
 	if err != nil {
-		writeRPCJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		writeRPCJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "engine_unavailable", "error": err.Error()})
 		return
 	}
 	writeRPCJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
 		"clientSeq": patch.ClientSeq,
-		"state":     snap.ToCompanion(),
+		"state":     snap.ToExtensionState(),
+	})
+}
+
+func (s *RPCServer) handleCompanionAction(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "method_not_allowed"})
+		return
+	}
+	var act app.ExtensionActionRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&act); err != nil {
+		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_json", "error": "invalid_json"})
+		return
+	}
+	snap, msg, err := s.engine.ExecuteExtensionAction(r.Context(), act)
+	if err != nil {
+		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"code": "action_failed", "error": err.Error()})
+		return
+	}
+	writeRPCJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": msg,
+		"state":   snap.ToExtensionState(),
 	})
 }
 
@@ -490,7 +564,7 @@ func (s *RPCServer) handleComments(w http.ResponseWriter, r *http.Request) {
 	refresh := r.URL.Query().Get("refresh") == "1"
 	snap, err := s.engine.GetCommentsOrTriggerLazyLoad(r.Context(), sortMode, refresh)
 	if err != nil {
-		writeRPCJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		writeRPCJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "engine_unavailable", "error": err.Error()})
 		return
 	}
 	metaParts := []string{}
@@ -514,47 +588,39 @@ func (s *RPCServer) handleComments(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *RPCServer) handleReviews(w http.ResponseWriter, r *http.Request) {
-	loadMore := r.URL.Query().Get("more") == "1"
-	snap, err := s.engine.GetReviewsOrTriggerLazyLoad(r.Context(), loadMore)
+	cursor := r.URL.Query().Get("cursor")
+	snap, err := s.engine.GetReviewsPage(r.Context(), cursor)
 	if err != nil {
-		writeRPCJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		writeRPCJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "engine_unavailable", "error": err.Error()})
 		return
 	}
-	items := make([]map[string]any, 0, len(snap.Reviews))
-	for _, rv := range snap.Reviews {
-		items = append(items, map[string]any{
-			"itemId":    rv.BlogID,
-			"author":    rv.Author,
-			"title":     rv.Title,
-			"summary":   rv.Summary,
-			"replies":   rv.Replies,
-			"updatedAt": rv.UpdatedAt,
-		})
-	}
-	writeRPCJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"status":    snap.Status,
 		"error":     snap.Error,
 		"metaLabel": snap.SubjectTitle,
 		"total":     snap.Total,
-		"hasMore":   snap.HasMore,
-		"items":     items,
-	})
+		"items":     snap.Reviews,
+	}
+	if snap.NextCursor != "" {
+		resp["nextCursor"] = snap.NextCursor
+	}
+	writeRPCJSON(w, http.StatusOK, resp)
 }
 
 func (s *RPCServer) handleReviewDetail(w http.ResponseWriter, r *http.Request) {
-	rawID := strings.TrimPrefix(r.URL.Path, "/v1/ext/reviews/")
-	blogID, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64)
+	rawID := strings.TrimSpace(r.URL.Query().Get("id"))
+	blogID, err := strconv.ParseInt(rawID, 10, 64)
 	if err != nil || blogID <= 0 {
-		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_item_id"})
+		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_id", "error": "invalid_item_id"})
 		return
 	}
 	detail, err := s.engine.GetReviewDetailByID(r.Context(), blogID)
 	if err != nil {
-		writeRPCJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		writeRPCJSON(w, http.StatusBadGateway, map[string]string{"code": "upstream_error", "error": err.Error()})
 		return
 	}
 	writeRPCJSON(w, http.StatusOK, map[string]any{
-		"itemId":   detail.BlogID,
+		"id":       detail.ID,
 		"title":    detail.Title,
 		"author":   detail.Author,
 		"content":  detail.Content,
@@ -562,88 +628,117 @@ func (s *RPCServer) handleReviewDetail(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *RPCServer) handleMatchSearch(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+// handleBrowse serves the frozen `browser` Companion primitive for both search and N-level drill-down.
+// Query: ?target=bangumi|danmaku&q=<keyword>&parentId=<id>
+func (s *RPCServer) handleBrowse(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "method_not_allowed"})
 		return
 	}
-	var req struct {
-		Target  string `json:"target"`
-		Keyword string `json:"keyword"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
-		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
-		return
-	}
-	items, err := s.engine.SearchMatch(r.Context(), req.Target, req.Keyword)
-	if err != nil {
-		writeRPCJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
-		return
-	}
-	writeRPCJSON(w, http.StatusOK, map[string]any{"items": items})
-}
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	parentID := strings.TrimSpace(r.URL.Query().Get("parentId"))
 
-func (s *RPCServer) handleMatchEpisodes(w http.ResponseWriter, r *http.Request) {
-	rawID := strings.TrimPrefix(r.URL.Path, "/v1/ext/match/episodes/")
-	groupID, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64)
-	if err != nil || groupID <= 0 {
-		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_group_id"})
+	if target == "danmaku" && parentID != "" {
+		animeID, err := strconv.ParseInt(parentID, 10, 64)
+		if err != nil || animeID <= 0 {
+			writeRPCJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_parent_id", "error": "invalid_parent_id"})
+			return
+		}
+		title, eps, err := s.engine.ListMatchEpisodes(r.Context(), animeID)
+		if err != nil {
+			writeRPCJSON(w, http.StatusBadGateway, map[string]string{"code": "upstream_error", "error": err.Error()})
+			return
+		}
+		nodes := make([]map[string]any, 0, len(eps))
+		for _, ep := range eps {
+			nodes = append(nodes, map[string]any{
+				"id":         strconv.FormatInt(ep.EpisodeID, 10),
+				"title":      ep.EpisodeTitle,
+				"badge":      "#" + ep.EpisodeNumber,
+				"expandable": false,
+			})
+		}
+		writeRPCJSON(w, http.StatusOK, map[string]any{
+			"parentTitle": title,
+			"items":       nodes,
+		})
 		return
 	}
-	title, eps, err := s.engine.ListMatchEpisodes(r.Context(), groupID)
+
+	items, err := s.engine.SearchMatch(r.Context(), target, q)
 	if err != nil {
-		writeRPCJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		writeRPCJSON(w, http.StatusBadGateway, map[string]string{"code": "search_failed", "error": err.Error()})
 		return
 	}
-	children := make([]map[string]any, 0, len(eps))
-	for _, ep := range eps {
-		children = append(children, map[string]any{
-			"itemId":    ep.EpisodeID,
-			"itemCode":  ep.EpisodeNumber,
-			"itemTitle": ep.EpisodeTitle,
+	nodes := make([]map[string]any, 0, len(items))
+	for _, it := range items {
+		nodes = append(nodes, map[string]any{
+			"id":         strconv.FormatInt(it.ID, 10),
+			"title":      it.Title,
+			"subtitle":   it.Subtitle,
+			"expandable": target == "danmaku",
 		})
 	}
 	writeRPCJSON(w, http.StatusOK, map[string]any{
-		"groupId":    groupID,
-		"groupTitle": title,
-		"children":   children,
+		"items": nodes,
 	})
 }
 
-func (s *RPCServer) handleMatchSelect(w http.ResponseWriter, r *http.Request) {
+// handleSelect serves leaf selection for the frozen `browser` Companion primitive.
+func (s *RPCServer) handleSelect(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "method_not_allowed"})
 		return
 	}
 	var wire struct {
-		Target     string `json:"target"`
-		GroupID    int64  `json:"groupId"`
-		GroupTitle string `json:"groupTitle"`
-		ItemID     int64  `json:"itemId"`
-		ItemCode   string `json:"itemCode"`
-		ItemTitle  string `json:"itemTitle"`
+		Target      string `json:"target"`
+		ID          string `json:"id"`
+		ParentID    string `json:"parentId,omitempty"`
+		ParentTitle string `json:"parentTitle,omitempty"`
+		Title       string `json:"title,omitempty"`
+		Badge       string `json:"badge,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&wire); err != nil {
-		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_json", "error": "invalid_json"})
 		return
+	}
+	itemID, err := strconv.ParseInt(strings.TrimSpace(wire.ID), 10, 64)
+	if err != nil || itemID <= 0 {
+		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_id", "error": "invalid_id"})
+		return
+	}
+	var parentID int64
+	if strings.TrimSpace(wire.ParentID) != "" {
+		parentID, _ = strconv.ParseInt(strings.TrimSpace(wire.ParentID), 10, 64)
 	}
 	req := app.MatchSelectRequest{
 		Target:       wire.Target,
-		SubjectID:    wire.ItemID,
-		AnimeID:      wire.GroupID,
-		AnimeTitle:   wire.GroupTitle,
-		EpisodeID:    wire.ItemID,
-		EpisodeNum:   wire.ItemCode,
-		EpisodeTitle: wire.ItemTitle,
+		SubjectID:    itemID,
+		AnimeID:      parentID,
+		AnimeTitle:   wire.ParentTitle,
+		EpisodeID:    itemID,
+		EpisodeNum:   wire.Badge,
+		EpisodeTitle: wire.Title,
 	}
 	snap, err := s.engine.SelectMatch(r.Context(), req)
 	if err != nil {
 		if err.Error() == "episode_pick_required" {
-			writeRPCJSON(w, http.StatusConflict, map[string]string{"error": "episode_pick_required"})
+			writeRPCJSON(w, http.StatusConflict, map[string]string{"code": "episode_pick_required", "error": "episode_pick_required"})
 			return
 		}
-		writeRPCJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		writeRPCJSON(w, http.StatusBadGateway, map[string]string{"code": "select_failed", "error": err.Error()})
 		return
 	}
-	writeRPCJSON(w, http.StatusOK, snap.ToCompanion())
+	msg := "已完成切换"
+	if wire.Target == "bangumi" {
+		msg = fmt.Sprintf("已绑定 Bangumi 条目：%s", wire.Title)
+	} else if wire.Target == "danmaku" {
+		msg = fmt.Sprintf("已切换弹幕源：%s", snap.MatchTitle)
+	}
+	writeRPCJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": msg,
+		"state":   snap.ToExtensionState(),
+	})
 }

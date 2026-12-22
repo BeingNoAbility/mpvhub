@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvconf"
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
 	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
 )
@@ -23,16 +25,10 @@ func writeJSONResp(w http.ResponseWriter, status int, payload any) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
-func findExtension(rec *runtimehub.InstanceRecord, pluginID string) (*runtimehub.ExtensionDecl, bool) {
-	for i := range rec.Extensions {
-		if rec.Extensions[i].PluginID == pluginID {
-			return &rec.Extensions[i], true
-		}
-	}
-	return nil, false
-}
-
 func doInstanceRPC(ctx context.Context, rec runtimehub.InstanceRecord, method, pathWithQuery string, body []byte) (int, []byte, error) {
+	if err := runtimehub.ValidateRPCTransport(rec.RPCNetwork, rec.RPCAddr, rec.RPCSecret); err != nil {
+		return 0, nil, err
+	}
 	client := runtimehub.NewRPCClient(rec, 12*time.Second)
 	var bodyReader io.Reader
 	if body != nil {
@@ -64,8 +60,8 @@ func isSafeRPCEndpoint(p string) bool {
 	return path.Clean(p) == p
 }
 
-// parseExtPath parses "/api/admin/ext/<instanceId>/<ns>/<slug>/<action>" cleanly.
-func parseExtPath(fullPath, prefix string) (instanceID, pluginID, rest string, ok bool) {
+// parseExtPath parses "/api/admin/ext/<windowId>/<ns>/<slug>/<action>" cleanly.
+func parseExtPath(fullPath, prefix string) (windowID, pluginID, rest string, ok bool) {
 	trimmed := strings.TrimPrefix(fullPath, prefix)
 	parts := strings.SplitN(trimmed, "/", 4)
 	if len(parts) < 4 || parts[0] == "" || parts[1] == "" || parts[2] == "" || parts[3] == "" {
@@ -74,13 +70,14 @@ func parseExtPath(fullPath, prefix string) (instanceID, pluginID, rest string, o
 	return parts[0], parts[1] + "/" + parts[2], parts[3], true
 }
 
-// handleAdminExt is a 100% plugin-neutral extension proxy:
-// - GET  /api/admin/ext/{instanceId}/{ns}/{slug}/schema -> proxies extension schema + attaches CAS revision
-// - POST /api/admin/ext/{instanceId}/{ns}/{slug}/tune   -> proxies live in-memory tuning (zero disk writes)
-// - POST /api/admin/ext/{instanceId}/{ns}/{slug}/save   -> delegates validation to /v1/config/validate,
-//                                                          runs CAS + snapshot + atomic write, broadcasts reload
+// handleAdminExt is a 100% plugin-neutral ext-v1 Admin extension proxy routing by (windowId, pluginId)
+// to the exact hosting extension process using fixed canonical /ext/v1/admin/* endpoints:
+//   - GET  /api/admin/ext/{winId}/{ns}/{slug}/schema -> GET  /ext/v1/admin/schema
+//   - POST /api/admin/ext/{winId}/{ns}/{slug}/tune   -> POST /ext/v1/admin/tune   (single RPC, flat JSON)
+//   - POST /api/admin/ext/{winId}/{ns}/{slug}/action -> POST /ext/v1/admin/action ({actionId, draftValues?})
+//   - POST /api/admin/ext/{winId}/{ns}/{slug}/save   -> POST /ext/v1/admin/validate -> CAS+snapshot+atomic write -> reload
 func (s *Server) handleAdminExt(w http.ResponseWriter, r *http.Request) {
-	instanceID, pluginID, action, ok := parseExtPath(r.URL.Path, "/api/admin/ext/")
+	windowID, pluginID, action, ok := parseExtPath(r.URL.Path, "/api/admin/ext/")
 	if !ok {
 		writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 		return
@@ -88,16 +85,17 @@ func (s *Server) handleAdminExt(w http.ResponseWriter, r *http.Request) {
 
 	isWrite := r.Method != http.MethodGet && r.Method != http.MethodHead
 	s.adminGuard.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
-		rec, err := runtimehub.FindLive(r.Context(), s.runtimeDir, instanceID)
+		win, bound, err := runtimehub.FindWindowExtension(r.Context(), s.runtimeDir, windowID, pluginID)
 		if err != nil {
-			writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "instance_not_found"})
+			if win == nil {
+				writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "instance_not_found"})
+			} else {
+				writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "extension_not_found"})
+			}
 			return
 		}
-		ext, found := findExtension(rec, pluginID)
-		if !found {
-			writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "extension_not_found"})
-			return
-		}
+		ext := &bound.Decl
+		svc := bound.Service
 
 		switch action {
 		case "schema":
@@ -105,18 +103,18 @@ func (s *Server) handleAdminExt(w http.ResponseWriter, r *http.Request) {
 				writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
 				return
 			}
-			if ext.AdminSchemaEndpoint == "" || !isSafeRPCEndpoint(ext.AdminSchemaEndpoint) {
+			if !ext.Capabilities.AdminSchema {
 				writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "schema_unsupported"})
 				return
 			}
-			status, raw, rerr := doInstanceRPC(r.Context(), *rec, http.MethodGet, ext.AdminSchemaEndpoint, nil)
+			status, raw, rerr := doInstanceRPC(r.Context(), svc, http.MethodGet, "/ext/v1/admin/schema", nil)
 			if rerr != nil {
 				writeJSONResp(w, http.StatusBadGateway, map[string]string{"error": rerr.Error()})
 				return
 			}
 			var schemaObj map[string]any
 			if json.Unmarshal(raw, &schemaObj) == nil && ext.ConfigFile != "" {
-				cfgDir := s.resolveConfigDirForInstance(rec)
+				cfgDir := s.resolveConfigDirForWindow(win, &svc)
 				if cfgPath, perr := ResolveSafeScriptOptsPath(cfgDir, ext.ConfigFile); perr == nil {
 					if _, rev, revErr := ReadFileWithRevision(cfgPath); revErr == nil {
 						schemaObj["fileRevision"] = rev
@@ -135,7 +133,7 @@ func (s *Server) handleAdminExt(w http.ResponseWriter, r *http.Request) {
 				writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
 				return
 			}
-			if ext.AdminSchemaEndpoint == "" || !isSafeRPCEndpoint(ext.AdminSchemaEndpoint) {
+			if !ext.Capabilities.AdminTune {
 				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "tune_unsupported"})
 				return
 			}
@@ -144,28 +142,30 @@ func (s *Server) handleAdminExt(w http.ResponseWriter, r *http.Request) {
 				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "read_body_failed"})
 				return
 			}
-			// NEVER trust a client-supplied endpoint; always resolve tuneEndpoint from the plugin's own schema!
-			targetEndpoint := ""
-			if st, sraw, serr := doInstanceRPC(r.Context(), *rec, http.MethodGet, ext.AdminSchemaEndpoint, nil); serr == nil && st == http.StatusOK {
-				var m struct {
-					TuneEndpoint string `json:"tuneEndpoint"`
-				}
-				if json.Unmarshal(sraw, &m) == nil && strings.HasPrefix(m.TuneEndpoint, "/v1/ext/") && isSafeRPCEndpoint(m.TuneEndpoint) {
-					targetEndpoint = m.TuneEndpoint
-				}
-			}
-			if targetEndpoint == "" {
-				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "missing_tune_endpoint"})
+			status, raw, rerr := doInstanceRPC(r.Context(), svc, http.MethodPost, "/ext/v1/admin/tune", body)
+			if rerr != nil {
+				writeJSONResp(w, http.StatusBadGateway, map[string]string{"error": rerr.Error()})
 				return
 			}
-			payload := body
-			var wrapped struct {
-				Patch json.RawMessage `json:"patch"`
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(status)
+			_, _ = w.Write(raw)
+
+		case "action":
+			if r.Method != http.MethodPost {
+				writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+				return
 			}
-			if json.Unmarshal(body, &wrapped) == nil && len(wrapped.Patch) > 0 {
-				payload = wrapped.Patch
+			if !ext.Capabilities.AdminAction {
+				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "action_unsupported"})
+				return
 			}
-			status, raw, rerr := doInstanceRPC(r.Context(), *rec, http.MethodPost, targetEndpoint, payload)
+			body, rerr := io.ReadAll(io.LimitReader(r.Body, 128*1024))
+			if rerr != nil {
+				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "read_body_failed"})
+				return
+			}
+			status, raw, rerr := doInstanceRPC(r.Context(), svc, http.MethodPost, "/ext/v1/admin/action", body)
 			if rerr != nil {
 				writeJSONResp(w, http.StatusBadGateway, map[string]string{"error": rerr.Error()})
 				return
@@ -179,7 +179,7 @@ func (s *Server) handleAdminExt(w http.ResponseWriter, r *http.Request) {
 				writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
 				return
 			}
-			s.handleAdminExtSave(w, r, rec, ext)
+			s.handleAdminExtSave(w, r, win, bound)
 
 		default:
 			writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "unknown_ext_action"})
@@ -187,13 +187,16 @@ func (s *Server) handleAdminExt(w http.ResponseWriter, r *http.Request) {
 	}, isWrite)(w, r)
 }
 
-func (s *Server) handleAdminExtSave(w http.ResponseWriter, r *http.Request, rec *runtimehub.InstanceRecord, ext *runtimehub.ExtensionDecl) {
-	if ext.ConfigFile == "" || ext.AdminValidateEndpoint == "" || !isSafeRPCEndpoint(ext.AdminValidateEndpoint) {
+func (s *Server) handleAdminExtSave(w http.ResponseWriter, r *http.Request, win *runtimehub.WindowGroup, bound *runtimehub.BoundExtension) {
+	ext := &bound.Decl
+	svc := bound.Service
+	if ext.ConfigFile == "" || !ext.Capabilities.AdminSave {
 		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "extension_save_unsupported"})
 		return
 	}
 	var req struct {
 		Values           json.RawMessage `json:"values"`
+		ClearSecrets     []string        `json:"clearSecrets,omitempty"`
 		ExpectedRevision *FileRevision   `json:"expectedRevision,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256*1024)).Decode(&req); err != nil {
@@ -205,7 +208,7 @@ func (s *Server) handleAdminExtSave(w http.ResponseWriter, r *http.Request, rec 
 		return
 	}
 
-	cfgDir := s.resolveConfigDirForInstance(rec)
+	cfgDir := s.resolveConfigDirForWindow(win, &svc)
 	targetPath, err := ResolveSafeScriptOptsPath(cfgDir, ext.ConfigFile)
 	if err != nil {
 		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -215,36 +218,74 @@ func (s *Server) handleAdminExtSave(w http.ResponseWriter, r *http.Request, rec 
 	s.idleCtrl.AddInFlightJob(1)
 	defer s.idleCtrl.AddInFlightJob(-1)
 
-	// Delegate domain validation to plugin local RPC (zero hardcoded plugin schema in Studio).
-	valStatus, valRaw, verr := doInstanceRPC(r.Context(), *rec, http.MethodPost, ext.AdminValidateEndpoint, req.Values)
+	// Read currentDiskText + revision BEFORE calling slow plugin /validate RPC so a slow plugin
+	// never holds Studio's global writeMu lock; CAS revision still guarantees zero TOCTOU!
+	curBytes, curRev, rerr := ReadFileWithRevision(targetPath)
+	if rerr != nil {
+		writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": rerr.Error()})
+		return
+	}
+
+	// Pass currentDiskText + values + clearSecrets to the plugin's /ext/v1/admin/validate endpoint.
+	// Plugin never touches disk directly (zero CAS TOCTOU), supports any format (JSON/CONF/TOML/YAML),
+	// and preserves write-only secrets & unexposed fields safely.
+	valPayload, _ := json.Marshal(map[string]any{
+		"values":          req.Values,
+		"currentDiskText": string(curBytes),
+		"clearSecrets":    req.ClearSecrets,
+	})
+	valStatus, valRaw, verr := doInstanceRPC(r.Context(), svc, http.MethodPost, "/ext/v1/admin/validate", valPayload)
 	if verr != nil {
 		writeJSONResp(w, http.StatusBadGateway, map[string]string{"error": fmt.Sprintf("plugin validation failed: %v", verr)})
 		return
 	}
 	var valResp struct {
-		Valid      bool            `json:"valid"`
-		Error      string          `json:"error,omitempty"`
-		Errors     []string        `json:"errors,omitempty"`
-		Normalized json.RawMessage `json:"normalized"`
+		Valid            bool              `json:"valid"`
+		Code             string            `json:"code,omitempty"`
+		Error            string            `json:"error,omitempty"`
+		FieldErrors      map[string]string `json:"fieldErrors,omitempty"`
+		Errors           []string          `json:"errors,omitempty"`
+		RenderedText     string            `json:"renderedText,omitempty"`
+		HasSecrets       bool              `json:"hasSecrets,omitempty"`
+		NormalizedValues json.RawMessage   `json:"normalizedValues,omitempty"`
 	}
 	if err := json.Unmarshal(valRaw, &valResp); err != nil || valStatus != http.StatusOK || !valResp.Valid {
+		errText := valResp.Error
+		if errText == "" {
+			errText = "validation_failed"
+		}
 		writeJSONResp(w, http.StatusBadRequest, map[string]any{
-			"error":  valResp.Error,
-			"errors": valResp.Errors,
+			"code":        valResp.Code,
+			"error":       errText,
+			"fieldErrors": valResp.FieldErrors,
+			"errors":      valResp.Errors,
 		})
 		return
 	}
-	finalBytes := append([]byte(nil), valResp.Normalized...)
-	if len(finalBytes) == 0 {
-		finalBytes = req.Values
+	if valResp.RenderedText == "" {
+		writeJSONResp(w, http.StatusBadGateway, map[string]string{"error": "extension_validate_empty_rendered_text"})
+		return
 	}
+	finalBytes := []byte(valResp.RenderedText)
 	if finalBytes[len(finalBytes)-1] != '\n' {
 		finalBytes = append(finalBytes, '\n')
 	}
 
-	s.writeMu.Lock()
+	var forceMode os.FileMode
+	hasSecrets := ext.ConfigMode == "0600" || valResp.HasSecrets || len(req.ClearSecrets) > 0
+	if ext.ConfigMode == "0600" || hasSecrets {
+		forceMode = 0o600
+	} else if ext.ConfigMode == "0644" {
+		forceMode = 0o644
+	}
+
+	expectedRev := req.ExpectedRevision
+	if expectedRev == nil {
+		expectedRev = &curRev
+	}
 	snapRoot := filepath.Join(cfgDir, ".mpvhub", "snapshots")
-	nextRev, conflict, werr := AtomicWriteWithCAS(cfgDir, targetPath, snapRoot, finalBytes, req.ExpectedRevision)
+	s.writeMu.Lock()
+	nextRev, conflict, werr := mpvconf.AtomicWriteWithCASMode(cfgDir, targetPath, snapRoot, "ext-config-save", finalBytes, expectedRev, forceMode, hasSecrets)
 	s.writeMu.Unlock()
 	if conflict != nil {
 		writeJSONResp(w, http.StatusConflict, conflict)
@@ -255,13 +296,40 @@ func (s *Server) handleAdminExtSave(w http.ResponseWriter, r *http.Request, rec 
 		return
 	}
 
-	// Broadcast reload to all live instances declaring this pluginId.
-	if ext.AdminReloadEndpoint != "" && isSafeRPCEndpoint(ext.AdminReloadEndpoint) {
-		reloadPayload, _ := json.Marshal(map[string]string{"configPath": targetPath})
-		if live, lerr := runtimehub.ListLive(r.Context(), s.runtimeDir); lerr == nil {
-			for _, inst := range live {
-				if _, has := findExtension(&inst, ext.PluginID); has {
-					_, _, _ = doInstanceRPC(r.Context(), inst, http.MethodPost, ext.AdminReloadEndpoint, reloadPayload)
+	// Broadcast reload to ALL live extension services via ListWindows (inheriting WindowGroup.MpvConfigDir!)
+	// whose canonical config path matches targetPath.
+	canonTarget, _ := filepath.EvalSymlinks(targetPath)
+	if canonTarget == "" {
+		canonTarget = filepath.Clean(targetPath)
+	}
+	reloadedCount := 0
+	var reloadErrors []string
+	reloadPayload, _ := json.Marshal(map[string]string{"configPath": targetPath})
+	if wins, lerr := runtimehub.ListWindows(r.Context(), s.runtimeDir); lerr == nil {
+		for _, wgrp := range wins {
+			for _, b := range wgrp.Extensions {
+				decl := b.Decl
+				if decl.PluginID != ext.PluginID || !decl.Capabilities.AdminSave || decl.ConfigFile == "" {
+					continue
+				}
+				instCfgDir := s.resolveConfigDirForWindow(&wgrp, &b.Service)
+				instPath, perr := ResolveSafeScriptOptsPath(instCfgDir, decl.ConfigFile)
+				if perr != nil {
+					continue
+				}
+				canonInst, _ := filepath.EvalSymlinks(instPath)
+				if canonInst == "" {
+					canonInst = filepath.Clean(instPath)
+				}
+				if canonInst != canonTarget {
+					continue
+				}
+				st, _, rerr := doInstanceRPC(r.Context(), b.Service, http.MethodPost, "/ext/v1/admin/reload", reloadPayload)
+				if rerr != nil || st >= 400 {
+					msg := fmt.Sprintf("%s: status=%d err=%v", b.Service.InstanceID, st, rerr)
+					reloadErrors = append(reloadErrors, msg)
+				} else {
+					reloadedCount++
 				}
 			}
 		}
@@ -272,16 +340,24 @@ func (s *Server) handleAdminExtSave(w http.ResponseWriter, r *http.Request, rec 
 		"path":     targetPath,
 		"revision": nextRev,
 	})
-	writeJSONResp(w, http.StatusOK, map[string]any{
-		"ok":           true,
-		"path":         targetPath,
-		"fileRevision": nextRev,
-	})
+	resp := map[string]any{
+		"ok":            true,
+		"path":          targetPath,
+		"fileRevision":  nextRev,
+		"reloadedCount": reloadedCount,
+	}
+	if len(reloadErrors) > 0 {
+		resp["reloadErrors"] = reloadErrors
+	}
+	writeJSONResp(w, http.StatusOK, resp)
 }
 
-func (s *Server) resolveConfigDirForInstance(rec *runtimehub.InstanceRecord) string {
-	if rec != nil && strings.TrimSpace(rec.MpvConfigDir) != "" {
-		return strings.TrimSpace(rec.MpvConfigDir)
+func (s *Server) resolveConfigDirForWindow(win *runtimehub.WindowGroup, svc *runtimehub.InstanceRecord) string {
+	if svc != nil && strings.TrimSpace(svc.MpvConfigDir) != "" {
+		return strings.TrimSpace(svc.MpvConfigDir)
+	}
+	if win != nil && strings.TrimSpace(win.MpvConfigDir) != "" {
+		return strings.TrimSpace(win.MpvConfigDir)
 	}
 	if strings.TrimSpace(s.mpvConfigDir) != "" {
 		return strings.TrimSpace(s.mpvConfigDir)

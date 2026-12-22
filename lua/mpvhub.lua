@@ -127,14 +127,15 @@ local function open_studio()
     end)
 end
 
--- Keep title synchronized for plain mpv instances when switching files
+-- Keep title synchronized for plain mpv instances when switching files,
+-- and register automatically if input-ipc-server is already configured at startup.
 local registered_once = false
-mp.register_event("file-loaded", function()
-    if not registered_once then return end
+local function sync_mpv_registration()
     local bin = find_mpvhub_bin()
     local sock = expand_path(mp.get_property("input-ipc-server"))
     local pid = current_pid()
     if sock == "" or pid <= 0 then return end
+    registered_once = true
     local args = { bin, "register-mpv", "--mpv-pid", tostring(pid), "--mpv-socket", sock }
     local cfg_dir = resolve_mpv_config_dir()
     if cfg_dir ~= "" then
@@ -147,7 +148,29 @@ mp.register_event("file-loaded", function()
         table.insert(args, title)
     end
     mp.command_native_async({ name = "subprocess", args = args, playback_only = false, detach = true }, function() end)
+end
+
+mp.register_event("file-loaded", function()
+    if registered_once or expand_path(mp.get_property("input-ipc-server")) ~= "" then
+        sync_mpv_registration()
+    end
 end)
+
+mp.register_event("shutdown", function()
+    if not registered_once then return end
+    local pid = current_pid()
+    if pid <= 0 then return end
+    local bin = find_mpvhub_bin()
+    pcall(mp.command_native, {
+        name = "subprocess",
+        args = { bin, "unregister-mpv", "--mpv-pid", tostring(pid) },
+        playback_only = false,
+        capture_stdout = false,
+        capture_stderr = false,
+    })
+end)
+
+mp.set_property("user-data/mpvhub-ready", "1")
 
 mp.register_script_message("mpvhub-open", function()
     registered_once = true

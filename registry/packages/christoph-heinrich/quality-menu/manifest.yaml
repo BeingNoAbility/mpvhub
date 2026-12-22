@@ -1,15 +1,18 @@
+schemaVersion: 1
 id: christoph-heinrich/quality-menu
 namespace: christoph-heinrich
 slug: quality-menu
 name: quality-menu
-displayNameZh: 在线流画质切换菜单
 summary: Switch yt-dlp video/audio formats on the fly
-summaryZh: 播放网络流时一键切换清晰度与音轨
+l10n:
+  zh-CN:
+    name: 在线流画质切换菜单
+    summary: 播放网络流时一键切换清晰度与音轨
 category: script
 version: 4.1.0
 homepage: https://github.com/christoph-heinrich/mpv-quality-menu
 license: MIT
-artifacts: []
 scriptOptsName: quality_menu
+artifacts: []
 riskBadges:
 - subprocess-network

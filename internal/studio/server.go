@@ -321,25 +321,16 @@ func (s *Server) handleInternalMintBootstrap(w http.ResponseWriter, r *http.Requ
 	writeJSONResp(w, http.StatusOK, map[string]string{"token": tok})
 }
 
-// RegisterPlainMpvInstance registers a lightweight kind:"mpv" instance (no HTTP RPC needed)
-// so vanilla mpvhub users can attach live hot-preview and control playback from Companion.
-// Skips registration when a richer extension/RPC instance for the exact same MpvPID is already live.
+// RegisterPlainMpvInstance registers a lightweight role:"mpv" window record (no HTTP RPC needed)
+// so vanilla mpvhub users can attach live hot-preview, control playback from Companion, and co-host
+// any number of independent L3 extension processes sharing the same MpvPID.
 func RegisterPlainMpvInstance(runtimeDir string, mpvPID int, mpvSocket, mpvConfigDir, title string) error {
 	if runtimeDir == "" || mpvPID <= 0 || strings.TrimSpace(mpvSocket) == "" {
 		return errors.New("missing runtimeDir, mpvPID, or mpvSocket")
 	}
-	lctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
-	if live, err := runtimehub.ListLive(lctx, runtimeDir); err == nil {
-		for _, inst := range live {
-			if inst.MpvPID == mpvPID && (inst.RPCAddr != "" || len(inst.Extensions) > 0) {
-				return nil
-			}
-		}
-	}
 	rec := runtimehub.InstanceRecord{
 		InstanceID:   fmt.Sprintf("mpv-%d", mpvPID),
-		Kind:         "mpv",
+		Role:         "mpv",
 		PID:          mpvPID,
 		MpvPID:       mpvPID,
 		MpvSocket:    strings.TrimSpace(mpvSocket),
@@ -349,6 +340,14 @@ func RegisterPlainMpvInstance(runtimeDir string, mpvPID int, mpvSocket, mpvConfi
 	}
 	_, err := runtimehub.Register(runtimeDir, rec)
 	return err
+}
+
+// UnregisterPlainMpvInstance removes a lightweight role:"mpv" registration cleanly on mpv shutdown.
+func UnregisterPlainMpvInstance(runtimeDir string, mpvPID int) {
+	if runtimeDir == "" || mpvPID <= 0 {
+		return
+	}
+	runtimehub.Unregister(runtimeDir, fmt.Sprintf("mpv-%d", mpvPID), "", "")
 }
 
 func requestBootstrapFromRunning(ctx context.Context, desc singleinst.StudioDescriptor) (string, error) {
@@ -411,14 +410,14 @@ func (s *Server) buildAdminMux() http.Handler {
 			writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
 			return
 		}
-		live, err := runtimehub.ListLive(r.Context(), s.runtimeDir)
+		wins, err := runtimehub.ListWindows(r.Context(), s.runtimeDir)
 		if err != nil {
 			writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		pub := make([]runtimehub.PublicInstance, 0, len(live))
-		for _, inst := range live {
-			pub = append(pub, inst.ToPublic())
+		pub := make([]runtimehub.PublicInstance, 0, len(wins))
+		for _, win := range wins {
+			pub = append(pub, win.ToAdminPublic())
 		}
 		writeJSONResp(w, http.StatusOK, map[string]any{"instances": pub})
 	}, false))
@@ -448,26 +447,26 @@ func (s *Server) buildAdminMux() http.Handler {
 func (s *Server) adminSnapshot() map[string]any {
 	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
 	defer cancel()
-	live, _ := runtimehub.ListLive(ctx, s.runtimeDir)
-	pub := make([]runtimehub.PublicInstance, 0, len(live))
-	for _, inst := range live {
-		pub = append(pub, inst.ToPublic())
+	wins, _ := runtimehub.ListWindows(ctx, s.runtimeDir)
+	pub := make([]runtimehub.PublicInstance, 0, len(wins))
+	for _, win := range wins {
+		pub = append(pub, win.ToAdminPublic())
 	}
 	return map[string]any{
-		"mpvConfigDir":   s.mpvConfigDir,
-		"embeddedWebUI":  webui.IsEmbedded(),
-		"instances":      pub,
-		"companion":      s.buildCompanionStatusPayload(""),
+		"mpvConfigDir":  s.mpvConfigDir,
+		"embeddedWebUI": webui.IsEmbedded(),
+		"instances":     pub,
+		"companion":     s.buildCompanionStatusPayload(""),
 	}
 }
 
 func (s *Server) companionSnapshot() map[string]any {
 	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
 	defer cancel()
-	live, _ := runtimehub.ListLive(ctx, s.runtimeDir)
-	pub := make([]runtimehub.PublicInstance, 0, len(live))
-	for _, inst := range live {
-		pub = append(pub, inst.ToPublic())
+	wins, _ := runtimehub.ListWindows(ctx, s.runtimeDir)
+	pub := make([]runtimehub.CompanionPublicInstance, 0, len(wins))
+	for _, win := range wins {
+		pub = append(pub, win.ToCompanionPublic())
 	}
 	return map[string]any{
 		"instances": pub,
@@ -477,7 +476,7 @@ func (s *Server) companionSnapshot() map[string]any {
 func (s *Server) watchInstancesLoop(ctx context.Context) {
 	ticker := time.NewTicker(1500 * time.Millisecond)
 	defer ticker.Stop()
-	var prevHash string
+	var prevAdminHash, prevCompHash string
 	for {
 		select {
 		case <-ctx.Done():
@@ -489,25 +488,31 @@ func (s *Server) watchInstancesLoop(ctx context.Context) {
 				continue
 			}
 			lctx, cancel := context.WithTimeout(ctx, 600*time.Millisecond)
-			live, err := runtimehub.ListLive(lctx, s.runtimeDir)
+			wins, err := runtimehub.ListWindows(lctx, s.runtimeDir)
 			cancel()
 			if err != nil {
 				continue
 			}
-			pub := make([]runtimehub.PublicInstance, 0, len(live))
-			for _, inst := range live {
-				pub = append(pub, inst.ToPublic())
-			}
-			raw, _ := json.Marshal(pub)
-			cur := string(raw)
-			if cur != prevHash {
-				prevHash = cur
-				payload := map[string]any{"instances": pub}
-				if s.adminSSE != nil {
-					s.adminSSE.Publish("instances.changed", payload)
+			if adminActive {
+				pub := make([]runtimehub.PublicInstance, 0, len(wins))
+				for _, win := range wins {
+					pub = append(pub, win.ToAdminPublic())
 				}
-				if s.companionSSE != nil {
-					s.companionSSE.Publish("instances.changed", payload)
+				raw, _ := json.Marshal(pub)
+				if cur := string(raw); cur != prevAdminHash {
+					prevAdminHash = cur
+					s.adminSSE.Publish("instances.changed", map[string]any{"instances": pub})
+				}
+			}
+			if compActive {
+				cpub := make([]runtimehub.CompanionPublicInstance, 0, len(wins))
+				for _, win := range wins {
+					cpub = append(cpub, win.ToCompanionPublic())
+				}
+				raw, _ := json.Marshal(cpub)
+				if cur := string(raw); cur != prevCompHash {
+					prevCompHash = cur
+					s.companionSSE.Publish("instances.changed", map[string]any{"instances": cpub})
 				}
 			}
 		}

@@ -1,0 +1,17 @@
+schemaVersion: 1
+id: observeroftime/clipshot
+namespace: observeroftime
+slug: clipshot
+name: clipshot
+summary: Copy current frame screenshot directly to OS clipboard
+l10n:
+  zh-CN:
+    name: 截图直存剪贴板
+    summary: 一键截屏直接复制进系统剪贴板
+category: script
+version: 1.0.0
+homepage: https://github.com/ObserverOfTime/mpv-scripts
+license: MIT
+artifacts: []
+riskBadges:
+- subprocess-network

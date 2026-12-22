@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -35,6 +37,8 @@ func main() {
 		runKeygen(args)
 	case "pack":
 		runPack(args)
+	case "lint":
+		runLint(args)
 	case "build-index":
 		runBuildIndex(args)
 	case "verify":
@@ -47,7 +51,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "Usage: mpvhub-regtool <keygen|pack|build-index|verify> [flags]")
+	fmt.Fprintln(os.Stderr, "Usage: mpvhub-regtool <keygen|pack|lint|build-index|verify> [flags]")
 }
 
 func runKeygen(args []string) {
@@ -84,32 +88,190 @@ func runPack(args []string) {
 	srcDir := fs.String("src", "", "source package directory")
 	outPath := fs.String("out", "", "output .tar.gz path")
 	prefix := fs.String("prefix", "", "optional path prefix inside archive (e.g. scripts)")
+	osTag := fs.String("os", "any", "target OS for emitted artifact snippet (any|linux|darwin|windows)")
+	archTag := fs.String("arch", "any", "target Arch for emitted artifact snippet (any|amd64|arm64)")
+	var excludes multiFlag
+	fs.Var(&excludes, "exclude", "glob pattern to exclude from archive (repeatable)")
 	_ = fs.Parse(args)
 	if *srcDir == "" || *outPath == "" {
 		fatal(fmt.Errorf("--src and --out are required"))
 	}
 
-	riskRep, err := registry.ScanDirectory(*srcDir)
+	sha, size, err := registry.PackDeterministicTarGzWithOptions(*srcDir, *outPath, registry.PackOptions{
+		Prefix:         *prefix,
+		Excludes:       excludes,
+		ValidateLayout: true,
+	})
+	if err != nil {
+		fatal(err)
+	}
+	riskRep, err := registry.ScanDirectoryWithExcludes(*srcDir, excludes)
 	if err != nil {
 		fatal(err)
 	}
 	cleanPrefix := strings.Trim(filepath.ToSlash(strings.TrimSpace(*prefix)), "/")
-	if cleanPrefix != "" {
-		for i := range riskRep.Findings {
+	var executables, nativeLibs []string
+	for i := range riskRep.Findings {
+		if cleanPrefix != "" {
 			riskRep.Findings[i].File = cleanPrefix + "/" + strings.TrimLeft(riskRep.Findings[i].File, "/")
 		}
+		switch riskRep.Findings[i].Rule {
+		case "compiled-binary":
+			executables = append(executables, riskRep.Findings[i].File)
+		case "native-lib":
+			nativeLibs = append(nativeLibs, riskRep.Findings[i].File)
+		}
 	}
-	sha, size, err := registry.PackDeterministicTarGzWithPrefix(*srcDir, *outPath, *prefix)
-	if err != nil {
-		fatal(err)
+	sort.Strings(executables)
+	sort.Strings(nativeLibs)
+
+	artifactSnippet := registry.ArtifactSpec{
+		OS:          *osTag,
+		Arch:        *archTag,
+		URL:         "https://YOUR-HOST/blobs/" + filepath.Base(*outPath),
+		SHA256:      sha,
+		Size:        size,
+		Format:      "tar.gz",
+		Executables: executables,
+		NativeLibs:  nativeLibs,
 	}
+
 	out, _ := json.MarshalIndent(map[string]any{
 		"archive":    *outPath,
 		"sha256":     sha,
 		"size":       size,
 		"riskReport": riskRep,
+		"artifact":   artifactSnippet,
 	}, "", "  ")
 	fmt.Println(string(out))
+}
+
+func runLint(args []string) {
+	flagSet := flag.NewFlagSet("lint", flag.ExitOnError)
+	draft := flagSet.Bool("draft", false, "allow empty artifacts: [] during local authoring")
+	prefix := flagSet.String("prefix", "", "optional archive prefix when linting a source directory")
+	var excludes multiFlag
+	flagSet.Var(&excludes, "exclude", "glob pattern to exclude when linting a directory (repeatable)")
+	_ = flagSet.Parse(args)
+	if flagSet.NArg() != 1 {
+		fatal(fmt.Errorf("usage: mpvhub-regtool lint [--draft] [--prefix=scripts] [--exclude=...] <manifest.yaml|manifest.json|pkg-dir>"))
+	}
+	target := flagSet.Arg(0)
+	st, err := os.Stat(target)
+	if err != nil {
+		fatal(err)
+	}
+
+	report := map[string]any{"target": target}
+	var errs []string
+
+	if !st.IsDir() {
+		pkg, perr := registry.LoadPackageManifestFile(target)
+		if perr != nil {
+			fatal(perr)
+		}
+		if verr := registry.ValidateManifestStrict(pkg, *draft); verr != nil {
+			errs = append(errs, verr.Error())
+		}
+		report["packageId"] = pkg.ID
+		report["version"] = pkg.Version
+		report["category"] = pkg.Category
+		report["optionsSchemaCount"] = len(pkg.OptionsSchema)
+	} else {
+		// Check optional manifest.yaml / manifest.json inside dir
+		for _, cand := range []string{"manifest.yaml", "manifest.json"} {
+			mp := filepath.Join(target, cand)
+			if _, serr := os.Stat(mp); serr == nil {
+				pkg, perr := registry.LoadPackageManifestFile(mp)
+				if perr != nil {
+					errs = append(errs, perr.Error())
+				} else if verr := registry.ValidateManifestStrict(pkg, *draft); verr != nil {
+					errs = append(errs, verr.Error())
+				} else {
+					report["manifest"] = cand
+					report["packageId"] = pkg.ID
+				}
+				break
+			}
+		}
+		// Validate directory layout allowlist & preview L1 Lua/JS options discovery (always skip .git + --exclude globs)
+		effectiveExcludes := append([]string{".git"}, excludes...)
+		cleanPrefix := strings.Trim(filepath.ToSlash(strings.TrimSpace(*prefix)), "/")
+		var layoutViolations []string
+		var l1Fields []registry.ScriptOptField
+		_ = filepath.WalkDir(target, func(p string, d fs.DirEntry, werr error) error {
+			if werr != nil {
+				return werr
+			}
+			if p == target {
+				return nil
+			}
+			rel, rerr := filepath.Rel(target, p)
+			if rerr != nil {
+				return nil
+			}
+			slashRel := filepath.ToSlash(rel)
+			if registry.MatchesExcludePattern(slashRel, effectiveExcludes) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() {
+				return nil
+			}
+			if slashRel == "manifest.yaml" || slashRel == "manifest.json" {
+				return nil
+			}
+			checkPath := slashRel
+			if cleanPrefix != "" {
+				checkPath = cleanPrefix + "/" + slashRel
+			}
+			if !registry.IsAllowedPackageInstallPath(checkPath) {
+				layoutViolations = append(layoutViolations, checkPath)
+			}
+			ext := strings.ToLower(filepath.Ext(slashRel))
+			if ext == ".lua" || ext == ".js" || ext == ".mjs" {
+				if raw, rerr := os.ReadFile(p); rerr == nil {
+					base := strings.TrimSuffix(filepath.Base(slashRel), ext)
+					if ext == ".lua" {
+						_, fields := registry.ScanLuaReadOptions(string(raw), base)
+						l1Fields = append(l1Fields, fields...)
+					} else {
+						_, fields := registry.ScanJSReadOptions(string(raw), base)
+						l1Fields = append(l1Fields, fields...)
+					}
+				}
+			}
+			return nil
+		})
+		if len(layoutViolations) > 0 {
+			for _, v := range layoutViolations {
+				errs = append(errs, fmt.Sprintf("disallowed package path %q (allowed: scripts/, script-opts/, script-modules/, shaders/, fonts/, or top-level LICENSE/README)", v))
+			}
+		}
+		riskRep, rerr := registry.ScanDirectoryWithExcludes(target, effectiveExcludes)
+		if rerr != nil {
+			errs = append(errs, rerr.Error())
+		}
+		if cleanPrefix != "" {
+			for i := range riskRep.Findings {
+				riskRep.Findings[i].File = cleanPrefix + "/" + strings.TrimLeft(riskRep.Findings[i].File, "/")
+			}
+		}
+		report["riskReport"] = riskRep
+		report["discoveredL1Fields"] = l1Fields
+	}
+
+	report["ok"] = len(errs) == 0
+	if len(errs) > 0 {
+		report["errors"] = errs
+	}
+	out, _ := json.MarshalIndent(report, "", "  ")
+	fmt.Println(string(out))
+	if len(errs) > 0 {
+		os.Exit(1)
+	}
 }
 
 func runBuildIndex(args []string) {

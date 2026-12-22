@@ -1,80 +1,97 @@
+schemaVersion: 1
 id: tomasklaen/uosc
 namespace: tomasklaen
 slug: uosc
 name: uosc
-displayNameZh: uosc 现代界面
 summary: Feature-rich minimalist proximity-based UI for mpv
-summaryZh: 极简高颜值贴边交互界面、菜单与文件浏览器（主流首选）
+l10n:
+  zh-CN:
+    name: uosc 现代界面
+    summary: 极简高颜值贴边交互界面、菜单与文件浏览器（主流首选）
 category: ui
 version: 5.8.0
 homepage: https://github.com/tomasklaen/uosc
 license: LGPL-3.0
 provides:
 - slot:osc
-requires:
+recommends:
 - po5/thumbfast
-artifacts: []
+scriptOptsName: uosc
 mpvConfPatches:
   border: 'no'
   osc: 'no'
   osd-bar: 'no'
-scriptOptsName: uosc
 optionsSchema:
 - key: timeline_style
   label: Timeline Style
-  labelZh: 进度条样式
   type: select
   default: line
-  choices:
+  options:
   - line
   - bar
+  l10n:
+    zh-CN:
+      label: 进度条样式
 - key: timeline_size
   label: Timeline Size
-  labelZh: 进度条高度(px)
   type: number
   default: '40'
   min: 16
   max: 80
+  l10n:
+    zh-CN:
+      label: 进度条高度(px)
 - key: progress
   label: Mini Progress Bar
-  labelZh: 常驻迷你进度条
   type: select
   default: windowed
-  choices:
+  options:
   - always
   - fullscreen
   - windowed
   - never
+  l10n:
+    zh-CN:
+      label: 常驻迷你进度条
 - key: volume
   label: Volume Control
-  labelZh: 音量滑块位置
   type: select
   default: right
-  choices:
+  options:
   - left
   - right
   - none
+  l10n:
+    zh-CN:
+      label: 音量滑块位置
 - key: top_bar
   label: Top Bar Visibility
-  labelZh: 顶栏显示时机
   type: select
   default: no-border
-  choices:
+  options:
   - never
   - no-border
   - always
+  l10n:
+    zh-CN:
+      label: 顶栏显示时机
 - key: scale
   label: UI Scale
-  labelZh: 界面缩放倍率
   type: number
   default: '1'
   min: 0.5
   max: 2.5
+  l10n:
+    zh-CN:
+      label: 界面缩放倍率
 - key: languages
   label: UI Language
-  labelZh: 菜单语言
   type: string
   default: slang,en
+  l10n:
+    zh-CN:
+      label: 菜单语言
+artifacts: []
 riskBadges:
 - native-binary
 - subprocess-network

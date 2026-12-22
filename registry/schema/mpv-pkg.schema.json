@@ -1,26 +1,75 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://mpvhub.local/registry/schema/mpv-pkg.schema.json",
-  "title": "mpvhub Sharded Package Manifest (manifest.yaml)",
+  "$id": "https://mpvhub.dev/schemas/mpv-pkg.v1.schema.json",
+  "title": "mpvhub Sharded Package Manifest v1 (manifest.yaml)",
   "type": "object",
   "additionalProperties": false,
-  "required": ["id", "namespace", "slug", "name", "summary", "category", "version", "artifacts"],
+  "required": ["schemaVersion", "id", "namespace", "slug", "name", "summary", "category", "version", "artifacts"],
   "properties": {
-    "id": { "type": "string", "pattern": "^[a-z0-9-]+/[a-z0-9-]+$" },
-    "namespace": { "type": "string", "pattern": "^[a-z0-9-]+$" },
-    "slug": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9_-]{0,63}$" },
+    "namespace": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,31}$" },
+    "slug": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
     "name": { "type": "string", "minLength": 1 },
-    "displayNameZh": { "type": "string" },
     "summary": { "type": "string", "minLength": 1 },
-    "summaryZh": { "type": "string" },
-    "category": { "type": "string", "enum": ["ui", "script", "shader", "extension"] },
-    "version": { "type": "string", "minLength": 1 },
+    "l10n": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "summary": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "category": { "type": "string", "enum": ["ui", "script", "shader", "font", "extension"] },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "minMpvVersion": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+    },
+    "minMpvhubVersion": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+    },
     "homepage": { "type": "string", "pattern": "^https://" },
     "license": { "type": "string" },
-    "provides": { "type": "array", "items": { "type": "string", "pattern": "^slot:[a-z0-9-]+$" } },
-    "requires": { "type": "array", "items": { "type": "string", "pattern": "^[a-z0-9-]+/[a-z0-9-]+$" } },
-    "scriptOptsName": { "type": "string" },
-    "studioExtension": { "type": "boolean" },
+    "provides": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "oneOf": [
+          { "enum": ["slot:osc", "slot:thumbnailer", "slot:subtitle-search", "slot:danmaku", "slot:playlist", "slot:media-browser", "slot:sponsor-skip", "slot:lyrics"] },
+          { "pattern": "^slot:[a-z0-9][a-z0-9-]{0,31}\\.[a-z0-9][a-z0-9-]{0,31}$" }
+        ]
+      }
+    },
+    "requires": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9_-]{0,63}(>=(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?)?$"
+      }
+    },
+    "recommends": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9_-]{0,63}$" }
+    },
+    "scriptOptsName": { "type": "string", "pattern": "^[a-zA-Z0-9._-]+$" },
+    "extension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol"],
+      "properties": {
+        "protocol": { "type": "string", "const": "ext-v1" },
+        "configFile": { "type": "string", "pattern": "^script-opts/.+" },
+        "configMode": { "type": "string", "enum": ["0600", "0644"] }
+      }
+    },
     "riskBadges": {
       "type": "array",
       "items": { "type": "string", "enum": ["pure-script", "subprocess-network", "native-binary"] }
@@ -29,9 +78,18 @@
       "type": "object",
       "additionalProperties": { "type": "string" }
     },
-    "shaderFiles": {
+    "shaders": {
       "type": "array",
-      "items": { "type": "string", "pattern": "^~~/shaders/.+" }
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "stage"],
+        "properties": {
+          "path": { "type": "string", "pattern": "^~~/shaders/[A-Za-z0-9._/-]+$" },
+          "stage": { "type": "string", "enum": ["pre-scale", "chroma-upscale", "luma-upscale", "post-scale", "sharpen"] },
+          "order": { "type": "integer" }
+        }
+      }
     },
     "inputBindings": {
       "type": "array",
@@ -53,15 +111,44 @@
         "additionalProperties": false,
         "required": ["key", "label", "type"],
         "properties": {
-          "key": { "type": "string", "minLength": 1 },
+          "key": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*$" },
           "label": { "type": "string", "minLength": 1 },
-          "labelZh": { "type": "string" },
           "description": { "type": "string" },
-          "type": { "type": "string", "enum": ["bool", "number", "string", "color", "select"] },
+          "placeholder": { "type": "string" },
+          "type": { "type": "string", "enum": ["bool", "number", "range", "string", "secret", "color", "select"] },
           "default": { "type": "string" },
-          "choices": { "type": "array", "items": { "type": "string" } },
+          "options": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                { "type": "string" },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["value", "label"],
+                  "properties": {
+                    "value": { "type": ["string", "number"] },
+                    "label": { "type": "string", "minLength": 1 }
+                  }
+                }
+              ]
+            }
+          },
           "min": { "type": "number" },
-          "max": { "type": "number" }
+          "max": { "type": "number" },
+          "step": { "type": "number" },
+          "unit": { "type": "string" },
+          "l10n": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "label": { "type": "string", "minLength": 1 },
+                "description": { "type": "string" }
+              }
+            }
+          }
         }
       }
     },
@@ -79,8 +166,9 @@
           "mirrorPath": { "type": "string" },
           "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
           "size": { "type": "integer", "minimum": 1 },
-          "format": { "type": "string", "enum": ["tar.gz", "zip"] },
-          "executables": { "type": "array", "items": { "type": "string" } }
+          "format": { "type": "string", "enum": ["tar.gz", "tgz", "zip"] },
+          "executables": { "type": "array", "items": { "type": "string" } },
+          "nativeLibs": { "type": "array", "items": { "type": "string" } }
         }
       }
     }

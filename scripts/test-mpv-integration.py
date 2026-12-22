@@ -607,29 +607,100 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
         assert st == 200 and json.loads(raw)["csrfToken"] == admin_csrf, "F5 session CSRF recovery failed"
 
         # Verify BOTH real mpv windows discovered via runtimehub (zero port clash!)
+        # PLUS attach a SECOND independent L3 ext-v1 service (over TCP loopback + 64-hex secret)
+        # to the SAME mpv window (p6a) to prove 1 mpv window mounts N concurrent L3 plugins cleanly!
+        second_sec = "a" * 64
+        second_started = int(time.time() * 1000)
+        second_inst_id = "pyext01"
+
+        class SecondExtHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+            def _auth_ok(self):
+                return self.headers.get("Authorization") == f"Bearer {second_sec}"
+            def _json(self, code, obj):
+                data = json.dumps(obj).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            def do_GET(self):
+                if not self._auth_ok():
+                    self._json(401, {"code": "unauthorized", "error": "unauthorized"})
+                    return
+                if self.path == "/ext/v1/ping":
+                    self._json(200, {"protocolVersion": "ext-v1", "instanceId": second_inst_id, "startedAt": second_started, "pluginId": "demo/second-ext"})
+                elif self.path == "/ext/v1/admin/schema":
+                    self._json(200, {"protocolVersion": "ext-v1", "schemaVersion": 1, "pluginId": "demo/second-ext", "displayName": "Second Ext", "values": {"flag": True}, "groups": [{"id": "g", "title": "General", "fields": [{"key": "flag", "label": "Flag", "type": "bool"}]}]})
+                elif self.path == "/ext/v1/companion/manifest":
+                    self._json(200, {"protocolVersion": "ext-v1", "schemaVersion": 1, "pluginId": "demo/second-ext", "displayName": "Second Ext", "tabs": [{"id": "ctrl", "label": "Controls", "primitive": "controls", "toggles": [{"key": "flag", "onLabel": "On", "offLabel": "Off"}]}]})
+                elif self.path == "/ext/v1/companion/state":
+                    self._json(200, {"flag": True})
+                else:
+                    self._json(404, {"error": "not_found"})
+
+        second_srv = QuietHTTPServer(("127.0.0.1", 0), SecondExtHandler)
+        second_port = second_srv.server_address[1]
+        threading.Thread(target=second_srv.serve_forever, daemon=True).start()
+        second_reg_path = os.path.join(m1a_rt_dir, "instances", f"{second_inst_id}.json")
+        with open(second_reg_path, "w", encoding="utf-8") as fh:
+            json.dump({
+                "instanceId": second_inst_id,
+                "role": "extension",
+                "pid": os.getpid(),
+                "mpvPid": p6a.pid,
+                "mpvSocket": sock6a,
+                "mpvConfigDir": m1a_cfg_dir,
+                "rpcNetwork": "tcp",
+                "rpcAddr": f"127.0.0.1:{second_port}",
+                "rpcSecret": second_sec,
+                "startedAt": second_started,
+                "extensions": [{
+                    "protocolVersion": "ext-v1",
+                    "pluginId": "demo/second-ext",
+                    "displayName": "Second Ext",
+                    "capabilities": {"adminSchema": True, "companionManifest": True, "companionState": True},
+                }],
+            }, fh)
+
         st, raw, _, _, _ = http_req(admin_host, "GET", "/api/admin/instances", headers={"Cookie": admin_cookie})
         assert st == 200, f"list instances failed: {st}"
         insts = json.loads(raw)["instances"]
-        assert len(insts) == 2, f"expected 2 live mpv instances, got {len(insts)}: {insts}"
-        inst_a = insts[0]["instanceId"]
+        assert len(insts) == 2, f"expected 2 live mpv windows, got {len(insts)}: {insts}"
+        win_a = next((i for i in insts if i["mpvPid"] == p6a.pid), None)
+        assert win_a is not None, f"missing window for mpv6a pid {p6a.pid}: {insts}"
+        ext_ids_a = sorted(e["pluginId"] for e in win_a.get("extensions", []))
+        assert ext_ids_a == ["demo/second-ext", "uvu/uvu-anime"], f"expected BOTH concurrent L3 extensions on window A, got {ext_ids_a}"
+        inst_a = win_a["instanceId"]
 
-        # Verify live danmaku tuning via generic ext-v1 proxy (client NEVER specifies endpoint!) updates real mpv without touching disk!
+        # Verify `mpvhub ext-check` passes against live running extensions!
+        chk_out = subprocess.check_output(
+            [mpvhub_bin, "ext-check", f"--runtime-dir={m1a_rt_dir}", "--json"],
+            env=env_m1a, text=True,
+        )
+        chk_res = json.loads(chk_out)
+        assert len(chk_res) >= 2 and all(r["ok"] for r in chk_res), f"ext-check failed: {chk_res}"
+
+        # Verify flat JSON live danmaku tuning via generic ext-v1 proxy updates real mpv without touching disk!
         st, raw, _, _, _ = http_req(
             admin_host, "POST", f"/api/admin/ext/{inst_a}/uvu/uvu-anime/tune",
-            {"patch": {"danmakuOffsetSec": 2.5, "danmakuOpacity": 0.55}},
+            {"danmakuOffsetSec": 2.5, "danmakuOpacity": 0.55},
             headers={"Cookie": admin_cookie, "X-CSRF-Token": admin_csrf},
         )
         assert st == 200, f"live tune failed: {st} {raw}"
         cfg_file = os.path.join(m1a_cfg_dir, "script-opts", "uvu_plugin.json")
         assert not os.path.exists(cfg_file), "live tune must NEVER write config file to disk!"
 
-        # Save via Admin ext-v1 save -> validates via plugin RPC & writes uvu_plugin.json atomically
+        # Save via Admin ext-v1 save -> validates via plugin RPC, writes uvu_plugin.json with 0600 mode, and reloads!
         st, raw, _, _, _ = http_req(
             admin_host, "GET", f"/api/admin/ext/{inst_a}/uvu/uvu-anime/schema",
             headers={"Cookie": admin_cookie},
         )
         assert st == 200, f"ext schema failed: {st}"
         schema_obj = json.loads(raw)
+        assert schema_obj.get("protocolVersion") == "ext-v1" and schema_obj.get("schemaVersion") == 1
+        assert "secretState" in schema_obj and "actions" in schema_obj and "statusItems" in schema_obj
         vals = schema_obj["values"]
         vals["danmakuOpacity"] = 0.62
         st, raw, _, _, _ = http_req(
@@ -638,7 +709,18 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
             headers={"Cookie": admin_cookie, "X-CSRF-Token": admin_csrf},
         )
         assert st == 200 and os.path.isfile(cfg_file), f"ext save failed: {st} {raw}"
+        save_resp = json.loads(raw)
+        assert save_resp.get("reloadedCount", 0) >= 1, f"expected reloadedCount >= 1: {save_resp}"
+        assert (os.stat(cfg_file).st_mode & 0o777) == 0o600, f"expected 0600 mode on secret config, got {oct(os.stat(cfg_file).st_mode)}"
         assert abs(json.load(open(cfg_file))["danmakuOpacity"] - 0.62) < 1e-6
+
+        # Verify Admin action endpoint works
+        st, raw, _, _, _ = http_req(
+            admin_host, "POST", f"/api/admin/ext/{inst_a}/uvu/uvu-anime/action",
+            {"actionId": "clear_cache"},
+            headers={"Cookie": admin_cookie, "X-CSRF-Token": admin_csrf},
+        )
+        assert st == 200 and json.loads(raw).get("ok") is True, f"ext admin action failed: {st} {raw}"
 
         # Start Opt-in Companion Plane -> verify pure-Go SVG QR + pair + lazy Bangumi comments + route isolation
         st, raw, _, _, _ = http_req(
@@ -661,22 +743,27 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
         comp_cookie = c_cookies[0].split(";", 1)[0]
         comp_csrf = json.loads(raw)["csrfToken"]
 
-        # Verify data-driven Companion manifest contains self-describing tabs, targets, sliders & quickActions
+        # Verify Companion instances list strips all Admin private fields (configFile/configMode/adminSchema)!
+        st, raw, _, _, _ = http_req(comp_host, "GET", "/api/companion/instances", headers={"Cookie": comp_cookie})
+        assert st == 200 and len(json.loads(raw)["instances"]) == 2
+        assert b"uvu_plugin.json" not in raw and b"adminSchema" not in raw and b"0600" not in raw, f"Companion leaked Admin metadata: {raw}"
+
+        # Verify data-driven frozen ext-v1 Companion manifest (browser + controls + thread-list + article-list)
         st, raw, _, _, _ = http_req(
-            comp_host, "GET", f"/api/companion/instances/{inst_a}/ext/uvu/uvu-anime/v1/companion/manifest",
+            comp_host, "GET", f"/api/companion/instances/{inst_a}/ext/uvu/uvu-anime/ext/v1/companion/manifest",
             headers={"Cookie": comp_cookie},
         )
         assert st == 200, f"companion manifest failed: {st} {raw}"
         c_manifest = json.loads(raw)
-        assert len(c_manifest.get("tabs", [])) == 4 and len(c_manifest.get("quickActions", [])) >= 1, f"unexpected manifest: {c_manifest}"
+        assert c_manifest.get("protocolVersion") == "ext-v1" and c_manifest.get("schemaVersion") == 1
+        prims = {t["primitive"] for t in c_manifest.get("tabs", [])}
+        assert prims == {"thread-list", "article-list", "browser", "controls"}, f"unexpected primitives: {prims}"
 
-        # Companion sees both mpv windows & triggers lazy Bangumi comments (ready!)
-        st, raw, _, _, _ = http_req(comp_host, "GET", "/api/companion/instances", headers={"Cookie": comp_cookie})
-        assert st == 200 and len(json.loads(raw)["instances"]) == 2
+        # Companion triggers lazy Bangumi comments & verifies string IDs + typed RichText AST
         comments_ready = None
         for _ in range(25):
             st, raw, _, _, _ = http_req(
-                comp_host, "GET", f"/api/companion/instances/{inst_a}/ext/uvu/uvu-anime/v1/ext/comments",
+                comp_host, "GET", f"/api/companion/instances/{inst_a}/ext/uvu/uvu-anime/ext/v1/companion/comments",
                 headers={"Cookie": comp_cookie},
             )
             assert st == 200, f"companion comments failed: {st} {raw}"
@@ -686,23 +773,32 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
                 break
             time.sleep(0.15)
         assert comments_ready and comments_ready["total"] == 2, f"lazy Bangumi comments did not reach ready: {comments_ready}"
-        # Verify neutral ext-v1 wire schema (`items`) & typed RichText AST JSON (no raw HTML)
+        assert isinstance(comments_ready["items"][0]["id"], str), f"expected string ID in thread-list: {comments_ready['items'][0]}"
         first_nodes = comments_ready["items"][0]["content"]["nodes"]
         assert any(n.get("kind") == "styled" and n.get("style") == "SPOILER" for n in first_nodes), f"unexpected RichText AST: {first_nodes}"
 
-        # Verify Companion blocks non-whitelisted /v1/config/reload (403)
+        # Verify Companion blocks /ext/v1/admin/reload with 403
         st, _, _, _, _ = http_req(
-            comp_host, "POST", f"/api/companion/instances/{inst_a}/ext/uvu/uvu-anime/v1/config/reload",
+            comp_host, "POST", f"/api/companion/instances/{inst_a}/ext/uvu/uvu-anime/ext/v1/admin/reload",
             {}, headers={"Cookie": comp_cookie, "X-CSRF-Token": comp_csrf},
         )
-        assert st == 403, f"Companion must block /v1/config/reload with 403, got {st}"
+        assert st == 403, f"Companion must block /ext/v1/admin/reload with 403, got {st}"
 
-        # Verify whitelisted Companion playback toggle works
+        # Verify direct mpvSocket window /playback toggle works AND extension /ext/v1/companion/action works independently!
         st, raw, _, _, _ = http_req(
             comp_host, "POST", f"/api/companion/instances/{inst_a}/playback",
             {"action": "toggle_pause"}, headers={"Cookie": comp_cookie, "X-CSRF-Token": comp_csrf},
         )
         assert st == 200 and json.loads(raw)["paused"] is False
+        st, raw, _, _, _ = http_req(
+            comp_host, "POST", f"/api/companion/instances/{inst_a}/ext/uvu/uvu-anime/ext/v1/companion/action",
+            {"actionId": "offset_delta", "value": 0.5}, headers={"Cookie": comp_cookie, "X-CSRF-Token": comp_csrf},
+        )
+        assert st == 200 and json.loads(raw).get("ok") is True
+
+        second_srv.shutdown()
+        if os.path.exists(second_reg_path):
+            os.remove(second_reg_path)
 
         ipc6a.cmd("quit")
         ipc6b.cmd("quit")
@@ -932,6 +1028,7 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
         "serial": 5,
         "packages": [
             {
+                "schemaVersion": 1,
                 "id": "demo/hello-m2",
                 "namespace": "demo",
                 "slug": "hello-m2",
@@ -954,6 +1051,7 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
                 }],
             },
             {
+                "schemaVersion": 1,
                 "id": "demo/test-shader",
                 "namespace": "demo",
                 "slug": "test-shader",
@@ -962,7 +1060,7 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
                 "category": "shader",
                 "version": "1.0.0",
                 "riskBadges": pack2["riskReport"]["badges"],
-                "mpvConfPatches": {"glsl-shaders": "~~/shaders/m2_noop.glsl"},
+                "shaders": [{"path": "~~/shaders/m2_noop.glsl", "stage": "luma-upscale", "order": 10}],
                 "artifacts": [{
                     "os": "any",
                     "arch": "any",
@@ -987,21 +1085,21 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
     with open(raw_idx_path, "w", encoding="utf-8") as fh:
         json.dump(raw_idx, fh)
 
-    subprocess.run(
-        [regtool_bin, "build-index", "--input", raw_idx_path, "--out-dir", reg_web,
-         "--serial", "5", "--ttl-days", "14", "--key", f"e2e-k1:{priv_path}"],
-        check=True, stdout=subprocess.PIPE,
-    )
-    subprocess.run(
-        [regtool_bin, "verify", "--dir", reg_web, "--min-serial", "5",
-         "--pubkey", os.path.join(keys_dir, "e2e-k1.pub.json")],
-        check=True, stdout=subprocess.PIPE,
-    )
-
     env_m2 = env_base.copy()
     env_m2["MPVHUB_REGISTRY_URL"] = f"http://127.0.0.1:{reg_port}"
     env_m2["MPVHUB_REGISTRY_PUBKEY"] = f"e2e-k1:{pub_info['publicKeyHex']}"
     env_m2["MPVHUB_REGISTRY_ALLOW_LOOPBACK"] = "1"
+
+    subprocess.run(
+        [regtool_bin, "build-index", "--input", raw_idx_path, "--out-dir", reg_web,
+         "--serial", "5", "--ttl-days", "14", "--key", f"e2e-k1:{priv_path}"],
+        env=env_m2, check=True, stdout=subprocess.PIPE,
+    )
+    subprocess.run(
+        [regtool_bin, "verify", "--dir", reg_web, "--min-serial", "5",
+         "--pubkey", os.path.join(keys_dir, "e2e-k1.pub.json")],
+        env=env_m2, check=True, stdout=subprocess.PIPE,
+    )
 
     p_studio3 = subprocess.Popen(
         [mpvhub_bin, "studio", "--no-browser", "--no-idle-exit",
@@ -1045,7 +1143,7 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
         st, raw, _ = req3("POST", "/api/admin/store/plan", {"recipeId": "m2-e2e-recipe"}, headers=auth3)
         assert st == 200
         plan_resp = json.loads(raw)
-        assert len(plan_resp["plan"]["actions"]) == 2 and "glsl-shaders" in plan_resp["managedDiff"]
+        assert len(plan_resp["plan"]["actions"]) == 2 and "glsl-shaders-append" in plan_resp["managedDiff"] and "Alt+h" in plan_resp.get("inputConfDiff", ""), f"unexpected plan diffs: {plan_resp}"
 
         st, raw, _ = req3("POST", "/api/admin/store/apply", {"recipeId": "m2-e2e-recipe"}, headers=auth3)
         assert st == 200, f"M2 recipe apply failed: {st} {raw}"
@@ -1125,6 +1223,20 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
 
         cli_list = json.loads(subprocess.check_output([mpvhub_bin, "list", f"--mpv-config-dir={m2_cfg_dir}", "--json"], env=env_m2, text=True))
         assert len(cli_list["packages"]) == 0, f"expected 0 installed packages after uninstall, got {cli_list}"
+
+        # 8g. CLI `mpvhub-regtool lint` + `mpvhub install --local` DX check
+        local_manifest = os.path.join(m2_root, "hello-m2.manifest.json")
+        with open(local_manifest, "w", encoding="utf-8") as fh:
+            json.dump(raw_idx["packages"][0], fh)
+        subprocess.run([regtool_bin, "lint", "--draft", local_manifest], env=env_m2, check=True, stdout=subprocess.PIPE)
+        subprocess.run([regtool_bin, "lint", "--draft", pkg1_src], env=env_m2, check=True, stdout=subprocess.PIPE)
+        local_cfg = os.path.join(m2_root, "local_cfg")
+        os.makedirs(local_cfg, exist_ok=True)
+        subprocess.run(
+            [mpvhub_bin, "install", "--local", f"--mpv-config-dir={local_cfg}", f"--mpv-bin={mpv_bin}", local_manifest, pkg1_tgz],
+            env=env_m2, check=True, stdout=subprocess.PIPE,
+        )
+        assert os.path.isfile(os.path.join(local_cfg, "scripts", "hello_m2.lua")), "install --local did not install hello_m2.lua"
 
         p_studio3.terminate()
         p_studio3.wait(timeout=5)
