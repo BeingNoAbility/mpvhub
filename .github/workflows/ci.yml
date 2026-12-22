@@ -1,4 +1,4 @@
-name: mpvhub & UvU Anime CI
+name: mpvhub & Plugins CI
 
 on:
   push:
@@ -21,7 +21,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: daemon/go.mod
+          go-version-file: go.mod
           cache: false
 
       - name: Set up Node.js
@@ -53,33 +53,33 @@ jobs:
               ):
                   bad.append(path)
           assert not bad, f"Compiled binaries must NOT be tracked in Git: {bad}"
-          gomod = open("daemon/go.mod", encoding="utf-8").read()
-          assert "require " not in gomod and "require(" not in gomod, "daemon/go.mod must have ZERO external dependencies!"
+          gomod = open("go.mod", encoding="utf-8").read()
+          assert "require " not in gomod and "require(" not in gomod and "replace " not in gomod, "go.mod must have ZERO external dependencies!"
           print(f"OK: {len(tracked)} tracked files verified clean (0 binaries, 0 external Go deps)")
           PY
 
-      - name: Validate canonical settings schema & zero orphan fixtures
+      - name: Validate uvu-anime canonical settings schema & zero orphan fixtures
         run: |
           TMP_JSON="$(mktemp /tmp/uvu-anime-settings-XXXXXX.json)"
           trap 'rm -f "$TMP_JSON"' EXIT
-          (cd daemon && go run ./cmd/uvu-anime --dump-canonical-settings > "$TMP_JSON")
+          go run ./plugins/uvu-anime/cmd/uvu-anime --dump-canonical-settings > "$TMP_JSON"
           python3 - "$TMP_JSON" <<'PY'
           import glob, json, os, sys
           from jsonschema import Draft202012Validator
 
-          schema = json.load(open("spec/schemas/settings.schema.json", encoding="utf-8"))
+          schema = json.load(open("plugins/uvu-anime/spec/schemas/settings.schema.json", encoding="utf-8"))
           Draft202012Validator.check_schema(schema)
           Draft202012Validator(schema).validate(json.load(open(sys.argv[1], encoding="utf-8")))
-          print("OK: canonical Go settings validated against spec/schemas/settings.schema.json")
+          print("OK: canonical Go settings validated against plugins/uvu-anime/spec/schemas/settings.schema.json")
 
-          fixtures = sorted(glob.glob("spec/fixtures/*.json"))
-          assert fixtures, "Missing spec/fixtures/*.json"
-          go_parity = open("daemon/parity_test.go", encoding="utf-8").read()
+          fixtures = sorted(glob.glob("plugins/uvu-anime/spec/fixtures/*.json"))
+          assert fixtures, "Missing plugins/uvu-anime/spec/fixtures/*.json"
+          go_parity = open("plugins/uvu-anime/tests/parity_test.go", encoding="utf-8").read()
           for ff in fixtures:
               name = os.path.basename(ff)
               json.load(open(ff, encoding="utf-8"))
-              assert name in go_parity, f"Orphan fixture {ff}: not referenced in daemon/parity_test.go"
-          print(f"OK: {len(fixtures)} fixtures validated and referenced by daemon/parity_test.go")
+              assert name in go_parity, f"Orphan fixture {ff}: not referenced in plugins/uvu-anime/tests/parity_test.go"
+          print(f"OK: {len(fixtures)} fixtures validated and referenced by plugins/uvu-anime/tests/parity_test.go")
           PY
 
       - name: Validate sharded registry manifests & recipes against JSON Schemas
@@ -90,11 +90,10 @@ jobs:
 
       - name: Run pure-Go no-Node fallback compile, Go vet & unit/security/purity tests (-race)
         run: |
-          cd daemon
           go vet ./...
           go build -o /dev/null ./cmd/mpvhub
-          go build -o /dev/null ./cmd/uvu-anime
           go build -o /dev/null ./cmd/mpvhub-regtool
+          go build -o /dev/null ./plugins/uvu-anime/cmd/uvu-anime
           go test -count=1 -v -race ./...
 
       - name: Build Preact WebUI & enforce XSS + gzip size budgets (<= 150 KiB total, <= 40 KiB companion)
@@ -109,7 +108,7 @@ jobs:
               if os.path.isfile(src):
                   txt = open(src, encoding="utf-8").read()
                   assert "dangerouslySetInnerHTML" not in txt, f"Forbidden dangerouslySetInnerHTML in {src}"
-          dist = os.path.abspath("../daemon/webui/dist")
+          dist = os.path.abspath("dist")
           total_gz, comp_gz = 0, 0
           for f in sorted(glob.glob(os.path.join(dist, "**", "*.*"), recursive=True)):
               if not f.endswith((".js", ".css", ".html")):
@@ -126,19 +125,13 @@ jobs:
 
       - name: Run cross-platform Go vet & test compile checks (windows/amd64, windows/arm64, darwin/arm64)
         run: |
-          cd daemon
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags embed_webui -o /dev/null ./cmd/mpvhub
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /dev/null ./cmd/uvu-anime
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /dev/null ./cmd/mpvhub-regtool
-          GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go vet ./...
-          GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build -tags embed_webui -o /dev/null ./cmd/mpvhub
-          GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./cmd/uvu-anime
-          GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./cmd/mpvhub-regtool
-          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet ./...
-          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -tags embed_webui -o /dev/null ./cmd/mpvhub
-          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./cmd/uvu-anime
-          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./cmd/mpvhub-regtool
+          for pair in "windows amd64" "windows arm64" "darwin arm64"; do
+            read -r goos goarch <<< "$pair"
+            GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go vet ./...
+            GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -tags embed_webui -o /dev/null ./cmd/mpvhub
+            GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -o /dev/null ./cmd/mpvhub-regtool
+            GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -o /dev/null ./plugins/uvu-anime/cmd/uvu-anime
+          done
 
       - name: Run portable vanilla mpv IPC & dual-plane integration tests
         run: python3 scripts/test-mpv-integration.py
@@ -146,7 +139,6 @@ jobs:
       - name: Cross-compile dual binaries (mpvhub + uvu-anime across linux/darwin/windows)
         run: |
           mkdir -p dist/binaries
-          cd daemon
           build_bin() {
             local pkg="$1"
             local tags="$2"
@@ -158,9 +150,9 @@ jobs:
               ldflags="-s -w -H=windowsgui"
             fi
             if [[ -n "$tags" ]]; then
-              CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -tags "$tags" -ldflags="$ldflags" -o "../dist/binaries/$out" "$pkg"
+              CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -tags "$tags" -ldflags="$ldflags" -o "dist/binaries/$out" "$pkg"
             else
-              CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="$ldflags" -o "../dist/binaries/$out" "$pkg"
+              CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="$ldflags" -o "dist/binaries/$out" "$pkg"
             fi
           }
           for pair in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64" "windows amd64" "windows arm64"; do
@@ -168,13 +160,13 @@ jobs:
             ext=""
             [[ "$goos" == "windows" ]] && ext=".exe"
             build_bin ./cmd/mpvhub embed_webui "$goos" "$goarch" "mpvhub-${goos}-${goarch}${ext}"
-            build_bin ./cmd/uvu-anime "" "$goos" "$goarch" "uvu-anime-${goos}-${goarch}${ext}"
+            build_bin ./plugins/uvu-anime/cmd/uvu-anime "" "$goos" "$goarch" "uvu-anime-${goos}-${goarch}${ext}"
           done
-          cp ../mpvhub.lua ../uvu_plugin.lua ../README.md ../LICENSE ../THIRD-PARTY-LICENSES.txt ../dist/binaries/
-          (cd ../dist/binaries && sha256sum * > SHA256SUMS.txt)
+          cp lua/mpvhub.lua plugins/uvu-anime/uvu_plugin.lua README.md LICENSE THIRD-PARTY-LICENSES.txt dist/binaries/
+          (cd dist/binaries && sha256sum * > SHA256SUMS.txt)
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: mpvhub-uvu-anime-binaries
+          name: mpvhub-and-plugins-binaries
           path: dist/binaries/

@@ -2,12 +2,12 @@ id: uvu/uvu-anime
 namespace: uvu
 slug: uvu-anime
 name: UvU Anime
-displayNameZh: UvU 弹幕与 Bangumi 评论（官方旗舰）
+displayNameZh: UvU 弹幕与 Bangumi 评论
 summary: Cross-platform Danmaku (Dandanplay) + Bangumi Comments HUD & Phone Companion
-summaryZh: 三档无损弹幕渲染 + Bangumi 单集评论/长评 + 手机副屏伴侣（官方 1 号旗舰）
-category: flagship
+summaryZh: 三档无损弹幕渲染 + Bangumi 单集评论/长评 + 手机副屏联动扩展
+category: extension
 version: 0.2.0
-homepage: https://github.com/BeingNoAbility/mpvhub
+homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/uvu-anime
 license: MIT
 provides:
 - slot:danmaku

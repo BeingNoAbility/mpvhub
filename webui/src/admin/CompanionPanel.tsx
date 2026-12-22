@@ -103,7 +103,7 @@ export function CompanionPanel({
         <div>
           <h2 style={{ margin: '0 0 4px' }}>手机副屏伴侣（Opt-in 物理隔离局域网面）</h2>
           <div class="small muted">
-            独立端口与路由表，零写盘、零安装、零文件浏览接口；仅提供多窗口播控、评论长评阅读与内存级弹幕微调。
+            独立端口与路由表，零写盘、零安装、零文件浏览接口；仅提供多窗口播控与扩展插件声明的只读视图及内存级微调。
           </div>
         </div>
         <div class="row">

@@ -1,0 +1,101 @@
+# UvU Anime Plugin for `mpv` (`uvu_plugin.lua` + `uvu-anime`)
+
+> 返回主仓库导航：[`mpvhub` README](../../README.md) · [插件目录总览](../README.md)
+
+一款面向原版上游 **`mpv >= 0.37`**（Linux / macOS / Windows）的独立跨平台弹幕与 Bangumi 评论插件，不魔改 `mpv` 二进制，支持三档无损弹幕渲染、OSD 评论/长评阅读器，并可通过 `ext-v1` 本地协议无缝接入 [`mpvhub`](../../README.md) 的可视化调参面板与手机副屏伴侣。
+
+> **上游溯源**：源自 [UvU-Player](https://github.com/BeingNoAbility/UvU-Player) commit `8b64dc5`（归档标签 `archive/desktop-mpv-final`）。详见 [spec/UPSTREAM.md](spec/UPSTREAM.md)。
+
+---
+
+## 构建守护进程
+
+在仓库根目录执行（需要 **Go 1.22+**，零外部依赖）：
+
+```bash
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o uvu-anime ./plugins/uvu-anime/cmd/uvu-anime
+
+# Windows 无黑框 GUI 构建：
+# CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H=windowsgui" -o uvu-anime.exe ./plugins/uvu-anime/cmd/uvu-anime
+```
+
+## 安装到 `mpv`
+
+下载对应平台的 `uvu-anime-<tag>-<os>-<arch>.{tar.gz,zip}` 发布归档，解压其中的 `uvu/` 目录到 `mpv` 的 `scripts/` 目录（使 `scripts/uvu/main.lua` 与 `scripts/uvu/uvu-anime(.exe)` 同级）：
+
+```bash
+# Linux / macOS
+mkdir -p ~/.config/mpv/scripts/uvu
+cp plugins/uvu-anime/uvu_plugin.lua ~/.config/mpv/scripts/uvu/main.lua
+cp uvu-anime ~/.config/mpv/scripts/uvu/uvu-anime
+# macOS 未公证二进制首次放行：
+# xattr -dr com.apple.quarantine ~/.config/mpv/scripts/uvu/uvu-anime
+
+# Windows: %APPDATA%\mpv\scripts\uvu\（或便携版 <mpv_dir>\portable_config\scripts\uvu\）
+```
+
+或者开发期单文件临时挂载（`--script` 会自动发现同目录下的 `uvu-anime`）：
+
+```bash
+mpv --script=./plugins/uvu-anime/uvu_plugin.lua /path/to/video.mkv
+```
+
+---
+
+## 快捷键
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `Shift+C` (`C`) | 打开/关闭 Bangumi 单集评论与条目长评 OSD 抽屉（首次打开懒加载归属） |
+| `Shift+M` (`M`) | 打开免输入法分页手动匹配选择器（弹幕与 Bangumi 条目） |
+| `Shift+D` (`D`) | 开关弹幕显示 |
+| `Alt+[` / `Alt+]` | 弹幕时间轴微调 `-0.5s` / `+0.5s`（范围 `[-60s, +60s]`） |
+| `j` / `J` | 切换主字幕轨并自动跳过注入的 `UvU Danmaku` 轨（可在 `script-opts/uvu_plugin.conf` 自定义 `key_sub_next` / `key_sub_prev`） |
+| `Alt+j` / `Alt+J` | `mpv >= 0.39` 切换次字幕轨并跳过主轨与弹幕轨（`key_sec_sub_next` / `key_sec_sub_prev`） |
+| HUD 内按键 (`C` / `M`) | `↑/↓` 或滚轮滚动，`←/→` 切页或切标签，`Tab` 切换目标，`PgUp`/`PgDn` 翻页，`1-8` 当页快选，`Backspace` 返回，`Enter` 查看详情/确认，`S` 切换评论排序（默认/热门/最新），`P` 开关剧透遮罩（`[mask]`），`O` 浏览器打开条目页，`B` 跳转 Bangumi 手动绑定，`K` 关键词搜索（支持 `mp.input` 或原生系统弹窗 `prefer_external_prompt=yes` / `UVU_PROMPT_CMD`），`R` 刷新，`Esc` 关闭 |
+
+---
+
+## 三档无损弹幕渲染架构
+
+1. **`sub-add` 模式**：当前未启用主字幕（`sid == no`）且开启字幕可见性时启用——生成适配视频宽高比（`video-params/aspect`）的原生 libass `\move()` 弹幕轨，自动保存并恢复用户原有的 `sub-ass-override`。
+2. **`secondary-sub` 模式（`mpv >= 0.39`）**：已有主字幕且 `secondary-sid` 空闲时启用——通过 `sub-add <tmp.ass> auto` 挂载到次字幕轨并设置 `secondary-sub-ass-override=no`（退出、切换或被用户占用时自动还原），绝不劫持主字幕。
+3. **`osd-pos` 模式（全版本兜底 / `mpv 0.37–0.38`）**：次字幕不可用、`sub-visibility=no` 或用户已占用 `secondary-sid` 时自动切换——在字幕安全区（默认顶部 78%）以自适应 60 FPS（暂停 4 Hz）`osd-overlay("ass-events")` 渲染，不触碰任何字幕轨。
+
+---
+
+## 配置与环境变量
+
+JSON 配置默认从 `mpv` 活动配置根目录加载（`~~/script-opts/uvu_plugin.json`）：
+
+- **弹幕外观与过滤**：`danmakuFontName`、`hudFontName`、`danmakuFontSize`、`danmakuOpacity`、`danmakuDurationSec`、`danmakuMaxLines`、`danmakuAreaRatio`（`0.25..1.0`）、`danmakuChConvert`（`0` 原文 / `1` 简体 / `2` 繁体）、`danmakuBlockedKeywords`（支持 `re:<regex>`）、`danmakuBlockedSources`、`danmakuDiskCacheEnabled`、`hashTimeoutMillis`
+- **评论 HUD**：`bangumiCommentsEnabled`、`commentsAutoPause`
+- **Lua 选项（`~~/script-opts/uvu_plugin.conf`）**：`prefer_external_prompt=yes`、`key_comments`、`key_manual`、`key_danmaku`、`key_offset_minus`、`key_offset_plus`、`key_sub_next`、`key_sub_prev`、`key_sec_sub_next`、`key_sec_sub_prev`
+- **常用环境变量覆盖**：
+  - `UVU_DANMAKU_FONT` / `UVU_HUD_FONT` / `UVU_DANMAKU_CH_CONVERT` / `UVU_DANMAKU_DISK_CACHE` / `UVU_COMMENTS_AUTO_PAUSE`
+  - `UVU_NETWORK_PROXY`（支持 `http://host:port` / `socks5://host:port`）
+  - `UVU_BANGUMI_SOURCE_PRESET`（`GATEWAY` / `OFFICIAL` / `CUSTOM`）与 `UVU_BANGUMI_GATEWAY_URL` / `UVU_BANGUMI_GATEWAY_API_KEY`
+  - `UVU_DANDANPLAY_USE_PROXY` / `UVU_DANDANPLAY_PROXY_URL` / `UVU_DANDANPLAY_PROXY_API_KEY`
+  - `UVU_DANDANPLAY_BASE_URL` / `UVU_DANDANPLAY_APP_ID` / `UVU_DANDANPLAY_APP_SECRET`
+  - `UVU_BANGUMI_BASE_URL` / `UVU_BANGUMI_NEXT_URL` / `UVU_BANGUMI_IMAGE_URL`
+  - `UVU_CACHE_DIR` / `UVU_PROMPT_CMD`
+
+---
+
+## 与 `mpvhub` 联动
+
+启动 `mpvhub studio` 后，运行中的 `uvu-anime` 实例会自动通过本机 `runtimehub` 注册 `ext-v1` 扩展能力：
+- **桌面端 Studio**：自动渲染实时无写盘弹幕调参面板，保存时经 `mpvhub` 完成校验与 CAS 原子写盘；
+- **手机端 Companion 副屏**：自动展示「单集评论 / 条目长评 / 搜番改绑 / 弹幕微调」四个数据驱动标签页，无需修改 `mpvhub` 本体代码。
+
+---
+
+## 测试
+
+```bash
+# Go 单元测试与全部 9 份算法对齐 Fixture 回归
+go test -count=1 -v -race ./plugins/uvu-anime/...
+
+# 校验规范配置 JSON Schema
+go run ./plugins/uvu-anime/cmd/uvu-anime --dump-canonical-settings > /tmp/uvu-settings.json
+```

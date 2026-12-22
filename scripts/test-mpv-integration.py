@@ -661,6 +661,15 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
         comp_cookie = c_cookies[0].split(";", 1)[0]
         comp_csrf = json.loads(raw)["csrfToken"]
 
+        # Verify data-driven Companion manifest contains self-describing tabs, targets, sliders & quickActions
+        st, raw, _, _, _ = http_req(
+            comp_host, "GET", f"/api/companion/instances/{inst_a}/ext/uvu/uvu-anime/v1/companion/manifest",
+            headers={"Cookie": comp_cookie},
+        )
+        assert st == 200, f"companion manifest failed: {st} {raw}"
+        c_manifest = json.loads(raw)
+        assert len(c_manifest.get("tabs", [])) == 4 and len(c_manifest.get("quickActions", [])) >= 1, f"unexpected manifest: {c_manifest}"
+
         # Companion sees both mpv windows & triggers lazy Bangumi comments (ready!)
         st, raw, _, _, _ = http_req(comp_host, "GET", "/api/companion/instances", headers={"Cookie": comp_cookie})
         assert st == 200 and len(json.loads(raw)["instances"]) == 2
@@ -1159,11 +1168,7 @@ def main():
         raise RuntimeError("ffmpeg not found in PATH; required to synthesize test streams")
 
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-    lua_script = os.path.join(root, "uvu_plugin.lua")
-    daemon_dir = os.path.join(root, "daemon")
-    if not os.path.isfile(lua_script):
-        lua_script = os.path.join(root, "desktop-mpv-plugin", "uvu_plugin.lua")
-        daemon_dir = os.path.join(root, "desktop-mpv-plugin", "daemon")
+    lua_script = os.path.join(root, "plugins", "uvu-anime", "uvu_plugin.lua")
     mpv_bins = resolve_mpv_bins(args.mpv_bins)
 
     srv = QuietHTTPServer(("127.0.0.1", 0), MockHandler)
@@ -1179,7 +1184,7 @@ def main():
                 anime_bin = env_anime
             else:
                 anime_bin = os.path.join(td, "uvu-anime")
-                subprocess.run(["go", "build", "-o", anime_bin, "./cmd/uvu-anime"], cwd=daemon_dir, check=True)
+                subprocess.run(["go", "build", "-o", anime_bin, "./plugins/uvu-anime/cmd/uvu-anime"], cwd=root, check=True)
 
             env_hub = os.environ.get("MPVHUB_BIN", "").strip()
             if env_hub:
@@ -1187,10 +1192,10 @@ def main():
                 hub_bin = env_hub
             else:
                 hub_bin = os.path.join(td, "mpvhub")
-                subprocess.run(["go", "build", "-o", hub_bin, "./cmd/mpvhub"], cwd=daemon_dir, check=True)
+                subprocess.run(["go", "build", "-o", hub_bin, "./cmd/mpvhub"], cwd=root, check=True)
 
             regtool_bin = os.path.join(td, "mpvhub-regtool")
-            subprocess.run(["go", "build", "-o", regtool_bin, "./cmd/mpvhub-regtool"], cwd=daemon_dir, check=True)
+            subprocess.run(["go", "build", "-o", regtool_bin, "./cmd/mpvhub-regtool"], cwd=root, check=True)
 
             videos = synthesize_videos(td)
             runtime_dir = os.path.join(td, "xdg-runtime")

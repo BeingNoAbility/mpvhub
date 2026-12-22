@@ -44,7 +44,7 @@ function renderNode(node: RichTextNode, idx: number, globalReveal: boolean): VNo
             key={idx}
             class="rt-img"
             src={node.url}
-            alt="Bangumi image"
+            alt="Embedded media"
             loading="lazy"
             referrerPolicy="no-referrer"
           />

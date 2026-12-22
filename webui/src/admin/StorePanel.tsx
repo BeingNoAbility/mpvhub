@@ -27,7 +27,7 @@ interface PackageManifest {
   displayNameZh?: string;
   summary: string;
   summaryZh?: string;
-  category: 'ui' | 'script' | 'shader' | 'flagship';
+  category: 'ui' | 'script' | 'shader' | 'extension';
   version: string;
   homepage?: string;
   license?: string;
@@ -469,7 +469,7 @@ export default function StorePanel({
             <div class="row">
               {[
                 ['all', '全部'],
-                ['flagship', '官方旗舰'],
+                ['extension', 'Studio 扩展'],
                 ['ui', '现代界面'],
                 ['script', '体验脚本'],
                 ['shader', '画质着色器'],

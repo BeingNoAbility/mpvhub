@@ -9,13 +9,48 @@ interface CompanionState {
   timePos: number;
   duration: number;
   volume: number;
-  danmakuEnabled: boolean;
-  danmakuCount: number;
-  danmakuOpacity: number;
-  danmakuFontSize: number;
-  offsetSec: number;
-  bangumiSubjectTitle: string;
-  bangumiEpisodeSort?: number;
+  [key: string]: unknown;
+}
+
+interface SearchTargetSpec {
+  id: string;
+  label: string;
+  placeholder?: string;
+  twoLevel?: boolean;
+  selectField?: string;
+  backLabel?: string;
+  switchToTabId?: string;
+}
+
+interface QuickToggleSpec {
+  key: string;
+  onLabel: string;
+  offLabel: string;
+}
+
+interface QuickSliderSpec {
+  key: string;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  format?: 'percent' | 'number';
+  unit?: string;
+}
+
+interface QuickStepperSpec {
+  label: string;
+  stateKey: string;
+  action: string;
+  step: number;
+  unit?: string;
+}
+
+interface QuickActionSpec {
+  action: string;
+  stateKey?: string;
+  onLabel: string;
+  offLabel?: string;
 }
 
 interface ManifestTab {
@@ -27,11 +62,22 @@ interface ManifestTab {
   searchEndpoint?: string;
   episodesEndpoint?: string;
   selectEndpoint?: string;
+  title?: string;
+  emptyMessage?: string;
+  conflictMessage?: string;
+  searchActionLabel?: string;
+  searchTarget?: string;
+  targets?: SearchTargetSpec[];
+  toggles?: QuickToggleSpec[];
+  sliders?: QuickSliderSpec[];
+  steppers?: QuickStepperSpec[];
 }
 
 interface CompanionManifest {
   pluginId: string;
   displayName: string;
+  statusMetric?: { label: string; stateKey: string };
+  quickActions?: QuickActionSpec[];
   tabs: ManifestTab[];
 }
 
@@ -51,7 +97,7 @@ interface ThreadItem {
   reactionCount: number;
 }
 
-interface CommentsResp {
+interface ThreadListResp {
   status: 'loading' | 'ready' | 'unmatched' | 'conflict' | 'error';
   error?: string;
   subjectTitle?: string;
@@ -62,7 +108,7 @@ interface CommentsResp {
   threads: ThreadItem[];
 }
 
-interface ReviewSummary {
+interface ArticleSummary {
   id: number;
   blogId: number;
   author: string;
@@ -72,16 +118,16 @@ interface ReviewSummary {
   updatedAt: number;
 }
 
-interface ReviewsResp {
+interface ArticleListResp {
   status: 'loading' | 'ready' | 'unmatched' | 'conflict' | 'error';
   error?: string;
   subjectTitle?: string;
   total: number;
   hasMore: boolean;
-  reviews: ReviewSummary[];
+  reviews: ArticleSummary[];
 }
 
-interface ReviewDetail {
+interface ArticleDetail {
   blogId: number;
   title: string;
   author: string;
@@ -102,21 +148,21 @@ export function App() {
   const [manifest, setManifest] = useState<CompanionManifest | null>(null);
   const [activeTabId, setActiveTabId] = useState('');
 
-  // Thread list state
+  // Generic thread-list state
   const [sortMode, setSortMode] = useState<'default' | 'hot' | 'latest'>('default');
   const [revealSpoilers, setRevealSpoilers] = useState(false);
-  const [comments, setComments] = useState<CommentsResp | null>(null);
+  const [threads, setThreads] = useState<ThreadListResp | null>(null);
 
-  // Article list / detail state (preserved in offline read-only mode when mpv closes!)
-  const [reviews, setReviews] = useState<ReviewsResp | null>(null);
-  const [selectedReview, setSelectedReview] = useState<ReviewDetail | null>(null);
+  // Generic article-list / detail reader state (preserved in offline mode if mpv closes)
+  const [articles, setArticles] = useState<ArticleListResp | null>(null);
+  const [selectedArticle, setSelectedArticle] = useState<ArticleDetail | null>(null);
 
-  // Two-level search picker state
-  const [searchTarget, setSearchTarget] = useState<'bangumi' | 'danmaku'>('bangumi');
+  // Generic 1-level / 2-level search-picker state
+  const [searchTarget, setSearchTarget] = useState('');
   const [searchKw, setSearchKw] = useState('');
   const [searchItems, setSearchItems] = useState<{ id: number; title: string; subtitle?: string }[]>([]);
-  const [pickedAnime, setPickedAnime] = useState<{ id: number; title: string } | null>(null);
-  const [episodes, setEpisodes] = useState<{ episodeId: number; episodeNumber: string; episodeTitle: string }[]>([]);
+  const [pickedGroup, setPickedGroup] = useState<{ id: number; title: string } | null>(null);
+  const [subItems, setSubItems] = useState<{ episodeId: number; episodeNumber: string; episodeTitle: string }[]>([]);
   const [searchMsg, setSearchMsg] = useState('');
 
   const esRef = useRef<EventSource | null>(null);
@@ -145,8 +191,7 @@ export function App() {
           setOfflineReading(false);
           return prev;
         }
-        // If user is reading a long review when the mpv window closes, keep reading in offline mode!
-        if (prev && selectedReview) {
+        if (prev && selectedArticle) {
           setOfflineReading(true);
           return prev;
         }
@@ -195,7 +240,6 @@ export function App() {
     };
   }, []);
 
-  // Poll lightweight state for active window every 2.5s while visible.
   useEffect(() => {
     if (auth !== 'ready' || !selectedId || offlineReading) return;
     let alive = true;
@@ -215,7 +259,6 @@ export function App() {
     };
   }, [auth, selectedId, offlineReading]);
 
-  // Fetch plugin Companion manifest whenever active instance changes.
   useEffect(() => {
     if (!extBase || !primaryExt?.companionManifestEndpoint) {
       setManifest(null);
@@ -228,52 +271,57 @@ export function App() {
         if (!alive) return;
         setManifest(m);
         setActiveTabId((prev) => (m.tabs.some((t) => t.id === prev) ? prev : m.tabs[0]?.id || ''));
+        const pickerTab = m.tabs.find((t) => t.primitive === 'search-picker');
+        if (pickerTab?.targets?.length) {
+          setSearchTarget((prev) => (pickerTab.targets!.some((tg) => tg.id === prev) ? prev : pickerTab.targets![0].id));
+        }
       } catch { /* ignore */ }
     })();
     return () => { alive = false; };
   }, [extBase, primaryExt?.companionManifestEndpoint]);
 
   const activeTab = manifest?.tabs.find((t) => t.id === activeTabId) || null;
+  const activeSearchTarget = activeTab?.targets?.find((tg) => tg.id === searchTarget) || activeTab?.targets?.[0] || null;
 
-  const loadComments = async (refresh = false) => {
+  const loadThreads = async (refresh = false) => {
     if (!extBase || !activeTab?.endpoint) return;
     try {
       const q = `?sort=${sortMode}${refresh ? '&refresh=1' : ''}`;
-      const data = await compGet<CommentsResp>(`${extBase}${activeTab.endpoint}${q}`);
-      setComments(data);
+      const data = await compGet<ThreadListResp>(`${extBase}${activeTab.endpoint}${q}`);
+      setThreads(data);
     } catch (e) {
-      setComments({ status: 'error', error: (e as Error).message, sortMode, total: 0, threads: [] });
+      setThreads({ status: 'error', error: (e as Error).message, sortMode, total: 0, threads: [] });
     }
   };
 
-  const loadReviews = async (more = false) => {
+  const loadArticles = async (more = false) => {
     if (!extBase || !activeTab?.endpoint) return;
     try {
-      const data = await compGet<ReviewsResp>(`${extBase}${activeTab.endpoint}${more ? '?more=1' : ''}`);
-      setReviews(data);
+      const data = await compGet<ArticleListResp>(`${extBase}${activeTab.endpoint}${more ? '?more=1' : ''}`);
+      setArticles(data);
     } catch (e) {
-      setReviews({ status: 'error', error: (e as Error).message, total: 0, hasMore: false, reviews: [] });
+      setArticles({ status: 'error', error: (e as Error).message, total: 0, hasMore: false, reviews: [] });
     }
   };
 
   useEffect(() => {
     if (!activeTab || offlineReading) return;
     if (activeTab.primitive === 'thread-list') {
-      void loadComments(false);
+      void loadThreads(false);
     } else if (activeTab.primitive === 'article-list') {
-      void loadReviews(false);
+      void loadArticles(false);
     }
   }, [activeTab?.id, activeTab?.primitive, sortMode, selectedId, offlineReading]);
 
-  // Auto-recheck while lazy Bangumi attribution is in "loading" state.
+  // Auto-recheck while extension lazy-loads remote metadata.
   useEffect(() => {
-    if (comments?.status !== 'loading' && reviews?.status !== 'loading') return;
+    if (threads?.status !== 'loading' && articles?.status !== 'loading') return;
     const t = window.setTimeout(() => {
-      if (activeTab?.primitive === 'thread-list') void loadComments(false);
-      if (activeTab?.primitive === 'article-list') void loadReviews(false);
+      if (activeTab?.primitive === 'thread-list') void loadThreads(false);
+      if (activeTab?.primitive === 'article-list') void loadArticles(false);
     }, 1500);
     return () => window.clearTimeout(t);
-  }, [comments?.status, reviews?.status, activeTab?.primitive]);
+  }, [threads?.status, articles?.status, activeTab?.primitive]);
 
   const sendPlayback = async (action: string, value?: number) => {
     if (!selectedId || offlineReading) return;
@@ -342,11 +390,14 @@ export function App() {
     );
   }
 
-  const jumpToSearch = (target: 'bangumi' | 'danmaku') => {
-    setSearchTarget(target);
+  const jumpToSearch = (target?: string) => {
     const tab = manifest?.tabs.find((t) => t.primitive === 'search-picker');
+    if (target) setSearchTarget(target);
+    else if (tab?.targets?.[0]) setSearchTarget(tab.targets[0].id);
     if (tab) setActiveTabId(tab.id);
   };
+
+  const metricVal = manifest?.statusMetric && state ? state[manifest.statusMetric.stateKey] : undefined;
 
   return (
     <div style={{ paddingBottom: '104px', maxWidth: '720px', margin: '0 auto', padding: '12px 12px 110px' }} class="stack">
@@ -362,7 +413,7 @@ export function App() {
               style={{ whiteSpace: 'nowrap' }}
               onClick={() => {
                 setOfflineReading(false);
-                setSelectedReview(null);
+                setSelectedArticle(null);
                 setSelectedId(inst.instanceId);
               }}
             >
@@ -376,15 +427,15 @@ export function App() {
         <div class="banner row between small">
           <span>原 mpv 窗口已关闭，当前保留只读离线阅读模式。</span>
           {instances[0] && (
-            <button onClick={() => { setOfflineReading(false); setSelectedReview(null); setSelectedId(instances[0].instanceId); }}>
+            <button onClick={() => { setOfflineReading(false); setSelectedArticle(null); setSelectedId(instances[0].instanceId); }}>
               切换至活跃窗口
             </button>
           )}
         </div>
       )}
 
-      {/* Extension tabs */}
-      {manifest && manifest.tabs.length > 0 && !selectedReview && (
+      {/* Extension-declared tabs */}
+      {manifest && manifest.tabs.length > 0 && !selectedArticle && (
         <div class="row" style={{ gap: '6px' }}>
           {manifest.tabs.map((tab) => (
             <button
@@ -398,20 +449,20 @@ export function App() {
         </div>
       )}
 
-      {/* Long Review Detail Reader (preserved even if mpv closes!) */}
-      {selectedReview && (
+      {/* Article Detail Reader */}
+      {selectedArticle && (
         <div class="card stack">
           <div class="row between">
-            <button onClick={() => setSelectedReview(null)}>← 返回列表</button>
+            <button onClick={() => setSelectedArticle(null)}>← 返回列表</button>
             <button onClick={() => setRevealSpoilers((v) => !v)}>{revealSpoilers ? '隐藏剧透' : '显示全部剧透'}</button>
           </div>
-          <h2 style={{ margin: '4px 0' }}>{selectedReview.title}</h2>
-          <div class="small muted">作者：{selectedReview.author}</div>
-          <RichTextView value={selectedReview.content} revealSpoilers={revealSpoilers} />
-          {selectedReview.comments.length > 0 && (
+          <h2 style={{ margin: '4px 0' }}>{selectedArticle.title}</h2>
+          <div class="small muted">作者：{selectedArticle.author}</div>
+          <RichTextView value={selectedArticle.content} revealSpoilers={revealSpoilers} />
+          {selectedArticle.comments.length > 0 && (
             <div class="stack" style={{ borderTop: '1px solid var(--border)', paddingTop: '12px' }}>
-              <strong>评论 ({selectedReview.comments.length})</strong>
-              {selectedReview.comments.map((c) => (
+              <strong>评论 ({selectedArticle.comments.length})</strong>
+              {selectedArticle.comments.map((c) => (
                 <div key={c.id} class="card" style={{ background: '#11151e', padding: '10px' }}>
                   <div class="row between small muted">
                     <span>{c.author}</span>
@@ -426,7 +477,7 @@ export function App() {
       )}
 
       {/* Primitive: thread-list */}
-      {!selectedReview && activeTab?.primitive === 'thread-list' && (
+      {!selectedArticle && activeTab?.primitive === 'thread-list' && (
         <div class="stack">
           <div class="row between">
             <div class="row" style={{ gap: '6px' }}>
@@ -438,24 +489,30 @@ export function App() {
             </div>
             <div class="row" style={{ gap: '6px' }}>
               <button onClick={() => setRevealSpoilers((v) => !v)}>{revealSpoilers ? '隐剧透' : '显剧透'}</button>
-              <button onClick={() => void loadComments(true)}>刷新</button>
+              <button onClick={() => void loadThreads(true)}>刷新</button>
             </div>
           </div>
 
-          {comments?.status === 'loading' && <div class="card muted">正在自动匹配并加载单集评论...</div>}
-          {comments?.status === 'error' && <div class="banner err">{comments.error}</div>}
-          {(comments?.status === 'unmatched' || comments?.status === 'conflict') && (
+          {threads?.status === 'loading' && <div class="card muted">正在自动匹配并加载内容...</div>}
+          {threads?.status === 'error' && <div class="banner err">{threads.error}</div>}
+          {(threads?.status === 'unmatched' || threads?.status === 'conflict') && (
             <div class="card stack">
-              <div>{comments.status === 'conflict' ? '检测到条目归属冲突，请手动确认：' : '当前集尚未匹配 Bangumi 条目'}</div>
-              <button class="primary" onClick={() => jumpToSearch('bangumi')}>中文搜番绑定</button>
+              <div>
+                {threads.status === 'conflict'
+                  ? (activeTab.conflictMessage || '检测到条目冲突，请手动确认：')
+                  : (activeTab.emptyMessage || '尚未匹配内容条目')}
+              </div>
+              <button class="primary" onClick={() => jumpToSearch(activeTab.searchTarget)}>
+                {activeTab.searchActionLabel || '手动搜索绑定'}
+              </button>
             </div>
           )}
-          {comments?.status === 'ready' && (
+          {threads?.status === 'ready' && (
             <div class="stack">
               <div class="small muted">
-                {comments.subjectTitle} {comments.episodeSort ? `· 第${comments.episodeSort}话` : ''} {comments.episodeTitle}（共 {comments.total} 条）
+                {threads.subjectTitle} {threads.episodeSort ? `· #${threads.episodeSort}` : ''} {threads.episodeTitle}（共 {threads.total} 条）
               </div>
-              {comments.threads.map((th) => (
+              {threads.threads.map((th) => (
                 <div key={th.id} class="card stack" style={{ gap: '8px' }}>
                   <div class="row between small muted">
                     <strong>{th.author}</strong>
@@ -480,27 +537,29 @@ export function App() {
       )}
 
       {/* Primitive: article-list */}
-      {!selectedReview && activeTab?.primitive === 'article-list' && (
+      {!selectedArticle && activeTab?.primitive === 'article-list' && (
         <div class="stack">
-          {reviews?.status === 'loading' && <div class="card muted">正在加载条目长评...</div>}
-          {reviews?.status === 'error' && <div class="banner err">{reviews.error}</div>}
-          {(reviews?.status === 'unmatched' || reviews?.status === 'conflict') && (
+          {articles?.status === 'loading' && <div class="card muted">正在加载文章列表...</div>}
+          {articles?.status === 'error' && <div class="banner err">{articles.error}</div>}
+          {(articles?.status === 'unmatched' || articles?.status === 'conflict') && (
             <div class="card stack">
-              <div>尚未绑定 Bangumi 条目</div>
-              <button class="primary" onClick={() => jumpToSearch('bangumi')}>中文搜番绑定</button>
+              <div>{activeTab.emptyMessage || '尚未绑定内容条目'}</div>
+              <button class="primary" onClick={() => jumpToSearch(activeTab.searchTarget)}>
+                {activeTab.searchActionLabel || '手动搜索绑定'}
+              </button>
             </div>
           )}
-          {reviews?.status === 'ready' && (
+          {articles?.status === 'ready' && (
             <div class="stack">
-              {reviews.reviews.map((rv) => (
+              {articles.reviews.map((rv) => (
                 <div
                   key={rv.blogId}
                   class="card stack"
                   style={{ cursor: 'pointer', gap: '6px' }}
                   onClick={async () => {
                     if (!extBase || !activeTab.detailEndpoint) return;
-                    const d = await compGet<ReviewDetail>(`${extBase}${activeTab.detailEndpoint}${rv.blogId}`);
-                    setSelectedReview(d);
+                    const d = await compGet<ArticleDetail>(`${extBase}${activeTab.detailEndpoint}${rv.blogId}`);
+                    setSelectedArticle(d);
                   }}
                 >
                   <strong>{rv.title}</strong>
@@ -508,34 +567,39 @@ export function App() {
                   <div class="small">{rv.summary}</div>
                 </div>
               ))}
-              {reviews.hasMore && <button onClick={() => void loadReviews(true)}>加载更多长评</button>}
+              {articles.hasMore && <button onClick={() => void loadArticles(true)}>加载更多</button>}
             </div>
           )}
         </div>
       )}
 
-      {/* Primitive: search-picker (2-level anime -> episode) */}
-      {!selectedReview && activeTab?.primitive === 'search-picker' && (
+      {/* Primitive: search-picker (1-level or 2-level) */}
+      {!selectedArticle && activeTab?.primitive === 'search-picker' && (
         <div class="card stack">
-          <div class="row">
-            <button class={searchTarget === 'bangumi' ? 'primary' : ''} onClick={() => { setSearchTarget('bangumi'); setPickedAnime(null); }}>
-              Bangumi 评论条目标定
-            </button>
-            <button class={searchTarget === 'danmaku' ? 'primary' : ''} onClick={() => { setSearchTarget('danmaku'); setPickedAnime(null); }}>
-              弹弹play 弹幕源
-            </button>
-          </div>
+          {activeTab.targets && activeTab.targets.length > 0 && (
+            <div class="row">
+              {activeTab.targets.map((tg) => (
+                <button
+                  key={tg.id}
+                  class={activeSearchTarget?.id === tg.id ? 'primary' : ''}
+                  onClick={() => { setSearchTarget(tg.id); setPickedGroup(null); setSearchItems([]); }}
+                >
+                  {tg.label}
+                </button>
+              ))}
+            </div>
+          )}
           <form
             class="row"
             onSubmit={async (e) => {
               e.preventDefault();
               if (!extBase || !activeTab.searchEndpoint || !searchKw.trim()) return;
               setSearchMsg('');
-              setPickedAnime(null);
+              setPickedGroup(null);
               try {
                 const res = await compPost<{ items: { id: number; title: string; subtitle?: string }[] }>(
                   `${extBase}${activeTab.searchEndpoint}`,
-                  { target: searchTarget, keyword: searchKw.trim() },
+                  { target: activeSearchTarget?.id || '', keyword: searchKw.trim() },
                 );
                 setSearchItems(res.items || []);
                 if (!res.items?.length) setSearchMsg('未找到匹配结果');
@@ -546,7 +610,7 @@ export function App() {
           >
             <input
               type="search"
-              placeholder="输入中文番剧名或 Bangumi 条目 ID"
+              placeholder={activeSearchTarget?.placeholder || '输入关键词搜索'}
               value={searchKw}
               onInput={(e) => setSearchKw((e.target as HTMLInputElement).value)}
               style={{ flex: 1 }}
@@ -555,31 +619,31 @@ export function App() {
           </form>
           {searchMsg && <div class="banner small">{searchMsg}</div>}
 
-          {pickedAnime ? (
+          {pickedGroup ? (
             <div class="stack">
               <div class="row between">
-                <strong>选择集数：{pickedAnime.title}</strong>
-                <button onClick={() => setPickedAnime(null)}>返回番剧列表</button>
+                <strong>选择子项：{pickedGroup.title}</strong>
+                <button onClick={() => setPickedGroup(null)}>{activeSearchTarget?.backLabel || '返回列表'}</button>
               </div>
-              {episodes.map((ep) => (
+              {subItems.map((ep) => (
                 <button
                   key={ep.episodeId}
                   style={{ textAlign: 'left' }}
                   onClick={async () => {
                     if (!extBase || !activeTab.selectEndpoint) return;
                     await compPost(`${extBase}${activeTab.selectEndpoint}`, {
-                      target: 'danmaku',
-                      animeId: pickedAnime.id,
-                      animeTitle: pickedAnime.title,
+                      target: activeSearchTarget?.id || '',
+                      animeId: pickedGroup.id,
+                      animeTitle: pickedGroup.title,
                       episodeId: ep.episodeId,
                       episodeNumber: ep.episodeNumber,
                       episodeTitle: ep.episodeTitle,
                     });
-                    setSearchMsg(`已绑定弹幕：${pickedAnime.title} - 第${ep.episodeNumber}话`);
-                    setPickedAnime(null);
+                    setSearchMsg(`已绑定：${pickedGroup.title} · #${ep.episodeNumber}`);
+                    setPickedGroup(null);
                   }}
                 >
-                  第 {ep.episodeNumber} 话 · {ep.episodeTitle}
+                  #{ep.episodeNumber} · {ep.episodeTitle}
                 </button>
               ))}
             </div>
@@ -591,17 +655,22 @@ export function App() {
                   style={{ textAlign: 'left' }}
                   onClick={async () => {
                     if (!extBase || !activeTab.selectEndpoint) return;
-                    if (searchTarget === 'bangumi') {
-                      await compPost(`${extBase}${activeTab.selectEndpoint}`, { target: 'bangumi', subjectId: it.id });
-                      setSearchMsg(`已绑定 Bangumi：${it.title}`);
-                      const cTab = manifest?.tabs.find((t) => t.primitive === 'thread-list');
-                      if (cTab) setActiveTabId(cTab.id);
-                    } else if (activeTab.episodesEndpoint) {
+                    if (activeSearchTarget?.twoLevel && activeTab.episodesEndpoint) {
                       const res = await compGet<{ episodes: { episodeId: number; episodeNumber: string; episodeTitle: string }[] }>(
                         `${extBase}${activeTab.episodesEndpoint}${it.id}`,
                       );
-                      setPickedAnime({ id: it.id, title: it.title });
-                      setEpisodes(res.episodes || []);
+                      setPickedGroup({ id: it.id, title: it.title });
+                      setSubItems(res.episodes || []);
+                    } else {
+                      const field = activeSearchTarget?.selectField || 'subjectId';
+                      await compPost(`${extBase}${activeTab.selectEndpoint}`, {
+                        target: activeSearchTarget?.id || '',
+                        [field]: it.id,
+                      });
+                      setSearchMsg(`已绑定：${it.title}`);
+                      if (activeSearchTarget?.switchToTabId) {
+                        setActiveTabId(activeSearchTarget.switchToTabId);
+                      }
                     }
                   }}
                 >
@@ -614,36 +683,63 @@ export function App() {
         </div>
       )}
 
-      {/* Primitive: quick-sliders (in-memory only) */}
-      {!selectedReview && activeTab?.primitive === 'quick-sliders' && state && (
+      {/* Primitive: quick-sliders (in-memory only, 100% plugin-declared) */}
+      {!selectedArticle && activeTab?.primitive === 'quick-sliders' && state && (
         <div class="card stack">
           <div class="row between">
-            <strong>实时弹幕微调（仅内存，不改盘）</strong>
-            <button class={state.danmakuEnabled ? 'primary' : ''} onClick={() => void sendQuickTune({ danmakuEnabled: !state.danmakuEnabled })}>
-              {state.danmakuEnabled ? '弹幕：开' : '弹幕：关'}
-            </button>
-          </div>
-          <div class="stack" style={{ gap: '4px' }}>
-            <div class="row between small"><span>透明度</span><span>{Math.round(state.danmakuOpacity * 100)}%</span></div>
-            <input
-              type="range" min={0.1} max={1} step={0.05} value={state.danmakuOpacity}
-              onInput={(e) => void sendQuickTune({ danmakuOpacity: Number((e.target as HTMLInputElement).value) })}
-            />
-          </div>
-          <div class="stack" style={{ gap: '4px' }}>
-            <div class="row between small"><span>字号</span><span>{state.danmakuFontSize}px</span></div>
-            <input
-              type="range" min={18} max={64} step={2} value={state.danmakuFontSize}
-              onInput={(e) => void sendQuickTune({ danmakuFontSize: Number((e.target as HTMLInputElement).value) })}
-            />
-          </div>
-          <div class="row between">
-            <span class="small">时间偏移：{state.offsetSec >= 0 ? '+' : ''}{state.offsetSec.toFixed(1)}s</span>
+            <strong>{activeTab.title || activeTab.label}</strong>
             <div class="row">
-              <button onClick={() => void sendPlayback('offset_delta', -0.5)}>-0.5s</button>
-              <button onClick={() => void sendPlayback('offset_delta', 0.5)}>+0.5s</button>
+              {(activeTab.toggles || []).map((tg) => {
+                const cur = Boolean(state[tg.key]);
+                return (
+                  <button
+                    key={tg.key}
+                    class={cur ? 'primary' : ''}
+                    onClick={() => void sendQuickTune({ [tg.key]: !cur })}
+                  >
+                    {cur ? tg.onLabel : tg.offLabel}
+                  </button>
+                );
+              })}
             </div>
           </div>
+
+          {(activeTab.sliders || []).map((sl) => {
+            const raw = Number(state[sl.key] ?? sl.min);
+            const display = sl.format === 'percent'
+              ? `${Math.round(raw * 100)}%`
+              : `${raw}${sl.unit || ''}`;
+            return (
+              <div key={sl.key} class="stack" style={{ gap: '4px' }}>
+                <div class="row between small">
+                  <span>{sl.label}</span>
+                  <span>{display}</span>
+                </div>
+                <input
+                  type="range"
+                  min={sl.min}
+                  max={sl.max}
+                  step={sl.step}
+                  value={raw}
+                  onInput={(e) => void sendQuickTune({ [sl.key]: Number((e.target as HTMLInputElement).value) })}
+                />
+              </div>
+            );
+          })}
+
+          {(activeTab.steppers || []).map((st) => {
+            const cur = Number(state[st.stateKey] ?? 0);
+            const u = st.unit || '';
+            return (
+              <div key={st.stateKey} class="row between">
+                <span class="small">{st.label}：{cur >= 0 ? '+' : ''}{cur.toFixed(1)}{u}</span>
+                <div class="row">
+                  <button onClick={() => void sendPlayback(st.action, -st.step)}>-{st.step}{u}</button>
+                  <button onClick={() => void sendPlayback(st.action, st.step)}>+{st.step}{u}</button>
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -663,7 +759,10 @@ export function App() {
           <div style={{ maxWidth: '720px', margin: '0 auto' }} class="row between">
             <div class="small" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '42%' }}>
               <div><strong>{formatTime(state.timePos)}</strong> / {formatTime(state.duration)}</div>
-              <div class="muted">音量 {Math.round(state.volume)}% · 弹幕 {state.danmakuCount}</div>
+              <div class="muted">
+                音量 {Math.round(state.volume)}%
+                {manifest?.statusMetric && metricVal !== undefined ? ` · ${manifest.statusMetric.label} ${String(metricVal)}` : ''}
+              </div>
             </div>
             <div class="row" style={{ gap: '6px' }}>
               <button onClick={() => void sendPlayback('seek_rel', -5)}>-5s</button>
@@ -671,9 +770,14 @@ export function App() {
                 {state.paused ? '播放' : '暂停'}
               </button>
               <button onClick={() => void sendPlayback('seek_rel', 5)}>+5s</button>
-              <button onClick={() => void sendPlayback('toggle_danmaku')}>
-                {state.danmakuEnabled ? '关弹' : '开弹'}
-              </button>
+              {(manifest?.quickActions || []).map((qa) => {
+                const on = qa.stateKey ? Boolean(state[qa.stateKey]) : true;
+                return (
+                  <button key={qa.action} onClick={() => void sendPlayback(qa.action)}>
+                    {on ? qa.onLabel : (qa.offLabel || qa.onLabel)}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>

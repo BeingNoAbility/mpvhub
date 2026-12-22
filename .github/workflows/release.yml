@@ -1,4 +1,4 @@
-name: Release mpvhub & UvU Anime
+name: Release mpvhub & First-Party Plugins
 
 on:
   push:
@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   verify-and-release:
-    name: Verify, Package & Publish Dual Cross-Platform Archives
+    name: Verify, Package & Publish Cross-Platform Archives
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -41,7 +41,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: daemon/go.mod
+          go-version-file: go.mod
           cache: false
 
       - name: Set up Node.js
@@ -71,14 +71,13 @@ jobs:
 
       - name: Run Go vet & unit/security/purity tests (-race)
         run: |
-          cd daemon
           go vet ./...
           go test -count=1 -v -race ./...
 
       - name: Run portable vanilla mpv IPC & dual-plane integration tests
         run: python3 scripts/test-mpv-integration.py
 
-      - name: Package dual cross-platform release archives (mpvhub + uvu-anime)
+      - name: Package cross-platform release archives (mpvhub + plugins/uvu-anime)
         run: |
           rm -rf dist/archives
           mkdir -p dist/archives
@@ -93,25 +92,26 @@ jobs:
               ldflags="-s -w -H=windowsgui"
             fi
 
-            # 1) Pure global mpvhub archive
+            # 1) Pure neutral mpvhub archive (carries mpvhub's own README)
             local hub_dir="dist/pkg-mpvhub-$label"
             rm -rf "$hub_dir"
             mkdir -p "$hub_dir"
-            (cd daemon && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -tags embed_webui -ldflags="$ldflags" -o "../$hub_dir/mpvhub${ext}" ./cmd/mpvhub)
-            cp mpvhub.lua README.md LICENSE THIRD-PARTY-LICENSES.txt "$hub_dir/"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -tags embed_webui -ldflags="$ldflags" -o "$hub_dir/mpvhub${ext}" ./cmd/mpvhub
+            cp lua/mpvhub.lua README.md LICENSE THIRD-PARTY-LICENSES.txt "$hub_dir/"
             if [[ "$goos" == "windows" ]]; then
               (cd "$hub_dir" && zip -r "../archives/mpvhub-${RELEASE_TAG}-${label}.zip" .)
             else
               tar -C "$hub_dir" -czf "dist/archives/mpvhub-${RELEASE_TAG}-${label}.tar.gz" .
             fi
 
-            # 2) Flagship uvu-anime plugin archive
+            # 2) Standalone uvu-anime plugin archive (carries uvu-anime's own README)
             local uvu_dir="dist/pkg-uvu-anime-$label"
             rm -rf "$uvu_dir"
             mkdir -p "$uvu_dir/uvu"
-            (cd daemon && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="$ldflags" -o "../$uvu_dir/uvu/uvu-anime${ext}" ./cmd/uvu-anime)
-            cp uvu_plugin.lua "$uvu_dir/uvu/main.lua"
-            cp README.md LICENSE THIRD-PARTY-LICENSES.txt "$uvu_dir/"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="$ldflags" -o "$uvu_dir/uvu/uvu-anime${ext}" ./plugins/uvu-anime/cmd/uvu-anime
+            cp plugins/uvu-anime/uvu_plugin.lua "$uvu_dir/uvu/main.lua"
+            cp plugins/uvu-anime/README.md "$uvu_dir/README.md"
+            cp LICENSE THIRD-PARTY-LICENSES.txt "$uvu_dir/"
             if [[ "$goos" == "windows" ]]; then
               (cd "$uvu_dir" && zip -r "../archives/uvu-anime-${RELEASE_TAG}-${label}.zip" .)
             else
@@ -129,7 +129,7 @@ jobs:
       - name: Upload release archives as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mpvhub-uvu-anime-release-${{ env.RELEASE_TAG }}
+          name: mpvhub-and-plugins-release-${{ env.RELEASE_TAG }}
           path: dist/archives/
 
       - name: Create GitHub Release

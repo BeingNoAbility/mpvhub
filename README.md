@@ -1,87 +1,146 @@
-# UvU Desktop `mpv` Plugin (`uvu_plugin.lua` + `uvu-mpv-daemon`)
+# mpvhub
 
-A standalone cross-platform Danmaku & Bangumi comments plugin for vanilla upstream **`mpv >= 0.37`** (Linux / macOS / Windows) without modifying `mpv` binaries.
+**mpvhub** 是一个面向原版上游 **`mpv >= 0.37`**（Linux / macOS / Windows）的**跨平台可视化配置中心、配置体检器（Config Doctor）、Ed25519 签名插件市场与局域网手机副屏控制中心**。
 
-> **Upstream Provenance**: Spun out from [UvU-Player](https://github.com/BeingNoAbility/UvU-Player) at commit `8b64dc5` (archive tag `archive/desktop-mpv-final`) to be maintained independently. See [spec/UPSTREAM.md](spec/UPSTREAM.md) for the upstream module map, pull-based sync guide, and gateway fair-use notes.
+不魔改 `mpv` 二进制、零第三方 Go 依赖（`CGO_ENABLED=0` 纯标准库）、单二进制内嵌超轻量 Preact WebUI，做到真正“躺赢” `mpv` 上游迭代。
 
-## Build Daemon
+---
 
-Requires **Go 1.22+** (zero third-party Go dependencies, pure standard library):
+## 插件导航（Plugin Navigation）
 
-```bash
-cd daemon
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../uvu-mpv-daemon .
+`mpvhub` 本体保持 **100% 插件中立**（由编译期 + 源码纯净度门禁 `TestMPVHubPurityGate` 强制保障），所有第一方扩展插件均独立维护在 [`plugins/`](plugins/README.md) 目录下，拥有各自独立的文档、构建入口与测试：
 
-# Windows GUI subsystem build (no black console window):
-# CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H=windowsgui" -o ../uvu-mpv-daemon.exe .
+| 插件 | 目录与专属文档 | 说明 |
+| --- | --- | --- |
+| **插件目录总览** | [plugins/README.md](plugins/README.md) | 全部第一方插件索引与 `ext-v1` 扩展协议接入说明 |
+| **`uvu-anime`** | [plugins/uvu-anime/README.md](plugins/uvu-anime/README.md) | 跨平台弹幕三档无损渲染 + Bangumi 评论/长评 OSD 与手机副屏扩展插件 |
+
+> 社区精选插件、GLSL 画质着色器与开箱配方索引清单位于 [`registry/`](registry/) 目录（涵盖 `uosc`、`ModernZ`、`thumbfast`、`Anime4K`、`FSRCNNX`、`SSimSuperRes`、`KrigBilateral` 等 26 款资产与 4 套跨平台配方）。
+
+---
+
+## 核心特性
+
+### 1. 无损 `mpv.conf` 可视化配置与 `Config Doctor`
+- **首次零写入体检（Config Doctor）**：只读扫描本地配置目录、已安装脚本与 `mpv` 动态自省能力，输出 `Error / Warning / Info` 三级诊断，支持持久化忽略项；一键修复统一进入 Diff + Dry-run 抽屉确认后再落盘。
+- **动态能力自省**：按 `(mpvBin, mtime, size)` 缓存解析真实 `mpv --list-options` / `--vo=help` / `--hwdec=help` / `--audio-device=help`，与中英文高频知识库合并并标注三态来源（`默认` / `用户手写` / `mpvhub 托管`）。
+- **防 Profile 吞噬锚点 + 无损保真**：在用户 `mpv.conf` 仅挂载带 `[default]` 作用域复位头的 `include="~~/.mpvhub/managed.mpv.conf"` 锚点；保留锚点外所有注释、空行、手写 Profile、`uosc` `#menu:` 语法、UTF-8 BOM、CRLF 及 Dotfiles 符号链接（兼容 GNU Stow / Nix / chezmoi）。
+- **CAS 乐观锁 + 真实 `mpv` Dry-run + 30 份事务快照**：写前校验文件修订号防并发覆盖，落盘前在隔离临时目录执行真实 `mpv` 配置校验并解析日志错误，提交前自动建立快照支持一键原子回滚。
+- **双模式热预览**：附着外部已打开的 `mpv` 窗口仅开放受 `PropertyGuard` 保护的可热改属性（取消即原子恢复，绝不强杀主播放器）；需重启参数可一键拉起独立沙盒预览实例，顶部展示 3 指标遥测状态灯。
+
+### 2. 防回滚 / 防冻结 Ed25519 签名插件市场
+- **分离式防回滚/防冻结签名**：索引与 `index.v1.sig.json` 分离签发（域分离前缀 `mpvhub-index-v1\n`），支持多公钥平滑轮换、流式 `<= 16 MiB` 抗 Gzip 炸弹解压、本地 `maxSerial` 防回滚硬拒绝、`expiresAt` 防冻结告警、官方镜像回退与第三方 Tap 源（TOFU 公钥锁定或显式允许未签名）。
+- **可复现打包与静态风险扫描**：内置零依赖打包签名器 `cmd/mpvhub-regtool`，两次打包 `.tar.gz` 字节级 SHA-256 一致；客户端与工具链共用同一静态风险扫描器（识别子进程/网络调用与原生二进制），解压强拦截 Zip-Slip 与软硬链接。
+- **虚拟槽位互斥与单所有权事务**：支持 `provides: ["slot:*"]` 互斥自动停用（移入 `~~/.mpvhub/disabled/` 并保留用户 `script-opts`）、单文件单一所有权（拒绝静默覆盖未纳管磁盘文件）、卸载/升级逐文件 SHA-256 魔改保护、声明式重算 `managed.mpv.conf` 与 `~~/shaders/` 静态存在性校验。
+- **L1 / L2 / L3 渐进式配置表单**：支持 `script-opts/*.conf` 模板 + 非执行 Lua `read_options` 静态扫描（L1）、Manifest Schema 合并（L2）以及通用本地 RPC 扩展面板（L3 `ext-v1`）。
+
+### 3. 双安全平面与物理隔离手机副屏
+- **Admin 控制面（`127.0.0.1:<port>`）**：严格 `Host` 防 DNS Rebinding、一次性 30 秒 `#token=` 引导交换 `HttpOnly` Cookie、`X-CSRF-Token` 双重校验、零 CORS 与严格 CSP、无活跃连接自动空闲退出。
+- **Opt-in Companion 手机副屏（独立 LAN 端口）**：物理独立 `ServeMux`（任意管理/写盘/安装路由返回 `404`）、纯 Go 内联 SVG 二维码 + 60 秒 6 位配对码（全局失败 5 次即作废）、支持多窗口切换、通用播控与纯数据驱动的扩展插件视图。
+
+---
+
+## 目录结构
+
+```text
+.
+├── go.mod                  # 根 Go 模块（github.com/BeingNoAbility/mpvhub，0 外部依赖）
+├── cmd/
+│   ├── mpvhub/             # mpvhub 主程序（WebUI Studio / Companion / Doctor / CLI 包管理）
+│   └── mpvhub-regtool/     # 确定性可复现打包 + 静态风险扫描 + Ed25519 索引签名工具
+├── internal/studio/        # 100% 中立的 Admin + Companion 控制面服务端
+├── pkg/                    # 100% 中立基础库（mpvenv / mpvconf / mpvipc / mpvguard / registry / runtimehub / websec / ssehub / singleinst / browser / qrcode / watchdog）
+├── lua/mpvhub.lua          # 纯净无抢键 mpv 桥接脚本
+├── webui/                  # Preact + TypeScript 双入口前端与 Go embed 封装
+├── registry/               # 签名市场 Schema、编译脚本、26 款生态清单与 4 套开箱配方
+├── scripts/                # 原版 mpv 端到端集成测试
+└── plugins/                # 第一方独立插件目录（各自含独立 README、源码与测试）
+    ├── README.md
+    └── uvu-anime/
 ```
 
-## Install into `mpv`
+---
 
-Download the release archive for your platform and extract the `uvu/` directory into your `mpv` `scripts/` folder (so `scripts/uvu/main.lua` and `scripts/uvu/uvu-mpv-daemon(.exe)` sit side by side):
+## 构建与安装
 
-```bash
-# Linux / macOS
-mkdir -p ~/.config/mpv/scripts/uvu
-cp uvu_plugin.lua ~/.config/mpv/scripts/uvu/main.lua
-cp uvu-mpv-daemon ~/.config/mpv/scripts/uvu/uvu-mpv-daemon
-# macOS (unsigned release binary): xattr -dr com.apple.quarantine ~/.config/mpv/scripts/uvu/uvu-mpv-daemon
+### 前置条件
+- **Go 1.22+**（零外部 Go 依赖，纯标准库）
+- **Node.js 20+**（仅构建生产内嵌 WebUI 时需要；无 Node 也可纯 Go 退化编译）
+- **原版 `mpv >= 0.37`**
 
-# Windows: %APPDATA%\mpv\scripts\uvu\ (or <mpv_dir>\portable_config\scripts\uvu\)
-```
-
-Or mount temporarily from a checkout (single-file `--script` auto-discovers `uvu-mpv-daemon` next to `uvu_plugin.lua`):
+### 1. 构建带内嵌 WebUI 的生产二进制
 
 ```bash
-mpv --script=./uvu_plugin.lua /path/to/video.mkv
+# 构建前端资源（输出至 webui/dist/）
+cd webui && npm ci && npm run build && cd ..
+
+# 编译 mpvhub 主程序（内嵌完整 Preact WebUI）
+CGO_ENABLED=0 go build -trimpath -tags embed_webui -ldflags="-s -w" -o mpvhub ./cmd/mpvhub
+
+# （可选）编译注册表打包签名工具
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o mpvhub-regtool ./cmd/mpvhub-regtool
 ```
 
-## Keybindings
+> 无 Node 环境可直接纯 Go 编译（自动回退内建最小引导页）：
+> ```bash
+> CGO_ENABLED=0 go build -trimpath -o mpvhub ./cmd/mpvhub
+> ```
 
-| Key | Action |
-|---|---|
-| `Shift+C` (`C`) | Toggle Bangumi episode comments / subject long reviews OSD drawer (lazy Bangumi attribution on first open) |
-| `Shift+M` (`M`) | Open IME-free paginated manual match selector (Danmaku & Bangumi) |
-| `Shift+D` (`D`) | Toggle Danmaku on/off |
-| `Alt+[` / `Alt+]` | Adjust Danmaku time offset `-0.5s` / `+0.5s` (`[-60s, +60s]`) |
-| `j` / `J` | Cycle primary subtitle track while automatically skipping the injected `UvU Danmaku` track (configurable via `key_sub_next` / `key_sub_prev`) |
-| `Alt+j` / `Alt+J` | Cycle secondary subtitle track on `mpv >= 0.39` while skipping both primary `sid` and `UvU Danmaku` (configurable via `key_sec_sub_next` / `key_sec_sub_prev`) |
-| Inside HUD (`C` / `M`) | `↑/↓` or `Mouse Wheel` navigate/scroll, `←/→` switch tab or page, `Tab` toggle tab/target, `PgUp`/`PgDn` paginate, `1-8` page-relative pick, `Backspace` return, `Enter` open full scrollable thread/review detail or confirm, `S` cycle comment sort (默认/热门/最新), `P` toggle spoiler (`[mask]`), `O` open active Bangumi page in browser, `B` jump directly to Bangumi manual match, `K` inline `mp.input` (or native OS dialog via `prefer_external_prompt=yes` / `UVU_PROMPT_CMD`) keyword search, `R` refresh, `Esc` close |
+### 2. 安装可选 `mpv` 桥接脚本
 
-## 3-Tier Rendering Architecture
+将 [`lua/mpvhub.lua`](lua/mpvhub.lua) 放入你的 `mpv` `scripts/` 目录（默认零快捷键占用，不抢任何原版按键），并在 `input.conf` 按需绑定：
 
-1. **`sub-add` Mode**: Used when no primary subtitle track is active (`sid == no`) and `sub-visibility` is enabled — renders native libass `\move()` danmaku matched to video aspect ratio (`video-params/aspect`) at monitor refresh rate, saving and restoring `sub-ass-override` automatically.
-2. **`secondary-sub` Mode (`mpv >= 0.39`)**: Used when a primary subtitle track is active and `secondary-sid` is free — attaches danmaku via `sub-add <tmp.ass> auto` (never hijacking primary `sid`), routes it to `secondary-sid` with `secondary-sub-ass-override=no` (saving and restoring the user's original override on every exit/preemption/file switch), yielding cleanly if the user selects their own secondary subtitle or toggles `v`.
-3. **`osd-pos` Mode (Universal Fallback / `mpv 0.37–0.38`)**: Automatically used when `secondary-sub` is unavailable, `sub-visibility=no`, or the user occupies `secondary-sid` — renders adaptive 60 FPS (idle 4 Hz) fire-and-forget `\pos(x,y)` `osd-overlay("ass-events")` in the configurable subtitle-safe zone (default top 78%) without touching `sid`.
+```ini
+Ctrl+, script-message mpvhub-open
+```
 
-## Configuration & Environment Overrides
+---
 
-Optional JSON settings are loaded automatically from mpv's active config root (`~~/script-opts/uvu_plugin.json`, covering Linux/macOS `~/.config/mpv`, Windows `%APPDATA%\mpv`, and Windows `portable_config`). Key JSON options:
-
-- **Danmaku styling & filters**: `danmakuFontName`, `hudFontName`, `danmakuFontSize`, `danmakuOpacity`, `danmakuDurationSec`, `danmakuMaxLines`, `danmakuAreaRatio` (`0.25..1.0`), `danmakuChConvert` (`0`=orig, `1`=simplified, `2`=traditional), `danmakuBlockedKeywords` (supports `re:<regex>`), `danmakuBlockedSources` (e.g. `["QQ"]`), `danmakuDiskCacheEnabled`, `hashTimeoutMillis`
-- **Comments HUD**: `bangumiCommentsEnabled`, `commentsAutoPause`
-- **Lua `script-opts/uvu_plugin.conf`**: `prefer_external_prompt=yes` (use native OS dialog for Chinese IME on Linux X11/Wayland), `key_comments`, `key_manual`, `key_danmaku`, `key_offset_minus`, `key_offset_plus`, `key_sub_next`, `key_sub_prev`, `key_sec_sub_next`, `key_sec_sub_prev`
-- **Environment overrides**:
-  - `UVU_DANMAKU_FONT` / `UVU_HUD_FONT` / `UVU_DANMAKU_CH_CONVERT` / `UVU_DANMAKU_DISK_CACHE` / `UVU_COMMENTS_AUTO_PAUSE`
-  - `UVU_NETWORK_PROXY`: Optional `http://host:port` or `socks5://host:port` proxy for Danmaku / Bangumi requests
-  - `UVU_BANGUMI_SOURCE_PRESET`: `GATEWAY` (default), `OFFICIAL`, or `CUSTOM`
-  - `UVU_BANGUMI_GATEWAY_URL` / `UVU_BANGUMI_GATEWAY_API_KEY`: Optional override for custom Bangumi gateway endpoint & key (rotates away from default shared gateway without recompiling)
-  - `UVU_DANDANPLAY_USE_PROXY` / `UVU_DANDANPLAY_PROXY_URL` / `UVU_DANDANPLAY_PROXY_API_KEY`
-  - `UVU_DANDANPLAY_BASE_URL` / `UVU_DANDANPLAY_APP_ID` / `UVU_DANDANPLAY_APP_SECRET`
-  - `UVU_BANGUMI_BASE_URL` / `UVU_BANGUMI_NEXT_URL` / `UVU_BANGUMI_IMAGE_URL`
-  - `UVU_CACHE_DIR`: Override local match, attribution, danmaku payload & folder-binding cache directory
-  - `UVU_PROMPT_CMD`: Optional external prompt command fallback for `K` keyword input
-
-## Verification & Tests
+## CLI 用法
 
 ```bash
-# 1. Go unit, parity fixture & race detector suite
-cd daemon && go vet ./... && go test -count=1 -v -race ./...
+# 启动可视化控制中心（默认单实例拉起系统浏览器）
+mpvhub studio [--mpv-config-dir=<dir>] [--no-browser] [--no-idle-exit]
 
-# 2. Headless vanilla mpv IPC integration suite (supports comma-separated UVU_MPV_BINS for 0.37 + 0.39+ testing)
-cd .. && python3 scripts/test-mpv-integration.py
+# 单独启动局域网手机副屏
+mpvhub companion [--lan=true] [--addr=0.0.0.0:18765]
+
+# 零写入配置体检
+mpvhub doctor [--mpv-config-dir=<dir>] [--json]
+
+# 包管理与配方 CLI
+mpvhub list [--mpv-config-dir=<dir>] [--json]
+mpvhub install [--recipe=minimal-modern] [namespace/slug ...]
+mpvhub enable <namespace/slug>
+mpvhub disable <namespace/slug>
+mpvhub remove <namespace/slug>
+
+# 查看版本与运行时安全目录
+mpvhub version
+mpvhub print-runtime-dir
 ```
+
+---
+
+## 验证与测试
+
+```bash
+# 1. Go 静态检查、编译期/源码中立门禁与全量竞态测试
+go vet ./...
+go test -count=1 -v -race ./...
+
+# 2. 注册表分片 YAML Schema 校验
+python3 registry/scripts/build-index.py --registry-dir registry --validate-schema --out /tmp/mpvhub-index.json
+
+# 3. 前端类型检查与生产构建
+cd webui && npm run typecheck && npm run build && cd ..
+
+# 4. 原版 mpv 端到端集成测试（需本机安装 mpv 与 ffmpeg）
+python3 scripts/test-mpv-integration.py
+```
+
+---
 
 ## License
 
-Distributed under the **GNU General Public License v3.0 (GPLv3)** — see [LICENSE](LICENSE) and [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).
+见 [LICENSE](LICENSE) 与 [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt)。

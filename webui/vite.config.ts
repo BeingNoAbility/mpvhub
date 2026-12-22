@@ -7,7 +7,7 @@ export default defineConfig({
     jsxImportSource: 'preact',
   },
   build: {
-    outDir: resolve(__dirname, '../daemon/webui/dist'),
+    outDir: resolve(__dirname, 'dist'),
     emptyOutDir: true,
     sourcemap: false,
     minify: 'esbuild',
