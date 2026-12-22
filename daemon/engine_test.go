@@ -1139,8 +1139,13 @@ func TestManualHUDFullPaginationAndCommentsViewportAnchoring(t *testing.T) {
 	}
 }
 
-func TestTrackListEmptyBeforeEndFileResetsSecondarySidAndApplyFailureFallsBack(t *testing.T) {
+func TestSecondarySidTeardownAndFallback(t *testing.T) {
 	td := t.TempDir()
+	sockDir, err := os.MkdirTemp("", "uvu-mpv-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
 	videoPath := filepath.Join(td, "TestShow S01E01.mkv")
 	if err := os.WriteFile(videoPath, []byte("fake-mkv"), 0o644); err != nil {
 		t.Fatal(err)
@@ -1159,7 +1164,7 @@ func TestTrackListEmptyBeforeEndFileResetsSecondarySidAndApplyFailureFallsBack(t
 	defer srv.Close()
 
 	// 1) Verify track-list=[] emitted BEFORE end-file still resets secondary-sid="no" & secondary-sub-ass-override="strip"
-	sock1 := filepath.Join(td, "mpv_teardown.sock")
+	sock1 := filepath.Join(sockDir, "t1.sock")
 	mpv1 := newMockMpvServer(t, sock1, videoPath)
 	mpv1.mu.Lock()
 	mpv1.props["secondary-sub-ass-override"] = "strip"
@@ -1211,7 +1216,7 @@ func TestTrackListEmptyBeforeEndFileResetsSecondarySidAndApplyFailureFallsBack(t
 	cancel1()
 
 	// 2) Verify applySecondarySubASS failure restores secondary-sub-ass-override, removes track, and falls back to osd-pos
-	sock2 := filepath.Join(td, "mpv_fallback.sock")
+	sock2 := filepath.Join(sockDir, "t2.sock")
 	mpv2 := newMockMpvServer(t, sock2, videoPath)
 	mpv2.mu.Lock()
 	mpv2.failSecondarySid = true
