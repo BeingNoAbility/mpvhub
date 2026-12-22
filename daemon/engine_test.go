@@ -23,10 +23,10 @@ import (
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/config"
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/dandan"
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/danmaku"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/ipc"
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/match"
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/osd"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/watchdog"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/mpvipc"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/watchdog"
 )
 
 func TestDecideRenderModeStrictDualPolicy(t *testing.T) {
@@ -406,7 +406,7 @@ func TestEngineEndToEndWithMockMPVandHTTP(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	client, err := ipc.Connect(ctx, sockPath)
+	client, err := mpvipc.Connect(ctx, sockPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -580,7 +580,7 @@ func TestApplyTrackListClearsStaleSidAndReselectsIfNo(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	client, err := ipc.Connect(ctx, sockPath)
+	client, err := mpvipc.Connect(ctx, sockPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -709,7 +709,7 @@ func TestAutoSidDefersSubAddUntilResolved(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	client, err := ipc.Connect(ctx, sockPath)
+	client, err := mpvipc.Connect(ctx, sockPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -778,7 +778,7 @@ func TestDefaultDebugStateDisabledEmitsZeroDebugIPC(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	client, err := ipc.Connect(ctx, sockPath)
+	client, err := mpvipc.Connect(ctx, sockPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -856,7 +856,7 @@ func TestManualSearchEpochDropsStaleOutOfOrderResponse(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	client, err := ipc.Connect(ctx, sockPath)
+	client, err := mpvipc.Connect(ctx, sockPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -945,7 +945,7 @@ func TestFileSwitchCancelsInFlightManualSearchContext(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	client, err := ipc.Connect(ctx, sockPath)
+	client, err := mpvipc.Connect(ctx, sockPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1074,7 +1074,7 @@ func TestManualHUDFullPaginationAndCommentsViewportAnchoring(t *testing.T) {
 	mpvMock := newMockMpvServer(t, sockPath, videoPath)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	client, err := ipc.Connect(ctx, sockPath)
+	client, err := mpvipc.Connect(ctx, sockPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1179,7 +1179,7 @@ func TestSecondarySidTeardownAndFallback(t *testing.T) {
 
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	defer cancel1()
-	client1, err := ipc.Connect(ctx1, sock1)
+	client1, err := mpvipc.Connect(ctx1, sock1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1232,7 +1232,7 @@ func TestSecondarySidTeardownAndFallback(t *testing.T) {
 
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	defer cancel2()
-	client2, err := ipc.Connect(ctx2, sock2)
+	client2, err := mpvipc.Connect(ctx2, sock2)
 	if err != nil {
 		t.Fatal(err)
 	}

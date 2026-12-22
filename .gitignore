@@ -1,11 +1,19 @@
 # Compiled daemon binaries (never commit compiled binaries)
-uvu-mpv-daemon
-uvu-mpv-daemon.exe
-uvu-mpv-daemon-*
-daemon/daemon
-daemon/daemon.exe
-daemon/uvu-mpv-daemon
-daemon/uvu-mpv-daemon.exe
+mpvhub
+mpvhub.exe
+mpvhub-*
+uvu-anime
+uvu-anime.exe
+uvu-anime-*
+daemon/mpvhub
+daemon/mpvhub.exe
+daemon/uvu-anime
+daemon/uvu-anime.exe
+
+# Frontend dependencies & build outputs
+webui/node_modules/
+webui/dist/
+daemon/webui/dist/
 
 # Packaging / test / editor outputs
 dist/

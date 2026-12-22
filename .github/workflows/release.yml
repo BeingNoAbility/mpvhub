@@ -1,4 +1,4 @@
-name: Release UvU Desktop mpv Plugin
+name: Release mpvhub & UvU Anime
 
 on:
   push:
@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release tag to build and publish (e.g. v0.1.0)"
+        description: "Release tag to build and publish (e.g. v0.2.0)"
         required: true
-        default: "v0.1.0"
+        default: "v0.2.0"
 
 permissions:
   contents: write
@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   verify-and-release:
-    name: Verify, Package & Publish Cross-Platform Archives
+    name: Verify, Package & Publish Dual Cross-Platform Archives
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -44,61 +44,86 @@ jobs:
           go-version-file: daemon/go.mod
           cache: false
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: webui/package-lock.json
+
       - name: Install mpv, ffmpeg, zip, and python3-jsonschema
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mpv ffmpeg zip python3-jsonschema
 
-      - name: Run Go vet & unit/parity tests (-race)
+      - name: Build Preact WebUI
+        run: |
+          cd webui
+          npm ci
+          npm run typecheck
+          npm run build
+
+      - name: Run Go vet & unit/security/purity tests (-race)
         run: |
           cd daemon
           go vet ./...
           go test -count=1 -v -race ./...
 
-      - name: Run portable vanilla mpv IPC integration tests
+      - name: Run portable vanilla mpv IPC & dual-plane integration tests
         run: python3 scripts/test-mpv-integration.py
 
-      - name: Package cross-platform release archives (linux/darwin/windows amd64 & arm64)
+      - name: Package dual cross-platform release archives (mpvhub + uvu-anime)
         run: |
           rm -rf dist/archives
           mkdir -p dist/archives
-          build_pkg() {
+          build_target() {
             local goos="$1"
             local goarch="$2"
             local label="$3"
-            local pkg_dir="dist/pkg-$label"
-            local bin_name="uvu-mpv-daemon"
+            local ext=""
             local ldflags="-s -w"
             if [[ "$goos" == "windows" ]]; then
-              bin_name="uvu-mpv-daemon.exe"
+              ext=".exe"
               ldflags="-s -w -H=windowsgui"
             fi
-            rm -rf "$pkg_dir"
-            mkdir -p "$pkg_dir/uvu"
-            (
-              cd daemon
-              CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="$ldflags" -o "../$pkg_dir/uvu/$bin_name" .
-            )
-            cp uvu_plugin.lua "$pkg_dir/uvu/main.lua"
-            cp README.md LICENSE THIRD-PARTY-LICENSES.txt "$pkg_dir/"
+
+            # 1) Pure global mpvhub archive
+            local hub_dir="dist/pkg-mpvhub-$label"
+            rm -rf "$hub_dir"
+            mkdir -p "$hub_dir"
+            (cd daemon && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -tags embed_webui -ldflags="$ldflags" -o "../$hub_dir/mpvhub${ext}" ./cmd/mpvhub)
+            cp README.md LICENSE THIRD-PARTY-LICENSES.txt "$hub_dir/"
             if [[ "$goos" == "windows" ]]; then
-              (cd "$pkg_dir" && zip -r "../archives/uvu-mpv-plugin-${RELEASE_TAG}-${label}.zip" .)
+              (cd "$hub_dir" && zip -r "../archives/mpvhub-${RELEASE_TAG}-${label}.zip" .)
             else
-              tar -C "$pkg_dir" -czf "dist/archives/uvu-mpv-plugin-${RELEASE_TAG}-${label}.tar.gz" .
+              tar -C "$hub_dir" -czf "dist/archives/mpvhub-${RELEASE_TAG}-${label}.tar.gz" .
+            fi
+
+            # 2) Flagship uvu-anime plugin archive
+            local uvu_dir="dist/pkg-uvu-anime-$label"
+            rm -rf "$uvu_dir"
+            mkdir -p "$uvu_dir/uvu"
+            (cd daemon && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="$ldflags" -o "../$uvu_dir/uvu/uvu-anime${ext}" ./cmd/uvu-anime)
+            cp uvu_plugin.lua "$uvu_dir/uvu/main.lua"
+            cp README.md LICENSE THIRD-PARTY-LICENSES.txt "$uvu_dir/"
+            if [[ "$goos" == "windows" ]]; then
+              (cd "$uvu_dir" && zip -r "../archives/uvu-anime-${RELEASE_TAG}-${label}.zip" .)
+            else
+              tar -C "$uvu_dir" -czf "dist/archives/uvu-anime-${RELEASE_TAG}-${label}.tar.gz" .
             fi
           }
-          build_pkg linux amd64 linux-amd64
-          build_pkg linux arm64 linux-arm64
-          build_pkg darwin amd64 darwin-amd64
-          build_pkg darwin arm64 darwin-arm64
-          build_pkg windows amd64 windows-amd64
-          build_pkg windows arm64 windows-arm64
+          build_target linux amd64 linux-amd64
+          build_target linux arm64 linux-arm64
+          build_target darwin amd64 darwin-amd64
+          build_target darwin arm64 darwin-arm64
+          build_target windows amd64 windows-amd64
+          build_target windows arm64 windows-arm64
           (cd dist/archives && sha256sum * > SHA256SUMS.txt)
 
       - name: Upload release archives as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: uvu-mpv-plugin-release-${{ env.RELEASE_TAG }}
+          name: mpvhub-uvu-anime-release-${{ env.RELEASE_TAG }}
           path: dist/archives/
 
       - name: Create GitHub Release

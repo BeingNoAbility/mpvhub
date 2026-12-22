@@ -1,0 +1,95 @@
+import { h, VNode } from 'preact';
+import { useState } from 'preact/hooks';
+import type { RichText, RichTextNode } from './types';
+
+function isSafeHttpUrl(url?: string): boolean {
+  return !!url && /^https?:\/\//i.test(url.trim());
+}
+
+function SpoilerSpan({ children, globalReveal }: { children: VNode[]; globalReveal: boolean }) {
+  const [localReveal, setLocalReveal] = useState(false);
+  const revealed = globalReveal || localReveal;
+  return (
+    <span
+      class={revealed ? 'spoiler revealed' : 'spoiler'}
+      title={revealed ? '点击隐藏剧透' : '点击显示剧透'}
+      onClick={() => setLocalReveal((v) => !v)}
+    >
+      {children}
+    </span>
+  );
+}
+
+function renderNode(node: RichTextNode, idx: number, globalReveal: boolean): VNode | string | null {
+  switch (node.kind) {
+    case 'text':
+      return node.text || '';
+    case 'emoji':
+      return <span key={idx} class="muted">{node.emoji || ''}</span>;
+    case 'link': {
+      const children = (node.children || []).map((c, i) => renderNode(c, i, globalReveal));
+      if (node.hasUrl && isSafeHttpUrl(node.url)) {
+        return (
+          <a key={idx} class="rt-link" href={node.url} target="_blank" rel="noopener noreferrer">
+            {children.length > 0 ? children : node.url}
+          </a>
+        );
+      }
+      return <span key={idx}>{children}</span>;
+    }
+    case 'image': {
+      if (isSafeHttpUrl(node.url)) {
+        return (
+          <img
+            key={idx}
+            class="rt-img"
+            src={node.url}
+            alt="Bangumi image"
+            loading="lazy"
+            referrerPolicy="no-referrer"
+          />
+        );
+      }
+      return <span key={idx} class="muted small">[图片]</span>;
+    }
+    case 'styled': {
+      const children = (node.children || []).map((c, i) => renderNode(c, i, globalReveal)) as VNode[];
+      switch (node.style) {
+        case 'BOLD':
+          return <strong key={idx}>{children}</strong>;
+        case 'ITALIC':
+          return <em key={idx}>{children}</em>;
+        case 'UNDERLINE':
+          return <u key={idx}>{children}</u>;
+        case 'STRIKE':
+          return <s key={idx}>{children}</s>;
+        case 'QUOTE':
+          return <blockquote key={idx} class="rt-quote">{children}</blockquote>;
+        case 'SPOILER':
+          return <SpoilerSpan key={idx} globalReveal={globalReveal}>{children}</SpoilerSpan>;
+        case 'COLOR':
+          return <span key={idx} style={node.value ? { color: node.value } : undefined}>{children}</span>;
+        case 'SIZE': {
+          const px = Number(node.value);
+          const safePx = Number.isFinite(px) && px >= 10 && px <= 32 ? px : undefined;
+          return <span key={idx} style={safePx ? { fontSize: `${safePx}px` } : undefined}>{children}</span>;
+        }
+        default:
+          return <span key={idx}>{children}</span>;
+      }
+    }
+    default:
+      return null;
+  }
+}
+
+export function RichTextView({ value, revealSpoilers }: { value?: RichText; revealSpoilers: boolean }) {
+  if (!value || !value.nodes || value.nodes.length === 0) {
+    return null;
+  }
+  return (
+    <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+      {value.nodes.map((n, i) => renderNode(n, i, revealSpoilers))}
+    </div>
+  );
+}

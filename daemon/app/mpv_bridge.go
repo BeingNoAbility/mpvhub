@@ -9,38 +9,19 @@ import (
 	"time"
 
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/danmaku"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/ipc"
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/osd"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/mpvguard"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/mpvipc"
 )
 
 func parseChoiceStringProp(raw json.RawMessage) (string, bool) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return "", false
-	}
-	var s string
-	if json.Unmarshal(raw, &s) == nil && s != "" {
-		return s, true
-	}
-	var b bool
-	if json.Unmarshal(raw, &b) == nil {
-		if b {
-			return "yes", true
-		}
-		return "no", true
-	}
-	return "", false
+	return mpvguard.ParseChoiceString(raw)
 }
 
 func (e *Engine) syncInitialProperties(ctx context.Context) {
-	if raw, err := e.ipc.GetPropertyRaw(ctx, "sub-ass-override"); err == nil {
-		if val, ok := parseChoiceStringProp(raw); ok {
-			e.savedSubAssOverride = val
-		}
-	}
 	if raw, err := e.ipc.GetPropertyRaw(ctx, "secondary-sub-ass-override"); err == nil {
-		if val, ok := parseChoiceStringProp(raw); ok {
+		if _, ok := parseChoiceStringProp(raw); ok {
 			e.secondarySubSupported = true
-			e.savedSecondaryAssOverride = val
 		}
 	}
 	if raw, err := e.ipc.GetPropertyRaw(ctx, "osd-dimensions"); err == nil {
@@ -65,6 +46,18 @@ func (e *Engine) syncInitialProperties(ctx context.Context) {
 		var sp float64
 		if json.Unmarshal(raw, &sp) == nil && sp > 0 {
 			e.speed = sp
+		}
+	}
+	if raw, err := e.ipc.GetPropertyRaw(ctx, "volume"); err == nil {
+		var vol float64
+		if json.Unmarshal(raw, &vol) == nil && vol >= 0 {
+			e.volume = vol
+		}
+	}
+	if raw, err := e.ipc.GetPropertyRaw(ctx, "duration"); err == nil {
+		var dur float64
+		if json.Unmarshal(raw, &dur) == nil && dur > 0 {
+			e.durationSec = dur
 		}
 	}
 	if raw, err := e.ipc.GetPropertyRaw(ctx, "time-pos"); err == nil {
@@ -113,7 +106,7 @@ func (e *Engine) applyVideoAspect(raw json.RawMessage) bool {
 	return e.lastAssPlayResX > 0 && newResX != e.lastAssPlayResX
 }
 
-func (e *Engine) handleIPCEvent(ctx context.Context, ev ipc.Event) {
+func (e *Engine) handleIPCEvent(ctx context.Context, ev mpvipc.Event) {
 	switch ev.Event {
 	case "end-file", "start-file":
 		e.onFileTransitionStart(ctx)
@@ -222,6 +215,17 @@ func (e *Engine) handleIPCEvent(ctx context.Context, ev ipc.Event) {
 				e.anchorTimeSec = e.currentVideoTime()
 				e.anchorWall = time.Now()
 				e.speed = sp
+			}
+		case "volume":
+			var vol float64
+			if json.Unmarshal(ev.Data, &vol) == nil && vol >= 0 {
+				e.volume = vol
+				e.notifyObserver("anime.state")
+			}
+		case "duration":
+			var dur float64
+			if json.Unmarshal(ev.Data, &dur) == nil && dur > 0 {
+				e.durationSec = dur
 			}
 		case "sid":
 			e.applySid(ev.Data)
@@ -427,44 +431,15 @@ func (e *Engine) currentVideoTime() float64 {
 }
 
 func (e *Engine) ensureSubAssOverrideNo(ctx context.Context) {
-	if !e.subAssOverrideModified {
-		if raw, err := e.ipc.GetPropertyRaw(ctx, "sub-ass-override"); err == nil {
-			if cur, ok := parseChoiceStringProp(raw); ok {
-				e.savedSubAssOverride = cur
-			}
-		}
-		// Only override if mpv currently has a non-"no" value (e.g. "force"/"strip"/"yes")
-		// that would strip libass \move()/\pos() danmaku tags.
-		if e.savedSubAssOverride != "" && e.savedSubAssOverride != "no" {
-			if err := e.ipc.SetProperty(ctx, "sub-ass-override", "no"); err == nil {
-				e.subAssOverrideModified = true
-			}
-		}
-	}
+	_, _ = e.propGuard.CaptureChoiceAndSet(ctx, e.ipc, "sub-ass-override", "no", "no", "yes")
 }
 
 func (e *Engine) restoreSubAssOverride(ctx context.Context) {
-	if !e.subAssOverrideModified {
-		return
-	}
-	restoreVal := e.savedSubAssOverride
-	if restoreVal == "" {
-		restoreVal = "yes"
-	}
-	_ = e.ipc.SetProperty(ctx, "sub-ass-override", restoreVal)
-	e.subAssOverrideModified = false
+	_ = e.propGuard.Restore(ctx, e.ipc, "sub-ass-override")
 }
 
 func (e *Engine) restoreSecondaryAssOverride(ctx context.Context) {
-	if !e.secondaryAssOverrideModified {
-		return
-	}
-	restoreVal := e.savedSecondaryAssOverride
-	if restoreVal == "" {
-		restoreVal = "strip"
-	}
-	_ = e.ipc.SetProperty(ctx, "secondary-sub-ass-override", restoreVal)
-	e.secondaryAssOverrideModified = false
+	_ = e.propGuard.Restore(ctx, e.ipc, "secondary-sub-ass-override")
 }
 
 func (e *Engine) removeDanmakuTrack(ctx context.Context) {
@@ -623,15 +598,7 @@ func (e *Engine) refreshRenderMode(ctx context.Context) {
 }
 
 func (e *Engine) ensureSecondaryAssOverrideNo(ctx context.Context) {
-	if !e.secondaryAssOverrideModified {
-		if raw, err := e.ipc.GetPropertyRaw(ctx, "secondary-sub-ass-override"); err == nil {
-			if cur, ok := parseChoiceStringProp(raw); ok {
-				e.savedSecondaryAssOverride = cur
-			}
-		}
-		_ = e.ipc.SetProperty(ctx, "secondary-sub-ass-override", "no")
-		e.secondaryAssOverrideModified = true
-	}
+	_, _ = e.propGuard.CaptureChoiceAndSet(ctx, e.ipc, "secondary-sub-ass-override", "no", "", "strip")
 }
 
 func (e *Engine) writeTempASSFile() (string, bool) {

@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -12,8 +13,9 @@ import (
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/config"
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/dandan"
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/danmaku"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/ipc"
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/osd"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/mpvguard"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/mpvipc"
 )
 
 type RenderMode string
@@ -113,15 +115,21 @@ type asyncMsg struct {
 }
 
 type Engine struct {
-	cfg      config.Config
-	ipc      *ipc.Client
-	dandan   *dandan.Client
-	catalog  bangumi.Catalog
-	comments bangumi.CommentProvider
-	cache    *bangumi.LocalCache
-	resolver *bangumi.StandaloneResolver
+	cfg       config.Config
+	ipc       *mpvipc.Client
+	propGuard *mpvguard.PropertyGuard
+	dandan    *dandan.Client
+	catalog   bangumi.Catalog
+	comments  bangumi.CommentProvider
+	cache     *bangumi.LocalCache
+	resolver  *bangumi.StandaloneResolver
 
 	asyncCh            chan asyncMsg
+	runCtx             context.Context
+	stoppedCh          chan struct{}
+	stoppedOnce        sync.Once
+	observerMu         sync.RWMutex
+	stateObserver      func(event string)
 	fileGen            int64
 	fileCtx            context.Context
 	fileCancel         context.CancelFunc
@@ -130,31 +138,29 @@ type Engine struct {
 	searchEpoch        int64
 
 	// Playback state
-	currentPath                  string
-	mediaTitle                   string
-	mediaTitleRetried            bool
-	cacheKey                     string
-	fileTransitioning            bool
-	tracks                       []TrackItem
-	hasKnownTrackList            bool
-	rawSid                       string
-	rawSecondarySid              string
-	subVisibility                bool
-	secondarySubVisibility       bool
-	secondarySubSupported        bool
-	savedSubAssOverride          string
-	subAssOverrideModified       bool
-	savedSecondaryAssOverride    string
-	secondaryAssOverrideModified bool
-	paused                       bool
-	pausedByCommentsHUD          bool
-	speed                        float64
-	anchorTimeSec                float64
-	anchorWall                   time.Time
-	osdW                         int
-	osdH                         int
-	videoAspect                  float64
-	lastAssPlayResX              int
+	currentPath            string
+	mediaTitle             string
+	mediaTitleRetried      bool
+	cacheKey               string
+	fileTransitioning      bool
+	tracks                 []TrackItem
+	hasKnownTrackList      bool
+	rawSid                 string
+	rawSecondarySid        string
+	subVisibility          bool
+	secondarySubVisibility bool
+	secondarySubSupported  bool
+	paused                 bool
+	pausedByCommentsHUD    bool
+	speed                  float64
+	volume                 float64
+	durationSec            float64
+	anchorTimeSec          float64
+	anchorWall             time.Time
+	osdW                   int
+	osdH                   int
+	videoAspect            float64
+	lastAssPlayResX        int
 
 	// Danmaku state
 	entries          []dandan.CommentEntry
@@ -191,7 +197,7 @@ type Engine struct {
 	lastHudModeStr     string
 }
 
-func NewEngine(cfg config.Config, client *ipc.Client) *Engine {
+func NewEngine(cfg config.Config, client *mpvipc.Client) *Engine {
 	dandanClient := dandan.NewClient(cfg)
 	catalog := bangumi.NewHTTPCatalog(cfg)
 	comments := bangumi.NewHTTPCommentClient(cfg)
@@ -201,16 +207,19 @@ func NewEngine(cfg config.Config, client *ipc.Client) *Engine {
 	return &Engine{
 		cfg:                    cfg,
 		ipc:                    client,
+		propGuard:              mpvguard.NewPropertyGuard(),
 		dandan:                 dandanClient,
 		catalog:                catalog,
 		comments:               comments,
 		cache:                  cache,
 		resolver:               resolver,
 		asyncCh:                make(chan asyncMsg, 64),
+		stoppedCh:              make(chan struct{}),
 		rawSecondarySid:        "no",
 		subVisibility:          true,
 		secondarySubVisibility: true,
 		speed:                  1.0,
+		volume:                 100.0,
 		anchorWall:             time.Now(),
 		osdW:                   danmaku.CanonicalPlayResX,
 		osdH:                   danmaku.CanonicalPlayResY,
@@ -220,6 +229,27 @@ func NewEngine(cfg config.Config, client *ipc.Client) *Engine {
 		commentsState:          osd.CommentsState{Tab: osd.TabEpisodeComments, SortMode: osd.SortDefault, FontName: cfg.HUDFontName},
 		searchState:            osd.ManualSearchState{Target: osd.SearchTargetDanmaku, FontName: cfg.HUDFontName},
 	}
+}
+
+func (e *Engine) SetStateObserver(fn func(event string)) {
+	e.observerMu.Lock()
+	e.stateObserver = fn
+	e.observerMu.Unlock()
+}
+
+func (e *Engine) notifyObserver(event string) {
+	e.observerMu.RLock()
+	fn := e.stateObserver
+	e.observerMu.RUnlock()
+	if fn != nil {
+		fn(event)
+	}
+}
+
+func (e *Engine) markStopped() {
+	e.stoppedOnce.Do(func() {
+		close(e.stoppedCh)
+	})
 }
 
 func (e *Engine) effectiveDanmakuConfig() config.Config {
@@ -294,6 +324,8 @@ func (e *Engine) desiredTickInterval() time.Duration {
 }
 
 func (e *Engine) Run(ctx context.Context) error {
+	e.runCtx = ctx
+	defer e.markStopped()
 	defer e.cleanupTempAss()
 	defer e.cancelActiveFile()
 
@@ -301,7 +333,9 @@ func (e *Engine) Run(ctx context.Context) error {
 		"path",
 		"pause",
 		"time-pos",
+		"duration",
 		"speed",
+		"volume",
 		"sid",
 		"sub-visibility",
 		"osd-dimensions",
@@ -313,6 +347,8 @@ func (e *Engine) Run(ctx context.Context) error {
 		"media-title",
 	}
 	optionalProps := map[string]bool{
+		"duration":                 true,
+		"volume":                   true,
 		"secondary-sid":            true,
 		"secondary-sub-visibility": true,
 		"video-params/aspect":      true,

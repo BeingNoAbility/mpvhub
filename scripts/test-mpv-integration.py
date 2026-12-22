@@ -6,8 +6,10 @@ Starts local Mock Dandanplay + Bangumi HTTP server, synthesizes 3 MP4/MKV stream
 UVU_MPV_DAEMON is unset, and exercises uvu_plugin.lua + uvu-mpv-daemon over IPC (including keypresses).
 """
 import argparse
+import http.client
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -403,12 +405,13 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
     )
     auto_sock = None
     for _ in range(80):
-        cand = os.path.join(env_base["XDG_RUNTIME_DIR"], f"uvu-mpv-{p2.pid}.sock")
+        cand = os.path.join(env_base["XDG_RUNTIME_DIR"], "mh", f"m-{p2.pid}.sock")
         if os.path.exists(cand):
             auto_sock = cand
             break
         time.sleep(0.05)
     assert auto_sock is not None, f"uvu_plugin.lua failed to auto-create IPC socket for mpv pid {p2.pid}"
+    assert (os.stat(os.path.dirname(auto_sock)).st_mode & 0o077) == 0, "auto-created runtime dir must be 0700"
     ipc2 = IpcClient(auto_sock)
     d_auto = ipc2.wait_debug(lambda d: d.get("renderMode") == "sub-add", "auto-ipc sub-add")
     daemon_pid2 = d_auto["pid"]
@@ -458,11 +461,11 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
     # 4) Missing daemon anti-hijack check: pressing M/C when daemon is not running MUST NOT hijack arrow keys!
     sock4 = os.path.join(td, f"mpv4_{os.path.basename(mpv_bin)}_{os.getpid()}.sock")
     env_no_daemon = env_base.copy()
-    env_no_daemon.pop("UVU_MPV_DAEMON", None)
+    env_no_daemon.pop("UVU_ANIME_BIN", None)
     p4 = subprocess.Popen(
         [mpv_bin, "--no-config", "--vo=null", "--ao=null", "--pause=yes", "--keep-open=yes",
          f"--input-ipc-server={sock4}", f"--script={lua_script}",
-         "--script-opts=uvu_plugin-daemon_path=/nonexistent/uvu-mpv-daemon", plain],
+         "--script-opts=uvu_plugin-daemon_path=/nonexistent/uvu-anime", plain],
         env=env_no_daemon, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     try:
@@ -492,15 +495,15 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
         print("mpv4 stdout/stderr:\n", out)
         raise
 
-    # 5) Single-file auto-discovery WITHOUT UVU_MPV_DAEMON + Mode A sub-ass-override=force save/restore
+    # 5) Single-file auto-discovery WITHOUT UVU_ANIME_BIN + Mode A sub-ass-override=force save/restore
     single_dir = os.path.join(td, f"single_{os.path.basename(mpv_bin)}")
     os.makedirs(single_dir, exist_ok=True)
     single_lua = os.path.join(single_dir, "uvu_plugin.lua")
     shutil.copy2(lua_script, single_lua)
-    shutil.copy2(env_base["UVU_MPV_DAEMON"], os.path.join(single_dir, "uvu-mpv-daemon"))
+    shutil.copy2(env_base["UVU_ANIME_BIN"], os.path.join(single_dir, "uvu-anime"))
     sock5 = os.path.join(td, f"mpv5_{os.path.basename(mpv_bin)}_{os.getpid()}.sock")
     env_autodiscover = env_base.copy()
-    env_autodiscover.pop("UVU_MPV_DAEMON", None)
+    env_autodiscover.pop("UVU_ANIME_BIN", None)
     p5 = subprocess.Popen(
         [mpv_bin, "--no-config", "--vo=null", "--ao=null", "--keep-open=yes",
          "--sub-ass-override=force",
@@ -525,6 +528,186 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
         p5.kill()
         out, _ = p5.communicate()
         print("mpv5 stdout/stderr:\n", out)
+        raise
+
+    # 6) M1A Dual-Plane E2E: 2 simultaneous real mpv windows + mpvhub studio Admin + Companion Plane
+    mpvhub_bin = env_base["MPVHUB_BIN"]
+    m1a_cfg_dir = os.path.join(td, f"mpv_cfg_{os.path.basename(mpv_bin)}")
+    os.makedirs(os.path.join(m1a_cfg_dir, "script-opts"), exist_ok=True)
+    m1a_rt_dir = os.path.join(td, f"m1a_rt_{os.getpid()}")
+    os.makedirs(m1a_rt_dir, mode=0o700, exist_ok=True)
+
+    env_m1a = env_base.copy()
+    env_m1a["MPVHUB_RUNTIME_DIR"] = m1a_rt_dir
+    env_m1a.pop("XDG_RUNTIME_DIR", None)
+
+    # Also verify print-runtime-dir produces secure 0700 dir and lua auto-socket works
+    rt_out = subprocess.check_output([env_base["UVU_ANIME_BIN"], "print-runtime-dir"], env=env_m1a, text=True).strip()
+    assert rt_out == m1a_rt_dir, f"unexpected print-runtime-dir: {rt_out!r}"
+    assert (os.stat(rt_out).st_mode & 0o077) == 0, "runtime dir must be 0700"
+
+    sock6a = os.path.join(td, f"mpv6a_{os.getpid()}.sock")
+    sock6b = os.path.join(td, f"mpv6b_{os.getpid()}.sock")
+    p6a = subprocess.Popen(
+        [mpv_bin, f"--config-dir={m1a_cfg_dir}", "--vo=null", "--ao=null", "--pause=yes", "--keep-open=yes",
+         f"--input-ipc-server={sock6a}", f"--script={lua_script}",
+         "--script-opts=uvu_plugin-debug_state=yes", plain],
+        env=env_m1a, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    p6b = subprocess.Popen(
+        [mpv_bin, f"--config-dir={m1a_cfg_dir}", "--vo=null", "--ao=null", "--pause=yes", "--keep-open=yes",
+         f"--input-ipc-server={sock6b}", f"--script={lua_script}",
+         "--script-opts=uvu_plugin-debug_state=yes", with_srt],
+        env=env_m1a, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    p_studio = subprocess.Popen(
+        [mpvhub_bin, "studio", "--no-browser", "--no-idle-exit",
+         f"--mpv-config-dir={m1a_cfg_dir}", f"--runtime-dir={m1a_rt_dir}"],
+        env=env_m1a, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        ipc6a = IpcClient(sock6a)
+        ipc6b = IpcClient(sock6b)
+        ipc6a.wait_debug(lambda d: d.get("danmakuCount") == 8, "multi-window mpv6a danmaku loaded")
+        ipc6b.wait_debug(lambda d: d.get("danmakuCount") == 8, "multi-window mpv6b danmaku loaded")
+
+        # Read studio listening line: "mpvhub studio listening: http://127.0.0.1:<port>/#token=<hex>"
+        line = p_studio.stdout.readline().strip()
+        m = re.search(r"http://(127\.0\.0\.1:\d+)/#token=([0-9a-fA-F]+)", line)
+        assert m, f"unexpected mpvhub studio startup line: {line!r}"
+        admin_host, bootstrap_token = m.group(1), m.group(2)
+
+        def http_req(host, method, path, body=None, headers=None):
+            conn = http.client.HTTPConnection(host, timeout=5)
+            hdrs = dict(headers or {})
+            payload = None
+            if body is not None:
+                payload = json.dumps(body).encode("utf-8")
+                hdrs.setdefault("Content-Type", "application/json")
+            conn.request(method, path, body=payload, headers=hdrs)
+            resp = conn.getresponse()
+            raw = resp.read()
+            set_cookies = resp.headers.get_all("Set-Cookie") or []
+            csp = resp.headers.get("Content-Security-Policy", "")
+            cors = resp.headers.get("Access-Control-Allow-Origin", "")
+            conn.close()
+            return resp.status, raw, set_cookies, csp, cors
+
+        # Anti-DNS-Rebinding check (localhost:<port> must be 403!)
+        port_only = admin_host.split(":")[1]
+        st, _, _, csp, cors = http_req(admin_host, "GET", "/api/auth/session", headers={"Host": f"localhost:{port_only}"})
+        assert st == 403 and cors == "" and "frame-ancestors 'none'" in csp, f"DNS rebinding check failed: st={st}"
+
+        # Exchange #token -> HttpOnly cookie + CSRF, then verify F5 GET /api/auth/session recovery
+        st, raw, cookies, _, _ = http_req(admin_host, "POST", "/api/auth/exchange", {"token": bootstrap_token})
+        assert st == 200 and cookies, f"admin exchange failed: {st} {raw}"
+        admin_cookie = cookies[0].split(";", 1)[0]
+        admin_csrf = json.loads(raw)["csrfToken"]
+        st, raw, _, _, _ = http_req(admin_host, "GET", "/api/auth/session", headers={"Cookie": admin_cookie, "Sec-Fetch-Site": "same-origin"})
+        assert st == 200 and json.loads(raw)["csrfToken"] == admin_csrf, "F5 session CSRF recovery failed"
+
+        # Verify BOTH real mpv windows discovered via runtimehub (zero port clash!)
+        st, raw, _, _, _ = http_req(admin_host, "GET", "/api/admin/instances", headers={"Cookie": admin_cookie})
+        assert st == 200, f"list instances failed: {st}"
+        insts = json.loads(raw)["instances"]
+        assert len(insts) == 2, f"expected 2 live mpv instances, got {len(insts)}: {insts}"
+        inst_a = insts[0]["instanceId"]
+
+        # Verify live danmaku tuning via generic ext-v1 proxy updates real mpv without touching disk!
+        st, raw, _, _, _ = http_req(
+            admin_host, "POST", f"/api/admin/ext/{inst_a}/uvu/uvu-anime/tune",
+            {"endpoint": "/v1/ext/danmaku/tune", "patch": {"danmakuOffsetSec": 2.5, "danmakuOpacity": 0.55}},
+            headers={"Cookie": admin_cookie, "X-CSRF-Token": admin_csrf},
+        )
+        assert st == 200, f"live tune failed: {st} {raw}"
+        cfg_file = os.path.join(m1a_cfg_dir, "script-opts", "uvu_plugin.json")
+        assert not os.path.exists(cfg_file), "live tune must NEVER write config file to disk!"
+
+        # Save via Admin ext-v1 save -> validates via plugin RPC & writes uvu_plugin.json atomically
+        st, raw, _, _, _ = http_req(
+            admin_host, "GET", f"/api/admin/ext/{inst_a}/uvu/uvu-anime/schema",
+            headers={"Cookie": admin_cookie},
+        )
+        assert st == 200, f"ext schema failed: {st}"
+        schema_obj = json.loads(raw)
+        vals = schema_obj["values"]
+        vals["danmakuOpacity"] = 0.62
+        st, raw, _, _, _ = http_req(
+            admin_host, "POST", f"/api/admin/ext/{inst_a}/uvu/uvu-anime/save",
+            {"values": vals, "expectedRevision": schema_obj.get("fileRevision")},
+            headers={"Cookie": admin_cookie, "X-CSRF-Token": admin_csrf},
+        )
+        assert st == 200 and os.path.isfile(cfg_file), f"ext save failed: {st} {raw}"
+        assert abs(json.load(open(cfg_file))["danmakuOpacity"] - 0.62) < 1e-6
+
+        # Start Opt-in Companion Plane -> verify pure-Go SVG QR + pair + lazy Bangumi comments + route isolation
+        st, raw, _, _, _ = http_req(
+            admin_host, "POST", "/api/admin/companion/start", {},
+            headers={"Cookie": admin_cookie, "X-CSRF-Token": admin_csrf},
+        )
+        assert st == 200, f"companion start failed: {st} {raw}"
+        comp_info = json.loads(raw)
+        comp_host = f"127.0.0.1:{comp_info['port']}"
+        assert "<svg " in comp_info["pairing"]["qrSvg"]
+        short_code = comp_info["pairing"]["shortCode"]
+
+        # Verify Companion physically returns 404 on admin routes
+        st, _, _, _, _ = http_req(comp_host, "GET", "/api/admin/status")
+        assert st == 404, f"Companion must return 404 on /api/admin/status, got {st}"
+
+        # Pair phone using 6-digit code
+        st, raw, c_cookies, _, _ = http_req(comp_host, "POST", "/api/companion/pair", {"code": short_code})
+        assert st == 200 and c_cookies, f"companion pair failed: {st} {raw}"
+        comp_cookie = c_cookies[0].split(";", 1)[0]
+        comp_csrf = json.loads(raw)["csrfToken"]
+
+        # Companion sees both mpv windows & triggers lazy Bangumi comments (ready!)
+        st, raw, _, _, _ = http_req(comp_host, "GET", "/api/companion/instances", headers={"Cookie": comp_cookie})
+        assert st == 200 and len(json.loads(raw)["instances"]) == 2
+        comments_ready = None
+        for _ in range(25):
+            st, raw, _, _, _ = http_req(
+                comp_host, "GET", f"/api/companion/instances/{inst_a}/ext/uvu/uvu-anime/v1/ext/comments",
+                headers={"Cookie": comp_cookie},
+            )
+            assert st == 200, f"companion comments failed: {st} {raw}"
+            obj = json.loads(raw)
+            if obj.get("status") == "ready":
+                comments_ready = obj
+                break
+            time.sleep(0.15)
+        assert comments_ready and comments_ready["total"] == 2, f"lazy Bangumi comments did not reach ready: {comments_ready}"
+        # Verify typed RichText AST JSON (no raw HTML)
+        first_nodes = comments_ready["threads"][0]["content"]["nodes"]
+        assert any(n.get("kind") == "styled" and n.get("style") == "SPOILER" for n in first_nodes), f"unexpected RichText AST: {first_nodes}"
+
+        # Verify Companion blocks non-whitelisted /v1/config/reload (403)
+        st, _, _, _, _ = http_req(
+            comp_host, "POST", f"/api/companion/instances/{inst_a}/ext/uvu/uvu-anime/v1/config/reload",
+            {}, headers={"Cookie": comp_cookie, "X-CSRF-Token": comp_csrf},
+        )
+        assert st == 403, f"Companion must block /v1/config/reload with 403, got {st}"
+
+        # Verify whitelisted Companion playback toggle works
+        st, raw, _, _, _ = http_req(
+            comp_host, "POST", f"/api/companion/instances/{inst_a}/playback",
+            {"action": "toggle_pause"}, headers={"Cookie": comp_cookie, "X-CSRF-Token": comp_csrf},
+        )
+        assert st == 200 and json.loads(raw)["paused"] is False
+
+        ipc6a.cmd("quit")
+        ipc6b.cmd("quit")
+        ipc6a.close()
+        ipc6b.close()
+        p6a.wait(timeout=5)
+        p6b.wait(timeout=5)
+        p_studio.terminate()
+        p_studio.wait(timeout=5)
+        print("  PASS M1A multi-window real mpv + Studio ext-v1 + Companion QR/lazy Bangumi/isolation E2E")
+    except Exception:
+        p6a.kill()
+        p6b.kill()
+        p_studio.kill()
         raise
 
 
@@ -578,24 +761,33 @@ def main():
 
     try:
         with tempfile.TemporaryDirectory() as td:
-            env_daemon = os.environ.get("UVU_MPV_DAEMON", "").strip()
-            if env_daemon:
-                assert os.path.isfile(env_daemon), f"UVU_MPV_DAEMON does not exist: {env_daemon}"
-                daemon_bin = env_daemon
+            env_anime = os.environ.get("UVU_ANIME_BIN", "").strip()
+            if env_anime:
+                assert os.path.isfile(env_anime), f"UVU_ANIME_BIN does not exist: {env_anime}"
+                anime_bin = env_anime
             else:
-                daemon_bin = os.path.join(td, "uvu-mpv-daemon")
-                subprocess.run(["go", "build", "-o", daemon_bin, "."], cwd=daemon_dir, check=True)
+                anime_bin = os.path.join(td, "uvu-anime")
+                subprocess.run(["go", "build", "-o", anime_bin, "./cmd/uvu-anime"], cwd=daemon_dir, check=True)
+
+            env_hub = os.environ.get("MPVHUB_BIN", "").strip()
+            if env_hub:
+                assert os.path.isfile(env_hub), f"MPVHUB_BIN does not exist: {env_hub}"
+                hub_bin = env_hub
+            else:
+                hub_bin = os.path.join(td, "mpvhub")
+                subprocess.run(["go", "build", "-o", hub_bin, "./cmd/mpvhub"], cwd=daemon_dir, check=True)
 
             videos = synthesize_videos(td)
             runtime_dir = os.path.join(td, "xdg-runtime")
             cache_dir = os.path.join(td, "cache")
-            os.makedirs(runtime_dir, exist_ok=True)
+            os.makedirs(runtime_dir, mode=0o700, exist_ok=True)
             os.makedirs(cache_dir, exist_ok=True)
 
             env = os.environ.copy()
             env["XDG_RUNTIME_DIR"] = runtime_dir
             env["UVU_CACHE_DIR"] = cache_dir
-            env["UVU_MPV_DAEMON"] = daemon_bin
+            env["UVU_ANIME_BIN"] = anime_bin
+            env["MPVHUB_BIN"] = hub_bin
             env["UVU_DANDANPLAY_BASE_URL"] = f"http://127.0.0.1:{port}"
             env["UVU_BANGUMI_BASE_URL"] = f"http://127.0.0.1:{port}"
             env["UVU_BANGUMI_NEXT_URL"] = f"http://127.0.0.1:{port}/p1"

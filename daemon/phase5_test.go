@@ -16,7 +16,7 @@ import (
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/bangumi"
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/config"
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/extract"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/ipc"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/mpvipc"
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/security"
 )
 
@@ -505,7 +505,7 @@ func TestReloadCommentsHUDPreservesRealCategorySignals(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	client, err := ipc.Connect(ctx, sockPath)
+	client, err := mpvipc.Connect(ctx, sockPath)
 	if err != nil {
 		t.Fatal(err)
 	}

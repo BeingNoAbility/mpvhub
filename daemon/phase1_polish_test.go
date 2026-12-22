@@ -18,8 +18,8 @@ import (
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/config"
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/dandan"
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/danmaku"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/ipc"
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/osd"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/mpvipc"
 )
 
 func TestPhase1URLCredentialSanitization(t *testing.T) {
@@ -232,7 +232,7 @@ func TestPhase1SubAssOverrideProtectionAndOpaqueStreamMediaTitle(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	client, err := ipc.Connect(ctx, sockPath)
+	client, err := mpvipc.Connect(ctx, sockPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +370,7 @@ func TestPhase1CommentsSortFullThreadDetailPaginationAutoPauseAndRichBBCode(t *t
 	mpvMock := newMockMpvServer(t, sockPath, videoPath)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	client, err := ipc.Connect(ctx, sockPath)
+	client, err := mpvipc.Connect(ctx, sockPath)
 	if err != nil {
 		t.Fatal(err)
 	}

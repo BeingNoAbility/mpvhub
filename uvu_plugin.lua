@@ -1,5 +1,5 @@
 -- UvU Danmaku & Bangumi Comment Plugin for Vanilla mpv (>= 0.37)
--- Thin IPC bridge: all heavy logic (16MB hash, Dandanplay, Bangumi, ASS/OSD math) lives in uvu-mpv-daemon.
+-- Thin IPC bridge: all heavy logic (16MB hash, Dandanplay, Bangumi, ASS/OSD math) lives in uvu-anime.
 
 local mp = require 'mp'
 local utils = require 'mp.utils'
@@ -12,6 +12,7 @@ local opts = {
     cache_dir = "",
     debug_state = false,
     prefer_external_prompt = false,
+    key_studio = "Ctrl+,",
     key_comments = "C",
     key_manual = "M",
     key_danmaku = "D",
@@ -102,8 +103,16 @@ local function resolve_default_config_path()
     return ""
 end
 
+local function resolve_mpv_config_dir()
+    local ok, expanded = pcall(mp.command_native, { "expand-path", "~~/" })
+    if ok and type(expanded) == "string" and expanded ~= "" then
+        return (expanded:gsub("[\\/]+$", ""))
+    end
+    return ""
+end
+
 local function find_daemon_binary()
-    local env_bin = os.getenv("UVU_MPV_DAEMON")
+    local env_bin = os.getenv("UVU_ANIME_BIN")
     if env_bin and env_bin ~= "" then
         return env_bin
     end
@@ -112,7 +121,7 @@ local function find_daemon_binary()
     end
 
     local script_dir = resolve_script_dir()
-    local exe_name = is_windows and "uvu-mpv-daemon.exe" or "uvu-mpv-daemon"
+    local exe_name = is_windows and "uvu-anime.exe" or "uvu-anime"
     local candidates = {}
     if script_dir ~= "" then
         local sep = is_windows and "\\" or "/"
@@ -128,7 +137,28 @@ local function find_daemon_binary()
     return exe_name
 end
 
-local function ensure_ipc_socket()
+local function find_mpvhub_binary()
+    local env_bin = os.getenv("MPVHUB_BIN")
+    if env_bin and env_bin ~= "" then
+        return env_bin
+    end
+    local exe_name = is_windows and "mpvhub.exe" or "mpvhub"
+    local ok, expanded = pcall(mp.command_native, { "expand-path", "~~/.mpvhub/bin/" .. exe_name })
+    if ok and type(expanded) == "string" and expanded ~= "" and file_exists(expanded) then
+        return expanded
+    end
+    local script_dir = resolve_script_dir()
+    if script_dir ~= "" then
+        local sep = is_windows and "\\" or "/"
+        local sibling = script_dir .. sep .. exe_name
+        if file_exists(sibling) then
+            return sibling
+        end
+    end
+    return exe_name
+end
+
+local function ensure_ipc_socket(bin)
     local existing = mp.get_property("input-ipc-server")
     if existing and existing ~= "" then
         return existing
@@ -136,11 +166,25 @@ local function ensure_ipc_socket()
     local pid = utils.getpid and utils.getpid() or math.random(10000, 99999)
     local sock
     if is_windows then
-        sock = string.format("\\\\.\\pipe\\uvu-mpv-%d", pid)
+        sock = string.format("\\\\.\\pipe\\uvu-anime-%d", pid)
     else
-        local base = os.getenv("XDG_RUNTIME_DIR") or os.getenv("TMPDIR") or "/tmp"
-        base = base:gsub("/+$", "")
-        sock = string.format("%s/uvu-mpv-%d.sock", base, pid)
+        local res = mp.command_native({
+            name = "subprocess",
+            args = { bin, "print-runtime-dir" },
+            capture_stdout = true,
+            capture_stderr = false,
+            playback_only = false,
+        })
+        if not res or res.status ~= 0 or not res.stdout then
+            mp.msg.warn("uvu_plugin: failed to resolve 0700 runtime dir via " .. tostring(bin) .. " print-runtime-dir")
+            return nil
+        end
+        local base = res.stdout:gsub("%s+$", ""):gsub("/+$", "")
+        if base == "" then
+            mp.msg.warn("uvu_plugin: empty runtime dir returned by " .. tostring(bin))
+            return nil
+        end
+        sock = string.format("%s/m-%d.sock", base, pid)
     end
     local ok, err = mp.set_property("input-ipc-server", sock)
     if not ok then
@@ -386,14 +430,44 @@ bind_if_set(opts.key_sec_sub_prev, "uvu-cycle-secondary-sub-prev", function()
     cycle_secondary_sub_skip_danmaku("down")
 end)
 
+local function open_studio()
+    local hub_bin = find_mpvhub_binary()
+    local args = { hub_bin, "studio" }
+    local cfg_dir = resolve_mpv_config_dir()
+    if cfg_dir ~= "" then
+        table.insert(args, "--mpv-config-dir")
+        table.insert(args, cfg_dir)
+    end
+    mp.command_native_async({
+        name = "subprocess",
+        args = args,
+        playback_only = false,
+        capture_stdout = false,
+        capture_stderr = false,
+        detach = true,
+    }, function(success, result)
+        if (not success) or (result and result.status and result.status ~= 0) then
+            mp.osd_message("未找到 mpvhub：请先安装 mpvhub 控制中心", 3.0)
+        end
+    end)
+end
+
+bind_if_set(opts.key_studio, "uvu-open-studio", open_studio)
+mp.register_script_message("uvu-open-studio", open_studio)
+
 local function start_daemon()
     if daemon_started then return end
-    local sock = ensure_ipc_socket()
+    local bin = find_daemon_binary()
+    local sock = ensure_ipc_socket(bin)
     if not sock then return end
 
-    local bin = find_daemon_binary()
     local pid = utils.getpid and utils.getpid() or 0
     local args = { bin, "--socket", sock, "--parent-pid", tostring(pid) }
+    local cfg_dir = resolve_mpv_config_dir()
+    if cfg_dir ~= "" then
+        table.insert(args, "--mpv-config-dir")
+        table.insert(args, cfg_dir)
+    end
     local cfg_path = resolve_default_config_path()
     if cfg_path ~= "" then
         table.insert(args, "--config")
@@ -422,12 +496,12 @@ local function start_daemon()
         local bad_exit = (not success) or (result and result.status and result.status ~= 0 and not result.killed_by_us)
         if bad_exit then
             local detail = tostring(error or (result and result.error_string) or (result and result.status) or "unknown")
-            mp.msg.warn("uvu_plugin: daemon exited (" .. detail .. ") [bin=" .. tostring(bin) .. "]")
+            mp.msg.warn("uvu_plugin: uvu-anime exited (" .. detail .. ") [bin=" .. tostring(bin) .. "]")
             if mp.get_time() - launched_at < 3.0 then
                 if is_macos then
                     mp.osd_message("UvU 插件启动失败：请检查权限或执行 xattr -dr com.apple.quarantine", 4.0)
                 else
-                    mp.osd_message("UvU 插件启动失败：无法启动 uvu-mpv-daemon（详见终端日志）", 3.5)
+                    mp.osd_message("UvU 插件启动失败：无法启动 uvu-anime（详见终端日志）", 3.5)
                 end
             end
         end

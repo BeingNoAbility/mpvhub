@@ -831,6 +831,7 @@ func (e *Engine) reloadCommentsAttribution(ctx context.Context) {
 				}
 				e.applyAttributionState(attrib, th, lerr, false, nil)
 				e.commentsState.SelectedIdx = 0
+				e.notifyObserver("anime.comments")
 				if e.hudMode == osd.HUDComments {
 					e.renderHUD(ctx)
 				}
@@ -895,6 +896,7 @@ func (e *Engine) loadReviewsPageAsync(ctx context.Context, appendMore bool) {
 						e.commentsState.ReviewTotal = total
 					}
 				}
+				e.notifyObserver("anime.comments")
 				if e.hudMode == osd.HUDComments {
 					e.renderHUD(ctx)
 				}

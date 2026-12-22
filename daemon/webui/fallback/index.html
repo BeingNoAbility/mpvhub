@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>mpvhub Studio (Pure-Go Fallback)</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #111318; color: #e6e8ee; margin: 0; padding: 2rem; line-height: 1.6; }
+    .card { max-width: 720px; margin: 0 auto; background: #1b1f27; border: 1px solid #2d3340; border-radius: 12px; padding: 1.5rem; }
+    code { background: #0d1015; padding: 2px 6px; border-radius: 4px; color: #8be9fd; }
+    h1 { margin-top: 0; font-size: 1.4rem; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>mpvhub Studio · 纯 Go 无 Node 降级模式</h1>
+    <p>当前二进制未内置编译后的前端 SPA（未使用 <code>-tags embed_webui</code> 编译）。</p>
+    <p>HTTP / SSE 控制面 API 与 CLI 已正常运行；如需完整 WebUI，请先构建前端：</p>
+    <pre><code>cd webui &amp;&amp; npm ci &amp;&amp; npm run build
+cd ../daemon &amp;&amp; go build -tags embed_webui ./cmd/mpvhub</code></pre>
+  </div>
+</body>
+</html>

@@ -1,6 +1,8 @@
 package bangumi
 
 import (
+	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -38,6 +40,54 @@ const (
 	NodeEmoji
 )
 
+func (k NodeKind) String() string {
+	switch k {
+	case NodeText:
+		return "text"
+	case NodeStyled:
+		return "styled"
+	case NodeLink:
+		return "link"
+	case NodeImage:
+		return "image"
+	case NodeEmoji:
+		return "emoji"
+	default:
+		return "text"
+	}
+}
+
+func (k NodeKind) MarshalJSON() ([]byte, error) {
+	return json.Marshal(k.String())
+}
+
+func (k *NodeKind) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		switch s {
+		case "text":
+			*k = NodeText
+		case "styled":
+			*k = NodeStyled
+		case "link":
+			*k = NodeLink
+		case "image":
+			*k = NodeImage
+		case "emoji":
+			*k = NodeEmoji
+		default:
+			return fmt.Errorf("unknown RichText NodeKind %q", s)
+		}
+		return nil
+	}
+	var n int
+	if err := json.Unmarshal(data, &n); err == nil {
+		*k = NodeKind(n)
+		return nil
+	}
+	return fmt.Errorf("invalid RichText NodeKind %s", string(data))
+}
+
 type TextStyle string
 
 const (
@@ -52,19 +102,19 @@ const (
 )
 
 type RichTextNode struct {
-	Kind     NodeKind
-	Text     string
-	Style    TextStyle
-	Value    string
-	URL      string
-	HasURL   bool
-	Emoji    string
-	Children []RichTextNode
+	Kind     NodeKind       `json:"kind"`
+	Text     string         `json:"text,omitempty"`
+	Style    TextStyle      `json:"style,omitempty"`
+	Value    string         `json:"value,omitempty"`
+	URL      string         `json:"url,omitempty"`
+	HasURL   bool           `json:"hasUrl,omitempty"`
+	Emoji    string         `json:"emoji,omitempty"`
+	Children []RichTextNode `json:"children,omitempty"`
 }
 
 type RichText struct {
-	Nodes      []RichTextNode
-	HasSpoiler bool
+	Nodes      []RichTextNode `json:"nodes"`
+	HasSpoiler bool           `json:"hasSpoiler"`
 }
 
 type frame struct {
