@@ -1,0 +1,27 @@
+id: cinema-hdr
+name: Cinema HDR
+nameZh: 电影原盘 HDR 影院
+description: libplacebo gpu-next + dynamic HDR tone mapping + SSimSuperRes + KrigBilateral
+descriptionZh: 针对 4K HDR 蓝光原盘调校：libplacebo 动态色调映射 + SSimSuperRes + KrigBilateral + 大缓存。
+packages:
+- tomasklaen/uosc
+- po5/thumbfast
+- igv/ssimsuperres
+- igv/krigbilateral
+options:
+  demuxer-max-bytes: 512MiB
+  dither-depth: auto
+  hdr-compute-peak: 'yes'
+  hwdec: auto-safe
+  keep-open: 'yes'
+  profile: high-quality
+  save-position-on-quit: 'yes'
+  tone-mapping: spline
+  vo: gpu-next
+osOptions:
+  darwin:
+    gpu-api: vulkan
+  linux:
+    gpu-api: vulkan
+  windows:
+    gpu-api: d3d11

@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""
+Thin YAML -> canonical RegistryIndex JSON + JSON Schema validator.
+All deterministic .tar.gz packing, static Lua risk scanning, and Ed25519 signing
+live strictly inside the zero-dep Go binary `daemon/cmd/mpvhub-regtool` (single source of truth).
+"""
+import argparse
+import glob
+import json
+import os
+import sys
+
+try:
+    import yaml
+except ImportError:
+    print("ERROR: PyYAML is required (install python3-yaml)", file=sys.stderr)
+    sys.exit(2)
+
+
+def main():
+    p = argparse.ArgumentParser(description="Compile sharded registry YAML manifests into raw index JSON")
+    p.add_argument("--registry-dir", default="registry", help="Root registry directory")
+    p.add_argument("--out", required=True, help="Output canonical raw JSON path for mpvhub-regtool build-index")
+    p.add_argument("--validate-schema", action="store_true", help="Validate manifests & recipes against JSON Schemas")
+    args = p.parse_args()
+
+    pkg_validator = None
+    recipe_validator = None
+    if args.validate_schema:
+        from jsonschema import Draft202012Validator
+        pkg_schema = json.load(open(os.path.join(args.registry_dir, "schema", "mpv-pkg.schema.json"), encoding="utf-8"))
+        Draft202012Validator.check_schema(pkg_schema)
+        pkg_validator = Draft202012Validator(pkg_schema)
+
+        rec_schema = json.load(open(os.path.join(args.registry_dir, "schema", "recipe.schema.json"), encoding="utf-8"))
+        Draft202012Validator.check_schema(rec_schema)
+        recipe_validator = Draft202012Validator(rec_schema)
+
+    packages = []
+    seen_pkg_ids = set()
+    for path in sorted(glob.glob(os.path.join(args.registry_dir, "packages", "*", "*", "manifest.yaml"))):
+        obj = yaml.safe_load(open(path, encoding="utf-8"))
+        if pkg_validator is not None:
+            pkg_validator.validate(obj)
+        expected_id = f"{obj['namespace']}/{obj['slug']}"
+        if obj["id"] != expected_id:
+            raise ValueError(f"{path}: id {obj['id']!r} != {expected_id!r}")
+        if obj["id"] in seen_pkg_ids:
+            raise ValueError(f"Duplicate package id: {obj['id']}")
+        seen_pkg_ids.add(obj["id"])
+        packages.append(obj)
+
+    recipes = []
+    seen_recipe_ids = set()
+    for path in sorted(glob.glob(os.path.join(args.registry_dir, "recipes", "*.yaml"))):
+        obj = yaml.safe_load(open(path, encoding="utf-8"))
+        if recipe_validator is not None:
+            recipe_validator.validate(obj)
+        if obj["id"] in seen_recipe_ids:
+            raise ValueError(f"Duplicate recipe id: {obj['id']}")
+        seen_recipe_ids.add(obj["id"])
+        for dep in obj.get("packages", []):
+            if dep not in seen_pkg_ids:
+                raise ValueError(f"{path}: recipe references unknown package {dep!r}")
+        recipes.append(obj)
+
+    out_obj = {
+        "formatVersion": 1,
+        "serial": 1,
+        "packages": packages,
+        "recipes": recipes,
+    }
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    with open(args.out, "w", encoding="utf-8") as fh:
+        json.dump(out_obj, fh, ensure_ascii=False, indent=2)
+    print(f"OK: compiled {len(packages)} packages and {len(recipes)} recipes -> {args.out}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,26 @@
+id: minimal-modern
+name: Minimal Modern
+nameZh: 极简现代（全平台通用）
+description: Clean uosc UI + thumbnails + auto playlist + safe hardware decoding
+descriptionZh: uosc 现代界面 + 进度条缩略图 + 自动连播 + 稳健硬解，零折腾平替商业播放器。
+packages:
+- tomasklaen/uosc
+- po5/thumbfast
+- mpv-org/autoload
+- po5/memo
+options:
+  demuxer-max-bytes: 256MiB
+  hwdec: auto-safe
+  keep-open: 'yes'
+  profile: high-quality
+  save-position-on-quit: 'yes'
+  vo: gpu-next
+osOptions:
+  darwin:
+    gpu-api: vulkan
+    sub-font: PingFang SC
+  linux:
+    gpu-api: vulkan
+  windows:
+    gpu-api: d3d11
+    sub-font: Microsoft YaHei UI

@@ -1,0 +1,14 @@
+id: aves/clipshot
+namespace: aves
+slug: clipshot
+name: clipshot
+displayNameZh: 截图直存剪贴板
+summary: Copy current frame screenshot directly to OS clipboard
+summaryZh: 一键截屏直接复制进系统剪贴板
+category: script
+version: 1.0.0
+homepage: https://github.com/ObserverOfTime/mpv4discord
+license: MIT
+artifacts: []
+riskBadges:
+- subprocess-network

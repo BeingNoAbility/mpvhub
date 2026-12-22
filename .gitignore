@@ -1,14 +1,16 @@
-# Compiled daemon binaries (never commit compiled binaries)
-mpvhub
-mpvhub.exe
-mpvhub-*
-uvu-anime
-uvu-anime.exe
-uvu-anime-*
-daemon/mpvhub
-daemon/mpvhub.exe
-daemon/uvu-anime
-daemon/uvu-anime.exe
+# Compiled daemon binaries (never commit compiled binaries; anchored to root & daemon/ so Go/registry source dirs are never ignored)
+/mpvhub
+/mpvhub.exe
+/mpvhub-*
+/uvu-anime
+/uvu-anime.exe
+/uvu-anime-*
+/daemon/mpvhub
+/daemon/mpvhub.exe
+/daemon/mpvhub-*
+/daemon/uvu-anime
+/daemon/uvu-anime.exe
+/daemon/uvu-anime-*
 
 # Frontend dependencies & build outputs
 webui/node_modules/

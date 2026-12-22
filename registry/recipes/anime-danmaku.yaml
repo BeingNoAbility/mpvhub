@@ -1,0 +1,31 @@
+id: anime-danmaku
+name: Anime 4K + Danmaku
+nameZh: 二次元追番全家桶
+description: uosc + thumbfast + Anime4K + UvU Danmaku & Bangumi Comments + Deband
+descriptionZh: uosc + 缩略图 + Anime4K + 官方旗舰 UvU 弹幕/Bangumi 评论 + 去色带，追番一步到位。
+packages:
+- tomasklaen/uosc
+- po5/thumbfast
+- mpv-org/autoload
+- bloc97/anime4k
+- uvu/uvu-anime
+options:
+  alang: jpn,ja,chi,zh
+  deband: 'yes'
+  deband-iterations: '2'
+  hwdec: auto-safe
+  keep-open: 'yes'
+  profile: high-quality
+  save-position-on-quit: 'yes'
+  slang: chs,sc,zh-Hans,zh,chi,cht
+  sub-ass-override: 'yes'
+  vo: gpu-next
+osOptions:
+  darwin:
+    gpu-api: vulkan
+    sub-font: PingFang SC
+  linux:
+    gpu-api: vulkan
+  windows:
+    gpu-api: d3d11
+    sub-font: Microsoft YaHei UI

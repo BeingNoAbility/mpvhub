@@ -1,0 +1,14 @@
+id: ema/smart-copy-paste
+namespace: ema
+slug: smart-copy-paste
+name: SmartCopyPaste
+displayNameZh: 剪贴板粘贴即播
+summary: Paste URLs/paths directly into mpv
+summaryZh: Ctrl+V 直接把剪贴板链接或路径丢进播放器
+category: script
+version: 2.3.0
+homepage: https://github.com/Eisa01/mpv-scripts
+license: MIT
+artifacts: []
+riskBadges:
+- subprocess-network

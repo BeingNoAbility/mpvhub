@@ -2,11 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { adminGet, bootstrapAdminSession } from './api';
 import { CompanionPanel, type CompanionStatus } from './CompanionPanel';
 import type { PreviewStatus } from './MpvConfPanel';
+import type { StoreProgress } from './StorePanel';
 import type { PublicInstance } from '../shared/types';
 
 type ExtPanelModule = typeof import('./ExtPanel');
 type DoctorPanelModule = typeof import('./DoctorPanel');
 type MpvConfPanelModule = typeof import('./MpvConfPanel');
+type StorePanelModule = typeof import('./StorePanel');
 
 interface AdminStatus {
   mpvConfigDir: string;
@@ -24,10 +26,13 @@ export function App() {
   const [selectedInstanceId, setSelectedInstanceId] = useState<string>('');
   const [sseBanner, setSseBanner] = useState<string>('');
   const [telemetry, setTelemetry] = useState<PreviewStatus | null>(null);
+  const [storeProgress, setStoreProgress] = useState<StoreProgress | null>(null);
+  const [storeVersion, setStoreVersion] = useState<number>(0);
   const [pendingFix, setPendingFix] = useState<{ options: Record<string, string>; reason: string } | null>(null);
   const [ExtPanelComp, setExtPanelComp] = useState<ExtPanelModule['default'] | null>(null);
   const [DoctorPanelComp, setDoctorPanelComp] = useState<DoctorPanelModule['default'] | null>(null);
   const [MpvConfPanelComp, setMpvConfPanelComp] = useState<MpvConfPanelModule['default'] | null>(null);
+  const [StorePanelComp, setStorePanelComp] = useState<StorePanelModule['default'] | null>(null);
   const esRef = useRef<EventSource | null>(null);
   const failCountRef = useRef(0);
 
@@ -66,6 +71,15 @@ export function App() {
         const parsed = JSON.parse((ev as MessageEvent).data);
         if (parsed.payload) setTelemetry(parsed.payload);
       } catch { /* ignore */ }
+    });
+    es.addEventListener('store.progress', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data);
+        if (parsed.payload) setStoreProgress(parsed.payload);
+      } catch { /* ignore */ }
+    });
+    es.addEventListener('store.changed', () => {
+      setStoreVersion((v) => v + 1);
     });
     es.onerror = () => {
       failCountRef.current += 1;
@@ -126,8 +140,10 @@ export function App() {
       void import('./DoctorPanel').then((mod) => setDoctorPanelComp(() => mod.default));
     } else if (activeNav === 'mpvconf' && !MpvConfPanelComp) {
       void import('./MpvConfPanel').then((mod) => setMpvConfPanelComp(() => mod.default));
+    } else if (activeNav === 'store' && !StorePanelComp) {
+      void import('./StorePanel').then((mod) => setStorePanelComp(() => mod.default));
     }
-  }, [activeNav, ExtPanelComp, DoctorPanelComp, MpvConfPanelComp]);
+  }, [activeNav, ExtPanelComp, DoctorPanelComp, MpvConfPanelComp, StorePanelComp]);
 
   if (authState === 'loading') {
     return <div style={{ padding: '40px', textAlign: 'center' }} class="muted">正在建立本地安全会话...</div>;
@@ -192,7 +208,7 @@ export function App() {
             style={{ textAlign: 'left' }}
             onClick={() => setActiveNav('store')}
           >
-            插件与配方市场 (M2)
+            插件与配方市场
           </button>
         </nav>
 
@@ -316,12 +332,9 @@ export function App() {
         )}
 
         {activeNav === 'store' && (
-          <div class="card stack">
-            <h2 style={{ margin: 0 }}>Ed25519 签名插件与配方市场</h2>
-            <p class="muted" style={{ margin: 0 }}>
-              将在 M2 里程碑上线：防回滚/防冻结签名索引、虚拟槽位冲突求解、静态风险扫描、L1/L2/L3 表单与 4 套跨平台开箱配方。
-            </p>
-          </div>
+          StorePanelComp
+            ? <StorePanelComp storeProgress={storeProgress} storeVersion={storeVersion} />
+            : <div class="card muted">正在按需加载插件与配方市场...</div>
         )}
 
         {activeNav.startsWith('ext:') && activeInstance && selectedExt && (

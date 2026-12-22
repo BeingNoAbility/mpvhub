@@ -1,0 +1,15 @@
+id: ekisu/mpv-webm
+namespace: ekisu
+slug: mpv-webm
+name: mpv-webm
+displayNameZh: 片段截取导出 GIF/WebM
+summary: Interactive clip encoder for mpv
+summaryZh: 播放器内直接选起止点截取片段
+category: script
+version: 1.2.0
+homepage: https://github.com/ekisu/mpv-webm
+license: MIT
+artifacts: []
+scriptOptsName: webm
+riskBadges:
+- subprocess-network

@@ -387,6 +387,9 @@ func (s *Server) buildAdminMux() http.Handler {
 	// M1B: Env introspection, Config Doctor, lossless mpv.conf & live preview
 	s.registerConfigRoutes(mux)
 
+	// M2: Signed Marketplace, Recipes, L1/L2 script-opts & Taps
+	s.registerStoreRoutes(mux)
+
 	// Opt-in LAN Companion Plane controls
 	mux.HandleFunc("/api/admin/companion/status", s.adminGuard.RequireAuth(s.handleCompanionStatus, false))
 	mux.HandleFunc("/api/admin/companion/start", s.adminGuard.RequireAuth(s.handleCompanionStart, true))

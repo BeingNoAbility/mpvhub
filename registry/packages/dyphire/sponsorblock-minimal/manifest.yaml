@@ -1,0 +1,15 @@
+id: dyphire/sponsorblock-minimal
+namespace: dyphire
+slug: sponsorblock-minimal
+name: sponsorblock_minimal
+displayNameZh: 自动跳过片头/广告
+summary: Minimal SponsorBlock segment skipper
+summaryZh: 极简自动跳过赞助/片头片段脚本
+category: script
+version: 1.1.0
+homepage: https://github.com/dyphire/mpv-scripts
+license: MIT
+artifacts: []
+scriptOptsName: sponsorblock_minimal
+riskBadges:
+- subprocess-network

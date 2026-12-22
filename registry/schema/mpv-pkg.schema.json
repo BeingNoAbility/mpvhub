@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mpvhub.local/registry/schema/mpv-pkg.schema.json",
+  "title": "mpvhub Sharded Package Manifest (manifest.yaml)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "namespace", "slug", "name", "summary", "category", "version", "artifacts"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^[a-z0-9-]+/[a-z0-9-]+$" },
+    "namespace": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+    "slug": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+    "name": { "type": "string", "minLength": 1 },
+    "displayNameZh": { "type": "string" },
+    "summary": { "type": "string", "minLength": 1 },
+    "summaryZh": { "type": "string" },
+    "category": { "type": "string", "enum": ["ui", "script", "shader", "flagship"] },
+    "version": { "type": "string", "minLength": 1 },
+    "homepage": { "type": "string", "pattern": "^https://" },
+    "license": { "type": "string" },
+    "provides": { "type": "array", "items": { "type": "string", "pattern": "^slot:[a-z0-9-]+$" } },
+    "requires": { "type": "array", "items": { "type": "string", "pattern": "^[a-z0-9-]+/[a-z0-9-]+$" } },
+    "scriptOptsName": { "type": "string" },
+    "studioExtension": { "type": "boolean" },
+    "riskBadges": {
+      "type": "array",
+      "items": { "type": "string", "enum": ["pure-script", "subprocess-network", "native-binary"] }
+    },
+    "mpvConfPatches": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "inputBindings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "command"],
+        "properties": {
+          "key": { "type": "string", "minLength": 1 },
+          "command": { "type": "string", "minLength": 1 },
+          "comment": { "type": "string" }
+        }
+      }
+    },
+    "optionsSchema": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "label", "type"],
+        "properties": {
+          "key": { "type": "string", "minLength": 1 },
+          "label": { "type": "string", "minLength": 1 },
+          "labelZh": { "type": "string" },
+          "description": { "type": "string" },
+          "type": { "type": "string", "enum": ["bool", "number", "string", "color", "select"] },
+          "default": { "type": "string" },
+          "choices": { "type": "array", "items": { "type": "string" } },
+          "min": { "type": "number" },
+          "max": { "type": "number" }
+        }
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["os", "arch", "url", "sha256"],
+        "properties": {
+          "os": { "type": "string", "enum": ["any", "linux", "darwin", "windows"] },
+          "arch": { "type": "string", "enum": ["any", "amd64", "arm64"] },
+          "url": { "type": "string", "pattern": "^https://" },
+          "mirrorPath": { "type": "string" },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "size": { "type": "integer", "minimum": 1 },
+          "format": { "type": "string", "enum": ["tar.gz", "zip"] },
+          "executables": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  }
+}

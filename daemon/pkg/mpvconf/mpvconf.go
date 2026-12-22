@@ -245,23 +245,79 @@ func formatMpvOptionLine(k, v string) string {
 	return fmt.Sprintf("%s=%s", k, val)
 }
 
-// ParseManagedMpvConf parses an existing ~~/.mpvhub/managed.mpv.conf back into ManagedState.
+// ParseManagedMpvConf parses an existing ~~/.mpvhub/managed.mpv.conf back into ManagedState,
+// strictly separating GlobalOptions, PluginPatches (# --- Plugin: <id> ---), and [profile] blocks.
 func ParseManagedMpvConf(raw []byte) ManagedState {
-	entries, _ := ParseMpvConf(raw)
+	norm, _ := DetectFormat(raw)
 	st := ManagedState{
 		GlobalOptions: make(map[string]string),
 	}
+	patchMap := make(map[string]map[string]string)
 	profMap := make(map[string]map[string]string)
-	for _, e := range entries {
-		if e.Profile == "" {
-			st.GlobalOptions[e.Key] = e.Value
-		} else {
-			if profMap[e.Profile] == nil {
-				profMap[e.Profile] = make(map[string]string)
+
+	curSection := "global" // "global" | "plugin" | "profile"
+	curName := ""
+
+	for _, line := range strings.Split(norm, "\n") {
+		trim := strings.TrimSpace(line)
+		if trim == "" {
+			continue
+		}
+		if trim == "# --- Global Managed Options ---" {
+			curSection = "global"
+			curName = ""
+			continue
+		}
+		if strings.HasPrefix(trim, "# --- Plugin: ") && strings.HasSuffix(trim, " ---") {
+			curSection = "plugin"
+			curName = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(trim, "# --- Plugin: "), " ---"))
+			continue
+		}
+		if strings.HasPrefix(trim, "#") {
+			continue
+		}
+		if strings.HasPrefix(trim, "[") {
+			if end := strings.IndexByte(trim, ']'); end > 1 {
+				prof := strings.TrimSpace(trim[1:end])
+				if prof == "default" {
+					curSection = "global"
+					curName = ""
+				} else {
+					curSection = "profile"
+					curName = prof
+				}
+				continue
 			}
-			profMap[e.Profile][e.Key] = e.Value
+		}
+		cleaned := stripInlineComment(trim)
+		if cleaned == "" {
+			continue
+		}
+		key, val := splitOptionLine(cleaned)
+		if key == "" {
+			continue
+		}
+		switch curSection {
+		case "plugin":
+			if patchMap[curName] == nil {
+				patchMap[curName] = make(map[string]string)
+			}
+			patchMap[curName][key] = val
+		case "profile":
+			if profMap[curName] == nil {
+				profMap[curName] = make(map[string]string)
+			}
+			profMap[curName][key] = val
+		default:
+			st.GlobalOptions[key] = val
 		}
 	}
+
+	for id, opts := range patchMap {
+		st.PluginPatches = append(st.PluginPatches, PluginPatch{PluginID: id, Options: opts})
+	}
+	sort.Slice(st.PluginPatches, func(i, j int) bool { return st.PluginPatches[i].PluginID < st.PluginPatches[j].PluginID })
+
 	for name, opts := range profMap {
 		st.Profiles = append(st.Profiles, ProfileBlock{Name: name, Options: opts})
 	}

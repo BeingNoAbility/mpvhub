@@ -1,0 +1,14 @@
+id: igv/ssimsuperres
+namespace: igv
+slug: ssimsuperres
+name: SSimSuperRes
+displayNameZh: SSimSuperRes 锐度保真升频
+summary: Structure-preserving super resolution down/upscaler
+summaryZh: 自然无油画感的电影级结构保真超分
+category: shader
+version: 1.0.0
+homepage: https://gist.github.com/igv
+license: MIT
+artifacts: []
+riskBadges:
+- pure-script

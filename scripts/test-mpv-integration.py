@@ -831,6 +831,297 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
         p_studio2.kill()
         raise
 
+    # 8) M2 Real Vanilla mpv Signed Marketplace E2E:
+    #    mpvhub-regtool keygen + deterministic pack + Ed25519 sign/verify -> local HTTP signed registry ->
+    #    Studio /api/admin/store/{index,plan,apply,script-opts,toggle} -> REAL mpv loads installed plugin & shader ->
+    #    disable verified in real mpv -> uninstall preserves user-modified script-opts & restores input.conf cleanly!
+    regtool_bin = env_base["MPVHUB_REGTOOL_BIN"]
+    m2_root = os.path.join(td, f"m2_{os.path.basename(mpv_bin)}_{os.getpid()}")
+    keys_dir = os.path.join(m2_root, "keys")
+    reg_web = os.path.join(m2_root, "web")
+    pkg1_src = os.path.join(m2_root, "src_hello")
+    pkg2_src = os.path.join(m2_root, "src_shader")
+    m2_cfg_dir = os.path.join(m2_root, "mpv_cfg")
+    m2_rt_dir = os.path.join(m2_root, "rt")
+    os.makedirs(os.path.join(pkg1_src, "scripts"), exist_ok=True)
+    os.makedirs(os.path.join(pkg1_src, "script-opts"), exist_ok=True)
+    os.makedirs(os.path.join(pkg2_src, "shaders"), exist_ok=True)
+    os.makedirs(os.path.join(reg_web, "blobs"), exist_ok=True)
+    os.makedirs(m2_cfg_dir, exist_ok=True)
+    os.makedirs(m2_rt_dir, mode=0o700, exist_ok=True)
+
+    # Seed user mpv.conf & input.conf (with uosc #menu: metadata that MUST survive install & uninstall!)
+    orig_m2_mpvconf = "# M2 user mpv.conf\nkeep-open=yes\n"
+    orig_m2_input = "SPACE cycle pause #! Playback > Pause\n#menu: User Custom Menu\n"
+    with open(os.path.join(m2_cfg_dir, "mpv.conf"), "w", encoding="utf-8") as fh:
+        fh.write(orig_m2_mpvconf)
+    with open(os.path.join(m2_cfg_dir, "input.conf"), "w", encoding="utf-8") as fh:
+        fh.write(orig_m2_input)
+
+    # Author real Lua plugin & minimal valid GLSL shader
+    with open(os.path.join(pkg1_src, "scripts", "hello_m2.lua"), "w", encoding="utf-8") as fh:
+        fh.write(
+            'local options = require("mp.options")\n'
+            'local opts = {\n'
+            '    -- Greeting message shown to IPC test\n'
+            '    greeting = "hello",\n'
+            '    accent_color = "#5FA8FF",\n'
+            '    enabled = true,\n'
+            '}\n'
+            'options.read_options(opts, "hello_m2")\n'
+            'mp.set_property("user-data/m2-plugin-greeting", opts.greeting)\n'
+            'mp.set_property("user-data/m2-plugin-color", opts.accent_color)\n'
+        )
+    with open(os.path.join(pkg1_src, "script-opts", "hello_m2.conf"), "w", encoding="utf-8") as fh:
+        fh.write("# User template comment\ngreeting=hello\naccent_color=#5FA8FF\nenabled=yes\n")
+    with open(os.path.join(pkg2_src, "shaders", "m2_noop.glsl"), "w", encoding="utf-8") as fh:
+        fh.write("//!HOOK MAIN\n//!BIND HOOKED\nvec4 hook() {\n    return HOOKED_tex(HOOKED_pos);\n}\n")
+
+    # Keygen + deterministic reproducible pack (assert 2 packs have identical sha256!)
+    subprocess.run([regtool_bin, "keygen", "--key-id", "e2e-k1", "--out-dir", keys_dir], check=True, stdout=subprocess.PIPE)
+    pub_info = json.load(open(os.path.join(keys_dir, "e2e-k1.pub.json"), encoding="utf-8"))
+    priv_path = os.path.join(keys_dir, "e2e-k1.key.hex")
+
+    pkg1_tgz = os.path.join(reg_web, "blobs", "hello-m2.tar.gz")
+    pkg1_tgz_dup = os.path.join(m2_root, "hello-m2-dup.tar.gz")
+    pack1 = json.loads(subprocess.check_output([regtool_bin, "pack", "--src", pkg1_src, "--out", pkg1_tgz], text=True))
+    pack1_dup = json.loads(subprocess.check_output([regtool_bin, "pack", "--src", pkg1_src, "--out", pkg1_tgz_dup], text=True))
+    assert pack1["sha256"] == pack1_dup["sha256"], "mpvhub-regtool pack must be byte-for-byte reproducible!"
+
+    pkg2_tgz = os.path.join(reg_web, "blobs", "test-shader.tar.gz")
+    pack2 = json.loads(subprocess.check_output([regtool_bin, "pack", "--src", pkg2_src, "--out", pkg2_tgz], text=True))
+
+    # Start local HTTP static server for signed registry
+    class RegStaticHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def do_GET(self):
+            rel = self.path.lstrip("/").split("?", 1)[0]
+            fpath = os.path.abspath(os.path.join(reg_web, rel))
+            if not fpath.startswith(os.path.abspath(reg_web) + os.sep) or not os.path.isfile(fpath):
+                self.send_response(404)
+                self.end_headers()
+                return
+            data = open(fpath, "rb").read()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    reg_srv = QuietHTTPServer(("127.0.0.1", 0), RegStaticHandler)
+    reg_port = reg_srv.server_address[1]
+    reg_thread = threading.Thread(target=reg_srv.serve_forever, daemon=True)
+    reg_thread.start()
+
+    raw_idx_path = os.path.join(m2_root, "raw-index.json")
+    raw_idx = {
+        "formatVersion": 1,
+        "serial": 5,
+        "packages": [
+            {
+                "id": "demo/hello-m2",
+                "namespace": "demo",
+                "slug": "hello-m2",
+                "name": "Hello M2",
+                "summary": "Real mpv M2 E2E test plugin",
+                "category": "script",
+                "version": "1.0.0",
+                "scriptOptsName": "hello_m2",
+                "riskBadges": pack1["riskReport"]["badges"],
+                "mpvConfPatches": {"volume": "68"},
+                "inputBindings": [{"key": "Alt+h", "command": "show-text hello-m2", "comment": "m2 demo"}],
+                "artifacts": [{
+                    "os": "any",
+                    "arch": "any",
+                    "url": f"http://127.0.0.1:{reg_port}/blobs/hello-m2.tar.gz",
+                    "mirrorPath": "blobs/hello-m2.tar.gz",
+                    "sha256": pack1["sha256"],
+                    "size": pack1["size"],
+                    "format": "tar.gz",
+                }],
+            },
+            {
+                "id": "demo/test-shader",
+                "namespace": "demo",
+                "slug": "test-shader",
+                "name": "Noop Shader",
+                "summary": "Minimal valid GLSL test shader",
+                "category": "shader",
+                "version": "1.0.0",
+                "riskBadges": pack2["riskReport"]["badges"],
+                "mpvConfPatches": {"glsl-shaders": "~~/shaders/m2_noop.glsl"},
+                "artifacts": [{
+                    "os": "any",
+                    "arch": "any",
+                    "url": f"http://127.0.0.1:{reg_port}/blobs/test-shader.tar.gz",
+                    "mirrorPath": "blobs/test-shader.tar.gz",
+                    "sha256": pack2["sha256"],
+                    "size": pack2["size"],
+                    "format": "tar.gz",
+                }],
+            },
+        ],
+        "recipes": [
+            {
+                "id": "m2-e2e-recipe",
+                "name": "M2 E2E Recipe",
+                "description": "Installs demo plugin and shader atomically",
+                "packages": ["demo/hello-m2", "demo/test-shader"],
+                "options": {"deband": "yes"},
+            },
+        ],
+    }
+    with open(raw_idx_path, "w", encoding="utf-8") as fh:
+        json.dump(raw_idx, fh)
+
+    subprocess.run(
+        [regtool_bin, "build-index", "--input", raw_idx_path, "--out-dir", reg_web,
+         "--serial", "5", "--ttl-days", "14", "--key", f"e2e-k1:{priv_path}"],
+        check=True, stdout=subprocess.PIPE,
+    )
+    subprocess.run(
+        [regtool_bin, "verify", "--dir", reg_web, "--min-serial", "5",
+         "--pubkey", os.path.join(keys_dir, "e2e-k1.pub.json")],
+        check=True, stdout=subprocess.PIPE,
+    )
+
+    env_m2 = env_base.copy()
+    env_m2["MPVHUB_REGISTRY_URL"] = f"http://127.0.0.1:{reg_port}"
+    env_m2["MPVHUB_REGISTRY_PUBKEY"] = f"e2e-k1:{pub_info['publicKeyHex']}"
+
+    p_studio3 = subprocess.Popen(
+        [mpvhub_bin, "studio", "--no-browser", "--no-idle-exit",
+         f"--mpv-config-dir={m2_cfg_dir}", f"--runtime-dir={m2_rt_dir}"],
+        env=env_m2, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    p8 = None
+    try:
+        line3 = p_studio3.stdout.readline().strip()
+        m3 = re.search(r"http://(127\.0\.0\.1:\d+)/#token=([0-9a-fA-F]+)", line3)
+        assert m3, f"unexpected studio3 startup line: {line3!r}"
+        h3, tok3 = m3.group(1), m3.group(2)
+
+        def req3(method, path, body=None, headers=None):
+            conn = http.client.HTTPConnection(h3, timeout=10)
+            hdrs = dict(headers or {})
+            payload = None
+            if body is not None:
+                payload = json.dumps(body).encode("utf-8")
+                hdrs.setdefault("Content-Type", "application/json")
+            conn.request(method, path, body=payload, headers=hdrs)
+            resp = conn.getresponse()
+            raw = resp.read()
+            cookies = resp.headers.get_all("Set-Cookie") or []
+            conn.close()
+            return resp.status, raw, cookies
+
+        st, raw, cks = req3("POST", "/api/auth/exchange", {"token": tok3})
+        assert st == 200 and cks
+        ck3 = cks[0].split(";", 1)[0]
+        csrf3 = json.loads(raw)["csrfToken"]
+        auth3 = {"Cookie": ck3, "X-CSRF-Token": csrf3}
+
+        # 8a. Fetch & verify signed index via Studio API
+        st, raw, _ = req3("GET", "/api/admin/store/index", headers=auth3)
+        assert st == 200
+        idx_resp = json.loads(raw)
+        assert idx_resp["verifiedKeyId"] == "e2e-k1" and not idx_resp["previewOnly"] and not idx_resp["expired"], f"unexpected store index: {idx_resp}"
+
+        # 8b. Plan & Apply recipe atomically (installs plugin + shader + managed.mpv.conf + input.conf + DryRun + shader exists check)
+        st, raw, _ = req3("POST", "/api/admin/store/plan", {"recipeId": "m2-e2e-recipe"}, headers=auth3)
+        assert st == 200
+        plan_resp = json.loads(raw)
+        assert len(plan_resp["plan"]["actions"]) == 2 and "glsl-shaders" in plan_resp["managedDiff"]
+
+        st, raw, _ = req3("POST", "/api/admin/store/apply", {"recipeId": "m2-e2e-recipe"}, headers=auth3)
+        assert st == 200, f"M2 recipe apply failed: {st} {raw}"
+        assert os.path.isfile(os.path.join(m2_cfg_dir, "scripts", "hello_m2.lua"))
+        assert os.path.isfile(os.path.join(m2_cfg_dir, "shaders", "m2_noop.glsl"))
+        input_after_install = open(os.path.join(m2_cfg_dir, "input.conf"), encoding="utf-8").read()
+        assert "#menu: User Custom Menu" in input_after_install and "Alt+h show-text hello-m2" in input_after_install
+
+        # 8c. L1 script-opts discovery & line-preserving update (preserving #RRGGBB and comments!)
+        st, raw, _ = req3("GET", "/api/admin/store/script-opts?packageId=demo/hello-m2", headers=auth3)
+        assert st == 200
+        opt_form = json.loads(raw)
+        field_types = {f["key"]: f["type"] for f in opt_form["fields"]}
+        assert field_types.get("accent_color") == "color" and field_types.get("enabled") == "bool", f"unexpected L1 fields: {opt_form}"
+
+        st, raw, _ = req3("POST", "/api/admin/store/script-opts", {
+            "packageId": "demo/hello-m2",
+            "scriptOptsName": "hello_m2",
+            "updates": {"greeting": "mpvhub-e2e-ok", "accent_color": "#FF3366"},
+            "expectedRevision": opt_form["fileRevision"],
+        }, headers=auth3)
+        assert st == 200, f"script-opts save failed: {st} {raw}"
+        opt_disk = open(os.path.join(m2_cfg_dir, "script-opts", "hello_m2.conf"), encoding="utf-8").read()
+        assert "# User template comment" in opt_disk and "accent_color=#FF3366" in opt_disk
+
+        # 8d. Launch REAL vanilla mpv with installed config dir -> verify plugin, updated script-opts & mpv.conf patch!
+        sock8 = os.path.join(td, f"mpv8_{os.getpid()}.sock")
+        p8 = subprocess.Popen(
+            [mpv_bin, f"--config-dir={m2_cfg_dir}", "--vo=null", "--ao=null",
+             "--pause=yes", "--keep-open=yes", f"--input-ipc-server={sock8}", plain],
+            env=env_m2, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        ipc8 = IpcClient(sock8)
+        deadline = time.time() + 5.0
+        greet = None
+        while time.time() < deadline:
+            greet = ipc8.get_prop("user-data/m2-plugin-greeting")
+            if greet == "mpvhub-e2e-ok":
+                break
+            time.sleep(0.1)
+        assert greet == "mpvhub-e2e-ok", f"real mpv did not run installed M2 plugin with updated script-opts: got {greet!r}"
+        assert ipc8.get_prop("user-data/m2-plugin-color") == "#FF3366"
+        assert abs(float(ipc8.get_prop("volume")) - 68.0) < 0.5
+        ipc8.cmd("quit")
+        ipc8.close()
+        p8.wait(timeout=5)
+        p8 = None
+
+        # 8e. Disable demo/hello-m2 -> real mpv no longer loads it!
+        st, raw, _ = req3("POST", "/api/admin/store/toggle", {"packageId": "demo/hello-m2", "enabled": False}, headers=auth3)
+        assert st == 200, f"toggle disable failed: {st} {raw}"
+        assert not os.path.exists(os.path.join(m2_cfg_dir, "scripts", "hello_m2.lua"))
+        sock8b = os.path.join(td, f"mpv8b_{os.getpid()}.sock")
+        p8 = subprocess.Popen(
+            [mpv_bin, f"--config-dir={m2_cfg_dir}", "--vo=null", "--ao=null",
+             "--pause=yes", "--keep-open=yes", f"--input-ipc-server={sock8b}", plain],
+            env=env_m2, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        ipc8b = IpcClient(sock8b)
+        time.sleep(0.3)
+        assert ipc8b.get_prop("user-data/m2-plugin-greeting") is None, "disabled plugin should not be loaded by real mpv!"
+        ipc8b.cmd("quit")
+        ipc8b.close()
+        p8.wait(timeout=5)
+        p8 = None
+
+        # 8f. Uninstall both packages -> user-modified script-opts preserved, scripts/shaders removed, input.conf clean!
+        for rem_id in ("demo/hello-m2", "demo/test-shader"):
+            st, raw, _ = req3("POST", "/api/admin/store/apply", {"removePackageId": rem_id}, headers=auth3)
+            assert st == 200, f"remove {rem_id} failed: {st} {raw}"
+        assert not os.path.exists(os.path.join(m2_cfg_dir, "scripts", "hello_m2.lua"))
+        assert not os.path.exists(os.path.join(m2_cfg_dir, "shaders", "m2_noop.glsl"))
+        assert os.path.isfile(os.path.join(m2_cfg_dir, "script-opts", "hello_m2.conf")), "user-modified script-opts must be preserved on uninstall!"
+        assert open(os.path.join(m2_cfg_dir, "input.conf"), encoding="utf-8").read() == orig_m2_input, "input.conf must cleanly restore after uninstall!"
+
+        cli_list = json.loads(subprocess.check_output([mpvhub_bin, "list", f"--mpv-config-dir={m2_cfg_dir}", "--json"], env=env_m2, text=True))
+        assert len(cli_list["packages"]) == 0, f"expected 0 installed packages after uninstall, got {cli_list}"
+
+        p_studio3.terminate()
+        p_studio3.wait(timeout=5)
+        print("  PASS M2 regtool signed index + Store API + L1 script-opts + real mpv plugin/shader load + disable/uninstall E2E")
+    except Exception:
+        if p8 is not None:
+            p8.kill()
+        p_studio3.kill()
+        raise
+    finally:
+        reg_srv.shutdown()
+
 
 def resolve_mpv_bins(cli_bins):
     raw = []
@@ -898,6 +1189,9 @@ def main():
                 hub_bin = os.path.join(td, "mpvhub")
                 subprocess.run(["go", "build", "-o", hub_bin, "./cmd/mpvhub"], cwd=daemon_dir, check=True)
 
+            regtool_bin = os.path.join(td, "mpvhub-regtool")
+            subprocess.run(["go", "build", "-o", regtool_bin, "./cmd/mpvhub-regtool"], cwd=daemon_dir, check=True)
+
             videos = synthesize_videos(td)
             runtime_dir = os.path.join(td, "xdg-runtime")
             cache_dir = os.path.join(td, "cache")
@@ -909,6 +1203,7 @@ def main():
             env["UVU_CACHE_DIR"] = cache_dir
             env["UVU_ANIME_BIN"] = anime_bin
             env["MPVHUB_BIN"] = hub_bin
+            env["MPVHUB_REGTOOL_BIN"] = regtool_bin
             env["UVU_DANDANPLAY_BASE_URL"] = f"http://127.0.0.1:{port}"
             env["UVU_BANGUMI_BASE_URL"] = f"http://127.0.0.1:{port}"
             env["UVU_BANGUMI_NEXT_URL"] = f"http://127.0.0.1:{port}/p1"

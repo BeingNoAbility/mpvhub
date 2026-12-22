@@ -31,10 +31,10 @@ jobs:
           cache: "npm"
           cache-dependency-path: webui/package-lock.json
 
-      - name: Install mpv, ffmpeg, and python3-jsonschema
+      - name: Install mpv, ffmpeg, python3-yaml, and python3-jsonschema
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mpv ffmpeg python3-jsonschema
+          sudo apt-get install -y --no-install-recommends mpv ffmpeg python3-yaml python3-jsonschema
 
       - name: Verify zero compiled binaries tracked in Git & zero external Go dependencies
         run: |
@@ -82,12 +82,19 @@ jobs:
           print(f"OK: {len(fixtures)} fixtures validated and referenced by daemon/parity_test.go")
           PY
 
+      - name: Validate sharded registry manifests & recipes against JSON Schemas
+        run: |
+          TMP_REG="$(mktemp /tmp/mpvhub-registry-XXXXXX.json)"
+          trap 'rm -f "$TMP_REG"' EXIT
+          python3 registry/scripts/build-index.py --registry-dir registry --validate-schema --out "$TMP_REG"
+
       - name: Run pure-Go no-Node fallback compile, Go vet & unit/security/purity tests (-race)
         run: |
           cd daemon
           go vet ./...
           go build -o /dev/null ./cmd/mpvhub
           go build -o /dev/null ./cmd/uvu-anime
+          go build -o /dev/null ./cmd/mpvhub-regtool
           go test -count=1 -v -race ./...
 
       - name: Build Preact WebUI & enforce XSS + gzip size budgets (<= 150 KiB total, <= 40 KiB companion)
@@ -123,12 +130,15 @@ jobs:
           GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...
           GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags embed_webui -o /dev/null ./cmd/mpvhub
           GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /dev/null ./cmd/uvu-anime
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /dev/null ./cmd/mpvhub-regtool
           GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go vet ./...
           GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build -tags embed_webui -o /dev/null ./cmd/mpvhub
           GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./cmd/uvu-anime
+          GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./cmd/mpvhub-regtool
           GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet ./...
           GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -tags embed_webui -o /dev/null ./cmd/mpvhub
           GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./cmd/uvu-anime
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./cmd/mpvhub-regtool
 
       - name: Run portable vanilla mpv IPC & dual-plane integration tests
         run: python3 scripts/test-mpv-integration.py

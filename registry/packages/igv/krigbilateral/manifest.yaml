@@ -1,0 +1,14 @@
+id: igv/krigbilateral
+namespace: igv
+slug: krigbilateral
+name: KrigBilateral
+displayNameZh: KrigBilateral 色度升频
+summary: High-accuracy chroma upscaling shader
+summaryZh: 消除 4:2:0 红蓝边缘锯齿的高精度色度着色器
+category: shader
+version: 1.0.0
+homepage: https://gist.github.com/igv
+license: MIT
+artifacts: []
+riskBadges:
+- pure-script

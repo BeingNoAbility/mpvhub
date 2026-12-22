@@ -183,7 +183,7 @@ func TestCompanionPlanePhysicallyIsolatesAdminRoutes(t *testing.T) {
 
 	// Companion port MUST return 404 on every admin/config/store route!
 	compBase := "http://127.0.0.1:" + itoa(compStatus.Port)
-	for _, forbidden := range []string{"/api/admin/status", "/api/admin/instances", "/api/config/save", "/api/store/install"} {
+	for _, forbidden := range []string{"/api/admin/status", "/api/admin/instances", "/api/admin/store/index", "/api/admin/store/apply", "/api/config/save", "/api/store/install"} {
 		resp, err := client.Get(compBase + forbidden)
 		if err != nil {
 			t.Fatalf("companion GET %s: %v", forbidden, err)

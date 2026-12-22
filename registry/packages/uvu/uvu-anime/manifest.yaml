@@ -1,0 +1,39 @@
+id: uvu/uvu-anime
+namespace: uvu
+slug: uvu-anime
+name: UvU Anime
+displayNameZh: UvU 弹幕与 Bangumi 评论（官方旗舰）
+summary: Cross-platform Danmaku (Dandanplay) + Bangumi Comments HUD & Phone Companion
+summaryZh: 三档无损弹幕渲染 + Bangumi 单集评论/长评 + 手机副屏伴侣（官方 1 号旗舰）
+category: flagship
+version: 0.2.0
+homepage: https://github.com/BeingNoAbility/mpvhub
+license: MIT
+provides:
+- slot:danmaku
+artifacts: []
+scriptOptsName: uvu_plugin
+optionsSchema:
+- key: auto_load
+  label: Auto Load Danmaku
+  labelZh: 开播自动匹配弹幕
+  type: bool
+  default: 'yes'
+- key: danmaku_alpha
+  label: Danmaku Opacity
+  labelZh: 弹幕不透明度
+  type: number
+  default: '0.85'
+  min: 0.1
+  max: 1
+- key: font_size
+  label: Font Size
+  labelZh: 弹幕字号
+  type: number
+  default: '38'
+  min: 18
+  max: 72
+riskBadges:
+- native-binary
+- subprocess-network
+studioExtension: true

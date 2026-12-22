@@ -1,0 +1,14 @@
+id: igv/adaptive-sharpen
+namespace: igv
+slug: adaptive-sharpen
+name: Adaptive Sharpen
+displayNameZh: 自适应锐化着色器
+summary: Edge-aware curve-guided sharpening
+summaryZh: 不产生白边振铃的温和边缘自适应锐化
+category: shader
+version: 1.0.0
+homepage: https://gist.github.com/igv
+license: MIT
+artifacts: []
+riskBadges:
+- pure-script

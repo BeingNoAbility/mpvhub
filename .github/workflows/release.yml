@@ -51,10 +51,10 @@ jobs:
           cache: "npm"
           cache-dependency-path: webui/package-lock.json
 
-      - name: Install mpv, ffmpeg, zip, and python3-jsonschema
+      - name: Install mpv, ffmpeg, zip, python3-yaml, and python3-jsonschema
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mpv ffmpeg zip python3-jsonschema
+          sudo apt-get install -y --no-install-recommends mpv ffmpeg zip python3-yaml python3-jsonschema
 
       - name: Build Preact WebUI
         run: |
@@ -62,6 +62,12 @@ jobs:
           npm ci
           npm run typecheck
           npm run build
+
+      - name: Validate sharded registry manifests & recipes
+        run: |
+          TMP_REG="$(mktemp /tmp/mpvhub-registry-XXXXXX.json)"
+          trap 'rm -f "$TMP_REG"' EXIT
+          python3 registry/scripts/build-index.py --registry-dir registry --validate-schema --out "$TMP_REG"
 
       - name: Run Go vet & unit/security/purity tests (-race)
         run: |

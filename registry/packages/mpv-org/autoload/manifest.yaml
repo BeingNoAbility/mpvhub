@@ -1,0 +1,15 @@
+id: mpv-org/autoload
+namespace: mpv-org
+slug: autoload
+name: autoload
+displayNameZh: 同目录自动连播
+summary: Auto-populate playlist with sibling directory media
+summaryZh: 打开单集自动加载同文件夹后续剧集连播
+category: script
+version: 1.0.0
+homepage: https://github.com/mpv-player/mpv
+license: ISC
+artifacts: []
+scriptOptsName: autoload
+riskBadges:
+- pure-script

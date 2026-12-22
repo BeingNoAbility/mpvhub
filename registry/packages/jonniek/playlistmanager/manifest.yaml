@@ -1,0 +1,15 @@
+id: jonniek/playlistmanager
+namespace: jonniek
+slug: playlistmanager
+name: playlistmanager
+displayNameZh: 可视化播放列表管理
+summary: Interactive playlist editor & sort
+summaryZh: 键盘排序、筛选、保存播放列表
+category: script
+version: 1.3.0
+homepage: https://github.com/jonniek/mpv-playlistmanager
+license: Unlicense
+artifacts: []
+scriptOptsName: playlistmanager
+riskBadges:
+- pure-script
