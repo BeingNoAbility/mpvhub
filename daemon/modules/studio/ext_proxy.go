@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/runtimehub"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/runtimehub"
 )
 
 func writeJSONResp(w http.ResponseWriter, status int, payload any) {

@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/config"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/dandan"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/security"
+	"github.com/BeingNoAbility/mpvhub/daemon/config"
+	"github.com/BeingNoAbility/mpvhub/daemon/dandan"
+	"github.com/BeingNoAbility/mpvhub/daemon/security"
 )
 
 const (

@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/modules/studio"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/runtimehub"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/singleinst"
+	"github.com/BeingNoAbility/mpvhub/daemon/modules/studio"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/runtimehub"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/singleinst"
 )
 
 func TestAtomicWritePreservesSymlinkAndEnforcesCAS(t *testing.T) {

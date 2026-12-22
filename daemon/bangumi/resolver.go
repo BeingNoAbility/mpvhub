@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/extract"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/match"
+	"github.com/BeingNoAbility/mpvhub/daemon/extract"
+	"github.com/BeingNoAbility/mpvhub/daemon/match"
 )
 
 type AttributionSource string

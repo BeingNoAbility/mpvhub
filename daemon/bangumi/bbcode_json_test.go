@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/bangumi"
+	"github.com/BeingNoAbility/mpvhub/daemon/bangumi"
 )
 
 func TestRichTextTypedJSONAST(t *testing.T) {

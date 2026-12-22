@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/runtimehub"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/runtimehub"
 )
 
 // FileRevision uniquely identifies a file's state for CAS optimistic locking.

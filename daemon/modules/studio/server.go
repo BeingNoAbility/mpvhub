@@ -18,13 +18,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/browser"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/qrcode"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/runtimehub"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/singleinst"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/ssehub"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/websec"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/webui"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/browser"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/qrcode"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/runtimehub"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/singleinst"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/ssehub"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/websec"
+	"github.com/BeingNoAbility/mpvhub/daemon/webui"
 )
 
 type Options struct {

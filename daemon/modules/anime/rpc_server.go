@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/app"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/runtimehub"
+	"github.com/BeingNoAbility/mpvhub/daemon/app"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/runtimehub"
 )
 
 const PluginID = "uvu/uvu-anime"

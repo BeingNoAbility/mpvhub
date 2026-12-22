@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/bangumi"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/danmaku"
+	"github.com/BeingNoAbility/mpvhub/daemon/bangumi"
+	"github.com/BeingNoAbility/mpvhub/daemon/danmaku"
 )
 
 const (

@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/watchdog"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/watchdog"
 )
 
 // ExtensionDecl describes a plugin-neutral studio/companion extension exposed by a 1:1 instance.

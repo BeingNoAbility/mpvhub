@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/runtimehub"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/watchdog"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/runtimehub"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/watchdog"
 )
 
 // StudioDescriptor is written atomically to <runtimeDir>/studio.json (0600) by the lock owner.

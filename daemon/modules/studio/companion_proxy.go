@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/runtimehub"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/runtimehub"
 )
 
 func isCompanionRouteAllowed(method, endpoint string, allowed []string) bool {

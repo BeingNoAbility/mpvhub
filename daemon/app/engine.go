@@ -9,13 +9,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/bangumi"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/config"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/dandan"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/danmaku"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/osd"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/mpvguard"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/mpvipc"
+	"github.com/BeingNoAbility/mpvhub/daemon/bangumi"
+	"github.com/BeingNoAbility/mpvhub/daemon/config"
+	"github.com/BeingNoAbility/mpvhub/daemon/dandan"
+	"github.com/BeingNoAbility/mpvhub/daemon/danmaku"
+	"github.com/BeingNoAbility/mpvhub/daemon/osd"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/mpvguard"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/mpvipc"
 )
 
 type RenderMode string

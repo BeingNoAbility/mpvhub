@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/bangumi"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/config"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/extract"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/match"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/osd"
+	"github.com/BeingNoAbility/mpvhub/daemon/bangumi"
+	"github.com/BeingNoAbility/mpvhub/daemon/config"
+	"github.com/BeingNoAbility/mpvhub/daemon/extract"
+	"github.com/BeingNoAbility/mpvhub/daemon/match"
+	"github.com/BeingNoAbility/mpvhub/daemon/osd"
 )
 
 func (e *Engine) handleUserCmd(ctx context.Context, raw json.RawMessage) {

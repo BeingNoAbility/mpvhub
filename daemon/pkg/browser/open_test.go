@@ -3,7 +3,7 @@ package browser_test
 import (
 	"testing"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/browser"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/browser"
 )
 
 func TestValidateURL(t *testing.T) {

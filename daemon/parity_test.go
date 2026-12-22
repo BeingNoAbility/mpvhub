@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/bangumi"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/dandan"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/danmaku"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/extract"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/match"
+	"github.com/BeingNoAbility/mpvhub/daemon/bangumi"
+	"github.com/BeingNoAbility/mpvhub/daemon/dandan"
+	"github.com/BeingNoAbility/mpvhub/daemon/danmaku"
+	"github.com/BeingNoAbility/mpvhub/daemon/extract"
+	"github.com/BeingNoAbility/mpvhub/daemon/match"
 )
 
 func loadFixture(t *testing.T, name string) []byte {

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/mpvguard"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/mpvguard"
 )
 
 type fakePropClient struct {

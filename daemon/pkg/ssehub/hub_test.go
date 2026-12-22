@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/ssehub"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/ssehub"
 )
 
 func TestSSEInitialSnapshotAndBroadcast(t *testing.T) {

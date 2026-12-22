@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/danmaku"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/osd"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/mpvguard"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/mpvipc"
+	"github.com/BeingNoAbility/mpvhub/daemon/danmaku"
+	"github.com/BeingNoAbility/mpvhub/daemon/osd"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/mpvguard"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/mpvipc"
 )
 
 func parseChoiceStringProp(raw json.RawMessage) (string, bool) {

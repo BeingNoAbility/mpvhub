@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/qrcode"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/qrcode"
 )
 
 func TestQRCodeRenderSVG(t *testing.T) {

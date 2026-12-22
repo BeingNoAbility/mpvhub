@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/websec"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/websec"
 )
 
 func TestAdminGuardSecurityBaseline(t *testing.T) {

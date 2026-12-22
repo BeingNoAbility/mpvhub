@@ -18,15 +18,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/app"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/bangumi"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/config"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/dandan"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/danmaku"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/match"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/osd"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/mpvipc"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/pkg/watchdog"
+	"github.com/BeingNoAbility/mpvhub/daemon/app"
+	"github.com/BeingNoAbility/mpvhub/daemon/bangumi"
+	"github.com/BeingNoAbility/mpvhub/daemon/config"
+	"github.com/BeingNoAbility/mpvhub/daemon/dandan"
+	"github.com/BeingNoAbility/mpvhub/daemon/danmaku"
+	"github.com/BeingNoAbility/mpvhub/daemon/match"
+	"github.com/BeingNoAbility/mpvhub/daemon/osd"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/mpvipc"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/watchdog"
 )
 
 func TestDecideRenderModeStrictDualPolicy(t *testing.T) {
