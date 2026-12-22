@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/app"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/bangumi"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/config"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/extract"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/ipc"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/security"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/app"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/bangumi"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/config"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/extract"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/ipc"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/security"
 )
 
 func TestPhase5GatewayConfigAndProxyValidation(t *testing.T) {
@@ -701,5 +701,44 @@ func TestLocalCacheAutoTTLAndManualPreservation(t *testing.T) {
 	}
 	if fb, ok := c.LoadFolderDanmaku("folder:1"); !ok || fb.EpisodeOffset != 1 {
 		t.Fatalf("expected manual folder danmaku binding preserved, got %+v ok=%v", fb, ok)
+	}
+}
+
+func TestBangumiGatewayOverrideConfig(t *testing.T) {
+	var seenKey string
+	var seenCatalog, seenComments bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenKey = r.Header.Get("X-API-Key")
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/s/400602":
+			seenCatalog = true
+			_, _ = w.Write([]byte(`{"id":400602,"type":2,"name":"Sousou no Frieren","name_cn":"葬送的芙莉莲"}`))
+		case "/e/400602":
+			seenComments = true
+			_, _ = w.Write([]byte(`{"data":[{"id":1670640,"subject_id":400602,"type":0,"ep":1,"sort":1,"name":"Ep1"}],"total":1}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("UVU_BANGUMI_GATEWAY_URL", srv.URL)
+	t.Setenv("UVU_BANGUMI_GATEWAY_API_KEY", "team-rotated-key")
+	cfg := config.Load("")
+	cfg.DanmakuAllowInsecureHTTP = true
+
+	cat := bangumi.NewHTTPCatalog(cfg)
+	subj, err := cat.GetSubject(context.Background(), 400602)
+	if err != nil || subj == nil || subj.SubjectID != 400602 {
+		t.Fatalf("expected custom gateway catalog hit, got subj=%+v err=%v", subj, err)
+	}
+	cc := bangumi.NewHTTPCommentClient(cfg)
+	eps, err := cc.ResolveEpisodes(context.Background(), 400602)
+	if err != nil || len(eps) != 1 || eps[0].ID != 1670640 {
+		t.Fatalf("expected custom gateway episodes hit, got eps=%+v err=%v", eps, err)
+	}
+	if !seenCatalog || !seenComments || seenKey != "team-rotated-key" {
+		t.Fatalf("expected both catalog & comments to use rotated key, catalog=%v comments=%v key=%q", seenCatalog, seenComments, seenKey)
 	}
 }

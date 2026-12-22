@@ -1,0 +1,121 @@
+name: UvU Desktop mpv Plugin CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-and-build:
+    name: Go Race Tests, Schema Gates & Vanilla mpv Integration
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: daemon/go.mod
+          cache: false
+
+      - name: Install mpv, ffmpeg, and python3-jsonschema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mpv ffmpeg python3-jsonschema
+
+      - name: Verify zero compiled binaries tracked in Git
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          tracked = [p for p in subprocess.check_output(["git", "ls-files", "-z"], text=False).split(b"\x00") if p]
+          bad = []
+          for raw in tracked:
+              path = raw.decode("utf-8", "surrogateescape")
+              if not os.path.isfile(path):
+                  continue
+              with open(path, "rb") as f:
+                  head = f.read(4)
+              if head.startswith(b"\x7fELF") or head.startswith(b"MZ") or head in (
+                  b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"
+              ):
+                  bad.append(path)
+          assert not bad, f"Compiled binaries must NOT be tracked in Git: {bad}"
+          print(f"OK: {len(tracked)} tracked files verified clean (0 binaries)")
+          PY
+
+      - name: Validate canonical settings schema & zero orphan fixtures
+        run: |
+          TMP_JSON="$(mktemp /tmp/uvu-mpv-settings-XXXXXX.json)"
+          trap 'rm -f "$TMP_JSON"' EXIT
+          (cd daemon && go run . --dump-canonical-settings > "$TMP_JSON")
+          python3 - "$TMP_JSON" <<'PY'
+          import glob, json, os, sys
+          import jsonschema
+          from jsonschema import Draft202012Validator
+
+          schema = json.load(open("spec/schemas/settings.schema.json", encoding="utf-8"))
+          Draft202012Validator.check_schema(schema)
+          Draft202012Validator(schema).validate(json.load(open(sys.argv[1], encoding="utf-8")))
+          print("OK: canonical Go settings validated against spec/schemas/settings.schema.json")
+
+          fixtures = sorted(glob.glob("spec/fixtures/*.json"))
+          assert fixtures, "Missing spec/fixtures/*.json"
+          go_parity = open("daemon/parity_test.go", encoding="utf-8").read()
+          for ff in fixtures:
+              name = os.path.basename(ff)
+              json.load(open(ff, encoding="utf-8"))
+              assert name in go_parity, f"Orphan fixture {ff}: not referenced in daemon/parity_test.go"
+          print(f"OK: {len(fixtures)} fixtures validated and referenced by daemon/parity_test.go")
+          PY
+
+      - name: Run Go vet & unit/parity tests (-race)
+        run: |
+          cd daemon
+          go vet ./...
+          go test -count=1 -v -race ./...
+
+      - name: Run cross-platform Go vet & test compile checks (windows/amd64 & darwin/arm64)
+        run: |
+          cd daemon
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go test -c -o /dev/null .
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet ./...
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go test -c -o /dev/null .
+
+      - name: Run portable vanilla mpv IPC integration tests
+        # Note: Ubuntu apt mpv may be 0.37 (tests sub-add + osd-pos); set UVU_MPV_BINS to include mpv >= 0.39 to also exercise secondary-sub.
+        run: python3 scripts/test-mpv-integration.py
+
+      - name: Cross-compile daemon binaries (linux/darwin/windows)
+        run: |
+          mkdir -p dist/desktop-mpv-plugin
+          cd daemon
+          build_target() {
+            local goos="$1"
+            local goarch="$2"
+            local out="$3"
+            local ldflags="-s -w"
+            if [[ "$goos" == "windows" ]]; then
+              ldflags="-s -w -H=windowsgui"
+            fi
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="$ldflags" -o "../dist/desktop-mpv-plugin/$out" .
+          }
+          build_target linux amd64 uvu-mpv-daemon-linux-amd64
+          build_target linux arm64 uvu-mpv-daemon-linux-arm64
+          build_target darwin amd64 uvu-mpv-daemon-darwin-amd64
+          build_target darwin arm64 uvu-mpv-daemon-darwin-arm64
+          build_target windows amd64 uvu-mpv-daemon-windows-amd64.exe
+          cp ../uvu_plugin.lua ../README.md ../LICENSE ../THIRD-PARTY-LICENSES.txt ../dist/desktop-mpv-plugin/
+          (cd ../dist/desktop-mpv-plugin && sha256sum * > SHA256SUMS.txt)
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: uvu-mpv-plugin-binaries
+          path: dist/desktop-mpv-plugin/

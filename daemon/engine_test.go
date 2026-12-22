@@ -18,15 +18,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/app"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/bangumi"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/config"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/dandan"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/danmaku"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/ipc"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/match"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/osd"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/watchdog"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/app"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/bangumi"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/config"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/dandan"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/danmaku"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/ipc"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/match"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/osd"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/watchdog"
 )
 
 func TestDecideRenderModeStrictDualPolicy(t *testing.T) {

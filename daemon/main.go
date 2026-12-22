@@ -10,10 +10,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/app"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/config"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/ipc"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/watchdog"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/app"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/config"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/ipc"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/watchdog"
 )
 
 func main() {

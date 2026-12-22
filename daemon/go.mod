@@ -1,3 +1,3 @@
-module github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon
+module github.com/BeingNoAbility/uvu-mpv-plugin/daemon
 
 go 1.22

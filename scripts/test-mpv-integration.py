@@ -520,8 +520,11 @@ def main():
         raise RuntimeError("ffmpeg not found in PATH; required to synthesize test streams")
 
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-    lua_script = os.path.join(root, "desktop-mpv-plugin", "uvu_plugin.lua")
-    daemon_dir = os.path.join(root, "desktop-mpv-plugin", "daemon")
+    lua_script = os.path.join(root, "uvu_plugin.lua")
+    daemon_dir = os.path.join(root, "daemon")
+    if not os.path.isfile(lua_script):
+        lua_script = os.path.join(root, "desktop-mpv-plugin", "uvu_plugin.lua")
+        daemon_dir = os.path.join(root, "desktop-mpv-plugin", "daemon")
     mpv_bins = resolve_mpv_bins(args.mpv_bins)
 
     srv = QuietHTTPServer(("127.0.0.1", 0), MockHandler)

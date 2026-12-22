@@ -1,0 +1,107 @@
+name: Release UvU Desktop mpv Plugin
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag to build and publish (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-and-release:
+    name: Verify, Package & Publish Cross-Platform Archives
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        run: |
+          TAG="${{ github.ref_name }}"
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.tag_name }}"
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "ERROR: Invalid release tag '$TAG' (expected vX.Y.Z or vX.Y.Z-rc.N)" >&2
+            exit 1
+          fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: daemon/go.mod
+          cache: false
+
+      - name: Install mpv, ffmpeg, zip, and python3-jsonschema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mpv ffmpeg zip python3-jsonschema
+
+      - name: Run Go vet & unit/parity tests (-race)
+        run: |
+          cd daemon
+          go vet ./...
+          go test -count=1 -v -race ./...
+
+      - name: Run portable vanilla mpv IPC integration tests
+        run: python3 scripts/test-mpv-integration.py
+
+      - name: Package cross-platform release archives (linux/darwin/windows amd64 & arm64)
+        run: |
+          rm -rf dist/archives
+          mkdir -p dist/archives
+          build_pkg() {
+            local goos="$1"
+            local goarch="$2"
+            local label="$3"
+            local pkg_dir="dist/pkg-$label"
+            local bin_name="uvu-mpv-daemon"
+            local ldflags="-s -w"
+            if [[ "$goos" == "windows" ]]; then
+              bin_name="uvu-mpv-daemon.exe"
+              ldflags="-s -w -H=windowsgui"
+            fi
+            rm -rf "$pkg_dir"
+            mkdir -p "$pkg_dir"
+            (
+              cd daemon
+              CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="$ldflags" -o "../$pkg_dir/$bin_name" .
+            )
+            cp uvu_plugin.lua README.md LICENSE THIRD-PARTY-LICENSES.txt "$pkg_dir/"
+            if [[ "$goos" == "windows" ]]; then
+              (cd "$pkg_dir" && zip -r "../archives/uvu-mpv-plugin-${RELEASE_TAG}-${label}.zip" .)
+            else
+              tar -C "$pkg_dir" -czf "dist/archives/uvu-mpv-plugin-${RELEASE_TAG}-${label}.tar.gz" .
+            fi
+          }
+          build_pkg linux amd64 linux-amd64
+          build_pkg linux arm64 linux-arm64
+          build_pkg darwin amd64 darwin-amd64
+          build_pkg darwin arm64 darwin-arm64
+          build_pkg windows amd64 windows-amd64
+          (cd dist/archives && sha256sum * > SHA256SUMS.txt)
+
+      - name: Upload release archives as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: uvu-mpv-plugin-release-${{ env.RELEASE_TAG }}
+          path: dist/archives/
+
+      - name: Create GitHub Release
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/archives/*
+          generate_release_notes: true

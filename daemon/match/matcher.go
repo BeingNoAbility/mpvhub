@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/extract"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/extract"
 )
 
 type Anime struct {

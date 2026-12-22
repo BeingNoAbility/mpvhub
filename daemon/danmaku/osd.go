@@ -5,8 +5,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/config"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/dandan"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/config"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/dandan"
 )
 
 const MaxOSDLinesPerFrame = 200

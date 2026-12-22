@@ -44,6 +44,8 @@ type Config struct {
 	DandanplayProxyURL             string  `json:"dandanplayProxyUrl"`
 	DandanplayProxyAPIKey          string  `json:"dandanplayProxyApiKey"`
 	BangumiSourcePreset            string  `json:"bangumiSourcePreset"`
+	BangumiGatewayURL              string  `json:"bangumiGatewayUrl,omitempty"`
+	BangumiGatewayAPIKey           string  `json:"bangumiGatewayApiKey,omitempty"`
 	BangumiOfficialBaseURL         string  `json:"bangumiOfficialBaseUrl"`
 	BangumiNextBaseURL             string  `json:"bangumiNextBaseUrl"`
 	BangumiImageBaseURL            string  `json:"bangumiImageBaseUrl"`
@@ -198,6 +200,8 @@ func Load(explicitPath string) Config {
 	overrideStr(&cfg.DandanplayProxyURL, "UVU_DANDANPLAY_PROXY_URL")
 	overrideStr(&cfg.DandanplayProxyAPIKey, "UVU_DANDANPLAY_PROXY_API_KEY")
 	overrideStr(&cfg.BangumiSourcePreset, "UVU_BANGUMI_SOURCE_PRESET")
+	overrideStr(&cfg.BangumiGatewayURL, "UVU_BANGUMI_GATEWAY_URL")
+	overrideStr(&cfg.BangumiGatewayAPIKey, "UVU_BANGUMI_GATEWAY_API_KEY")
 	overrideStr(&cfg.BangumiOfficialBaseURL, "UVU_BANGUMI_BASE_URL")
 	overrideStr(&cfg.BangumiNextBaseURL, "UVU_BANGUMI_NEXT_URL")
 	overrideStr(&cfg.BangumiImageBaseURL, "UVU_BANGUMI_IMAGE_URL")

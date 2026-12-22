@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/bangumi"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/danmaku"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/bangumi"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/danmaku"
 )
 
 const (

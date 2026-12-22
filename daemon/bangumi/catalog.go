@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/config"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/dandan"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/security"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/config"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/dandan"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/security"
 )
 
 const (
@@ -80,8 +80,14 @@ func NewHTTPCatalog(cfg config.Config) *HTTPCatalog {
 		(baseURL == "" || baseURL == config.DefaultBangumiOfficialBase)
 	apiKey := ""
 	if isGateway {
-		baseURL = security.BangumiGatewayAPIBaseURL()
-		apiKey = security.GatewayAPIKey()
+		baseURL = strings.TrimRight(strings.TrimSpace(cfg.BangumiGatewayURL), "/")
+		if baseURL == "" {
+			baseURL = security.BangumiGatewayAPIBaseURL()
+		}
+		apiKey = strings.TrimSpace(cfg.BangumiGatewayAPIKey)
+		if apiKey == "" {
+			apiKey = security.GatewayAPIKey()
+		}
 	}
 	return &HTTPCatalog{
 		baseURL:             baseURL,

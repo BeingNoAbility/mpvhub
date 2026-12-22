@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/extract"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/match"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/extract"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/match"
 )
 
 type Candidate struct {

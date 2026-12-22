@@ -1,0 +1,18 @@
+# Compiled daemon binaries (never commit compiled binaries)
+uvu-mpv-daemon
+uvu-mpv-daemon.exe
+uvu-mpv-daemon-*
+daemon/daemon
+daemon/daemon.exe
+daemon/uvu-mpv-daemon
+daemon/uvu-mpv-daemon.exe
+
+# Packaging / test / editor outputs
+dist/
+*.tar.gz
+*.zip
+__pycache__/
+*.pyc
+.DS_Store
+.idea/
+.vscode/

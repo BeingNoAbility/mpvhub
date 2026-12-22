@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/config"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/dandan"
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/security"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/config"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/dandan"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/security"
 )
 
 const (
@@ -241,10 +241,20 @@ func NewHTTPCommentClient(cfg config.Config) *HTTPCommentClient {
 		(officialBase == "" || officialBase == config.DefaultBangumiOfficialBase)
 	apiKey := ""
 	if isGateway {
-		officialBase = security.BangumiGatewayAPIBaseURL()
-		nextBase = officialBase
-		imageBase = security.BangumiGatewayImageBaseURL()
-		apiKey = security.GatewayAPIKey()
+		customGwURL := strings.TrimRight(strings.TrimSpace(cfg.BangumiGatewayURL), "/")
+		if customGwURL != "" {
+			officialBase = customGwURL
+			nextBase = customGwURL
+			imageBase = customGwURL + "/i"
+		} else {
+			officialBase = security.BangumiGatewayAPIBaseURL()
+			nextBase = officialBase
+			imageBase = security.BangumiGatewayImageBaseURL()
+		}
+		apiKey = strings.TrimSpace(cfg.BangumiGatewayAPIKey)
+		if apiKey == "" {
+			apiKey = security.GatewayAPIKey()
+		}
 	}
 	return &HTTPCommentClient{
 		officialBase:         officialBase,

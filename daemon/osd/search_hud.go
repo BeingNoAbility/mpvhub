@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/danmaku"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/danmaku"
 )
 
 const ManualCandidatesPerPage = 8

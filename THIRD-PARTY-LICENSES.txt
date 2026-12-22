@@ -1,0 +1,20 @@
+================================================================================
+UvU Desktop mpv Plugin — 第三方组件与许可证 (THIRD-PARTY LICENSES)
+================================================================================
+
+本项目衍生自开源项目 UvU-Player（https://github.com/BeingNoAbility/UvU-Player，GPLv3）
+及其上游 UnU-Player（https://github.com/weiyongzenqi/UnU-Player，GPLv3）。
+本程序作为独立桌面端原版 mpv 外挂插件分发，整体按 GNU GPLv3（见随附 LICENSE）授权。
+
+依赖与外部服务声明：
+
+1. Go Standard Library（https://go.dev/）
+   - 用途：`uvu-mpv-daemon` 守护进程全部网络、IPC、加密哈希与 JSON 解析逻辑（纯标准库，零第三方 Go 模块依赖）。
+   - 许可证：BSD-3-Clause License。
+
+2. mpv（https://mpv.io/）
+   - 用途：运行时外部宿主机播放器（通过官方 Lua 脚本 API 与 JSON IPC `--input-ipc-server` 通信，本仓库不打包、不修改任何 mpv 二进制）。
+   - 许可证：GPL-2.0-or-later / LGPL-2.1-or-later（视宿主机发行版构建配置而定）。
+
+3. 弹弹play / Bangumi API
+   - 用途：在线弹幕与条目/评论数据来源（第三方在线 API 服务，非开源软件库）。

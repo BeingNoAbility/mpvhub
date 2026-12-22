@@ -6,7 +6,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/config"
+	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/config"
 )
 
 // PrefixMD5MaxBytes matches spec/fixtures/dandanplay_signature.json (16 MiB).
