@@ -8,6 +8,8 @@ import (
 	"os"
 	stdpath "path"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +28,35 @@ var desktopVideoExtensions = map[string]struct{}{
 	".mkv": {}, ".mp4": {}, ".m4v": {}, ".avi": {}, ".mov": {}, ".wmv": {},
 	".flv": {}, ".webm": {}, ".ts": {}, ".m2ts": {}, ".mts": {}, ".rmvb": {},
 	".rm": {}, ".mpg": {}, ".mpeg": {}, ".vob": {}, ".ogm": {}, ".3gp": {},
+}
+
+var reOpaqueStreamStem = regexp.MustCompile(`(?i)^(?:stream|video|play|movie|media|index|master|playlist|file|download|watch|[0-9a-f]{8,}|[0-9]{1,12})$`)
+
+// SanitizeURLForStorage removes userinfo credentials, query parameters (tokens/api_key),
+// and fragments from scheme:// URLs so secrets are NEVER persisted to local cache JSON
+// or debug snapshots. Local filesystem paths are returned unchanged.
+func SanitizeURLForStorage(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || !strings.Contains(trimmed, "://") {
+		return trimmed
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" {
+		return DesensitizeLogicalPath(trimmed)
+	}
+	rawPath := u.RawPath
+	if rawPath == "" {
+		rawPath = u.Path
+	}
+	decoded, err := url.PathUnescape(rawPath)
+	if err != nil {
+		decoded = rawPath
+	}
+	decoded = strings.ReplaceAll(decoded, "\\", "/")
+	if !strings.HasPrefix(decoded, "/") && decoded != "" {
+		decoded = "/" + decoded
+	}
+	return fmt.Sprintf("%s://%s%s", strings.ToLower(u.Scheme), u.Host, decoded)
 }
 
 // DesensitizeLogicalPath strips URL credentials, host, query, and fragment while
@@ -56,7 +87,7 @@ func DesensitizeLogicalPath(raw string) string {
 }
 
 // ExtractDisplayFileName returns the decoded filename (preserving '+' and stripping query/fragment)
-// for both HTTP(S)/WebDAV URLs and local filesystem paths.
+// for both HTTP(S)/WebDAV/SMB URLs and local filesystem paths.
 func ExtractDisplayFileName(mediaPath, logicalPath string) string {
 	if strings.Contains(mediaPath, "://") && logicalPath != "" {
 		base := stdpath.Base(logicalPath)
@@ -65,6 +96,19 @@ func ExtractDisplayFileName(mediaPath, logicalPath string) string {
 		}
 	}
 	return filepath.Base(mediaPath)
+}
+
+func isOpaqueStreamFilename(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || trimmed == "." || trimmed == "/" {
+		return true
+	}
+	ext := filepath.Ext(trimmed)
+	stem := strings.TrimSpace(strings.TrimSuffix(trimmed, ext))
+	if stem == "" {
+		return true
+	}
+	return reOpaqueStreamStem.MatchString(stem)
 }
 
 type mediaPipelineContext struct {
@@ -76,11 +120,25 @@ type mediaPipelineContext struct {
 	seasonHint     *int
 }
 
-func buildMediaPipelineContext(mediaPath string) mediaPipelineContext {
+func buildMediaPipelineContext(mediaPath, mediaTitle string) mediaPipelineContext {
 	logicalPath := DesensitizeLogicalPath(mediaPath)
 	fileName := ExtractDisplayFileName(mediaPath, logicalPath)
 	siblings := CollectLocalSiblingVideoNames(mediaPath)
 	signals := extract.ParseMediaIdentitySignals(fileName, logicalPath, siblings)
+
+	// For streaming URLs (Emby/Jellyfin/Plex/Alist/yt-dlp) where URL basename is opaque
+	// (e.g. "stream.mkv", "12345.mp4"), fall back to mpv's media-title when richer.
+	titleTrim := strings.TrimSpace(mediaTitle)
+	if strings.Contains(mediaPath, "://") && titleTrim != "" && titleTrim != mediaPath &&
+		(isOpaqueStreamFilename(fileName) || (strings.TrimSpace(signals.SeriesRoot) == "" && len(signals.QueryCandidates) == 0)) &&
+		!isOpaqueStreamFilename(titleTrim) {
+		fileName = titleTrim
+		titleSignals := extract.ParseMediaIdentitySignals(titleTrim, logicalPath, siblings)
+		if strings.TrimSpace(titleSignals.SeriesRoot) != "" || len(titleSignals.QueryCandidates) > 0 {
+			signals = titleSignals
+		}
+	}
+
 	folderCacheKey := bangumi.BuildScopedFolderCacheKey("DESKTOP", signals.NormalizedParentDir)
 	epHint := signals.EpisodeHint
 	if epHint == nil && !signals.IsSpecial && signals.EpisodeDecimalHint == nil {
@@ -133,32 +191,51 @@ func CollectLocalSiblingVideoNames(mediaPath string) []string {
 	return siblings
 }
 
-func stableCacheKeyForPath(mediaPath string) (string, int64, string) {
-	if mediaPath == "" {
-		return mediaPath, 0, ""
+func stableCacheKeyForPath(ctx context.Context, mediaPath string, hashTimeoutMillis int) (string, int64, string) {
+	safePath := SanitizeURLForStorage(mediaPath)
+	if safePath == "" {
+		return "", 0, ""
 	}
-	if info, err := os.Stat(mediaPath); err == nil && !info.IsDir() {
-		if sz, md5Hex, herr := dandan.HashFilePrefixMD5(mediaPath); herr == nil {
-			return fmt.Sprintf("%s:%d:%s", mediaPath, sz, md5Hex), sz, md5Hex
+	if !strings.Contains(mediaPath, "://") && hashTimeoutMillis >= 0 {
+		if info, err := os.Stat(mediaPath); err == nil && !info.IsDir() {
+			hctx := ctx
+			var cancel context.CancelFunc
+			if hashTimeoutMillis > 0 {
+				hctx, cancel = context.WithTimeout(ctx, time.Duration(hashTimeoutMillis)*time.Millisecond)
+			}
+			sz, md5Hex, herr := dandan.HashFilePrefixMD5Context(hctx, mediaPath)
+			if cancel != nil {
+				cancel()
+			}
+			if herr == nil {
+				return fmt.Sprintf("%s:%d:%s", safePath, sz, md5Hex), sz, md5Hex
+			}
 		}
 	}
-	return mediaPath, 0, ""
+	return safePath, 0, ""
 }
 
 func (e *Engine) onMediaLoaded(ctx context.Context, path string) {
 	e.fileTransitioning = false
+	e.offsetRebuildAt = time.Time{}
 	e.cancelActiveFile()
 	e.fileGen++
 	gen := e.fileGen
 
+	e.restoreSubAssOverride(ctx)
 	e.restoreSecondaryAssOverride(ctx)
 	e.cleanupTempAss()
 	_ = e.ipc.RemoveOSDOverlay(ctx, osd.OverlayIDDanmaku)
 
-	// Re-sync track-list, sid, and secondary-sid on fresh file (do NOT blind sub-remove old ID on new file!)
+	// Re-sync track-list, sid, secondary-sid, video aspect, and media-title on fresh file
 	e.hasKnownTrackList = false
 	e.tracks = nil
 	e.danmakuSid = 0
+	e.lastAssPlayResX = 0
+	e.videoAspect = 0
+	e.mediaTitle = ""
+	e.mediaTitleRetried = false
+	e.pausedByCommentsHUD = false
 	if raw, err := e.ipc.GetPropertyRaw(ctx, "sid"); err == nil {
 		e.applySid(raw)
 	}
@@ -167,6 +244,15 @@ func (e *Engine) onMediaLoaded(ctx context.Context, path string) {
 	}
 	if raw, err := e.ipc.GetPropertyRaw(ctx, "track-list"); err == nil {
 		e.applyTrackList(ctx, raw)
+	}
+	if raw, err := e.ipc.GetPropertyRaw(ctx, "video-params/aspect"); err == nil {
+		e.applyVideoAspect(raw)
+	}
+	if raw, err := e.ipc.GetPropertyRaw(ctx, "media-title"); err == nil {
+		var mt string
+		if json.Unmarshal(raw, &mt) == nil {
+			e.mediaTitle = strings.TrimSpace(mt)
+		}
 	}
 	if e.danmakuSid > 0 {
 		e.removeDanmakuTrack(ctx)
@@ -182,7 +268,7 @@ func (e *Engine) onMediaLoaded(ctx context.Context, path string) {
 	}
 
 	e.currentPath = path
-	e.cacheKey = path
+	e.cacheKey = SanitizeURLForStorage(path)
 	e.manualDanmakuEpoch = 0
 	e.manualAttrEpoch = 0
 	e.searchEpoch = 0
@@ -197,15 +283,22 @@ func (e *Engine) onMediaLoaded(ctx context.Context, path string) {
 	e.dandanBangumiURL = ""
 	e.visibleDmCount = 0
 	e.lastOsdSentData = ""
-	e.commentsState = osd.CommentsState{Tab: osd.TabEpisodeComments}
-	mctx := buildMediaPipelineContext(path)
+	e.rawThreads = nil
+	e.reviewsLoadingMore = false
+	e.commentsState = osd.CommentsState{
+		Tab:      osd.TabEpisodeComments,
+		SortMode: osd.SortDefault,
+		FontName: e.cfg.HUDFontName,
+	}
+	mctx := buildMediaPipelineContext(path, e.mediaTitle)
 	initialKw := extract.CleanSearchKeyword(mctx.fileName)
 	if len(mctx.signals.QueryCandidates) > 0 {
 		initialKw = mctx.signals.QueryCandidates[0]
 	}
 	e.searchState = osd.ManualSearchState{
-		Target:  osd.SearchTargetDanmaku,
-		Keyword: initialKw,
+		Target:   osd.SearchTargetDanmaku,
+		FontName: e.cfg.HUDFontName,
+		Keyword:  initialKw,
 	}
 	e.syncSearchKeywordProp(ctx)
 	e.hudMode = osd.HUDNone
@@ -218,7 +311,54 @@ func (e *Engine) onMediaLoaded(ctx context.Context, path string) {
 	fileCtx, cancel := context.WithCancel(ctx)
 	e.fileCtx = fileCtx
 	e.fileCancel = cancel
-	go e.loadPluginPipeline(ctx, fileCtx, gen, path, e.manualDanmakuEpoch, e.manualAttrEpoch)
+	go e.loadPluginPipeline(ctx, fileCtx, gen, path, e.mediaTitle, e.manualDanmakuEpoch, e.manualAttrEpoch)
+}
+
+func (e *Engine) retryPipelineWithMediaTitle(ctx context.Context) {
+	e.cancelActiveFile()
+	fileCtx, cancel := context.WithCancel(ctx)
+	e.fileCtx = fileCtx
+	e.fileCancel = cancel
+	mctx := buildMediaPipelineContext(e.currentPath, e.mediaTitle)
+	if len(mctx.signals.QueryCandidates) > 0 {
+		e.searchState.Keyword = mctx.signals.QueryCandidates[0]
+		e.syncSearchKeywordProp(ctx)
+	}
+	go e.loadPluginPipeline(ctx, fileCtx, e.fileGen, e.currentPath, e.mediaTitle, e.manualDanmakuEpoch, e.manualAttrEpoch)
+}
+
+func sortCommentThreads(raw []bangumi.EpisodeCommentThread, mode osd.CommentsSortMode) []bangumi.EpisodeCommentThread {
+	if len(raw) <= 1 || mode == osd.SortDefault || mode == "" {
+		out := make([]bangumi.EpisodeCommentThread, len(raw))
+		copy(out, raw)
+		return out
+	}
+	out := make([]bangumi.EpisodeCommentThread, len(raw))
+	copy(out, raw)
+	switch mode {
+	case osd.SortHot:
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].ReactionCount != out[j].ReactionCount {
+				return out[i].ReactionCount > out[j].ReactionCount
+			}
+			if len(out[i].Replies) != len(out[j].Replies) {
+				return len(out[i].Replies) > len(out[j].Replies)
+			}
+			return out[i].CreatedAt > out[j].CreatedAt
+		})
+	case osd.SortLatest:
+		sort.SliceStable(out, func(i, j int) bool {
+			return out[i].CreatedAt > out[j].CreatedAt
+		})
+	}
+	return out
+}
+
+func (e *Engine) applySortedThreads() {
+	e.commentsState.Threads = sortCommentThreads(e.rawThreads, e.commentsState.SortMode)
+	if e.commentsState.SelectedIdx >= len(e.commentsState.Threads) {
+		e.commentsState.SelectedIdx = 0
+	}
 }
 
 func (e *Engine) applyAttributionState(
@@ -240,18 +380,24 @@ func (e *Engine) applyAttributionState(
 	} else {
 		e.commentsState.Conflict = attrib.Conflict
 	}
-	e.commentsState.Threads = threads
+	e.rawThreads = threads
+	e.applySortedThreads()
+	e.commentsState.SelectedThread = nil
+	e.commentsState.ThreadDetailScroll = 0
 	if clearReviews {
 		e.commentsState.Reviews = nil
+		e.commentsState.ReviewTotal = 0
+		e.reviewsLoadingMore = false
 	}
 	e.commentsState.ErrorText = loadErr
 }
 
-func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, mediaPath string, startDmEpoch, startAttrEpoch int64) {
-	mctx := buildMediaPipelineContext(mediaPath)
+func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, mediaPath, mediaTitle string, startDmEpoch, startAttrEpoch int64) {
+	mctx := buildMediaPipelineContext(mediaPath, mediaTitle)
 	fileName := mctx.fileName
 	signals := mctx.signals
 	folderCacheKey := mctx.folderCacheKey
+	safeMediaPath := SanitizeURLForStorage(mediaPath)
 
 	var entries []dandan.CommentEntry
 	var matchTitle string
@@ -264,7 +410,7 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, medi
 	seasonHint := mctx.seasonHint
 
 	// 1) Local Bili XML sidecar check BEFORE computing 16MB file hash (zero wasted disk I/O)
-	if e.cfg.LocalBiliXmlSidecar {
+	if e.cfg.LocalBiliXmlSidecar && !strings.Contains(mediaPath, "://") {
 		if sidecar := dandan.FindSidecarXML(mediaPath); sidecar != "" {
 			if raw, err := os.ReadFile(sidecar); err == nil {
 				entries = dandan.ParseBiliXML(string(raw))
@@ -280,7 +426,7 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, medi
 	hashComputed := false
 	ensureCacheKey := func() (string, int64, string) {
 		if !hashComputed {
-			cacheKey, fileSize, fileHash = stableCacheKeyForPath(mediaPath)
+			cacheKey, fileSize, fileHash = stableCacheKeyForPath(ctx, mediaPath, e.cfg.HashTimeoutMillis)
 			hashComputed = true
 		}
 		return cacheKey, fileSize, fileHash
@@ -342,8 +488,8 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, medi
 	// 2) Persisted manual / auto per-episode danmaku cache
 	if len(entries) == 0 && e.cache != nil {
 		manual, ok := e.cache.LoadManualDanmaku(cacheKey)
-		if !ok && cacheKey != mediaPath {
-			manual, ok = e.cache.LoadManualDanmaku(mediaPath)
+		if !ok && cacheKey != safeMediaPath {
+			manual, ok = e.cache.LoadManualDanmaku(safeMediaPath)
 		}
 		if ok {
 			if c, err := e.dandan.Comments(ctx, manual.EpisodeID, true); err == nil {
@@ -594,7 +740,7 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, medi
 		e.sendAsync(ctx, asyncMsg{
 			gen: gen,
 			fn: func() {
-				if e.cacheKey == mediaPath && cacheKey != "" {
+				if e.cacheKey == safeMediaPath && cacheKey != "" {
 					e.cacheKey = cacheKey
 				}
 				if e.manualAttrEpoch != startAttrEpoch {
@@ -628,6 +774,8 @@ func (e *Engine) reloadCommentsAttribution(ctx context.Context) {
 	gen := e.fileGen
 	attrEpoch := e.manualAttrEpoch
 	path := e.currentPath
+	mediaTitle := e.mediaTitle
+	safePath := SanitizeURLForStorage(path)
 	ck := e.cacheKey
 	dTitle := e.dandanAnimeTitle
 	if dTitle == "" {
@@ -635,12 +783,13 @@ func (e *Engine) reloadCommentsAttribution(ctx context.Context) {
 	}
 	dAnimeID := e.dandanAnimeID
 	dBangumiURL := e.dandanBangumiURL
+	hashTimeout := e.cfg.HashTimeoutMillis
 	fctx := e.activeFileCtx(ctx)
 	go func() {
-		if ck == path && path != "" {
-			ck, _, _ = stableCacheKeyForPath(path)
+		if ck == safePath && path != "" {
+			ck, _, _ = stableCacheKeyForPath(fctx, path, hashTimeout)
 		}
-		mctx := buildMediaPipelineContext(path)
+		mctx := buildMediaPipelineContext(path, mediaTitle)
 		sigCopy := mctx.signals
 		if dBangumiURL == "" && dAnimeID > 0 {
 			if bgm, err := e.dandan.Bangumi(fctx, dAnimeID); err == nil && bgm != nil {
@@ -674,7 +823,7 @@ func (e *Engine) reloadCommentsAttribution(ctx context.Context) {
 		e.sendAsync(fctx, asyncMsg{
 			gen: gen,
 			fn: func() {
-				if e.cacheKey == path {
+				if e.cacheKey == safePath {
 					e.cacheKey = ck
 				}
 				if e.manualAttrEpoch != attrEpoch {
@@ -691,16 +840,29 @@ func (e *Engine) reloadCommentsAttribution(ctx context.Context) {
 }
 
 func (e *Engine) loadReviewsAsync(ctx context.Context) {
+	e.loadReviewsPageAsync(ctx, false)
+}
+
+func (e *Engine) loadReviewsPageAsync(ctx context.Context, appendMore bool) {
 	if e.commentsState.SubjectID == nil || *e.commentsState.SubjectID <= 0 {
 		return
 	}
+	if appendMore && e.reviewsLoadingMore {
+		return
+	}
 	sid := *e.commentsState.SubjectID
+	offset := 0
+	if appendMore {
+		offset = len(e.commentsState.Reviews)
+		e.reviewsLoadingMore = true
+	} else {
+		e.commentsState.Loading = true
+		e.renderHUD(ctx)
+	}
 	gen := e.fileGen
 	fctx := e.activeFileCtx(ctx)
-	e.commentsState.Loading = true
-	e.renderHUD(ctx)
 	go func() {
-		revs, total, err := e.comments.GetSubjectReviews(fctx, sid, 20, 0)
+		revs, total, err := e.comments.GetSubjectReviews(fctx, sid, 20, offset)
 		if fctx.Err() != nil {
 			return
 		}
@@ -708,12 +870,30 @@ func (e *Engine) loadReviewsAsync(ctx context.Context) {
 			gen: gen,
 			fn: func() {
 				e.commentsState.Loading = false
+				e.reviewsLoadingMore = false
 				if err != nil {
-					e.commentsState.ErrorText = err.Error()
+					if !appendMore {
+						e.commentsState.ErrorText = err.Error()
+					}
 				} else {
-					e.commentsState.Reviews = revs
-					e.commentsState.ReviewTotal = total
-					e.commentsState.SelectedIdx = 0
+					if appendMore {
+						seen := make(map[int64]struct{}, len(e.commentsState.Reviews))
+						for _, existing := range e.commentsState.Reviews {
+							seen[existing.BlogID] = struct{}{}
+						}
+						for _, item := range revs {
+							if _, dup := seen[item.BlogID]; !dup {
+								seen[item.BlogID] = struct{}{}
+								e.commentsState.Reviews = append(e.commentsState.Reviews, item)
+							}
+						}
+					} else {
+						e.commentsState.Reviews = revs
+						e.commentsState.SelectedIdx = 0
+					}
+					if total > e.commentsState.ReviewTotal || !appendMore {
+						e.commentsState.ReviewTotal = total
+					}
 				}
 				if e.hudMode == osd.HUDComments {
 					e.renderHUD(ctx)

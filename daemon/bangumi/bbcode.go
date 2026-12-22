@@ -3,6 +3,7 @@ package bangumi
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -488,5 +489,140 @@ func (r RichText) RenderDisplayText(revealSpoiler bool) string {
 		}
 	}
 	walk(r.Nodes, false)
+	return b.String()
+}
+
+func bbColorToASSBGR(v string) string {
+	lower := strings.ToLower(strings.TrimSpace(v))
+	switch lower {
+	case "red":
+		return "6E6EFF"
+	case "green":
+		return "8AE08A"
+	case "blue":
+		return "FFB878"
+	case "yellow":
+		return "70E8FF"
+	case "gray":
+		return "A8A4A0"
+	case "white":
+		return "FFFFFF"
+	case "black":
+		return "B8B2AC" // dark OSD drawer background: keep readable
+	}
+	if strings.HasPrefix(lower, "#") {
+		hex := lower[1:]
+		if len(hex) == 3 {
+			hex = string([]byte{hex[0], hex[0], hex[1], hex[1], hex[2], hex[2]})
+		}
+		if len(hex) == 6 {
+			return strings.ToUpper(hex[4:6] + hex[2:4] + hex[0:2])
+		}
+		if len(hex) == 8 {
+			return strings.ToUpper(hex[6:8] + hex[4:6] + hex[2:4])
+		}
+	}
+	return ""
+}
+
+func escapeBBASSText(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch r {
+		case '\r':
+		case '{':
+			b.WriteString(`\{`)
+		case '}':
+			b.WriteString(`\}`)
+		case '\\':
+			b.WriteByte('\\')
+			nextIdx := i + size
+			if nextIdx >= len(s) {
+				b.WriteString("\u2060")
+			} else {
+				nextRune, _ := utf8.DecodeRuneInString(s[nextIdx:])
+				if nextRune == 'N' || nextRune == 'n' || nextRune == 'h' || nextRune == '{' || nextRune == '}' {
+					b.WriteString("\u2060")
+				}
+			}
+		default:
+			b.WriteRune(r)
+		}
+		i += size
+	}
+	return b.String()
+}
+
+// RenderASSText renders BBCode AST nodes with native libass styling tags (\b, \i, \u, \s, \1c)
+// for rich OSD rendering while keeping newlines intact for tag-aware wrapping.
+func (r RichText) RenderASSText(revealSpoiler bool, baseColorBGR string) string {
+	if baseColorBGR == "" {
+		baseColorBGR = "F4F0EA"
+	}
+	var b strings.Builder
+	var walk func(list []RichTextNode, colorBGR string)
+	walk = func(list []RichTextNode, colorBGR string) {
+		for _, n := range list {
+			switch n.Kind {
+			case NodeText:
+				b.WriteString(escapeBBASSText(n.Text))
+			case NodeStyled:
+				switch n.Style {
+				case StyleSpoiler:
+					if !revealSpoiler {
+						b.WriteString(`{\1c&H8CC4FF&}[剧透已隐藏 · 按P展开]{\1c&H` + colorBGR + `&}`)
+					} else {
+						b.WriteString(`{\1c&HFFE0A8&}`)
+						walk(n.Children, "FFE0A8")
+						b.WriteString(`{\1c&H` + colorBGR + `&}`)
+					}
+				case StyleBold:
+					b.WriteString(`{\b1}`)
+					walk(n.Children, colorBGR)
+					b.WriteString(`{\b0}`)
+				case StyleItalic:
+					b.WriteString(`{\i1}`)
+					walk(n.Children, colorBGR)
+					b.WriteString(`{\i0}`)
+				case StyleUnderline:
+					b.WriteString(`{\u1}`)
+					walk(n.Children, colorBGR)
+					b.WriteString(`{\u0}`)
+				case StyleStrike:
+					b.WriteString(`{\s1}`)
+					walk(n.Children, colorBGR)
+					b.WriteString(`{\s0}`)
+				case StyleQuote:
+					b.WriteString(`{\1c&HA8B8C8&}「`)
+					walk(n.Children, "A8B8C8")
+					b.WriteString(`」{\1c&H` + colorBGR + `&}`)
+				case StyleColor:
+					if bgr := bbColorToASSBGR(n.Value); bgr != "" {
+						b.WriteString(`{\1c&H` + bgr + `&}`)
+						walk(n.Children, bgr)
+						b.WriteString(`{\1c&H` + colorBGR + `&}`)
+					} else {
+						walk(n.Children, colorBGR)
+					}
+				default:
+					walk(n.Children, colorBGR)
+				}
+			case NodeLink:
+				b.WriteString(`{\u1\1c&HFFA870&}`)
+				walk(n.Children, "FFA870")
+				b.WriteString(`{\u0\1c&H` + colorBGR + `&}`)
+			case NodeImage:
+				b.WriteString(`{\1c&H98C8FF&}[图片]{\1c&H` + colorBGR + `&}`)
+			case NodeEmoji:
+				b.WriteString(`{\1c&HFFD888&}(` + escapeBBASSText(n.Emoji) + `){\1c&H` + colorBGR + `&}`)
+			}
+		}
+	}
+	walk(r.Nodes, baseColorBGR)
 	return b.String()
 }

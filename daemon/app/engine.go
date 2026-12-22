@@ -24,8 +24,10 @@ const (
 	RenderModeSecondarySub RenderMode = "secondary-sub"
 	RenderModeOSDPos       RenderMode = "osd-pos"
 
-	tickIntervalActive = 16 * time.Millisecond
-	tickIntervalIdle   = 250 * time.Millisecond
+	tickIntervalActive   = 16 * time.Millisecond
+	tickIntervalDebounce = 50 * time.Millisecond
+	tickIntervalIdle     = 250 * time.Millisecond
+	offsetDebounceWindow = 180 * time.Millisecond
 )
 
 type TrackItem struct {
@@ -56,6 +58,7 @@ type DebugSnapshot struct {
 	VisibleDanmakuCount   int      `json:"visibleDanmakuCount"`
 	OSDWidth              int      `json:"osdWidth"`
 	OSDHeight             int      `json:"osdHeight"`
+	VideoAspect           float64  `json:"videoAspect,omitempty"`
 	Paused                bool     `json:"paused"`
 	TimePos               float64  `json:"timePos"`
 	OffsetSec             float64  `json:"offsetSec"`
@@ -66,6 +69,9 @@ type DebugSnapshot struct {
 	BangumiConflict       bool     `json:"bangumiConflict"`
 	HUDMode               string   `json:"hudMode"`
 	HUDTab                string   `json:"hudTab"`
+	HUDSortMode           string   `json:"hudSortMode,omitempty"`
+	HUDTarget             string   `json:"hudTarget,omitempty"`
+	HUDThreadDetail       bool     `json:"hudThreadDetail,omitempty"`
 	HUDPage               int      `json:"hudPage"`
 	HUDTotalItems         int      `json:"hudTotalItems"`
 	HUDSelectedIdx        int      `json:"hudSelectedIdx"`
@@ -125,6 +131,8 @@ type Engine struct {
 
 	// Playback state
 	currentPath                  string
+	mediaTitle                   string
+	mediaTitleRetried            bool
 	cacheKey                     string
 	fileTransitioning            bool
 	tracks                       []TrackItem
@@ -134,14 +142,19 @@ type Engine struct {
 	subVisibility                bool
 	secondarySubVisibility       bool
 	secondarySubSupported        bool
+	savedSubAssOverride          string
+	subAssOverrideModified       bool
 	savedSecondaryAssOverride    string
 	secondaryAssOverrideModified bool
 	paused                       bool
+	pausedByCommentsHUD          bool
 	speed                        float64
 	anchorTimeSec                float64
 	anchorWall                   time.Time
 	osdW                         int
 	osdH                         int
+	videoAspect                  float64
+	lastAssPlayResX              int
 
 	// Danmaku state
 	entries          []dandan.CommentEntry
@@ -152,6 +165,7 @@ type Engine struct {
 	danmakuSid       int64
 	tempAssPath      string
 	assDirty         bool
+	offsetRebuildAt  time.Time
 	sessionOffsetSec float64
 	officialShiftSec float64
 	matchTitle       string
@@ -165,14 +179,16 @@ type Engine struct {
 	tickSeq          atomic.Int64
 
 	// HUD & Bangumi state
-	hudMode        osd.HUDMode
-	commentsState  osd.CommentsState
-	searchState    osd.ManualSearchState
-	toastText      string
-	toastUntil     time.Time
-	lastDebugJSON  string
-	lastDebugPush  time.Time
-	lastHudModeStr string
+	hudMode            osd.HUDMode
+	rawThreads         []bangumi.EpisodeCommentThread
+	commentsState      osd.CommentsState
+	reviewsLoadingMore bool
+	searchState        osd.ManualSearchState
+	toastText          string
+	toastUntil         time.Time
+	lastDebugJSON      string
+	lastDebugPush      time.Time
+	lastHudModeStr     string
 }
 
 func NewEngine(cfg config.Config, client *ipc.Client) *Engine {
@@ -201,8 +217,8 @@ func NewEngine(cfg config.Config, client *ipc.Client) *Engine {
 		renderMode:             RenderModeDisabled,
 		sessionOffsetSec:       config.ClampOffsetSec(cfg.DanmakuOffsetSec),
 		hudMode:                osd.HUDNone,
-		commentsState:          osd.CommentsState{Tab: osd.TabEpisodeComments},
-		searchState:            osd.ManualSearchState{Target: osd.SearchTargetDanmaku},
+		commentsState:          osd.CommentsState{Tab: osd.TabEpisodeComments, SortMode: osd.SortDefault, FontName: cfg.HUDFontName},
+		searchState:            osd.ManualSearchState{Target: osd.SearchTargetDanmaku, FontName: cfg.HUDFontName},
 	}
 }
 
@@ -271,6 +287,9 @@ func (e *Engine) desiredTickInterval() time.Duration {
 	if e.renderMode == RenderModeOSDPos && !e.paused && e.hasActiveScrollDanmaku() {
 		return tickIntervalActive
 	}
+	if !e.offsetRebuildAt.IsZero() {
+		return tickIntervalDebounce
+	}
 	return tickIntervalIdle
 }
 
@@ -290,10 +309,18 @@ func (e *Engine) Run(ctx context.Context) error {
 		"user-data/uvu-cmd",
 		"secondary-sid",
 		"secondary-sub-visibility",
+		"video-params/aspect",
+		"media-title",
+	}
+	optionalProps := map[string]bool{
+		"secondary-sid":            true,
+		"secondary-sub-visibility": true,
+		"video-params/aspect":      true,
+		"media-title":              true,
 	}
 	for i, p := range props {
 		if err := e.ipc.ObserveProperty(ctx, int64(i+1), p); err != nil {
-			if p == "secondary-sid" || p == "secondary-sub-visibility" {
+			if optionalProps[p] {
 				continue
 			}
 			return err
@@ -333,6 +360,13 @@ func (e *Engine) Run(ctx context.Context) error {
 				updateTicker()
 			}
 		case <-frameTicker.C:
+			if !e.offsetRebuildAt.IsZero() && !time.Now().Before(e.offsetRebuildAt) {
+				e.offsetRebuildAt = time.Time{}
+				if e.assDirty {
+					e.refreshRenderMode(ctx)
+					e.syncDebugState(ctx, true)
+				}
+			}
 			if !e.toastTextEmptyAndExpired() && time.Now().After(e.toastUntil) {
 				e.toastText = ""
 				_ = e.ipc.RemoveOSDOverlay(ctx, osd.OverlayIDToast)
@@ -355,6 +389,7 @@ func (e *Engine) toastTextEmptyAndExpired() bool {
 func (e *Engine) shutdownCleanup() {
 	cctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
+	e.restoreSubAssOverride(cctx)
 	e.restoreSecondaryAssOverride(cctx)
 	if e.danmakuSid > 0 {
 		_, _ = e.ipc.Command(cctx, []any{"sub-remove", e.danmakuSid})

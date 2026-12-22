@@ -349,7 +349,7 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
         d_paused2 = ipc.get_debug()
         assert abs(d_paused2["timePos"] - t_frozen) < 0.05, f"clock moved while paused: {t_frozen} -> {d_paused2['timePos']}"
 
-        # Comments drawer HUD test via real keypresses (C -> check masked -> p spoiler reveal -> RIGHT reviews)
+        # Comments drawer HUD test via real keypresses (C -> check masked -> p spoiler reveal -> Enter full thread -> ESC back -> S sort -> RIGHT reviews)
         ipc.cmd("keypress", "C")
         dc = ipc.wait_debug(lambda d: d.get("hudMode") == "comments" and d.get("hudTotalItems") == 2 and not d.get("hudSpoilerRevealed"), "comments drawer")
         assert any("剧透已隐藏" in ln for ln in dc.get("hudVisibleLines", [])), f"expected spoiler masked: {dc}"
@@ -357,6 +357,14 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
         ipc.cmd("keypress", "p")
         d_sp = ipc.wait_debug(lambda d: d.get("hudSpoilerRevealed") is True and any("剧透测试文本" in ln for ln in d.get("hudVisibleLines", [])), "spoiler revealed")
         assert d_sp["hudTab"] == "episode"
+
+        ipc.cmd("keypress", "ENTER")
+        ipc.wait_debug(lambda d: d.get("hudThreadDetail") is True, "ENTER opens full thread detail")
+        ipc.cmd("keypress", "BS")
+        ipc.wait_debug(lambda d: not d.get("hudThreadDetail"), "BS exits full thread detail")
+
+        ipc.cmd("keypress", "s")
+        ipc.wait_debug(lambda d: d.get("hudSortMode") == "hot", "keypress s switches comments sort to hot")
 
         ipc.cmd("keypress", "RIGHT")
         ipc.wait_debug(lambda d: d.get("hudTab") == "reviews" and d.get("hudTotalItems") == 1, "reviews tab")
@@ -453,7 +461,8 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
     env_no_daemon.pop("UVU_MPV_DAEMON", None)
     p4 = subprocess.Popen(
         [mpv_bin, "--no-config", "--vo=null", "--ao=null", "--pause=yes", "--keep-open=yes",
-         f"--input-ipc-server={sock4}", f"--script={lua_script}", plain],
+         f"--input-ipc-server={sock4}", f"--script={lua_script}",
+         "--script-opts=uvu_plugin-daemon_path=/nonexistent/uvu-mpv-daemon", plain],
         env=env_no_daemon, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     try:
@@ -481,6 +490,41 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
         p4.kill()
         out, _ = p4.communicate()
         print("mpv4 stdout/stderr:\n", out)
+        raise
+
+    # 5) Single-file auto-discovery WITHOUT UVU_MPV_DAEMON + Mode A sub-ass-override=force save/restore
+    single_dir = os.path.join(td, f"single_{os.path.basename(mpv_bin)}")
+    os.makedirs(single_dir, exist_ok=True)
+    single_lua = os.path.join(single_dir, "uvu_plugin.lua")
+    shutil.copy2(lua_script, single_lua)
+    shutil.copy2(env_base["UVU_MPV_DAEMON"], os.path.join(single_dir, "uvu-mpv-daemon"))
+    sock5 = os.path.join(td, f"mpv5_{os.path.basename(mpv_bin)}_{os.getpid()}.sock")
+    env_autodiscover = env_base.copy()
+    env_autodiscover.pop("UVU_MPV_DAEMON", None)
+    p5 = subprocess.Popen(
+        [mpv_bin, "--no-config", "--vo=null", "--ao=null", "--keep-open=yes",
+         "--sub-ass-override=force",
+         f"--input-ipc-server={sock5}", f"--script={single_lua}",
+         "--script-opts=uvu_plugin-debug_state=yes", plain],
+        env=env_autodiscover, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        ipc5 = IpcClient(sock5)
+        ipc5.wait_debug(lambda d: d.get("renderMode") == "sub-add" and d.get("danmakuCount") == 8, "single-file auto-discover sub-add")
+        ov_active = ipc5.get_prop("sub-ass-override")
+        assert ov_active in (False, "no"), f"expected Mode A sub-ass-override=no, got {ov_active!r}"
+        ipc5.cmd("keypress", "D")
+        ipc5.wait_debug(lambda d: d.get("renderMode") == "disabled", "Mode A disable restores sub-ass-override")
+        ov_restored = ipc5.get_prop("sub-ass-override")
+        assert ov_restored == "force", f"expected sub-ass-override restored to 'force', got {ov_restored!r}"
+        ipc5.cmd("quit")
+        ipc5.close()
+        p5.wait(timeout=5)
+        print("  PASS single-file --script auto-discovery + Mode A sub-ass-override=force save/restore")
+    except Exception:
+        p5.kill()
+        out, _ = p5.communicate()
+        print("mpv5 stdout/stderr:\n", out)
         raise
 
 

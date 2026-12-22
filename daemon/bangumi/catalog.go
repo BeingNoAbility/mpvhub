@@ -242,8 +242,12 @@ func (c *HTTPCatalog) doJSON(ctx context.Context, client *http.Client, useGatewa
 		return nil, &RateLimitError{RemainingSec: sec}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if useGatewayAuth && resp.StatusCode >= 500 {
-			sharedGatewayGate.RecordGatewayFailure()
+		if useGatewayAuth {
+			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+				sharedGatewayGate.RecordGatewayAuthFailure()
+			} else if resp.StatusCode >= 500 {
+				sharedGatewayGate.RecordGatewayFailure()
+			}
 		}
 		return nil, &httpStatusError{statusCode: resp.StatusCode, msg: fmt.Sprintf("bangumi HTTP %d", resp.StatusCode)}
 	}
@@ -276,7 +280,7 @@ func shouldFallbackFromGatewayErr(err error) bool {
 	} else {
 		var st *httpStatusError
 		if errors.As(err, &st) {
-			triggerable = st.statusCode >= 500
+			triggerable = st.statusCode >= 500 || st.statusCode == http.StatusUnauthorized || st.statusCode == http.StatusForbidden
 		} else {
 			triggerable = true
 		}

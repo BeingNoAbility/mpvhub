@@ -74,12 +74,13 @@ jobs:
               ldflags="-s -w -H=windowsgui"
             fi
             rm -rf "$pkg_dir"
-            mkdir -p "$pkg_dir"
+            mkdir -p "$pkg_dir/uvu"
             (
               cd daemon
-              CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="$ldflags" -o "../$pkg_dir/$bin_name" .
+              CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="$ldflags" -o "../$pkg_dir/uvu/$bin_name" .
             )
-            cp uvu_plugin.lua README.md LICENSE THIRD-PARTY-LICENSES.txt "$pkg_dir/"
+            cp uvu_plugin.lua "$pkg_dir/uvu/main.lua"
+            cp README.md LICENSE THIRD-PARTY-LICENSES.txt "$pkg_dir/"
             if [[ "$goos" == "windows" ]]; then
               (cd "$pkg_dir" && zip -r "../archives/uvu-mpv-plugin-${RELEASE_TAG}-${label}.zip" .)
             else
@@ -91,6 +92,7 @@ jobs:
           build_pkg darwin amd64 darwin-amd64
           build_pkg darwin arm64 darwin-arm64
           build_pkg windows amd64 windows-amd64
+          build_pkg windows arm64 windows-arm64
           (cd dist/archives && sha256sum * > SHA256SUMS.txt)
 
       - name: Upload release archives as workflow artifact

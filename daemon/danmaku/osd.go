@@ -40,6 +40,7 @@ func RenderOSDFrame(prepared []PreparedDanmaku, videoTimeSec float64, cfg config
 	if outline < 0 {
 		outline = 0
 	}
+	fontName := EffectiveFontName(cfg)
 
 	// Binary search upper bound where TimeSec > effectiveTime, scanning backward a bounded window.
 	endIdx := sort.Search(len(prepared), func(i int) bool {
@@ -88,7 +89,7 @@ func RenderOSDFrame(prepared []PreparedDanmaku, videoTimeSec float64, cfg config
 
 		line := fmt.Sprintf(
 			`{\an%d\pos(%.1f,%.1f)\fn%s\fs%.0f\b%d\bord%.1f\shad0.8\1c&H%s&\1a&H%02X&\3c&H000000&\3a&H%02X&}%s`,
-			align, x, dm.Y, DefaultASSFontName, dm.FontSize, boldVal, outline, dm.ASSColorBGR, alphaHex, alphaHex, dm.EscapedText,
+			align, x, dm.Y, fontName, dm.FontSize, boldVal, outline, dm.ASSColorBGR, alphaHex, alphaHex, dm.EscapedText,
 		)
 		lines = append(lines, line)
 		if len(lines) >= MaxOSDLinesPerFrame {

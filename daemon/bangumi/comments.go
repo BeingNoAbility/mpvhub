@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,7 +22,10 @@ const (
 	commentCacheTTL          = 5 * time.Minute
 	episodeCacheMaxEntries   = 24
 	commentsCacheMaxEntries  = 48
-	detachedLeaderTimeout    = 20 * time.Second
+	detachedLeaderTimeout    = 25 * time.Second
+	episodesPrimaryCap       = 5 * time.Second
+	gatewayFallbackAttemptCap = 6 * time.Second
+	episodesNextCooldownDur  = 5 * time.Minute
 )
 
 type cacheItem[V any] struct {
@@ -224,9 +228,11 @@ type HTTPCommentClient struct {
 	gatewayMode          bool
 	gatewayAPIKey        string
 	allowInsecure        bool
-	httpClient           *http.Client
-	episodeCache         *CommentMemoryCache[int64, []EpisodeRef]
-	commentsCache        *CommentMemoryCache[int64, []EpisodeCommentThread]
+	httpClient                *http.Client
+	episodeCache              *CommentMemoryCache[int64, []EpisodeRef]
+	commentsCache             *CommentMemoryCache[int64, []EpisodeCommentThread]
+	epNextMu                  sync.Mutex
+	episodesNextFallbackUntil time.Time
 }
 
 func NewHTTPCommentClient(cfg config.Config) *HTTPCommentClient {
@@ -347,8 +353,12 @@ func (c *HTTPCommentClient) getJSON(ctx context.Context, useGatewayAuth bool, fu
 		return nil, &RateLimitError{RemainingSec: sec}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if useGatewayAuth && resp.StatusCode >= 500 {
-			sharedGatewayGate.RecordGatewayFailure()
+		if useGatewayAuth {
+			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+				sharedGatewayGate.RecordGatewayAuthFailure()
+			} else if resp.StatusCode >= 500 {
+				sharedGatewayGate.RecordGatewayFailure()
+			}
 		}
 		return nil, &httpStatusError{statusCode: resp.StatusCode, msg: fmt.Sprintf("bangumi HTTP %d for %s", resp.StatusCode, fullURL)}
 	}
@@ -377,12 +387,89 @@ func (c *HTTPCommentClient) getWithFallback(ctx context.Context, gatewayURL, off
 		raw, err := c.getJSON(ctx, false, officialURL, limit)
 		return raw, true, err
 	}
-	raw, err := c.getJSON(ctx, true, gatewayURL, limit)
+	gwCtx, gwCancel := context.WithTimeout(ctx, gatewayFallbackAttemptCap)
+	raw, err := c.getJSON(gwCtx, true, gatewayURL, limit)
+	gwTimedOut := gwCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
+	gwCancel()
+	if gwTimedOut {
+		sharedGatewayGate.RecordGatewayFailure()
+	}
 	if err != nil && shouldFallbackFromGatewayErr(err) {
 		raw, err = c.getJSON(ctx, false, officialURL, limit)
 		return raw, true, err
 	}
 	return raw, false, err
+}
+
+func (c *HTTPCommentClient) shouldPreferNextEpisodes() bool {
+	c.epNextMu.Lock()
+	defer c.epNextMu.Unlock()
+	return time.Now().Before(c.episodesNextFallbackUntil)
+}
+
+func (c *HTTPCommentClient) markNextEpisodesPreferred() {
+	c.epNextMu.Lock()
+	c.episodesNextFallbackUntil = time.Now().Add(episodesNextCooldownDur)
+	c.epNextMu.Unlock()
+}
+
+func (c *HTTPCommentClient) fetchEpisodesPage(loadCtx context.Context, subjectID int64, offset int, preferNext bool) ([]byte, bool, error) {
+	nextBase := c.fallbackNextBase
+	if !c.gatewayMode {
+		nextBase = c.nextBase
+	}
+	nextURL := fmt.Sprintf("%s/subjects/%d/episodes?limit=100&offset=%d", nextBase, subjectID, offset)
+
+	if preferNext {
+		raw, err := c.getJSON(loadCtx, false, nextURL, 2*1024*1024)
+		return raw, true, err
+	}
+
+	offURL := fmt.Sprintf("%s/v0/episodes?subject_id=%d&limit=200&offset=%d", c.fallbackOfficialBase, subjectID, offset)
+	if !c.gatewayMode {
+		offURL = fmt.Sprintf("%s/v0/episodes?subject_id=%d&limit=200&offset=%d", c.officialBase, subjectID, offset)
+	}
+	gwURL := fmt.Sprintf("%s/e/%d?type=-1&limit=100&offset=%d", c.officialBase, subjectID, offset)
+
+	// Bound primary /e and /v0/episodes attempts so a hanging api.bgm.tv/v0/episodes outage
+	// fails over promptly to next.bgm.tv/p1/subjects/{id}/episodes instead of burning the full 25s budget.
+	var raw []byte
+	var err error
+	if c.gatewayMode {
+		if !sharedGatewayGate.IsGatewayCircuitOpen() {
+			gwCtx, gwCancel := context.WithTimeout(loadCtx, episodesPrimaryCap)
+			raw, err = c.getJSON(gwCtx, true, gwURL, 2*1024*1024)
+			gwCancel()
+			if err == nil {
+				return raw, false, nil
+			}
+			if !shouldFallbackFromGatewayErr(err) {
+				return nil, false, err
+			}
+		}
+		offCtx, offCancel := context.WithTimeout(loadCtx, episodesPrimaryCap)
+		raw, err = c.getJSON(offCtx, false, offURL, 2*1024*1024)
+		offCancel()
+		if err == nil {
+			return raw, false, nil
+		}
+	} else {
+		offCtx, offCancel := context.WithTimeout(loadCtx, episodesPrimaryCap)
+		raw, err = c.getJSON(offCtx, false, offURL, 2*1024*1024)
+		offCancel()
+		if err == nil {
+			return raw, false, nil
+		}
+	}
+
+	// Final resilient fallback: Bangumi Next API /p1/subjects/{id}/episodes
+	if loadCtx.Err() == nil && nextBase != "" {
+		if nextRaw, nerr := c.getJSON(loadCtx, false, nextURL, 2*1024*1024); nerr == nil {
+			c.markNextEpisodesPreferred()
+			return nextRaw, true, nil
+		}
+	}
+	return nil, false, err
 }
 
 func (c *HTTPCommentClient) ResolveEpisodes(ctx context.Context, subjectID int64) ([]EpisodeRef, error) {
@@ -392,26 +479,28 @@ func (c *HTTPCommentClient) ResolveEpisodes(ctx context.Context, subjectID int64
 	return c.episodeCache.GetOrLoad(ctx, subjectID, func(loadCtx context.Context) ([]EpisodeRef, error) {
 		var out []EpisodeRef
 		offset := 0
+		preferNext := c.shouldPreferNextEpisodes()
+		regularSeq := 0
 		for page := 0; page < maxEpisodePages; page++ {
-			offURL := fmt.Sprintf("%s/v0/episodes?subject_id=%d&limit=200&offset=%d", c.fallbackOfficialBase, subjectID, offset)
-			if !c.gatewayMode {
-				offURL = fmt.Sprintf("%s/v0/episodes?subject_id=%d&limit=200&offset=%d", c.officialBase, subjectID, offset)
-			}
-			gwURL := fmt.Sprintf("%s/e/%d?type=-1&limit=100&offset=%d", c.officialBase, subjectID, offset)
-			raw, _, err := c.getWithFallback(loadCtx, gwURL, offURL, 2*1024*1024)
+			raw, usedNext, err := c.fetchEpisodesPage(loadCtx, subjectID, offset, preferNext)
 			if err != nil {
 				return nil, err
 			}
+			if usedNext {
+				preferNext = true
+			}
 			var dto struct {
 				Data []struct {
-					ID        int64    `json:"id"`
-					SubjectID int64    `json:"subject_id"`
-					Type      int      `json:"type"`
-					Ep        *float64 `json:"ep"`
-					Sort      float64  `json:"sort"`
-					Name      string   `json:"name"`
-					NameCN    string   `json:"name_cn"`
-					Comment   int      `json:"comment"`
+					ID          int64    `json:"id"`
+					SubjectID   int64    `json:"subject_id"`
+					SubjectIDCC int64    `json:"subjectID"`
+					Type        int      `json:"type"`
+					Ep          *float64 `json:"ep"`
+					Sort        float64  `json:"sort"`
+					Name        string   `json:"name"`
+					NameCN      string   `json:"name_cn"`
+					NameCNCC    string   `json:"nameCN"`
+					Comment     int      `json:"comment"`
 				} `json:"data"`
 				Total int `json:"total"`
 			}
@@ -419,18 +508,32 @@ func (c *HTTPCommentClient) ResolveEpisodes(ctx context.Context, subjectID int64
 				return nil, err
 			}
 			for _, ep := range dto.Data {
-				if ep.SubjectID != 0 && ep.SubjectID != subjectID {
-					return nil, fmt.Errorf("episode subject mismatch: %d != %d", ep.SubjectID, subjectID)
+				epSubjID := ep.SubjectID
+				if epSubjID == 0 {
+					epSubjID = ep.SubjectIDCC
+				}
+				if epSubjID != 0 && epSubjID != subjectID {
+					return nil, fmt.Errorf("episode subject mismatch: %d != %d", epSubjID, subjectID)
+				}
+				nameCN := ep.NameCN
+				if nameCN == "" {
+					nameCN = ep.NameCNCC
+				}
+				epVal := ep.Ep
+				if usedNext && epVal == nil && ep.Type == 0 && ep.Sort >= 1 && ep.Sort == math.Floor(ep.Sort) {
+					regularSeq++
+					v := float64(regularSeq)
+					epVal = &v
 				}
 				if ep.ID > 0 {
 					out = append(out, EpisodeRef{
 						ID:           ep.ID,
 						SubjectID:    subjectID,
 						Type:         ep.Type,
-						Ep:           ep.Ep,
+						Ep:           epVal,
 						Sort:         ep.Sort,
 						Name:         ep.Name,
-						NameCN:       ep.NameCN,
+						NameCN:       nameCN,
 						CommentCount: ep.Comment,
 					})
 				}

@@ -4,23 +4,224 @@ package ipc
 
 import (
 	"context"
+	"errors"
 	"io"
-	"os"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
+	"unsafe"
 )
 
+const (
+	fileFlagOverlapped = 0x40000000
+	errorIOPending     = syscall.Errno(997)
+	errorPipeBusy      = syscall.Errno(231)
+	errorBrokenPipe    = syscall.Errno(109)
+	errorOperationAbrt = syscall.Errno(995)
+	waitObject0        = 0x00000000
+	waitInfinite       = 0xFFFFFFFF
+)
+
+var (
+	kernel32                 = syscall.NewLazyDLL("kernel32.dll")
+	procCreateEventW         = kernel32.NewProc("CreateEventW")
+	procWaitForMultipleObjs  = kernel32.NewProc("WaitForMultipleObjects")
+	procGetOverlappedResult  = kernel32.NewProc("GetOverlappedResult")
+	procSetEvent             = kernel32.NewProc("SetEvent")
+	procCancelIoEx           = kernel32.NewProc("CancelIoEx")
+	procWaitNamedPipeW       = kernel32.NewProc("WaitNamedPipeW")
+)
+
+// overlappedPipe wraps a Windows Named Pipe opened with FILE_FLAG_OVERLAPPED so
+// concurrent Read (in readLoop) and Write (in Command) NEVER deadlock on the
+// kernel's synchronous file-object lock, and Close unblocks pending I/O cleanly.
+type overlappedPipe struct {
+	handle   syscall.Handle
+	closeEvt syscall.Handle
+	closed   atomic.Bool
+	closeMu  sync.Mutex
+	rmu      sync.Mutex
+	wmu      sync.Mutex
+}
+
+func createManualResetEvent() (syscall.Handle, error) {
+	r1, _, err := procCreateEventW.Call(0, 1, 0, 0)
+	if r1 == 0 {
+		return 0, err
+	}
+	return syscall.Handle(r1), nil
+}
+
+func waitForIO(h syscall.Handle, ov *syscall.Overlapped, closeEvt syscall.Handle) (uint32, error) {
+	handles := [2]syscall.Handle{ov.HEvent, closeEvt}
+	r1, _, err := procWaitForMultipleObjs.Call(
+		2,
+		uintptr(unsafe.Pointer(&handles[0])),
+		0, // bWaitAll = FALSE
+		waitInfinite,
+	)
+	switch r1 {
+	case waitObject0:
+		var transferred uint32
+		ok, _, gerr := procGetOverlappedResult.Call(
+			uintptr(h),
+			uintptr(unsafe.Pointer(ov)),
+			uintptr(unsafe.Pointer(&transferred)),
+			1,
+		)
+		if ok == 0 {
+			return 0, gerr
+		}
+		return transferred, nil
+	case waitObject0 + 1:
+		_, _, _ = procCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(ov)))
+		var transferred uint32
+		_, _, _ = procGetOverlappedResult.Call(
+			uintptr(h),
+			uintptr(unsafe.Pointer(ov)),
+			uintptr(unsafe.Pointer(&transferred)),
+			1,
+		)
+		return 0, io.EOF
+	default:
+		return 0, err
+	}
+}
+
+func (p *overlappedPipe) Read(b []byte) (int, error) {
+	if len(b) == 0 {
+		return 0, nil
+	}
+	if p.closed.Load() {
+		return 0, io.EOF
+	}
+	p.rmu.Lock()
+	defer p.rmu.Unlock()
+	if p.closed.Load() {
+		return 0, io.EOF
+	}
+	ev, err := createManualResetEvent()
+	if err != nil {
+		return 0, err
+	}
+	defer syscall.CloseHandle(ev)
+
+	ov := &syscall.Overlapped{HEvent: ev}
+	var done uint32
+	err = syscall.ReadFile(p.handle, b, &done, ov)
+	if err == nil {
+		if done == 0 {
+			return 0, io.EOF
+		}
+		return int(done), nil
+	}
+	if errors.Is(err, errorIOPending) {
+		n, werr := waitForIO(p.handle, ov, p.closeEvt)
+		if werr != nil {
+			if errors.Is(werr, errorBrokenPipe) || errors.Is(werr, errorOperationAbrt) {
+				return 0, io.EOF
+			}
+			return 0, werr
+		}
+		if n == 0 {
+			return 0, io.EOF
+		}
+		return int(n), nil
+	}
+	if errors.Is(err, errorBrokenPipe) || errors.Is(err, errorOperationAbrt) {
+		return 0, io.EOF
+	}
+	return 0, err
+}
+
+func (p *overlappedPipe) Write(b []byte) (int, error) {
+	if len(b) == 0 {
+		return 0, nil
+	}
+	if p.closed.Load() {
+		return 0, errors.New("ipc pipe closed")
+	}
+	p.wmu.Lock()
+	defer p.wmu.Unlock()
+	if p.closed.Load() {
+		return 0, errors.New("ipc pipe closed")
+	}
+	ev, err := createManualResetEvent()
+	if err != nil {
+		return 0, err
+	}
+	defer syscall.CloseHandle(ev)
+
+	total := 0
+	for total < len(b) {
+		ov := &syscall.Overlapped{HEvent: ev}
+		var done uint32
+		err = syscall.WriteFile(p.handle, b[total:], &done, ov)
+		if err != nil {
+			if !errors.Is(err, errorIOPending) {
+				return total, err
+			}
+			n, werr := waitForIO(p.handle, ov, p.closeEvt)
+			if werr != nil {
+				return total, werr
+			}
+			done = n
+		}
+		if done == 0 {
+			return total, io.ErrShortWrite
+		}
+		total += int(done)
+	}
+	return total, nil
+}
+
+func (p *overlappedPipe) Close() error {
+	p.closeMu.Lock()
+	defer p.closeMu.Unlock()
+	if p.closed.Swap(true) {
+		return nil
+	}
+	_, _, _ = procSetEvent.Call(uintptr(p.closeEvt))
+	_, _, _ = procCancelIoEx.Call(uintptr(p.handle), 0)
+	err := syscall.CloseHandle(p.handle)
+	_ = syscall.CloseHandle(p.closeEvt)
+	return err
+}
+
 func dialSocket(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
+	pathPtr, err := syscall.UTF16PtrFromString(addr)
+	if err != nil {
+		return nil, err
+	}
 	deadline := time.Now().Add(4 * time.Second)
 	for {
-		f, err := os.OpenFile(addr, os.O_RDWR, 0)
-		if err == nil {
-			return f, nil
+		h, cerr := syscall.CreateFile(
+			pathPtr,
+			syscall.GENERIC_READ|syscall.GENERIC_WRITE,
+			0,
+			nil,
+			syscall.OPEN_EXISTING,
+			fileFlagOverlapped,
+			0,
+		)
+		if cerr == nil {
+			closeEvt, eerr := createManualResetEvent()
+			if eerr != nil {
+				_ = syscall.CloseHandle(h)
+				return nil, eerr
+			}
+			return &overlappedPipe{handle: h, closeEvt: closeEvt}, nil
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		if time.Now().After(deadline) {
-			return nil, err
+			return nil, cerr
+		}
+		if errors.Is(cerr, errorPipeBusy) {
+			_, _, _ = procWaitNamedPipeW.Call(uintptr(unsafe.Pointer(pathPtr)), 80)
+			continue
 		}
 		select {
 		case <-ctx.Done():

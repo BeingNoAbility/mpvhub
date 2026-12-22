@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -23,40 +24,61 @@ const (
 
 // Config holds plugin settings aligned with spec/schemas/settings.schema.json.
 type Config struct {
-	DanmakuEnabled                 bool    `json:"danmakuEnabled"`
-	DanmakuOpacity                 float64 `json:"danmakuOpacity"`
-	DanmakuFontSize                float64 `json:"danmakuFontSize"`
-	DanmakuStrokeWidth             float64 `json:"danmakuStrokeWidth"`
-	DanmakuBold                    bool    `json:"danmakuBold"`
-	DanmakuDurationSec             float64 `json:"danmakuDurationSec"`
-	DanmakuMaxLines                int     `json:"danmakuMaxLines"`
+	DanmakuEnabled                 bool     `json:"danmakuEnabled"`
+	DanmakuOpacity                 float64  `json:"danmakuOpacity"`
+	DanmakuFontName                string   `json:"danmakuFontName"`
+	HUDFontName                    string   `json:"hudFontName"`
+	DanmakuFontSize                float64  `json:"danmakuFontSize"`
+	DanmakuStrokeWidth             float64  `json:"danmakuStrokeWidth"`
+	DanmakuBold                    bool     `json:"danmakuBold"`
+	DanmakuDurationSec             float64  `json:"danmakuDurationSec"`
+	DanmakuMaxLines                int      `json:"danmakuMaxLines"`
+	DanmakuAreaRatio               float64  `json:"danmakuAreaRatio"`
 	DanmakuShowScroll              bool     `json:"danmakuShowScroll"`
 	DanmakuShowTop                 bool     `json:"danmakuShowTop"`
 	DanmakuShowBottom              bool     `json:"danmakuShowBottom"`
 	DanmakuShowColored             bool     `json:"danmakuShowColored"`
 	DanmakuMergeDuplicates         bool     `json:"danmakuMergeDuplicates"`
 	DanmakuBlockedKeywords         []string `json:"danmakuBlockedKeywords"`
+	DanmakuBlockedSources          []string `json:"danmakuBlockedSources"`
+	DanmakuChConvert               int      `json:"danmakuChConvert"`
+	DanmakuDiskCacheEnabled        bool     `json:"danmakuDiskCacheEnabled"`
 	DanmakuOffsetSec               float64  `json:"danmakuOffsetSec"`
-	DandanplayBaseURL              string  `json:"dandanplayBaseUrl"`
-	DandanplayAppID                string  `json:"dandanplayAppId"`
-	DandanplayAppSecret            string  `json:"dandanplayAppSecret"`
-	DandanplayUseProxy             bool    `json:"dandanplayUseProxy"`
-	DandanplayProxyURL             string  `json:"dandanplayProxyUrl"`
-	DandanplayProxyAPIKey          string  `json:"dandanplayProxyApiKey"`
-	BangumiSourcePreset            string  `json:"bangumiSourcePreset"`
-	BangumiGatewayURL              string  `json:"bangumiGatewayUrl,omitempty"`
-	BangumiGatewayAPIKey           string  `json:"bangumiGatewayApiKey,omitempty"`
-	BangumiOfficialBaseURL         string  `json:"bangumiOfficialBaseUrl"`
-	BangumiNextBaseURL             string  `json:"bangumiNextBaseUrl"`
-	BangumiImageBaseURL            string  `json:"bangumiImageBaseUrl"`
-	NetworkProxyURL                string  `json:"networkProxyUrl"`
-	DanmakuAllowInsecureHTTP       bool    `json:"danmakuAllowInsecureHttpFallback"`
-	BangumiCommentsEnabled         bool    `json:"bangumiCommentsEnabled"`
-	LocalBiliXmlSidecar            bool    `json:"localBiliXmlSidecar"`
-	CustomPromptCommand            string  `json:"customPromptCommand"`
-	CacheDir                       string  `json:"cacheDir"`
-	RequestTimeoutMillis           int     `json:"requestTimeoutMillis"`
-	DebugState                     bool    `json:"-"`
+	HashTimeoutMillis              int      `json:"hashTimeoutMillis"`
+	DandanplayBaseURL              string   `json:"dandanplayBaseUrl"`
+	DandanplayAppID                string   `json:"dandanplayAppId"`
+	DandanplayAppSecret            string   `json:"dandanplayAppSecret"`
+	DandanplayUseProxy             bool     `json:"dandanplayUseProxy"`
+	DandanplayProxyURL             string   `json:"dandanplayProxyUrl"`
+	DandanplayProxyAPIKey          string   `json:"dandanplayProxyApiKey"`
+	BangumiSourcePreset            string   `json:"bangumiSourcePreset"`
+	BangumiGatewayURL              string   `json:"bangumiGatewayUrl,omitempty"`
+	BangumiGatewayAPIKey           string   `json:"bangumiGatewayApiKey,omitempty"`
+	BangumiOfficialBaseURL         string   `json:"bangumiOfficialBaseUrl"`
+	BangumiNextBaseURL             string   `json:"bangumiNextBaseUrl"`
+	BangumiImageBaseURL            string   `json:"bangumiImageBaseUrl"`
+	NetworkProxyURL                string   `json:"networkProxyUrl"`
+	DanmakuAllowInsecureHTTP       bool     `json:"danmakuAllowInsecureHttpFallback"`
+	BangumiCommentsEnabled         bool     `json:"bangumiCommentsEnabled"`
+	CommentsAutoPause              bool     `json:"commentsAutoPause"`
+	LocalBiliXmlSidecar            bool     `json:"localBiliXmlSidecar"`
+	CustomPromptCommand            string   `json:"customPromptCommand"`
+	CacheDir                       string   `json:"cacheDir"`
+	RequestTimeoutMillis           int      `json:"requestTimeoutMillis"`
+	DebugState                     bool     `json:"-"`
+}
+
+// DefaultFontNameForOS returns a CJK-friendly default sans-serif font family
+// per operating system so Windows DirectWrite/GDI doesn't fall back to SimSun/Arial.
+func DefaultFontNameForOS() string {
+	switch runtime.GOOS {
+	case "windows":
+		return "Microsoft YaHei UI"
+	case "darwin":
+		return "PingFang SC"
+	default:
+		return "sans-serif"
+	}
 }
 
 func DefaultConfig() Config {
@@ -64,20 +86,27 @@ func DefaultConfig() Config {
 	if err != nil || strings.TrimSpace(cacheRoot) == "" {
 		cacheRoot = os.TempDir()
 	}
+	defaultFont := DefaultFontNameForOS()
 	return Config{
 		DanmakuEnabled:           true,
 		DanmakuOpacity:           0.88,
+		DanmakuFontName:          defaultFont,
+		HUDFontName:              defaultFont,
 		DanmakuFontSize:          38.0,
 		DanmakuStrokeWidth:       2.2,
 		DanmakuBold:              true,
 		DanmakuDurationSec:       8.0,
 		DanmakuMaxLines:          12,
+		DanmakuAreaRatio:         0.78,
 		DanmakuShowScroll:        true,
 		DanmakuShowTop:           true,
 		DanmakuShowBottom:        true,
 		DanmakuShowColored:       true,
 		DanmakuMergeDuplicates:   true,
+		DanmakuChConvert:         1,
+		DanmakuDiskCacheEnabled:  true,
 		DanmakuOffsetSec:         0.0,
+		HashTimeoutMillis:        4000,
 		DandanplayBaseURL:        DefaultDandanplayBaseURL,
 		DandanplayUseProxy:       true,
 		BangumiSourcePreset:      "GATEWAY",
@@ -87,6 +116,7 @@ func DefaultConfig() Config {
 		NetworkProxyURL:          "",
 		DanmakuAllowInsecureHTTP: false,
 		BangumiCommentsEnabled:   true,
+		CommentsAutoPause:        false,
 		LocalBiliXmlSidecar:      true,
 		CacheDir:                 filepath.Join(cacheRoot, "uvu-mpv-plugin"),
 		RequestTimeoutMillis:     12000,
@@ -180,10 +210,23 @@ func Load(explicitPath string) Config {
 		configPath = strings.TrimSpace(os.Getenv("UVU_PLUGIN_CONFIG"))
 	}
 	if configPath == "" {
+		var candidates []string
+		// On macOS, mpv reads ~/.config/mpv/ (and ~/.mpv/), NOT ~/Library/Application Support/mpv/.
+		if runtime.GOOS == "darwin" {
+			if home, herr := os.UserHomeDir(); herr == nil && home != "" {
+				candidates = append(candidates,
+					filepath.Join(home, ".config", "mpv", "script-opts", "uvu_plugin.json"),
+					filepath.Join(home, ".mpv", "script-opts", "uvu_plugin.json"),
+				)
+			}
+		}
 		if homeCfg, err := os.UserConfigDir(); err == nil && homeCfg != "" {
-			candidate := filepath.Join(homeCfg, "mpv", "script-opts", "uvu_plugin.json")
+			candidates = append(candidates, filepath.Join(homeCfg, "mpv", "script-opts", "uvu_plugin.json"))
+		}
+		for _, candidate := range candidates {
 			if _, statErr := os.Stat(candidate); statErr == nil {
 				configPath = candidate
+				break
 			}
 		}
 	}
@@ -193,6 +236,11 @@ func Load(explicitPath string) Config {
 		}
 	}
 
+	overrideStr(&cfg.DanmakuFontName, "UVU_DANMAKU_FONT")
+	overrideStr(&cfg.HUDFontName, "UVU_HUD_FONT")
+	overrideInt(&cfg.DanmakuChConvert, "UVU_DANMAKU_CH_CONVERT")
+	overrideBool(&cfg.DanmakuDiskCacheEnabled, "UVU_DANMAKU_DISK_CACHE")
+	overrideBool(&cfg.CommentsAutoPause, "UVU_COMMENTS_AUTO_PAUSE")
 	overrideStr(&cfg.DandanplayBaseURL, "UVU_DANDANPLAY_BASE_URL")
 	overrideStr(&cfg.DandanplayAppID, "UVU_DANDANPLAY_APP_ID")
 	overrideStr(&cfg.DandanplayAppSecret, "UVU_DANDANPLAY_APP_SECRET")
@@ -209,6 +257,12 @@ func Load(explicitPath string) Config {
 	overrideStr(&cfg.CustomPromptCommand, "UVU_PROMPT_CMD")
 	overrideStr(&cfg.CacheDir, "UVU_CACHE_DIR")
 
+	if strings.TrimSpace(cfg.DanmakuFontName) == "" {
+		cfg.DanmakuFontName = DefaultFontNameForOS()
+	}
+	if strings.TrimSpace(cfg.HUDFontName) == "" {
+		cfg.HUDFontName = cfg.DanmakuFontName
+	}
 	if cfg.DanmakuOpacity <= 0 || cfg.DanmakuOpacity > 1 {
 		cfg.DanmakuOpacity = 0.88
 	}
@@ -220,6 +274,15 @@ func Load(explicitPath string) Config {
 	}
 	if cfg.DanmakuMaxLines < 1 || cfg.DanmakuMaxLines > 30 {
 		cfg.DanmakuMaxLines = 12
+	}
+	if cfg.DanmakuAreaRatio < 0.25 || cfg.DanmakuAreaRatio > 1.0 {
+		cfg.DanmakuAreaRatio = 0.78
+	}
+	if cfg.DanmakuChConvert < 0 || cfg.DanmakuChConvert > 2 {
+		cfg.DanmakuChConvert = 1
+	}
+	if cfg.HashTimeoutMillis < 0 {
+		cfg.HashTimeoutMillis = 4000
 	}
 	cfg.DanmakuOffsetSec = ClampOffsetSec(cfg.DanmakuOffsetSec)
 	switch strings.ToUpper(strings.TrimSpace(cfg.BangumiSourcePreset)) {
@@ -337,5 +400,15 @@ func overrideBool(dst *bool, envKey string) {
 		*dst = true
 	case "0", "false", "no", "off":
 		*dst = false
+	}
+}
+
+func overrideInt(dst *int, envKey string) {
+	raw := strings.TrimSpace(os.Getenv(envKey))
+	if raw == "" {
+		return
+	}
+	if v, err := strconv.Atoi(raw); err == nil {
+		*dst = v
 	}
 }

@@ -8,6 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,7 +21,9 @@ import (
 )
 
 const (
-	maxJSONBytes = 4 * 1024 * 1024
+	maxJSONBytes             = 16 * 1024 * 1024
+	danmakuDiskCacheTTL      = 7 * 24 * time.Hour
+	danmakuDiskCacheMaxFiles = 60
 )
 
 type cachedBangumiAnime struct {
@@ -34,8 +39,12 @@ type Client struct {
 	proxyURL          string
 	proxyAPIKey       string
 	allowInsecureHTTP bool
+	chConvert         int
+	diskCacheDir      string
+	diskCacheEnabled  bool
 	httpClient        *http.Client
 
+	diskMu   sync.Mutex
 	bgmMu    sync.Mutex
 	bgmCache map[int64]cachedBangumiAnime
 	bgmOrder []int64
@@ -123,6 +132,14 @@ func NewClient(cfg config.Config) *Client {
 			proxyKey = security.GatewayAPIKey()
 		}
 	}
+	chConvert := cfg.DanmakuChConvert
+	if chConvert < 0 || chConvert > 2 {
+		chConvert = 1
+	}
+	diskDir := ""
+	if cfg.DanmakuDiskCacheEnabled && strings.TrimSpace(cfg.CacheDir) != "" {
+		diskDir = filepath.Join(cfg.CacheDir, "danmaku_cache")
+	}
 	return &Client{
 		baseURL:           baseURL,
 		appID:             cfg.DandanplayAppID,
@@ -131,6 +148,9 @@ func NewClient(cfg config.Config) *Client {
 		proxyURL:          proxyURL,
 		proxyAPIKey:       proxyKey,
 		allowInsecureHTTP: cfg.DanmakuAllowInsecureHTTP,
+		chConvert:         chConvert,
+		diskCacheDir:      diskDir,
+		diskCacheEnabled:  cfg.DanmakuDiskCacheEnabled && diskDir != "",
 		httpClient:        config.BuildHTTPClient(timeout, cfg.NetworkProxyURL),
 		bgmCache:          make(map[int64]cachedBangumiAnime),
 	}
@@ -276,8 +296,128 @@ func (c *Client) Match(ctx context.Context, fileName, fileHash string, fileSize 
 	return &out, nil
 }
 
+// ParseDandanSource extracts the platform source tag from Dandanplay's 4th `p` field
+// (e.g. "[BiliBili]12345" -> "BiliBili", "[Gamer]abc" -> "Gamer"), defaulting to "DANDAN".
+func ParseDandanSource(pParts []string) string {
+	if len(pParts) >= 4 {
+		u := strings.TrimSpace(pParts[3])
+		if strings.HasPrefix(u, "[") {
+			if closeIdx := strings.IndexByte(u, ']'); closeIdx > 1 {
+				tag := strings.TrimSpace(u[1:closeIdx])
+				if tag != "" {
+					return tag
+				}
+			}
+		}
+	}
+	return "DANDAN"
+}
+
+type diskCachedDanmaku struct {
+	SavedAtUnix int64          `json:"savedAt"`
+	Entries     []CommentEntry `json:"entries"`
+}
+
+func (c *Client) diskCachePath(episodeID int64, withRelated bool) string {
+	rel := 0
+	if withRelated {
+		rel = 1
+	}
+	return filepath.Join(c.diskCacheDir, fmt.Sprintf("ep_%d_ch%d_rel%d.json", episodeID, c.chConvert, rel))
+}
+
+func (c *Client) loadDiskCache(episodeID int64, withRelated bool) ([]CommentEntry, bool) {
+	if !c.diskCacheEnabled || c.diskCacheDir == "" || episodeID <= 0 {
+		return nil, false
+	}
+	p := c.diskCachePath(episodeID, withRelated)
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return nil, false
+	}
+	var payload diskCachedDanmaku
+	if json.Unmarshal(raw, &payload) != nil || len(payload.Entries) == 0 {
+		return nil, false
+	}
+	if payload.SavedAtUnix > 0 && time.Since(time.Unix(payload.SavedAtUnix, 0)) > danmakuDiskCacheTTL {
+		_ = os.Remove(p)
+		return nil, false
+	}
+	return payload.Entries, true
+}
+
+func (c *Client) saveDiskCache(episodeID int64, withRelated bool, entries []CommentEntry) {
+	if !c.diskCacheEnabled || c.diskCacheDir == "" || episodeID <= 0 || len(entries) == 0 {
+		return
+	}
+	c.diskMu.Lock()
+	defer c.diskMu.Unlock()
+	if err := os.MkdirAll(c.diskCacheDir, 0o755); err != nil {
+		return
+	}
+	data, err := json.Marshal(diskCachedDanmaku{
+		SavedAtUnix: time.Now().Unix(),
+		Entries:     entries,
+	})
+	if err != nil {
+		return
+	}
+	dst := c.diskCachePath(episodeID, withRelated)
+	tmp := dst + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(dst)
+		if rerr := os.Rename(tmp, dst); rerr != nil {
+			_ = os.WriteFile(dst, data, 0o600)
+			_ = os.Remove(tmp)
+		}
+	}
+	c.trimDiskCacheLocked()
+}
+
+func (c *Client) trimDiskCacheLocked() {
+	dirEntries, err := os.ReadDir(c.diskCacheDir)
+	if err != nil || len(dirEntries) <= danmakuDiskCacheMaxFiles {
+		return
+	}
+	type fileMeta struct {
+		path string
+		mod  int64
+	}
+	files := make([]fileMeta, 0, len(dirEntries))
+	for _, de := range dirEntries {
+		if de.IsDir() || !strings.HasSuffix(de.Name(), ".json") {
+			continue
+		}
+		info, ierr := de.Info()
+		if ierr != nil {
+			continue
+		}
+		files = append(files, fileMeta{
+			path: filepath.Join(c.diskCacheDir, de.Name()),
+			mod:  info.ModTime().UnixNano(),
+		})
+	}
+	if len(files) <= danmakuDiskCacheMaxFiles {
+		return
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].mod > files[j].mod })
+	for _, drop := range files[danmakuDiskCacheMaxFiles:] {
+		_ = os.Remove(drop.path)
+	}
+}
+
 func (c *Client) Comments(ctx context.Context, episodeID int64, withRelated bool) ([]CommentEntry, error) {
-	q := fmt.Sprintf("withRelated=%t&chConvert=1", withRelated)
+	if cached, ok := c.loadDiskCache(episodeID, withRelated); ok {
+		return cached, nil
+	}
+	return c.CommentsFresh(ctx, episodeID, withRelated)
+}
+
+func (c *Client) CommentsFresh(ctx context.Context, episodeID int64, withRelated bool) ([]CommentEntry, error) {
+	q := fmt.Sprintf("withRelated=%t&chConvert=%d", withRelated, c.chConvert)
 	raw, err := c.doRequest(ctx, http.MethodGet, fmt.Sprintf("/api/v2/comment/%d", episodeID), q, nil)
 	if err != nil {
 		return nil, err
@@ -307,9 +447,10 @@ func (c *Client) Comments(ctx context.Context, episodeID int64, withRelated bool
 			Color:    color,
 			Text:     rc.M,
 			FontSize: 25,
-			Source:   "DANDAN",
+			Source:   ParseDandanSource(parts),
 		})
 	}
+	c.saveDiskCache(episodeID, withRelated, out)
 	return out, nil
 }
 

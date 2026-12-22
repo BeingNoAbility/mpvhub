@@ -136,6 +136,19 @@ func (g *GatewayRequestGate) RecordGatewayFailure() bool {
 	return false
 }
 
+// RecordGatewayAuthFailure immediately opens the gateway circuit when the gateway
+// returns HTTP 401/403 (e.g. rotated/revoked API key) so callers fail over cleanly
+// to OFFICIAL without hammering the rejected gateway on every request.
+func (g *GatewayRequestGate) RecordGatewayAuthFailure() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	openUntil := g.now().Add(gatewayCircuitOpenDuration)
+	if openUntil.After(g.gatewayCircuitOpenUntil) {
+		g.gatewayCircuitOpenUntil = openUntil
+	}
+	g.consecutiveGatewayFailures = 0
+}
+
 func (g *GatewayRequestGate) IsGatewayCircuitOpen() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()

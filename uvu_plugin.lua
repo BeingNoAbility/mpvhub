@@ -11,15 +11,21 @@ local opts = {
     config_path = "",
     cache_dir = "",
     debug_state = false,
+    prefer_external_prompt = false,
     key_comments = "C",
     key_manual = "M",
     key_danmaku = "D",
     key_offset_minus = "Alt+[",
     key_offset_plus = "Alt+]",
+    key_sub_next = "j",
+    key_sub_prev = "J",
+    key_sec_sub_next = "Alt+j",
+    key_sec_sub_prev = "Alt+J",
 }
 options.read_options(opts, "uvu_plugin")
 
 local is_windows = package.config:sub(1, 1) == '\\'
+local is_macos = (not is_windows) and ((os.getenv("HOME") or ""):sub(1, 7) == "/Users/" or (os.getenv("OSTYPE") or ""):find("darwin") ~= nil)
 local cmd_seq = 0
 local hud_bindings_active = false
 local predicted_hud = "none"
@@ -32,16 +38,80 @@ local function file_exists(path)
     return info ~= nil and not info.is_dir
 end
 
+local function is_abs_path(p)
+    if not p or p == "" then return false end
+    if is_windows then
+        return p:match("^%a:[\\/]") ~= nil or p:sub(1, 2) == "\\\\"
+    end
+    return p:sub(1, 1) == "/"
+end
+
+-- Resolve script directory reliably in BOTH folder-script mode (scripts/uvu/main.lua)
+-- AND single-file mode (--script=./uvu_plugin.lua or scripts/uvu_plugin.lua), where
+-- mp.get_script_directory() returns nil.
+local function resolve_script_dir()
+    local dir = mp.get_script_directory()
+    if dir and dir ~= "" then
+        return dir
+    end
+    local script_file = nil
+    if mp.get_script_file then
+        local ok, sf = pcall(mp.get_script_file)
+        if ok and sf and sf ~= "" then
+            script_file = sf
+        end
+    end
+    if not script_file and debug and debug.getinfo then
+        local info = debug.getinfo(1, "S")
+        if info and info.source and info.source:sub(1, 1) == "@" then
+            script_file = info.source:sub(2)
+        end
+    end
+    if script_file and script_file ~= "" then
+        if not is_abs_path(script_file) and utils.getcwd then
+            local cwd = utils.getcwd()
+            if cwd and cwd ~= "" then
+                script_file = utils.join_path(cwd, script_file)
+            end
+        end
+        local parent = utils.split_path(script_file)
+        if parent and parent ~= "" then
+            parent = parent:gsub("[\\/]+$", "")
+            if parent ~= "" then
+                return parent
+            end
+        end
+    end
+    return ""
+end
+
+local function resolve_default_config_path()
+    if opts.config_path and opts.config_path ~= "" then
+        return opts.config_path
+    end
+    local env_cfg = os.getenv("UVU_PLUGIN_CONFIG")
+    if env_cfg and env_cfg ~= "" then
+        return env_cfg
+    end
+    -- Query mpv's own ~~ config root so Linux, macOS (~/.config/mpv), Windows %APPDATA%\mpv,
+    -- AND Windows portable_config/script-opts/uvu_plugin.json all resolve identically.
+    local ok, expanded = pcall(mp.command_native, { "expand-path", "~~/script-opts/uvu_plugin.json" })
+    if ok and type(expanded) == "string" and expanded ~= "" and file_exists(expanded) then
+        return expanded
+    end
+    return ""
+end
+
 local function find_daemon_binary()
     local env_bin = os.getenv("UVU_MPV_DAEMON")
-    if env_bin and env_bin ~= "" and file_exists(env_bin) then
+    if env_bin and env_bin ~= "" then
         return env_bin
     end
-    if opts.daemon_path and opts.daemon_path ~= "" and file_exists(opts.daemon_path) then
+    if opts.daemon_path and opts.daemon_path ~= "" then
         return opts.daemon_path
     end
 
-    local script_dir = mp.get_script_directory() or ""
+    local script_dir = resolve_script_dir()
     local exe_name = is_windows and "uvu-mpv-daemon.exe" or "uvu-mpv-daemon"
     local candidates = {}
     if script_dir ~= "" then
@@ -91,31 +161,39 @@ local function send_cmd(cmd, arg)
 end
 
 local hud_keys = {
-    { "UP",        "uvu-hud-up",      "up" },
-    { "DOWN",      "uvu-hud-down",    "down" },
-    { "LEFT",      "uvu-hud-left",    "left" },
-    { "RIGHT",     "uvu-hud-right",   "right" },
-    { "PGUP",      "uvu-hud-pgup",    "pgup" },
-    { "PGDWN",     "uvu-hud-pgdwn",   "pgdwn" },
-    { "BS",        "uvu-hud-bs",      "bs" },
-    { "ENTER",     "uvu-hud-enter",   "enter" },
-    { "KP_ENTER",  "uvu-hud-kpenter", "enter" },
-    { "ESC",       "uvu-hud-esc",     "esc" },
-    { "TAB",       "uvu-hud-tab",     "tab" },
-    { "p",         "uvu-hud-p",       "spoiler" },
-    { "P",         "uvu-hud-P",       "spoiler" },
-    { "r",         "uvu-hud-r",       "refresh" },
-    { "R",         "uvu-hud-R",       "refresh" },
-    { "k",         "uvu-hud-k",       "prompt" },
-    { "K",         "uvu-hud-K",       "prompt" },
-    { "1",         "uvu-hud-1",       "digit_1" },
-    { "2",         "uvu-hud-2",       "digit_2" },
-    { "3",         "uvu-hud-3",       "digit_3" },
-    { "4",         "uvu-hud-4",       "digit_4" },
-    { "5",         "uvu-hud-5",       "digit_5" },
-    { "6",         "uvu-hud-6",       "digit_6" },
-    { "7",         "uvu-hud-7",       "digit_7" },
-    { "8",         "uvu-hud-8",       "digit_8" },
+    { "UP",         "uvu-hud-up",       "up" },
+    { "DOWN",       "uvu-hud-down",     "down" },
+    { "WHEEL_UP",   "uvu-hud-wup",      "up" },
+    { "WHEEL_DOWN", "uvu-hud-wdown",    "down" },
+    { "LEFT",       "uvu-hud-left",     "left" },
+    { "RIGHT",      "uvu-hud-right",    "right" },
+    { "PGUP",       "uvu-hud-pgup",     "pgup" },
+    { "PGDWN",      "uvu-hud-pgdwn",    "pgdwn" },
+    { "BS",         "uvu-hud-bs",       "bs" },
+    { "ENTER",      "uvu-hud-enter",    "enter" },
+    { "KP_ENTER",   "uvu-hud-kpenter",  "enter" },
+    { "ESC",        "uvu-hud-esc",      "esc" },
+    { "TAB",        "uvu-hud-tab",      "tab" },
+    { "p",          "uvu-hud-p",        "spoiler" },
+    { "P",          "uvu-hud-P",        "spoiler" },
+    { "s",          "uvu-hud-s",        "sort" },
+    { "S",          "uvu-hud-S",        "sort" },
+    { "o",          "uvu-hud-o",        "open_browser" },
+    { "O",          "uvu-hud-O",        "open_browser" },
+    { "b",          "uvu-hud-b",        "manual_bangumi" },
+    { "B",          "uvu-hud-B",        "manual_bangumi" },
+    { "r",          "uvu-hud-r",        "refresh" },
+    { "R",          "uvu-hud-R",        "refresh" },
+    { "k",          "uvu-hud-k",        "prompt" },
+    { "K",          "uvu-hud-K",        "prompt" },
+    { "1",          "uvu-hud-1",        "digit_1" },
+    { "2",          "uvu-hud-2",        "digit_2" },
+    { "3",          "uvu-hud-3",        "digit_3" },
+    { "4",          "uvu-hud-4",        "digit_4" },
+    { "5",          "uvu-hud-5",        "digit_5" },
+    { "6",          "uvu-hud-6",        "digit_6" },
+    { "7",          "uvu-hud-7",        "digit_7" },
+    { "8",          "uvu-hud-8",        "digit_8" },
 }
 
 local function set_hud_bindings(enable)
@@ -134,6 +212,7 @@ local function set_hud_bindings(enable)
                     return
                 end
                 if cmd == "prompt" and predicted_hud == "manual_match" and
+                   not opts.prefer_external_prompt and
                    has_mp_input and mp_input and mp_input.get and
                    (os.getenv("UVU_PROMPT_CMD") or "") == "" then
                     mp_input_active = true
@@ -231,7 +310,13 @@ local function cycle_secondary_sub_skip_danmaku(dir)
     end
 end
 
-mp.add_key_binding(opts.key_comments, "uvu-toggle-comments", function()
+local function bind_if_set(key, name, fn)
+    if key and key ~= "" then
+        mp.add_key_binding(key, name, fn)
+    end
+end
+
+bind_if_set(opts.key_comments, "uvu-toggle-comments", function()
     if not daemon_started then
         mp.osd_message("UvU 插件未运行", 1.5)
         return
@@ -246,7 +331,7 @@ mp.add_key_binding(opts.key_comments, "uvu-toggle-comments", function()
     send_cmd("toggle_comments", "")
 end)
 
-mp.add_key_binding(opts.key_manual, "uvu-toggle-manual", function()
+bind_if_set(opts.key_manual, "uvu-toggle-manual", function()
     if not daemon_started then
         mp.osd_message("UvU 插件未运行", 1.5)
         return
@@ -261,7 +346,7 @@ mp.add_key_binding(opts.key_manual, "uvu-toggle-manual", function()
     send_cmd("toggle_manual", "")
 end)
 
-mp.add_key_binding(opts.key_danmaku, "uvu-toggle-danmaku", function()
+bind_if_set(opts.key_danmaku, "uvu-toggle-danmaku", function()
     if not daemon_started then
         mp.osd_message("UvU 插件未运行", 1.5)
         return
@@ -269,7 +354,7 @@ mp.add_key_binding(opts.key_danmaku, "uvu-toggle-danmaku", function()
     send_cmd("toggle_danmaku", "")
 end)
 
-mp.add_key_binding(opts.key_offset_minus, "uvu-offset-minus", function()
+bind_if_set(opts.key_offset_minus, "uvu-offset-minus", function()
     if not daemon_started then
         mp.osd_message("UvU 插件未运行", 1.5)
         return
@@ -277,7 +362,7 @@ mp.add_key_binding(opts.key_offset_minus, "uvu-offset-minus", function()
     send_cmd("offset_minus", "")
 end)
 
-mp.add_key_binding(opts.key_offset_plus, "uvu-offset-plus", function()
+bind_if_set(opts.key_offset_plus, "uvu-offset-plus", function()
     if not daemon_started then
         mp.osd_message("UvU 插件未运行", 1.5)
         return
@@ -285,19 +370,19 @@ mp.add_key_binding(opts.key_offset_plus, "uvu-offset-plus", function()
     send_cmd("offset_plus", "")
 end)
 
-mp.add_key_binding("j", "uvu-cycle-sub-next", function()
+bind_if_set(opts.key_sub_next, "uvu-cycle-sub-next", function()
     cycle_sub_skip_danmaku("up")
 end)
 
-mp.add_key_binding("J", "uvu-cycle-sub-prev", function()
+bind_if_set(opts.key_sub_prev, "uvu-cycle-sub-prev", function()
     cycle_sub_skip_danmaku("down")
 end)
 
-mp.add_key_binding("Alt+j", "uvu-cycle-secondary-sub-next", function()
+bind_if_set(opts.key_sec_sub_next, "uvu-cycle-secondary-sub-next", function()
     cycle_secondary_sub_skip_danmaku("up")
 end)
 
-mp.add_key_binding("Alt+J", "uvu-cycle-secondary-sub-prev", function()
+bind_if_set(opts.key_sec_sub_prev, "uvu-cycle-secondary-sub-prev", function()
     cycle_secondary_sub_skip_danmaku("down")
 end)
 
@@ -309,9 +394,10 @@ local function start_daemon()
     local bin = find_daemon_binary()
     local pid = utils.getpid and utils.getpid() or 0
     local args = { bin, "--socket", sock, "--parent-pid", tostring(pid) }
-    if opts.config_path ~= "" then
+    local cfg_path = resolve_default_config_path()
+    if cfg_path ~= "" then
         table.insert(args, "--config")
-        table.insert(args, opts.config_path)
+        table.insert(args, cfg_path)
     end
     if opts.cache_dir ~= "" then
         table.insert(args, "--cache-dir")
@@ -321,6 +407,7 @@ local function start_daemon()
         table.insert(args, "--debug-state")
     end
 
+    local launched_at = mp.get_time()
     daemon_started = true
     mp.command_native_async({
         name = "subprocess",
@@ -332,8 +419,17 @@ local function start_daemon()
     }, function(success, result, error)
         daemon_started = false
         set_hud_bindings(false)
-        if not success then
-            mp.msg.warn("uvu_plugin: daemon exited (" .. tostring(error) .. ")")
+        local bad_exit = (not success) or (result and result.status and result.status ~= 0 and not result.killed_by_us)
+        if bad_exit then
+            local detail = tostring(error or (result and result.error_string) or (result and result.status) or "unknown")
+            mp.msg.warn("uvu_plugin: daemon exited (" .. detail .. ") [bin=" .. tostring(bin) .. "]")
+            if mp.get_time() - launched_at < 3.0 then
+                if is_macos then
+                    mp.osd_message("UvU 插件启动失败：请检查权限或执行 xattr -dr com.apple.quarantine", 4.0)
+                else
+                    mp.osd_message("UvU 插件启动失败：无法启动 uvu-mpv-daemon（详见终端日志）", 3.5)
+                end
+            end
         end
     end)
 end

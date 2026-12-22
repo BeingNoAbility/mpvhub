@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/bangumi"
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/config"
-	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/danmaku"
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/extract"
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/match"
 	"github.com/BeingNoAbility/uvu-mpv-plugin/daemon/osd"
@@ -38,6 +38,19 @@ func (e *Engine) handleUserCmd(ctx context.Context, raw json.RawMessage) {
 	e.dispatchCommand(ctx, strings.TrimSpace(rawStr), "")
 }
 
+func (e *Engine) applyOffsetDelta(ctx context.Context, delta float64) {
+	e.sessionOffsetSec = config.ClampOffsetSec(e.sessionOffsetSec + delta)
+	e.showToast(ctx, fmt.Sprintf("弹幕时间偏移: %+.1fs", e.sessionOffsetSec))
+	if e.renderMode == RenderModeOSDPos {
+		e.renderDanmakuOSDFrame(ctx)
+		return
+	}
+	if len(e.entries) > 0 && (e.renderMode == RenderModeSubAdd || e.renderMode == RenderModeSecondarySub) {
+		e.assDirty = true
+		e.offsetRebuildAt = time.Now().Add(offsetDebounceWindow)
+	}
+}
+
 func (e *Engine) dispatchCommand(ctx context.Context, cmd, arg string) {
 	switch cmd {
 	case "toggle_danmaku":
@@ -49,15 +62,9 @@ func (e *Engine) dispatchCommand(ctx context.Context, cmd, arg string) {
 			e.showToast(ctx, "弹幕已关闭")
 		}
 	case "offset_minus":
-		e.sessionOffsetSec = config.ClampOffsetSec(e.sessionOffsetSec - 0.5)
-		e.assDirty = true
-		e.refreshRenderMode(ctx)
-		e.showToast(ctx, fmt.Sprintf("弹幕时间偏移: %+.1fs", e.sessionOffsetSec))
+		e.applyOffsetDelta(ctx, -0.5)
 	case "offset_plus":
-		e.sessionOffsetSec = config.ClampOffsetSec(e.sessionOffsetSec + 0.5)
-		e.assDirty = true
-		e.refreshRenderMode(ctx)
-		e.showToast(ctx, fmt.Sprintf("弹幕时间偏移: %+.1fs", e.sessionOffsetSec))
+		e.applyOffsetDelta(ctx, 0.5)
 	case "toggle_comments":
 		if e.hudMode == osd.HUDComments {
 			e.closeHUD(ctx)
@@ -68,9 +75,25 @@ func (e *Engine) dispatchCommand(ctx context.Context, cmd, arg string) {
 		if e.hudMode == osd.HUDManualMatch {
 			e.closeHUD(ctx)
 		} else {
+			// If invoked from Comments HUD while Bangumi is unmatched or conflicted,
+			// jump directly to Bangumi target so the user doesn't have to press Tab!
+			if e.hudMode == osd.HUDComments && (e.commentsState.SubjectID == nil || e.commentsState.Conflict) {
+				e.searchState.Target = osd.SearchTargetBangumi
+			}
+			e.openManualHUD(ctx)
+		}
+	case "manual_bangumi":
+		if e.hudMode == osd.HUDComments {
+			e.searchState.Target = osd.SearchTargetBangumi
 			e.openManualHUD(ctx)
 		}
 	case "close_hud", "esc":
+		if e.hudMode == osd.HUDComments && e.commentsState.SelectedThread != nil {
+			e.commentsState.SelectedThread = nil
+			e.commentsState.ThreadDetailScroll = 0
+			e.renderHUD(ctx)
+			break
+		}
 		if e.hudMode == osd.HUDComments && e.commentsState.SelectedReview != nil {
 			e.commentsState.SelectedReview = nil
 			e.commentsState.DetailScroll = 0
@@ -83,6 +106,12 @@ func (e *Engine) dispatchCommand(ctx context.Context, cmd, arg string) {
 		}
 		e.closeHUD(ctx)
 	case "bs":
+		if e.hudMode == osd.HUDComments && e.commentsState.SelectedThread != nil {
+			e.commentsState.SelectedThread = nil
+			e.commentsState.ThreadDetailScroll = 0
+			e.renderHUD(ctx)
+			break
+		}
 		if e.hudMode == osd.HUDComments && e.commentsState.SelectedReview != nil {
 			e.commentsState.SelectedReview = nil
 			e.commentsState.DetailScroll = 0
@@ -93,7 +122,7 @@ func (e *Engine) dispatchCommand(ctx context.Context, cmd, arg string) {
 			e.manualBackToAnimeList(ctx)
 			break
 		}
-	case "up", "down", "left", "right", "pgup", "pgdwn", "enter", "tab", "spoiler", "refresh", "prompt":
+	case "up", "down", "left", "right", "pgup", "pgdwn", "enter", "tab", "spoiler", "sort", "open_browser", "refresh", "prompt":
 		e.routeHUDAction(ctx, cmd, arg)
 	case "digit_1", "digit_2", "digit_3", "digit_4", "digit_5", "digit_6", "digit_7", "digit_8":
 		idx, _ := strconv.Atoi(strings.TrimPrefix(cmd, "digit_"))
@@ -104,6 +133,7 @@ func (e *Engine) dispatchCommand(ctx context.Context, cmd, arg string) {
 			if idx == 1 {
 				e.commentsState.Tab = osd.TabEpisodeComments
 				e.commentsState.SelectedReview = nil
+				e.commentsState.SelectedThread = nil
 				e.commentsState.SelectedIdx = 0
 				e.renderHUD(ctx)
 			} else if idx == 2 {
@@ -115,10 +145,15 @@ func (e *Engine) dispatchCommand(ctx context.Context, cmd, arg string) {
 }
 
 func (e *Engine) setHudMode(ctx context.Context, mode osd.HUDMode) {
+	prev := e.hudMode
 	e.hudMode = mode
 	if string(mode) != e.lastHudModeStr {
 		e.lastHudModeStr = string(mode)
 		_ = e.ipc.SetProperty(ctx, "user-data/uvu-hud-mode", string(mode))
+	}
+	if prev == osd.HUDComments && mode != osd.HUDComments && e.pausedByCommentsHUD {
+		e.pausedByCommentsHUD = false
+		_ = e.ipc.SetProperty(ctx, "pause", false)
 	}
 }
 
@@ -128,19 +163,27 @@ func (e *Engine) closeHUD(ctx context.Context) {
 }
 
 func (e *Engine) renderHUD(ctx context.Context) {
+	resX, resY := osd.HUDCanvasForOSD(e.osdW, e.osdH)
 	switch e.hudMode {
 	case osd.HUDComments:
-		r := osd.RenderCommentsHUD(e.commentsState)
-		_ = e.ipc.ShowOSDOverlay(ctx, osd.OverlayIDHud, r.Data, danmaku.CanonicalPlayResX, danmaku.CanonicalPlayResY)
+		e.commentsState.FontName = e.cfg.HUDFontName
+		r := osd.RenderCommentsHUDWithCanvas(e.commentsState, resX, resY)
+		_ = e.ipc.ShowOSDOverlay(ctx, osd.OverlayIDHud, r.Data, r.ResX, r.ResY)
 	case osd.HUDManualMatch:
-		r := osd.RenderManualSearchHUD(e.searchState)
-		_ = e.ipc.ShowOSDOverlay(ctx, osd.OverlayIDHud, r.Data, danmaku.CanonicalPlayResX, danmaku.CanonicalPlayResY)
+		e.searchState.FontName = e.cfg.HUDFontName
+		r := osd.RenderManualSearchHUDWithCanvas(e.searchState, resX, resY)
+		_ = e.ipc.ShowOSDOverlay(ctx, osd.OverlayIDHud, r.Data, r.ResX, r.ResY)
 	default:
 		_ = e.ipc.RemoveOSDOverlay(ctx, osd.OverlayIDHud)
 	}
 }
 
 func (e *Engine) openCommentsHUD(ctx context.Context) {
+	if e.cfg.CommentsAutoPause && !e.paused && e.hudMode != osd.HUDComments {
+		if err := e.ipc.SetProperty(ctx, "pause", true); err == nil {
+			e.pausedByCommentsHUD = true
+		}
+	}
 	e.setHudMode(ctx, osd.HUDComments)
 	e.renderHUD(ctx)
 	if e.commentsState.SubjectID == nil && !e.commentsState.Loading {
@@ -152,6 +195,7 @@ func (e *Engine) openCommentsHUD(ctx context.Context) {
 
 func (e *Engine) switchCommentsToReviews(ctx context.Context) {
 	e.commentsState.Tab = osd.TabSubjectReviews
+	e.commentsState.SelectedThread = nil
 	e.commentsState.SelectedReview = nil
 	e.commentsState.SelectedIdx = 0
 	if len(e.commentsState.Reviews) == 0 && e.commentsState.SubjectID != nil && *e.commentsState.SubjectID > 0 {
@@ -217,7 +261,7 @@ func (e *Engine) syncSearchKeywordProp(ctx context.Context) {
 func (e *Engine) openManualHUD(ctx context.Context) {
 	e.setHudMode(ctx, osd.HUDManualMatch)
 	if strings.TrimSpace(e.searchState.Keyword) == "" {
-		mctx := buildMediaPipelineContext(e.currentPath)
+		mctx := buildMediaPipelineContext(e.currentPath, e.mediaTitle)
 		if len(mctx.signals.QueryCandidates) > 0 {
 			e.searchState.Keyword = mctx.signals.QueryCandidates[0]
 		} else {
@@ -312,12 +356,37 @@ func (e *Engine) runManualSearch(ctx context.Context) {
 	}()
 }
 
+func (e *Engine) openActiveBangumiInBrowser(ctx context.Context) {
+	var targetURL string
+	if e.commentsState.SelectedReview != nil && e.commentsState.SelectedReview.BlogID > 0 {
+		targetURL = fmt.Sprintf("https://bgm.tv/blog/%d", e.commentsState.SelectedReview.BlogID)
+	} else if e.commentsState.Tab == osd.TabEpisodeComments && e.commentsState.EpisodeID != nil && *e.commentsState.EpisodeID > 0 {
+		targetURL = fmt.Sprintf("https://bgm.tv/ep/%d", *e.commentsState.EpisodeID)
+	} else if e.commentsState.SubjectID != nil && *e.commentsState.SubjectID > 0 {
+		targetURL = fmt.Sprintf("https://bgm.tv/subject/%d", *e.commentsState.SubjectID)
+	}
+	if targetURL == "" {
+		e.showToast(ctx, "当前尚未匹配 Bangumi 条目")
+		return
+	}
+	if err := osd.OpenExternalURL(targetURL); err != nil {
+		e.showToast(ctx, "打开浏览器失败: "+err.Error())
+		return
+	}
+	e.showToast(ctx, "已在浏览器打开: "+targetURL)
+}
+
 func (e *Engine) routeHUDAction(ctx context.Context, cmd, arg string) {
+	resX, _ := osd.HUDCanvasForOSD(e.osdW, e.osdH)
 	switch e.hudMode {
 	case osd.HUDComments:
 		switch cmd {
 		case "up":
-			if e.commentsState.SelectedReview != nil {
+			if e.commentsState.SelectedThread != nil {
+				if e.commentsState.ThreadDetailScroll > 0 {
+					e.commentsState.ThreadDetailScroll--
+				}
+			} else if e.commentsState.SelectedReview != nil {
 				if e.commentsState.DetailScroll > 0 {
 					e.commentsState.DetailScroll--
 				}
@@ -325,8 +394,13 @@ func (e *Engine) routeHUDAction(ctx context.Context, cmd, arg string) {
 				e.commentsState.SelectedIdx--
 			}
 		case "down":
-			if e.commentsState.SelectedReview != nil {
-				maxScroll := osd.MaxReviewDetailScroll(e.commentsState)
+			if e.commentsState.SelectedThread != nil {
+				maxScroll := osd.MaxThreadDetailScrollForCanvas(e.commentsState, resX)
+				if e.commentsState.ThreadDetailScroll < maxScroll {
+					e.commentsState.ThreadDetailScroll++
+				}
+			} else if e.commentsState.SelectedReview != nil {
+				maxScroll := osd.MaxReviewDetailScrollForCanvas(e.commentsState, resX)
 				if e.commentsState.DetailScroll < maxScroll {
 					e.commentsState.DetailScroll++
 				}
@@ -338,9 +412,19 @@ func (e *Engine) routeHUDAction(ctx context.Context, cmd, arg string) {
 				if e.commentsState.SelectedIdx+1 < maxLen {
 					e.commentsState.SelectedIdx++
 				}
+				if e.commentsState.Tab == osd.TabSubjectReviews &&
+					len(e.commentsState.Reviews) < e.commentsState.ReviewTotal &&
+					e.commentsState.SelectedIdx+2 >= len(e.commentsState.Reviews) {
+					e.loadReviewsPageAsync(ctx, true)
+				}
 			}
 		case "pgup":
-			if e.commentsState.SelectedReview != nil {
+			if e.commentsState.SelectedThread != nil {
+				e.commentsState.ThreadDetailScroll -= 12
+				if e.commentsState.ThreadDetailScroll < 0 {
+					e.commentsState.ThreadDetailScroll = 0
+				}
+			} else if e.commentsState.SelectedReview != nil {
 				e.commentsState.DetailScroll -= 12
 				if e.commentsState.DetailScroll < 0 {
 					e.commentsState.DetailScroll = 0
@@ -352,8 +436,14 @@ func (e *Engine) routeHUDAction(ctx context.Context, cmd, arg string) {
 				}
 			}
 		case "pgdwn":
-			if e.commentsState.SelectedReview != nil {
-				maxScroll := osd.MaxReviewDetailScroll(e.commentsState)
+			if e.commentsState.SelectedThread != nil {
+				maxScroll := osd.MaxThreadDetailScrollForCanvas(e.commentsState, resX)
+				e.commentsState.ThreadDetailScroll += 12
+				if e.commentsState.ThreadDetailScroll > maxScroll {
+					e.commentsState.ThreadDetailScroll = maxScroll
+				}
+			} else if e.commentsState.SelectedReview != nil {
+				maxScroll := osd.MaxReviewDetailScrollForCanvas(e.commentsState, resX)
 				e.commentsState.DetailScroll += 12
 				if e.commentsState.DetailScroll > maxScroll {
 					e.commentsState.DetailScroll = maxScroll
@@ -369,9 +459,17 @@ func (e *Engine) routeHUDAction(ctx context.Context, cmd, arg string) {
 						e.commentsState.SelectedIdx = maxLen - 1
 					}
 				}
+				if e.commentsState.Tab == osd.TabSubjectReviews &&
+					len(e.commentsState.Reviews) < e.commentsState.ReviewTotal &&
+					e.commentsState.SelectedIdx+2 >= len(e.commentsState.Reviews) {
+					e.loadReviewsPageAsync(ctx, true)
+				}
 			}
 		case "left":
-			if e.commentsState.SelectedReview != nil {
+			if e.commentsState.SelectedThread != nil {
+				e.commentsState.SelectedThread = nil
+				e.commentsState.ThreadDetailScroll = 0
+			} else if e.commentsState.SelectedReview != nil {
 				e.commentsState.SelectedReview = nil
 				e.commentsState.DetailScroll = 0
 			} else if e.commentsState.Tab == osd.TabSubjectReviews {
@@ -379,7 +477,7 @@ func (e *Engine) routeHUDAction(ctx context.Context, cmd, arg string) {
 				e.commentsState.SelectedIdx = 0
 			}
 		case "right":
-			if e.commentsState.Tab == osd.TabEpisodeComments {
+			if e.commentsState.Tab == osd.TabEpisodeComments && e.commentsState.SelectedThread == nil {
 				e.switchCommentsToReviews(ctx)
 				return
 			}
@@ -393,13 +491,13 @@ func (e *Engine) routeHUDAction(ctx context.Context, cmd, arg string) {
 			}
 		case "enter":
 			if e.commentsState.Tab == osd.TabEpisodeComments {
-				if e.commentsState.SelectedIdx >= 0 && e.commentsState.SelectedIdx < len(e.commentsState.Threads) {
-					tid := e.commentsState.Threads[e.commentsState.SelectedIdx].ID
-					if e.commentsState.ExpandedThreadID == tid {
-						e.commentsState.ExpandedThreadID = 0
-					} else {
-						e.commentsState.ExpandedThreadID = tid
-					}
+				if e.commentsState.SelectedThread != nil {
+					e.commentsState.SelectedThread = nil
+					e.commentsState.ThreadDetailScroll = 0
+				} else if e.commentsState.SelectedIdx >= 0 && e.commentsState.SelectedIdx < len(e.commentsState.Threads) {
+					thCopy := e.commentsState.Threads[e.commentsState.SelectedIdx]
+					e.commentsState.SelectedThread = &thCopy
+					e.commentsState.ThreadDetailScroll = 0
 				}
 			} else if e.commentsState.SelectedReview == nil && e.commentsState.SelectedIdx < len(e.commentsState.Reviews) {
 				blogID := e.commentsState.Reviews[e.commentsState.SelectedIdx].BlogID
@@ -430,6 +528,16 @@ func (e *Engine) routeHUDAction(ctx context.Context, cmd, arg string) {
 			}
 		case "spoiler":
 			e.commentsState.SpoilerRevealed = !e.commentsState.SpoilerRevealed
+		case "sort":
+			if e.commentsState.Tab == osd.TabEpisodeComments && e.commentsState.SelectedThread == nil {
+				e.commentsState.SortMode = e.commentsState.SortMode.Next()
+				e.applySortedThreads()
+				e.commentsState.SelectedIdx = 0
+				e.showToast(ctx, "评论排序: "+e.commentsState.SortMode.Label())
+			}
+		case "open_browser":
+			e.openActiveBangumiInBrowser(ctx)
+			return
 		case "refresh":
 			e.reloadCommentsAttribution(ctx)
 			return
@@ -537,7 +645,10 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 	picked := e.searchState.Candidates[e.searchState.SelectedIdx]
 	gen := e.fileGen
 	mediaPath := e.currentPath
+	mediaTitle := e.mediaTitle
+	safeMediaPath := SanitizeURLForStorage(mediaPath)
 	ck := e.cacheKey
+	hashTimeout := e.cfg.HashTimeoutMillis
 	fctx := e.activeFileCtx(ctx)
 	e.searchEpoch++
 
@@ -548,10 +659,10 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 		e.closeHUD(ctx)
 		e.commentsState.Loading = true
 		go func() {
-			if ck == mediaPath && mediaPath != "" {
-				ck, _, _ = stableCacheKeyForPath(mediaPath)
+			if ck == safeMediaPath && mediaPath != "" {
+				ck, _, _ = stableCacheKeyForPath(fctx, mediaPath, hashTimeout)
 			}
-			mctx := buildMediaPipelineContext(mediaPath)
+			mctx := buildMediaPipelineContext(mediaPath, mediaTitle)
 			sigCopy := mctx.signals
 			attrib := e.resolver.Resolve(fctx, bangumi.AttributionRequest{
 				CacheKey:        ck,
@@ -577,7 +688,7 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 			e.sendAsync(fctx, asyncMsg{
 				gen: gen,
 				fn: func() {
-					if e.cacheKey == mediaPath {
+					if e.cacheKey == safeMediaPath {
 						e.cacheKey = ck
 					}
 					if e.manualAttrEpoch != attrEpoch {
@@ -671,8 +782,8 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 		dmEpoch := e.manualDanmakuEpoch
 		e.closeHUD(ctx)
 		go func() {
-			if ck == mediaPath && mediaPath != "" {
-				ck, _, _ = stableCacheKeyForPath(mediaPath)
+			if ck == safeMediaPath && mediaPath != "" {
+				ck, _, _ = stableCacheKeyForPath(fctx, mediaPath, hashTimeout)
 			}
 			c, err := e.dandan.Comments(fctx, ep.EpisodeID, true)
 			if fctx.Err() != nil {
@@ -687,7 +798,7 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 					MatchMethod:  "MANUAL",
 					Manual:       true,
 				})
-				mctx := buildMediaPipelineContext(mediaPath)
+				mctx := buildMediaPipelineContext(mediaPath, mediaTitle)
 				pickedNum, _ := strconv.Atoi(strings.TrimSpace(ep.EpisodeNumber))
 				localNum := 0
 				if mctx.epHint != nil {
@@ -711,7 +822,7 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 					linkedURL = bgm.BangumiURL
 				}
 				if e.cache != nil {
-					mctx := buildMediaPipelineContext(mediaPath)
+					mctx := buildMediaPipelineContext(mediaPath, mediaTitle)
 					epAuto := e.cache.ClearAttributionIfAuto(ck)
 					folderAuto := e.cache.ClearFolderConsensusIfAuto(mctx.folderCacheKey)
 					autoBangumiCleared = epAuto && folderAuto
@@ -720,7 +831,7 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 			e.sendAsync(fctx, asyncMsg{
 				gen: gen,
 				fn: func() {
-					if e.cacheKey == mediaPath {
+					if e.cacheKey == safeMediaPath {
 						e.cacheKey = ck
 					}
 					if e.manualDanmakuEpoch != dmEpoch {
@@ -746,8 +857,11 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 						e.commentsState.EpisodeID = nil
 						e.commentsState.EpisodeTitle = ""
 						e.commentsState.EpisodeSort = nil
+						e.rawThreads = nil
 						e.commentsState.Threads = nil
+						e.commentsState.SelectedThread = nil
 						e.commentsState.Reviews = nil
+						e.commentsState.ReviewTotal = 0
 						if e.hudMode == osd.HUDComments {
 							e.reloadCommentsAttribution(ctx)
 						}
@@ -767,8 +881,8 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 	dmEpoch := e.manualDanmakuEpoch
 	searchEpoch := e.searchEpoch
 	go func() {
-		if ck == mediaPath && mediaPath != "" {
-			ck, _, _ = stableCacheKeyForPath(mediaPath)
+		if ck == safeMediaPath && mediaPath != "" {
+			ck, _, _ = stableCacheKeyForPath(fctx, mediaPath, hashTimeout)
 		}
 		bgmAnime, err := e.dandan.Bangumi(fctx, picked.ID)
 		if fctx.Err() != nil {
@@ -793,7 +907,7 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 			num := ep.EpisodeNumber
 			eps[i] = match.Episode{EpisodeID: ep.EpisodeID, EpisodeNumber: &num, EpisodeTitle: ep.EpisodeTitle}
 		}
-		mctx := buildMediaPipelineContext(mediaPath)
+		mctx := buildMediaPipelineContext(mediaPath, mediaTitle)
 		located := match.LocateEpisodeWithHints(eps, mctx.fileName, mctx.epHint, nil, 0, false, true, mctx.signals.SiblingMinEpisode, mctx.signals.IsSpecial, mctx.signals.SpecialIndex, mctx.signals.EpisodeDecimalHint)
 		if located != nil {
 			c, cerr := e.dandan.Comments(fctx, located.EpisodeID, true)
@@ -835,7 +949,7 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 			e.sendAsync(fctx, asyncMsg{
 				gen: gen,
 				fn: func() {
-					if e.cacheKey == mediaPath {
+					if e.cacheKey == safeMediaPath {
 						e.cacheKey = ck
 					}
 					if e.manualDanmakuEpoch != dmEpoch {
@@ -863,8 +977,11 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 						e.commentsState.EpisodeID = nil
 						e.commentsState.EpisodeTitle = ""
 						e.commentsState.EpisodeSort = nil
+						e.rawThreads = nil
 						e.commentsState.Threads = nil
+						e.commentsState.SelectedThread = nil
 						e.commentsState.Reviews = nil
+						e.commentsState.ReviewTotal = 0
 					}
 					e.refreshRenderMode(ctx)
 					e.showToast(ctx, fmt.Sprintf("手动匹配成功 (%d 条弹幕)", len(c)))

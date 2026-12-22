@@ -239,6 +239,34 @@ func (c *Client) GetPropertyRaw(ctx context.Context, name string) (json.RawMessa
 	return resp.Data, nil
 }
 
+// SendNoReply writes a fire-and-forget IPC command without allocating a pending
+// response channel or blocking on mpv's acknowledgement. Ideal for high-frequency
+// osd-overlay frames in osd-pos mode.
+func (c *Client) SendNoReply(cmd any) error {
+	payload, err := json.Marshal(map[string]any{
+		"command": cmd,
+	})
+	if err != nil {
+		return err
+	}
+	payload = append(payload, '\n')
+
+	select {
+	case <-c.done:
+		return errors.New("ipc client closed")
+	default:
+	}
+
+	c.wmu.Lock()
+	_, werr := c.conn.Write(payload)
+	c.wmu.Unlock()
+	if werr != nil {
+		c.Close()
+		return werr
+	}
+	return nil
+}
+
 func (c *Client) ShowOSDOverlay(ctx context.Context, id int, data string, resX, resY int) error {
 	_, err := c.Command(ctx, map[string]any{
 		"name":   "osd-overlay",
@@ -251,6 +279,17 @@ func (c *Client) ShowOSDOverlay(ctx context.Context, id int, data string, resX, 
 	return err
 }
 
+func (c *Client) ShowOSDOverlayAsync(id int, data string, resX, resY int) error {
+	return c.SendNoReply(map[string]any{
+		"name":   "osd-overlay",
+		"id":     id,
+		"format": "ass-events",
+		"data":   data,
+		"res_x":  resX,
+		"res_y":  resY,
+	})
+}
+
 func (c *Client) RemoveOSDOverlay(ctx context.Context, id int) error {
 	_, err := c.Command(ctx, map[string]any{
 		"name":   "osd-overlay",
@@ -259,4 +298,13 @@ func (c *Client) RemoveOSDOverlay(ctx context.Context, id int) error {
 		"data":   "",
 	})
 	return err
+}
+
+func (c *Client) RemoveOSDOverlayAsync(id int) error {
+	return c.SendNoReply(map[string]any{
+		"name":   "osd-overlay",
+		"id":     id,
+		"format": "none",
+		"data":   "",
+	})
 }

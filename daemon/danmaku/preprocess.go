@@ -2,6 +2,7 @@ package danmaku
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -19,6 +20,7 @@ type PreprocessOptions struct {
 	HideColored     bool
 	MergeDuplicates bool
 	BlockedKeywords []string
+	BlockedSources  []string
 }
 
 func PreprocessOptionsFromConfig(cfg config.Config) PreprocessOptions {
@@ -29,6 +31,7 @@ func PreprocessOptionsFromConfig(cfg config.Config) PreprocessOptions {
 		HideColored:     !cfg.DanmakuShowColored,
 		MergeDuplicates: cfg.DanmakuMergeDuplicates,
 		BlockedKeywords: cfg.DanmakuBlockedKeywords,
+		BlockedSources:  cfg.DanmakuBlockedSources,
 	}
 }
 
@@ -108,13 +111,24 @@ func PreprocessEntries(entries []dandan.CommentEntry, opts PreprocessOptions) []
 	}
 
 	var keywords []string
+	var regexes []*regexp.Regexp
 	if len(opts.BlockedKeywords) > 0 {
 		seen := make(map[string]struct{}, len(opts.BlockedKeywords))
 		for _, kw := range opts.BlockedKeywords {
-			clean := strings.ToLower(strings.TrimSpace(kw))
-			if clean == "" {
+			trimmed := strings.TrimSpace(kw)
+			if trimmed == "" {
 				continue
 			}
+			if len(trimmed) > 3 && strings.EqualFold(trimmed[:3], "re:") {
+				pattern := strings.TrimSpace(trimmed[3:])
+				if pattern != "" {
+					if compiled, err := regexp.Compile("(?i)" + pattern); err == nil {
+						regexes = append(regexes, compiled)
+					}
+				}
+				continue
+			}
+			clean := strings.ToLower(trimmed)
 			if _, ok := seen[clean]; ok {
 				continue
 			}
@@ -122,11 +136,26 @@ func PreprocessEntries(entries []dandan.CommentEntry, opts PreprocessOptions) []
 			keywords = append(keywords, clean)
 		}
 	}
+	var blockedSources map[string]struct{}
+	if len(opts.BlockedSources) > 0 {
+		blockedSources = make(map[string]struct{}, len(opts.BlockedSources))
+		for _, src := range opts.BlockedSources {
+			clean := strings.ToLower(strings.TrimSpace(src))
+			if clean != "" {
+				blockedSources[clean] = struct{}{}
+			}
+		}
+	}
 
 	filtered := make([]dandan.CommentEntry, 0, len(ordered))
 	for _, e := range ordered {
 		if strings.TrimSpace(e.Text) == "" {
 			continue
+		}
+		if len(blockedSources) > 0 && e.Source != "" {
+			if _, blocked := blockedSources[strings.ToLower(strings.TrimSpace(e.Source))]; blocked {
+				continue
+			}
 		}
 		switch e.Mode {
 		case dandan.ModeScroll:
@@ -147,13 +176,21 @@ func PreprocessEntries(entries []dandan.CommentEntry, opts PreprocessOptions) []
 		if opts.HideColored && (e.Color&0xFFFFFF) != 0xFFFFFF {
 			continue
 		}
-		if len(keywords) > 0 {
+		if len(keywords) > 0 || len(regexes) > 0 {
 			lower := strings.ToLower(e.Text)
 			blocked := false
 			for _, kw := range keywords {
 				if strings.Contains(lower, kw) {
 					blocked = true
 					break
+				}
+			}
+			if !blocked {
+				for _, re := range regexes {
+					if re.MatchString(e.Text) {
+						blocked = true
+						break
+					}
 				}
 			}
 			if blocked {

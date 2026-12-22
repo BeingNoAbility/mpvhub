@@ -32,6 +32,11 @@ func parseChoiceStringProp(raw json.RawMessage) (string, bool) {
 }
 
 func (e *Engine) syncInitialProperties(ctx context.Context) {
+	if raw, err := e.ipc.GetPropertyRaw(ctx, "sub-ass-override"); err == nil {
+		if val, ok := parseChoiceStringProp(raw); ok {
+			e.savedSubAssOverride = val
+		}
+	}
 	if raw, err := e.ipc.GetPropertyRaw(ctx, "secondary-sub-ass-override"); err == nil {
 		if val, ok := parseChoiceStringProp(raw); ok {
 			e.secondarySubSupported = true
@@ -40,6 +45,15 @@ func (e *Engine) syncInitialProperties(ctx context.Context) {
 	}
 	if raw, err := e.ipc.GetPropertyRaw(ctx, "osd-dimensions"); err == nil {
 		e.applyOSDDimensions(raw)
+	}
+	if raw, err := e.ipc.GetPropertyRaw(ctx, "video-params/aspect"); err == nil {
+		e.applyVideoAspect(raw)
+	}
+	if raw, err := e.ipc.GetPropertyRaw(ctx, "media-title"); err == nil {
+		var mt string
+		if json.Unmarshal(raw, &mt) == nil {
+			e.mediaTitle = strings.TrimSpace(mt)
+		}
 	}
 	if raw, err := e.ipc.GetPropertyRaw(ctx, "pause"); err == nil {
 		var p bool
@@ -87,6 +101,16 @@ func (e *Engine) syncInitialProperties(ctx context.Context) {
 			e.onMediaLoaded(ctx, p)
 		}
 	}
+}
+
+func (e *Engine) applyVideoAspect(raw json.RawMessage) bool {
+	var aspect float64
+	if json.Unmarshal(raw, &aspect) != nil || aspect <= 0 {
+		return false
+	}
+	e.videoAspect = aspect
+	newResX, _ := danmaku.PlayResForAspect(aspect)
+	return e.lastAssPlayResX > 0 && newResX != e.lastAssPlayResX
 }
 
 func (e *Engine) handleIPCEvent(ctx context.Context, ev ipc.Event) {
@@ -138,11 +162,39 @@ func (e *Engine) handleIPCEvent(ctx context.Context, ev ipc.Event) {
 			if e.currentPath != "" && nextPath != e.currentPath {
 				e.onFileTransitionStart(ctx)
 			}
+		case "media-title":
+			var mt string
+			if json.Unmarshal(ev.Data, &mt) == nil {
+				trimmed := strings.TrimSpace(mt)
+				if trimmed != "" && trimmed != e.mediaTitle {
+					e.mediaTitle = trimmed
+					// For opaque stream URLs (Emby/Jellyfin/Plex/yt-dlp) where media-title arrives
+					// after file-loaded and nothing matched yet, retry pipeline once with the rich title.
+					if e.currentPath != "" && !e.fileTransitioning && !e.mediaTitleRetried &&
+						strings.Contains(e.currentPath, "://") && len(e.entries) == 0 && e.manualDanmakuEpoch == 0 {
+						base := ExtractDisplayFileName(e.currentPath, DesensitizeLogicalPath(e.currentPath))
+						if isOpaqueStreamFilename(base) && !isOpaqueStreamFilename(trimmed) {
+							e.mediaTitleRetried = true
+							e.retryPipelineWithMediaTitle(ctx)
+						}
+					}
+				}
+			}
+		case "video-params/aspect":
+			if e.applyVideoAspect(ev.Data) && len(e.entries) > 0 &&
+				(e.renderMode == RenderModeSubAdd || e.renderMode == RenderModeSecondarySub) {
+				e.assDirty = true
+				e.refreshRenderMode(ctx)
+				e.syncDebugState(ctx, true)
+			}
 		case "pause":
 			var p bool
 			if json.Unmarshal(ev.Data, &p) == nil {
 				wasPaused := e.paused
 				e.paused = p
+				if !p {
+					e.pausedByCommentsHUD = false
+				}
 				if raw, err := e.ipc.GetPropertyRaw(ctx, "time-pos"); err == nil {
 					var tp float64
 					if json.Unmarshal(raw, &tp) == nil {
@@ -212,6 +264,9 @@ func (e *Engine) handleIPCEvent(ctx context.Context, ev ipc.Event) {
 			if e.renderMode == RenderModeOSDPos {
 				e.ensurePrepared()
 				e.renderDanmakuOSDFrame(ctx)
+			}
+			if e.hudMode != osd.HUDNone {
+				e.renderHUD(ctx)
 			}
 			e.syncDebugState(ctx, true)
 		case "user-data/uvu-cmd":
@@ -371,6 +426,35 @@ func (e *Engine) currentVideoTime() float64 {
 	return e.anchorTimeSec + time.Since(e.anchorWall).Seconds()*e.speed
 }
 
+func (e *Engine) ensureSubAssOverrideNo(ctx context.Context) {
+	if !e.subAssOverrideModified {
+		if raw, err := e.ipc.GetPropertyRaw(ctx, "sub-ass-override"); err == nil {
+			if cur, ok := parseChoiceStringProp(raw); ok {
+				e.savedSubAssOverride = cur
+			}
+		}
+		// Only override if mpv currently has a non-"no" value (e.g. "force"/"strip"/"yes")
+		// that would strip libass \move()/\pos() danmaku tags.
+		if e.savedSubAssOverride != "" && e.savedSubAssOverride != "no" {
+			if err := e.ipc.SetProperty(ctx, "sub-ass-override", "no"); err == nil {
+				e.subAssOverrideModified = true
+			}
+		}
+	}
+}
+
+func (e *Engine) restoreSubAssOverride(ctx context.Context) {
+	if !e.subAssOverrideModified {
+		return
+	}
+	restoreVal := e.savedSubAssOverride
+	if restoreVal == "" {
+		restoreVal = "yes"
+	}
+	_ = e.ipc.SetProperty(ctx, "sub-ass-override", restoreVal)
+	e.subAssOverrideModified = false
+}
+
 func (e *Engine) restoreSecondaryAssOverride(ctx context.Context) {
 	if !e.secondaryAssOverrideModified {
 		return
@@ -408,7 +492,9 @@ func (e *Engine) removeDanmakuTrack(ctx context.Context) {
 
 func (e *Engine) onFileTransitionStart(ctx context.Context) {
 	e.fileTransitioning = true
+	e.offsetRebuildAt = time.Time{}
 	e.cancelActiveFile()
+	e.restoreSubAssOverride(ctx)
 	e.restoreSecondaryAssOverride(ctx)
 	// Clear our own injected secondary-sid before the next file opens so mpv's persistent
 	// secondary-sid option does NOT accidentally bind Episode N+1's embedded sub #2 as secondary!
@@ -432,6 +518,11 @@ func (e *Engine) onFileTransitionStart(ctx context.Context) {
 		}
 	}
 	e.danmakuSid = 0
+	e.lastAssPlayResX = 0
+	e.videoAspect = 0
+	e.mediaTitle = ""
+	e.mediaTitleRetried = false
+	e.pausedByCommentsHUD = false
 	_ = e.ipc.SetProperty(ctx, "user-data/uvu-danmaku-sid", 0)
 	e.entries = nil
 	e.prepared = nil
@@ -462,12 +553,16 @@ func (e *Engine) refreshRenderMode(ctx context.Context) {
 	prev := e.renderMode
 	e.renderMode = target
 
+	if prev == RenderModeSubAdd && target != RenderModeSubAdd {
+		e.restoreSubAssOverride(ctx)
+	}
 	if prev == RenderModeSecondarySub && target != RenderModeSecondarySub {
 		e.restoreSecondaryAssOverride(ctx)
 	}
 
 	switch target {
 	case RenderModeDisabled:
+		e.restoreSubAssOverride(ctx)
 		e.removeDanmakuTrack(ctx)
 		e.cleanupTempAss()
 		if e.lastOsdSentData != "" {
@@ -485,6 +580,7 @@ func (e *Engine) refreshRenderMode(ctx context.Context) {
 			if prev != RenderModeSubAdd || e.assDirty {
 				e.applySubAddASS(ctx)
 			} else if e.rawSid == "no" && e.danmakuSid > 0 {
+				e.ensureSubAssOverrideNo(ctx)
 				_ = e.ipc.SetProperty(ctx, "sid", e.danmakuSid)
 				e.rawSid = strconv.FormatInt(e.danmakuSid, 10)
 			}
@@ -539,7 +635,9 @@ func (e *Engine) ensureSecondaryAssOverrideNo(ctx context.Context) {
 }
 
 func (e *Engine) writeTempASSFile() (string, bool) {
-	content := danmaku.BuildASSFile(e.entries, e.effectiveDanmakuConfig())
+	playResX, playResY := danmaku.PlayResForAspect(e.videoAspect)
+	e.lastAssPlayResX = playResX
+	content := danmaku.BuildASSFileWithCanvas(e.entries, e.effectiveDanmakuConfig(), playResX, playResY)
 	tmpFile, err := os.CreateTemp("", "uvu-danmaku-*.ass")
 	if err != nil {
 		return "", false
@@ -563,6 +661,7 @@ func (e *Engine) applySubAddASS(ctx context.Context) {
 	}
 	e.tempAssPath = tmpPath
 	e.assDirty = false
+	e.ensureSubAssOverrideNo(ctx)
 	if _, err := e.ipc.Command(ctx, []any{"sub-add", tmpPath, "select", "UvU Danmaku"}); err == nil {
 		if raw, gerr := e.ipc.GetPropertyRaw(ctx, "track-list"); gerr == nil {
 			e.applyTrackList(ctx, raw)
@@ -620,7 +719,7 @@ func (e *Engine) ensurePrepared() {
 	}
 }
 
-func (e *Engine) renderDanmakuOSDFrame(ctx context.Context) {
+func (e *Engine) renderDanmakuOSDFrame(_ context.Context) {
 	e.ensurePrepared()
 	frame := danmaku.RenderOSDFrame(e.prepared, e.currentVideoTime(), e.effectiveDanmakuConfig(), e.osdW, e.osdH)
 	e.visibleDmCount = frame.VisibleCount
@@ -630,16 +729,17 @@ func (e *Engine) renderDanmakuOSDFrame(ctx context.Context) {
 	}
 	e.lastOsdSentData = frame.Data
 	if frame.Data == "" {
-		_ = e.ipc.RemoveOSDOverlay(ctx, osd.OverlayIDDanmaku)
+		_ = e.ipc.RemoveOSDOverlayAsync(osd.OverlayIDDanmaku)
 		return
 	}
-	_ = e.ipc.ShowOSDOverlay(ctx, osd.OverlayIDDanmaku, frame.Data, frame.ResX, frame.ResY)
+	_ = e.ipc.ShowOSDOverlayAsync(osd.OverlayIDDanmaku, frame.Data, frame.ResX, frame.ResY)
 }
 
 func (e *Engine) showToast(ctx context.Context, msg string) {
 	e.toastText = msg
 	e.toastUntil = time.Now().Add(3500 * time.Millisecond)
-	_ = e.ipc.ShowOSDOverlay(ctx, osd.OverlayIDToast, osd.RenderToast(msg), danmaku.CanonicalPlayResX, danmaku.CanonicalPlayResY)
+	resX, resY := osd.HUDCanvasForOSD(e.osdW, e.osdH)
+	_ = e.ipc.ShowOSDOverlay(ctx, osd.OverlayIDToast, osd.RenderToastWithFont(msg, e.cfg.HUDFontName), resX, resY)
 }
 
 func (e *Engine) syncDebugState(ctx context.Context, force bool) {
@@ -671,17 +771,18 @@ func (e *Engine) syncDebugState(ctx context.Context, force bool) {
 	} else if e.commentsState.Tab == osd.TabSubjectReviews {
 		totalItems = len(e.commentsState.Reviews)
 	}
+	resX, resY := osd.HUDCanvasForOSD(e.osdW, e.osdH)
 	var visLines []string
 	switch e.hudMode {
 	case osd.HUDComments:
-		visLines = osd.RenderCommentsHUD(e.commentsState).VisibleLines
+		visLines = osd.RenderCommentsHUDWithCanvas(e.commentsState, resX, resY).VisibleLines
 	case osd.HUDManualMatch:
-		visLines = osd.RenderManualSearchHUD(e.searchState).VisibleLines
+		visLines = osd.RenderManualSearchHUDWithCanvas(e.searchState, resX, resY).VisibleLines
 	}
 
 	snap := DebugSnapshot{
 		PID:                   os.Getpid(),
-		Path:                  e.currentPath,
+		Path:                  SanitizeURLForStorage(e.currentPath),
 		RenderMode:            string(e.renderMode),
 		PrimarySid:            primarySid,
 		SecondarySid:          secSid,
@@ -692,6 +793,7 @@ func (e *Engine) syncDebugState(ctx context.Context, force bool) {
 		VisibleDanmakuCount:   e.visibleDmCount,
 		OSDWidth:              e.osdW,
 		OSDHeight:             e.osdH,
+		VideoAspect:           e.videoAspect,
 		Paused:                e.paused,
 		TimePos:               e.currentVideoTime(),
 		OffsetSec:             e.sessionOffsetSec,
@@ -702,6 +804,9 @@ func (e *Engine) syncDebugState(ctx context.Context, force bool) {
 		BangumiConflict:       e.commentsState.Conflict,
 		HUDMode:               string(e.hudMode),
 		HUDTab:                string(e.commentsState.Tab),
+		HUDSortMode:           string(e.commentsState.SortMode),
+		HUDTarget:             string(e.searchState.Target),
+		HUDThreadDetail:       e.commentsState.SelectedThread != nil,
 		HUDPage:               e.searchState.Page,
 		HUDTotalItems:         totalItems,
 		HUDSelectedIdx:        selectedIdx,

@@ -17,6 +17,45 @@ const (
 	assWordJoiner      = "\u2060"
 )
 
+// EffectiveFontName resolves the configured danmaku font family safely for ASS tags.
+func EffectiveFontName(cfg config.Config) string {
+	name := strings.TrimSpace(cfg.DanmakuFontName)
+	if name == "" {
+		return DefaultASSFontName
+	}
+	name = strings.NewReplacer("{", "", "}", "", "\\", "", "\r", "", "\n", "", ",", "").Replace(name)
+	if name == "" {
+		return DefaultASSFontName
+	}
+	return name
+}
+
+func effectiveAreaRatio(cfg config.Config) float64 {
+	if cfg.DanmakuAreaRatio >= 0.25 && cfg.DanmakuAreaRatio <= 1.0 {
+		return cfg.DanmakuAreaRatio
+	}
+	return 0.78
+}
+
+// PlayResForAspect computes an aspect-matched ASS virtual canvas (fixed PlayResY=1080)
+// so 4:3 classic anime and 2.39:1 theatrical movies render unstretched in libass.
+func PlayResForAspect(aspect float64) (int, int) {
+	if aspect <= 0 || math.IsNaN(aspect) || math.IsInf(aspect, 0) {
+		return CanonicalPlayResX, CanonicalPlayResY
+	}
+	if math.Abs(aspect-(16.0/9.0)) < 0.02 {
+		return CanonicalPlayResX, CanonicalPlayResY
+	}
+	w := int(math.Round(float64(CanonicalPlayResY) * aspect))
+	if w < 720 {
+		w = 720
+	}
+	if w > 3840 {
+		w = 3840
+	}
+	return w, CanonicalPlayResY
+}
+
 type PreparedDanmaku struct {
 	Entry       dandan.CommentEntry
 	Lane        int
@@ -123,7 +162,7 @@ func PrepareLayout(entries []dandan.CommentEntry, cfg config.Config, canvasW, ca
 	fontSize := math.Max(16.0, cfg.DanmakuFontSize*scale)
 	lineHeight := fontSize * 1.32
 	topMargin := math.Max(12.0, 20.0*scale)
-	safeMaxY := float64(canvasH) * 0.78
+	safeMaxY := float64(canvasH) * effectiveAreaRatio(cfg)
 	availableLanes := int(math.Floor((safeMaxY - topMargin) / lineHeight))
 	if availableLanes < 1 {
 		availableLanes = 1
@@ -219,9 +258,20 @@ func formatASSTime(sec float64) string {
 	return fmt.Sprintf("%d:%02d:%02d.%02d", h, m, s, cs)
 }
 
-// BuildASSFile builds a standalone .ass document for Mode A (`sub-add`) and Mode S (`secondary-sub`).
+// BuildASSFile builds a standalone .ass document using canonical 1920x1080 canvas.
 func BuildASSFile(entries []dandan.CommentEntry, cfg config.Config) string {
-	prepared := PrepareLayout(entries, cfg, CanonicalPlayResX, CanonicalPlayResY)
+	return BuildASSFileWithCanvas(entries, cfg, CanonicalPlayResX, CanonicalPlayResY)
+}
+
+// BuildASSFileWithCanvas builds a standalone .ass document for Mode A (`sub-add`) and Mode S
+// (`secondary-sub`) matched to the target aspect PlayResX x PlayResY so 4:3 and 21:9 videos
+// never stretch or squish danmaku glyphs.
+func BuildASSFileWithCanvas(entries []dandan.CommentEntry, cfg config.Config, playResX, playResY int) string {
+	if playResX <= 0 || playResY <= 0 {
+		playResX = CanonicalPlayResX
+		playResY = CanonicalPlayResY
+	}
+	prepared := PrepareLayout(entries, cfg, playResX, playResY)
 	alphaHex := fmt.Sprintf("%02X", OpacityToASSAlpha(cfg.DanmakuOpacity))
 	boldFlag := 0
 	if cfg.DanmakuBold {
@@ -231,20 +281,21 @@ func BuildASSFile(entries []dandan.CommentEntry, cfg config.Config) string {
 	if outline < 0 {
 		outline = 0
 	}
+	fontName := EffectiveFontName(cfg)
 
 	var b strings.Builder
 	b.Grow(len(prepared)*128 + 512)
 	b.WriteString("[Script Info]\n")
 	b.WriteString("Title: UvU Danmaku\n")
 	b.WriteString("ScriptType: v4.00+\n")
-	b.WriteString(fmt.Sprintf("PlayResX: %d\n", CanonicalPlayResX))
-	b.WriteString(fmt.Sprintf("PlayResY: %d\n", CanonicalPlayResY))
+	b.WriteString(fmt.Sprintf("PlayResX: %d\n", playResX))
+	b.WriteString(fmt.Sprintf("PlayResY: %d\n", playResY))
 	b.WriteString("ScaledBorderAndShadow: yes\n\n")
 	b.WriteString("[V4+ Styles]\n")
 	b.WriteString("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n")
 	b.WriteString(fmt.Sprintf(
 		"Style: UvUDanmaku,%s,%.0f,&H%sFFFFFF,&H%sFFFFFF,&H%s000000,&H00000000,%d,0,0,0,100,100,0,0,1,%.1f,0.8,7,0,0,0,1\n\n",
-		DefaultASSFontName, cfg.DanmakuFontSize, alphaHex, alphaHex, alphaHex, boldFlag, outline,
+		fontName, cfg.DanmakuFontSize, alphaHex, alphaHex, alphaHex, boldFlag, outline,
 	))
 	b.WriteString("[Events]\n")
 	b.WriteString("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
@@ -265,20 +316,20 @@ func BuildASSFile(entries []dandan.CommentEntry, cfg config.Config) string {
 			b.WriteString(fmt.Sprintf(
 				"Dialogue: 1,%s,%s,UvUDanmaku,,0,0,0,,{\\an8\\pos(%.1f,%.1f)%s}%s\n",
 				formatASSTime(startSec), formatASSTime(endSec),
-				float64(CanonicalPlayResX)/2.0, dm.Y, colorTag, dm.EscapedText,
+				float64(playResX)/2.0, dm.Y, colorTag, dm.EscapedText,
 			))
 		case dandan.ModeBottom:
 			b.WriteString(fmt.Sprintf(
 				"Dialogue: 1,%s,%s,UvUDanmaku,,0,0,0,,{\\an8\\pos(%.1f,%.1f)%s}%s\n",
 				formatASSTime(startSec), formatASSTime(endSec),
-				float64(CanonicalPlayResX)/2.0, dm.Y, colorTag, dm.EscapedText,
+				float64(playResX)/2.0, dm.Y, colorTag, dm.EscapedText,
 			))
 		default:
-			startX := float64(CanonicalPlayResX)
+			startX := float64(playResX)
 			endX := -dm.EstWidth
 			if rawStart < 0 && dm.DurationSec > 0 {
 				progress0 := (-rawStart) / dm.DurationSec
-				startX = float64(CanonicalPlayResX) - progress0*(float64(CanonicalPlayResX)+dm.EstWidth)
+				startX = float64(playResX) - progress0*(float64(playResX)+dm.EstWidth)
 			}
 			b.WriteString(fmt.Sprintf(
 				"Dialogue: 0,%s,%s,UvUDanmaku,,0,0,0,,{\\an7\\move(%.1f,%.1f,%.1f,%.1f)%s}%s\n",
