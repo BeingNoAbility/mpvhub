@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -306,6 +307,45 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 					Detail:   iss.Message,
 					Source:   src,
 				})
+			}
+		}
+	}
+
+	// Rule 11: Check external CLI dependencies (systemDeps) declared by enabled installed packages (read-only PATH check)
+	if rawLF, err := os.ReadFile(filepath.Join(env.ConfigDir, ".mpvhub", "lockfile.json")); err == nil {
+		var lf struct {
+			Packages map[string]struct {
+				ID         string   `json:"id"`
+				Status     string   `json:"status"`
+				SystemDeps []string `json:"systemDeps"`
+			} `json:"packages"`
+		}
+		if json.Unmarshal(rawLF, &lf) == nil && len(lf.Packages) > 0 {
+			pkgIDs := make([]string, 0, len(lf.Packages))
+			for id := range lf.Packages {
+				pkgIDs = append(pkgIDs, id)
+			}
+			sort.Strings(pkgIDs)
+			for _, pid := range pkgIDs {
+				lp := lf.Packages[pid]
+				if lp.Status != "enabled" || len(lp.SystemDeps) == 0 {
+					continue
+				}
+				for _, dep := range lp.SystemDeps {
+					dep = strings.TrimSpace(dep)
+					if dep == "" {
+						continue
+					}
+					if _, lerr := exec.LookPath(dep); lerr != nil {
+						add(DoctorFinding{
+							ID:       fmt.Sprintf("missing-sysdep-%s-%s", strings.ReplaceAll(pid, "/", "_"), dep),
+							Severity: "warning",
+							Title:    fmt.Sprintf("插件 %s 依赖的外部命令 %q 未在 PATH 中找到", pid, dep),
+							Detail:   fmt.Sprintf("已启用插件 %s 声明需要系统命令 %q，但当前环境 PATH 无法定位该程序；请先安装对应软件或在插件配置中手动指定路径。", pid, dep),
+							Source:   ".mpvhub/lockfile.json",
+						})
+					}
+				}
 			}
 		}
 	}

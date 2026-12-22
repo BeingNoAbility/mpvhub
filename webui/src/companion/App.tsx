@@ -187,6 +187,13 @@ interface ArticleDetail {
   comments?: ReplyItem[];
 }
 
+interface BrowseNodeAction {
+  actionId: string;
+  label: string;
+  variant?: 'default' | 'primary' | 'danger';
+  confirmText?: string;
+}
+
 interface BrowseNode {
   id: string;
   title: string;
@@ -194,6 +201,7 @@ interface BrowseNode {
   badge?: string;
   expandable?: boolean;
   active?: boolean;
+  actions?: BrowseNodeAction[];
 }
 
 interface Breadcrumb {
@@ -210,6 +218,7 @@ export function App() {
   const [sseErr, setSseErr] = useState('');
   const [actionErr, setActionErr] = useState('');
   const [actionMsg, setActionMsg] = useState('');
+  const [busyActionKey, setBusyActionKey] = useState('');
 
   const [instances, setInstances] = useState<CompanionPublicInstance[]>([]);
   const [selectedId, setSelectedId] = useState('');
@@ -574,19 +583,28 @@ export function App() {
   };
 
   // Extension-owned Companion action -> POST /ext/v1/companion/action
-  const sendExtAction = async (actionId: string, value?: number) => {
+  const sendExtAction = async (actionId: string, value?: number, extra?: { itemId?: string; target?: string }) => {
     if (!extBase || offlineReading) return;
+    const key = `${actionId}:${extra?.itemId || ''}`;
+    if (busyActionKey) return;
+    setBusyActionKey(key);
     setActionErr('');
     try {
+      const payload: Record<string, unknown> = { actionId };
+      if (value !== undefined) payload.value = value;
+      if (extra?.itemId) payload.itemId = extra.itemId;
+      if (extra?.target) payload.target = extra.target;
       const res = await compPost<{ ok?: boolean; message?: string; state?: ExtState; refreshView?: boolean }>(
         `${extBase}/ext/v1/companion/action`,
-        { actionId, value },
+        payload,
       );
       if (res.state) setExtState(res.state);
       if (res.message) setActionMsg(res.message);
       if (res.refreshView) void refreshCurrentTab();
     } catch (e) {
       setActionErr(`扩展动作失败：${(e as Error).message}`);
+    } finally {
+      setBusyActionKey('');
     }
   };
 
@@ -1028,59 +1046,87 @@ export function App() {
           {browseMsg && <div class="banner small">{browseMsg}</div>}
 
           <div class="stack">
-            {browseNodes.map((node) => (
-              <button
-                key={node.id}
-                class={node.active ? 'primary' : ''}
-                style={{ textAlign: 'left' }}
-                onClick={async () => {
-                  if (!extBase) return;
-                  if (node.expandable) {
-                    setBreadcrumbs((prev) => [...prev, { id: node.id, title: node.title }]);
-                    void loadBrowse({ parentId: node.id });
-                    return;
-                  }
-                  if (!activeTab.selectEndpoint) return;
-                  setActionErr('');
-                  try {
-                    const parent = breadcrumbs[breadcrumbs.length - 1];
-                    const res = await compPost<{ ok?: boolean; message?: string; state?: ExtState; refreshView?: boolean }>(
-                      `${extBase}${activeTab.selectEndpoint}`,
-                      {
-                        target: activeBrowseTarget?.id || '',
-                        id: node.id,
-                        parentId: parent?.id || '',
-                        parentTitle: parent?.title || '',
-                        title: node.title,
-                        badge: node.badge || '',
-                      },
-                    );
-                    if (res.state) setExtState(res.state);
-                    const msg = res.message || `已选择：${node.title}`;
-                    if (res.refreshView) {
-                      setActionMsg(msg);
-                      void refreshCurrentTab();
-                    } else {
-                      setBrowseMsg(msg);
-                    }
-                    if (browseSwitchToTabId) {
-                      setActiveTabId(browseSwitchToTabId);
-                    }
-                  } catch (err) {
-                    setActionErr(`选择失败：${(err as Error).message}`);
-                  }
-                }}
-              >
-                <div class="row between" style={{ gap: '8px' }}>
-                  <div class="row" style={{ gap: '6px' }}>
-                    {node.badge && <span class="badge">{node.badge}</span>}
-                    <strong>{node.title}</strong>
-                  </div>
-                  {node.expandable && <span class="small muted">→</span>}
+            {browseNodes.map((node) => {
+              const rowActions = (node.actions || []).slice(0, 2);
+              return (
+                <div key={node.id} class="row" style={{ gap: '6px', alignItems: 'stretch' }}>
+                  <button
+                    class={node.active ? 'primary' : ''}
+                    style={{ textAlign: 'left', flex: 1, minWidth: 0 }}
+                    onClick={async () => {
+                      if (!extBase) return;
+                      if (node.expandable) {
+                        setBreadcrumbs((prev) => [...prev, { id: node.id, title: node.title }]);
+                        void loadBrowse({ parentId: node.id });
+                        return;
+                      }
+                      if (!activeTab.selectEndpoint) return;
+                      setActionErr('');
+                      try {
+                        const parent = breadcrumbs[breadcrumbs.length - 1];
+                        const res = await compPost<{ ok?: boolean; message?: string; state?: ExtState; refreshView?: boolean }>(
+                          `${extBase}${activeTab.selectEndpoint}`,
+                          {
+                            target: activeBrowseTarget?.id || '',
+                            id: node.id,
+                            parentId: parent?.id || '',
+                            parentTitle: parent?.title || '',
+                            title: node.title,
+                            badge: node.badge || '',
+                          },
+                        );
+                        if (res.state) setExtState(res.state);
+                        const msg = res.message || `已选择：${node.title}`;
+                        if (res.refreshView) {
+                          setActionMsg(msg);
+                          void refreshCurrentTab();
+                        } else {
+                          setBrowseMsg(msg);
+                        }
+                        if (browseSwitchToTabId) {
+                          setActiveTabId(browseSwitchToTabId);
+                        }
+                      } catch (err) {
+                        setActionErr(`选择失败：${(err as Error).message}`);
+                      }
+                    }}
+                  >
+                    <div class="row between" style={{ gap: '8px' }}>
+                      <div class="row" style={{ gap: '6px', minWidth: 0 }}>
+                        {node.badge && <span class="badge">{node.badge}</span>}
+                        <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{node.title}</strong>
+                      </div>
+                      {node.expandable && <span class="small muted">→</span>}
+                    </div>
+                    {node.subtitle && <div class="small muted">{node.subtitle}</div>}
+                  </button>
+                  {rowActions.length > 0 && (
+                    <div class="row" style={{ gap: '4px', flexShrink: 0 }}>
+                      {rowActions.map((act) => {
+                        const key = `${act.actionId}:${node.id}`;
+                        return (
+                          <button
+                            key={act.actionId}
+                            class={act.variant === 'danger' ? 'danger' : act.variant === 'primary' ? 'primary' : ''}
+                            disabled={Boolean(busyActionKey)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (act.confirmText && !window.confirm(act.confirmText)) return;
+                              void sendExtAction(act.actionId, undefined, {
+                                itemId: node.id,
+                                target: activeBrowseTarget?.id || '',
+                              });
+                            }}
+                          >
+                            {busyActionKey === key ? '…' : act.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-                {node.subtitle && <div class="small muted">{node.subtitle}</div>}
-              </button>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}

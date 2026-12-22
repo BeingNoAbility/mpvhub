@@ -663,4 +663,23 @@ options.read_options(opts, "demo")
 	if !foundSysWarn {
 		t.Fatalf("expected non-blocking warning for missing systemDep, got warnings=%v", sdPlan.Warnings)
 	}
+
+	// .mpvhubignore loads comment-stripped globs and excludes matching dirs during pack
+	ignDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(ignDir, "scripts"), 0o755)
+	_ = os.MkdirAll(filepath.Join(ignDir, "cmd", "tool"), 0o755)
+	_ = os.WriteFile(filepath.Join(ignDir, "scripts", "ok.lua"), []byte("-- ok\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(ignDir, "cmd", "tool", "main.go"), []byte("package main\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(ignDir, ".mpvhubignore"), []byte("# ignore go source\ncmd/\n\n*.bak\n"), 0o644)
+	pats := registry.LoadIgnoreFile(ignDir)
+	if len(pats) != 2 || pats[0] != "cmd" || pats[1] != "*.bak" {
+		t.Fatalf("unexpected LoadIgnoreFile patterns: %v", pats)
+	}
+	ignTar := filepath.Join(t.TempDir(), "ign.tar.gz")
+	if _, _, err := registry.PackDeterministicTarGzWithOptions(ignDir, ignTar, registry.PackOptions{
+		Excludes:       append([]string{".mpvhubignore"}, pats...),
+		ValidateLayout: true,
+	}); err != nil {
+		t.Fatalf("pack with .mpvhubignore failed: %v", err)
+	}
 }

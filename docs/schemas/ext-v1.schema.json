@@ -466,7 +466,22 @@
               "subtitle": { "type": "string" },
               "badge": { "type": "string" },
               "expandable": { "type": "boolean" },
-              "active": { "type": "boolean" }
+              "active": { "type": "boolean" },
+              "actions": {
+                "type": "array",
+                "maxItems": 2,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["actionId", "label"],
+                  "properties": {
+                    "actionId": { "type": "string", "minLength": 1 },
+                    "label": { "type": "string", "minLength": 1 },
+                    "variant": { "type": "string", "enum": ["default", "primary", "danger"] },
+                    "confirmText": { "type": "string" }
+                  }
+                }
+              }
             }
           }
         }

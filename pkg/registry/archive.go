@@ -46,6 +46,27 @@ func PackDeterministicTarGzWithPrefix(srcDir, dstPath, prefix string) (string, i
 	return PackDeterministicTarGzWithOptions(srcDir, dstPath, PackOptions{Prefix: prefix})
 }
 
+// LoadIgnoreFile reads optional `.mpvhubignore` from srcDir (newline-separated glob patterns;
+// blank lines and `#` comments ignored; trailing slashes stripped for directory matching).
+func LoadIgnoreFile(srcDir string) []string {
+	raw, err := os.ReadFile(filepath.Join(srcDir, ".mpvhubignore"))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+		s := strings.TrimSpace(line)
+		if s == "" || strings.HasPrefix(s, "#") {
+			continue
+		}
+		s = strings.TrimSuffix(filepath.ToSlash(s), "/")
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // MatchesExcludePattern checks whether a slash-normalized relative path matches any exclude glob pattern.
 func MatchesExcludePattern(rel string, patterns []string) bool {
 	base := path.Base(rel)

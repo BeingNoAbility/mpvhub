@@ -746,6 +746,7 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 			InstallReason:  act.Reason,
 			RequiredBy:     prevPkg.RequiredBy,
 			Provides:       pkg.Provides,
+			SystemDeps:     append([]string(nil), pkg.SystemDeps...),
 			Files:          newOwned,
 			MpvConfPatches: pkg.MpvConfPatches,
 			Shaders:        pkg.Shaders,

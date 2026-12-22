@@ -317,10 +317,10 @@ def main():
                 )
 
             # Stage & pack mpvhub/bookmarks WITH compiled native binary, then install DIRECTLY using
-            # draft plugins/bookmarks/manifest.yaml + `--artifact-meta` (zero temp manifest rewriting!)
+            # draft plugins/bookmarks/manifest.yaml + `--artifact-meta` (and verify `.mpvhubignore` needs ZERO --exclude!)
             bm_src_orig = os.path.join(root, "plugins", "bookmarks")
             subprocess.run([regtool_bin, "lint", "--draft", os.path.join(bm_src_orig, "manifest.yaml")], check=True, stdout=subprocess.PIPE)
-            subprocess.run([regtool_bin, "lint", "--draft", "--exclude=cmd", bm_src_orig], check=True, stdout=subprocess.PIPE)
+            subprocess.run([regtool_bin, "lint", "--draft", bm_src_orig], check=True, stdout=subprocess.PIPE)
             bm_stage = os.path.join(td, "bm_stage")
             shutil.copytree(os.path.join(bm_src_orig, "scripts"), os.path.join(bm_stage, "scripts"))
             shutil.copy2(os.path.join(bm_src_orig, "LICENSE"), os.path.join(bm_stage, "LICENSE"))
@@ -679,6 +679,7 @@ def main():
                 assert all(it["title"] != "ignore.txt" for it in br_sub["items"]), "Non-media file ignore.txt was not filtered!"
                 vid_node = next((it for it in br_sub["items"] if it["title"] == "番剧 第01话 [1080p].mkv"), None)
                 assert vid_node and vid_node["badge"] == "MKV" and vid_node["expandable"] is False, f"Missing Unicode MKV node: {br_sub}"
+                assert vid_node.get("actions") and vid_node["actions"][0]["actionId"] == "enqueue_file", f"Missing enqueue_file row action: {vid_node}"
 
                 st, raw, _ = http_req(comp_host, "POST", f"/api/companion/instances/{win_id}/ext/mpvhub/file-remote/ext/v1/companion/select", {
                     "id": vid_node["id"], "title": vid_node["title"],
@@ -688,6 +689,14 @@ def main():
                 validate_def(schema_doc, "companionMutationResponse", fr_sel, "file-remote/select")
                 assert fr_sel.get("refreshView") is True, f"file-remote select should return refreshView:true: {fr_sel}"
                 ipc2.wait_prop("path", lambda v: isinstance(v, str) and "番剧 第01话 [1080p].mkv" in v, "mpv switched to selected Unicode MKV")
+
+                # Exercise BrowseNode secondary action: enqueue_file (+队列 -> append-play) increases real mpv playlist-count!
+                st, raw, _ = http_req(comp_host, "POST", f"/api/companion/instances/{win_id}/ext/mpvhub/file-remote/ext/v1/companion/action", {
+                    "actionId": "enqueue_file", "itemId": vid_node["id"],
+                }, headers=comp_h)
+                assert st == 200, f"file-remote enqueue_file failed: {st} {raw}"
+                validate_def(schema_doc, "companionMutationResponse", json.loads(raw), "file-remote/enqueue_file")
+                ipc2.wait_prop("playlist-count", lambda v: v is not None and int(v) >= 2, "mpv playlist-count >= 2 after enqueue_file")
 
                 # Tune speed & toggle_loop via file-remote Companion
                 st, raw, _ = http_req(comp_host, "POST", f"/api/companion/instances/{win_id}/ext/mpvhub/file-remote/ext/v1/companion/tune", {"speed": 1.5, "clientSeq": 1}, headers=comp_h)
@@ -709,6 +718,7 @@ def main():
                 bm_br = json.loads(raw)
                 validate_def(schema_doc, "browseResponse", bm_br, "bookmarks/browse")
                 assert len(bm_br["items"]) == 1 and ":" in bm_br["items"][0]["badge"], f"Unexpected bookmarks browse: {bm_br}"
+                assert bm_br["items"][0].get("actions") and bm_br["items"][0]["actions"][0]["actionId"] == "delete_bookmark", f"Missing delete_bookmark row action: {bm_br}"
                 bm_id = bm_br["items"][0]["id"]
 
                 # Seek back to 0.2s, then select bookmark -> real mpv jumps to ~2.5s (3.0 - 0.5 leadInSec)!
@@ -717,6 +727,17 @@ def main():
                 st, raw, _ = http_req(comp_host, "POST", f"/api/companion/instances/{win_id}/ext/mpvhub/bookmarks/ext/v1/companion/select", {"id": bm_id}, headers=comp_h)
                 assert st == 200, f"bookmarks select failed: {st} {raw}"
                 ipc2.wait_prop("time-pos", lambda v: v is not None and 2.1 <= float(v) <= 3.2, "mpv jumped to bookmark (~2.5s)")
+
+                # Exercise BrowseNode secondary action: delete_bookmark -> refreshView:true & bookmarkCount==0!
+                st, raw, _ = http_req(comp_host, "POST", f"/api/companion/instances/{win_id}/ext/mpvhub/bookmarks/ext/v1/companion/action", {
+                    "actionId": "delete_bookmark", "itemId": bm_id,
+                }, headers=comp_h)
+                assert st == 200, f"bookmarks delete_bookmark failed: {st} {raw}"
+                bm_del = json.loads(raw)
+                validate_def(schema_doc, "companionMutationResponse", bm_del, "bookmarks/delete_bookmark")
+                assert bm_del.get("refreshView") is True and bm_del["state"]["bookmarkCount"] == 0, f"Unexpected delete_bookmark response: {bm_del}"
+                st, raw, _ = http_req(comp_host, "GET", f"/api/companion/instances/{win_id}/ext/mpvhub/bookmarks/ext/v1/companion/browse", headers={"Cookie": comp_ck})
+                assert st == 200 and len(json.loads(raw)["items"]) == 0, "Bookmark was not removed from browse list!"
 
                 # Toggle A-B loop twice -> a-set -> active
                 st, raw, _ = http_req(comp_host, "POST", f"/api/companion/instances/{win_id}/ext/mpvhub/bookmarks/ext/v1/companion/action", {"actionId": "toggle_ab_loop"}, headers=comp_h)

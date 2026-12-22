@@ -49,7 +49,7 @@ requires:
   - po5/thumbfast>=1.0.0  # 支持 <ns>/<slug> 或 <ns>/<slug>>=X.Y.Z
 recommends:
   - tomasklaen/uosc       # 软推荐：仅在变更计划提示，不强制安装
-systemDeps:               # 可选：声明外部系统 CLI 依赖（仅做 PATH 只读探测提醒，绝不自动安装或阻断）
+systemDeps:               # 可选：声明外部系统 CLI 依赖（安装计划与 mpvhub doctor 均做 PATH 只读探测提醒，绝不自动安装或阻断）
   - python3
 scriptOptsName: smart_subs
 extension:                # 仅 L3 ext-v1 插件填写（可选）
@@ -191,10 +191,10 @@ riskBadges:
 # 1. 生成 Ed25519 密钥对（私钥 0600）
 mpvhub-regtool keygen --key-id tap-2026 --out-dir ./keys
 
-# 2. 校验单个清单或插件目录（纯 Go 严格校验 + 白名单 + L1 表单预览 + 风险扫描；默认跳过 .git/.gitignore/.DS_Store/manifest.*）
+# 2. 校验单个清单或插件目录（纯 Go 严格校验 + 白名单 + L1 表单预览 + 风险扫描；自动读取根目录 .mpvhubignore 并跳过 .git/manifest.*）
 mpvhub-regtool lint --draft [--prefix=scripts] [--exclude="tests/*"] <manifest.yaml|pkg-dir>
 
-# 3. 确定性可复现打包 + 同步排除扫描 + 输出 artifact 片段（默认自动排除 .git/.gitignore/.DS_Store/manifest.*）
+# 3. 确定性可复现打包 + 同步排除扫描 + 输出 artifact 片段（自动读取根目录 .mpvhubignore 并排除 .git/manifest.*）
 mpvhub-regtool pack --src <dir> --out <pkg.tar.gz> [--prefix=scripts] [--exclude="cmd"] [--os=any] [--arch=any] > pack.json
 
 # 3b. 本地开发安装（对含原生二进制的草稿包，直接传入 pack.json 复用 executables/nativeLibs，无需手改 manifest.yaml）

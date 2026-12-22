@@ -245,6 +245,31 @@ func (a *App) jumpPrevBookmark(ctx context.Context) (string, error) {
 	return a.jumpBookmark(ctx, chosen.ID)
 }
 
+func (a *App) deleteBookmark(id string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	key := a.currentFile
+	if key == "" {
+		key = "__default__"
+	}
+	list := a.byFile[key]
+	out := make([]Bookmark, 0, len(list))
+	removed := false
+	for _, bm := range list {
+		if bm.ID == id {
+			removed = true
+			continue
+		}
+		out = append(out, bm)
+	}
+	if !removed {
+		return false
+	}
+	a.byFile[key] = out
+	a.persistLocked()
+	return true
+}
+
 func (a *App) listNodes() []map[string]any {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -266,6 +291,12 @@ func (a *App) listNodes() []map[string]any {
 			"subtitle":   a.currentTitle,
 			"badge":      formatStamp(bm.TimeSec),
 			"expandable": false,
+			"actions": []map[string]any{{
+				"actionId":    "delete_bookmark",
+				"label":       "删除",
+				"variant":     "danger",
+				"confirmText": fmt.Sprintf("确认删除「%s」？", bm.Label),
+			}},
 		})
 	}
 	return nodes
@@ -713,6 +744,7 @@ func main() {
 		var req struct {
 			ActionID string  `json:"actionId"`
 			Value    float64 `json:"value"`
+			ItemID   string  `json:"itemId"`
 		}
 		if json.NewDecoder(r.Body).Decode(&req) != nil {
 			writeJSON(w, 400, map[string]string{"code": "invalid_json", "error": "invalid_json"})
@@ -722,6 +754,12 @@ func main() {
 		case "add_bookmark":
 			_, msg := app.addCurrentBookmark(r.Context())
 			writeJSON(w, 200, map[string]any{"ok": true, "message": msg, "refreshView": true, "state": app.extState()})
+		case "delete_bookmark":
+			if strings.TrimSpace(req.ItemID) == "" || !app.deleteBookmark(strings.TrimSpace(req.ItemID)) {
+				writeJSON(w, 400, map[string]string{"code": "bookmark_not_found", "error": "bookmark not found"})
+				return
+			}
+			writeJSON(w, 200, map[string]any{"ok": true, "message": "已删除书签", "refreshView": true, "state": app.extState()})
 		case "lead_in_delta":
 			app.mu.Lock()
 			app.cfg.LeadInSec = math.Max(-5, math.Min(5, math.Round((app.cfg.LeadInSec+req.Value)*10)/10))

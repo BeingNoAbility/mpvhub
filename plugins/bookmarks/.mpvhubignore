@@ -1,0 +1,2 @@
+# Exclude Go build sources when linting or packing the runtime mpv package
+cmd/

@@ -245,6 +245,7 @@ type LockedPackage struct {
 	InstallReason  string                 `json:"installReason"` // explicit | dependency | recipe
 	RequiredBy     []string               `json:"requiredBy,omitempty"`
 	Provides       []string               `json:"provides,omitempty"`
+	SystemDeps     []string               `json:"systemDeps,omitempty"`
 	Files          []OwnedFile            `json:"files"`
 	MpvConfPatches map[string]string      `json:"mpvConfPatches,omitempty"`
 	Shaders        []mpvconf.ShaderEntry  `json:"shaders,omitempty"`

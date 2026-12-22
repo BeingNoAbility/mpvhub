@@ -401,3 +401,31 @@ func TestUpdateInputConfUoscMenuPassthrough(t *testing.T) {
 		t.Fatalf("expected normal comment with space, got:\n%s", s)
 	}
 }
+
+func TestRunDoctorMissingSystemDepsWarning(t *testing.T) {
+	cfgDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(cfgDir, ".mpvhub"), 0o755)
+	lockJSON := `{
+		"version": 1,
+		"packages": {
+			"dev/enabled-pkg": {"id": "dev/enabled-pkg", "status": "enabled", "systemDeps": ["definitely_missing_doctor_cli_777"]},
+			"dev/disabled-pkg": {"id": "dev/disabled-pkg", "status": "disabled", "systemDeps": ["definitely_missing_disabled_cli_888"]}
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(cfgDir, ".mpvhub", "lockfile.json"), []byte(lockJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep := mpvconf.RunDoctor(context.Background(), mpvenv.EnvInfo{ConfigDir: cfgDir, MpvFound: false}, nil)
+	foundEnabled := false
+	for _, f := range rep.Findings {
+		if f.Severity == "warning" && strings.Contains(f.ID, "definitely_missing_doctor_cli_777") {
+			foundEnabled = true
+		}
+		if strings.Contains(f.ID, "definitely_missing_disabled_cli_888") {
+			t.Fatalf("disabled package systemDeps must not warn in doctor: %+v", f)
+		}
+	}
+	if !foundEnabled {
+		t.Fatalf("expected doctor warning for enabled package missing systemDeps, got findings=%+v", rep.Findings)
+	}
+}

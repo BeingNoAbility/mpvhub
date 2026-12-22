@@ -240,12 +240,23 @@ Studio 在持锁写盘前先读取目标文件 `currentDiskText` 并传给插件
     "parentTitle": "可选父节点标题",
     "message": "可选提示文案",
     "items": [
-      { "id": "node-1", "title": "主标题", "subtitle": "副标题", "badge": "4K HDR", "expandable": true, "active": false }
+      {
+        "id": "node-1",
+        "title": "主标题",
+        "subtitle": "副标题",
+        "badge": "4K HDR",
+        "expandable": true,
+        "active": false,
+        "actions": [
+          { "actionId": "enqueue_file", "label": "+队列", "variant": "default" }
+        ]
+      }
     ]
   }
   ```
   - `expandable: true` 时前端自动压入面包屑栈并继续钻取 `?parentId=<id>`（支持 1/2/N 级任意深度）；
-  - 叶子节点点击触发 `POST <selectEndpoint>`：`{ target, id, parentId?, parentTitle?, title?, badge? }` → 响应 `{ ok, message?, refreshView?, state? }`（前端展示 `message`、同步更新 `extState`，当 `refreshView: true` 时自动重拉当前层级列表）。
+  - 叶子节点点击触发 `POST <selectEndpoint>`：`{ target, id, parentId?, parentTitle?, title?, badge? }` → 响应 `{ ok, message?, refreshView?, state? }`（前端展示 `message`、同步更新 `extState`，当 `refreshView: true` 时自动重拉当前层级列表）；
+  - 可选行内二级操作 `actions`（每行最多 **2 个**，`{ actionId, label, variant?: "default"|"primary"|"danger", confirmText? }`）：点击（若含 `confirmText` 先弹确认框）触发 `POST /ext/v1/companion/action` 并传入 `{ actionId, itemId: node.id, target? }`，支持同样返回 `refreshView: true` 立即回刷列表（例如单条删除书签、文件加入播放队列）。
 
 #### 原语 2：`controls`（通用实时面板）
 适用场景：弹幕微调、字幕样式/同步调节、音频均衡/增益、播放器插件开关与状态仪表。

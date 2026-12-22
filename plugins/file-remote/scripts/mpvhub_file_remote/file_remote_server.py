@@ -187,6 +187,7 @@ class FileRemoteApp:
                     "badge": ext.upper() if ext else "FILE",
                     "expandable": False,
                     "active": rel == cur_file,
+                    "actions": [{"actionId": "enqueue_file", "label": "+队列"}],
                 }))
         key_idx = 1 if sort_by == "mtime" else 0
         dirs.sort(key=lambda x: x[key_idx])
@@ -210,6 +211,14 @@ class FileRemoteApp:
             "refreshView": True,
             "state": self.ext_state(),
         }
+
+    def enqueue_file(self, rel_id: str) -> dict:
+        with self.lock:
+            root, abs_path = self._safe_dir(rel_id)
+            if not os.path.isfile(abs_path):
+                raise ValueError("file not found")
+        mpv_ipc_cmd(self.mpv_socket, ["loadfile", abs_path, "append-play"])
+        return {"ok": True, "message": f"已加入播放队列：{os.path.basename(abs_path)}", "state": self.ext_state()}
 
     def ext_state(self) -> dict:
         with self.lock:
@@ -453,6 +462,11 @@ def make_handler(app: FileRemoteApp):
                     elif aid == "playlist_prev":
                         mpv_ipc_cmd(app.mpv_socket, ["playlist-prev", "weak"])
                         self._send(200, {"ok": True, "message": "已请求上一项", "state": app.ext_state()})
+                    elif aid == "enqueue_file":
+                        try:
+                            self._send(200, app.enqueue_file(str(body.get("itemId", ""))))
+                        except ValueError as exc:
+                            self._send(400, {"code": "enqueue_failed", "error": str(exc)})
                     else:
                         self._send(400, {"code": "unknown_action", "error": "unknown_action"})
                 except (OSError, RuntimeError) as exc:

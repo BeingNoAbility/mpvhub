@@ -111,7 +111,7 @@ mpvhub-regtool pack \
 ### 第 3 步：本地联调安装（`mpvhub install --local`）
 无需搭建远程 HTTP 索引或 Ed25519 密钥，直接在真实 `mpv` 配置目录运行完整安装流水线（含路径沙箱、单所有权检查、冲突检测与真实 `mpv` Dry-run）：
 ```bash
-# 纯脚本 / 着色器包（mpvhub-regtool pack 默认自动排除 .git 与顶层 manifest.yaml）
+# 纯脚本 / 着色器包（mpvhub-regtool pack/lint 自动读取插件根目录 .mpvhubignore 并默认排除 .git 与顶层 manifest.yaml）
 mpvhub-regtool pack --src ./my-plugin --out dist/my-plugin-1.0.0.tar.gz > dist/pack.json
 mpvhub install --local --mpv-config-dir=/tmp/test-mpv-cfg \
   my-plugin/manifest.yaml \
