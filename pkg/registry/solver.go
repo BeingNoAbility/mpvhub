@@ -9,7 +9,7 @@ import (
 
 // ChangeAction describes one atomic package mutation inside a ChangePlan.
 type ChangeAction struct {
-	Kind             string   `json:"kind"` // install | upgrade | disable | remove
+	Kind             string   `json:"kind"` // install | upgrade | enable | disable | remove
 	PackageID        string   `json:"packageId"`
 	Version          string   `json:"version,omitempty"`
 	OldVersion       string   `json:"oldVersion,omitempty"`
@@ -72,6 +72,9 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 	rootReason := "explicit"
 	targetIDs := append([]string(nil), pkgIDs...)
 	if recipe != nil {
+		if err := ValidateRecipe(*recipe); err != nil {
+			return plan, err
+		}
 		plan.RecipeID = recipe.ID
 		rootReason = "recipe"
 		targetIDs = append(targetIDs, recipe.Packages...)
@@ -114,6 +117,9 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 		if !ok {
 			return fmt.Errorf("package %q not found in registry index", id)
 		}
+		if err := ValidatePackageManifest(pkg); err != nil {
+			return err
+		}
 		visiting[id] = true
 		for _, dep := range pkg.Requires {
 			if err := visit(dep, "dependency"); err != nil {
@@ -147,10 +153,22 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 		}
 	}
 
-	// Disable currently enabled packages occupying a slot claimed by incoming packages
+	// Disable currently enabled packages occupying a slot claimed by incoming packages (deterministic order)
 	disabledSet := make(map[string]bool)
-	for slot, incomingID := range requestedSlots {
-		for lockedID, lp := range lock.Packages {
+	var slotKeys []string
+	for s := range requestedSlots {
+		slotKeys = append(slotKeys, s)
+	}
+	sort.Strings(slotKeys)
+	var lockedIDs []string
+	for id := range lock.Packages {
+		lockedIDs = append(lockedIDs, id)
+	}
+	sort.Strings(lockedIDs)
+	for _, slot := range slotKeys {
+		incomingID := requestedSlots[slot]
+		for _, lockedID := range lockedIDs {
+			lp := lock.Packages[lockedID]
 			if lockedID == incomingID || lp.Status != "enabled" || disabledSet[lockedID] {
 				continue
 			}
@@ -170,6 +188,23 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 			}
 		}
 	}
+	// Ensure no slot-disabled package is still required by an unrelated enabled package
+	for lockedID := range disabledSet {
+		lp := lock.Packages[lockedID]
+		var activeDeps []string
+		for _, req := range lp.RequiredBy {
+			if disabledSet[req] {
+				continue
+			}
+			if dep, exists := lock.Packages[req]; exists && dep.Status == "enabled" {
+				activeDeps = append(activeDeps, req)
+			}
+		}
+		if len(activeDeps) > 0 {
+			sort.Strings(activeDeps)
+			return plan, fmt.Errorf("cannot disable slot competitor %s: still required by enabled package(s): %s", lockedID, strings.Join(activeDeps, ", "))
+		}
+	}
 
 	badgeSet := make(map[string]bool)
 	for _, id := range order {
@@ -186,8 +221,12 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 				// Already installed at same version & enabled
 				continue
 			}
-			kind = "upgrade"
-			oldVer = existing.Version
+			if existing.Version == pkg.Version && existing.Status == "disabled" {
+				kind = "enable"
+			} else {
+				kind = "upgrade"
+				oldVer = existing.Version
+			}
 		}
 
 		badges := append([]string(nil), pkg.RiskBadges...)
@@ -255,4 +294,135 @@ func PlanRemove(lock Lockfile, pkgID string) (ChangePlan, error) {
 			},
 		},
 	}, nil
+}
+
+// PlanToggle computes a transactional ChangePlan for enabling or disabling an installed package:
+// - enable: re-runs provides:["slot:*"] conflict resolution to safely disable any enabled slot competitor;
+// - disable: enforces RequiredBy reference protection so active dependents are never broken.
+func PlanToggle(lock Lockfile, pkgID string, enable bool) (ChangePlan, error) {
+	lp, ok := lock.Packages[pkgID]
+	if !ok {
+		return ChangePlan{}, fmt.Errorf("package %q is not installed", pkgID)
+	}
+	if (enable && lp.Status == "enabled") || (!enable && lp.Status == "disabled") {
+		return ChangePlan{}, nil
+	}
+	if !enable {
+		var activeDependents []string
+		for _, req := range lp.RequiredBy {
+			if dep, exists := lock.Packages[req]; exists && dep.Status == "enabled" {
+				activeDependents = append(activeDependents, req)
+			}
+		}
+		if len(activeDependents) > 0 {
+			sort.Strings(activeDependents)
+			return ChangePlan{}, fmt.Errorf("cannot disable %s: still required by enabled package(s): %s", pkgID, strings.Join(activeDependents, ", "))
+		}
+		return ChangePlan{
+			Actions: []ChangeAction{
+				{
+					Kind:      "disable",
+					PackageID: pkgID,
+					Version:   lp.Version,
+					Reason:    "explicit",
+				},
+			},
+		}, nil
+	}
+
+	// Recursively collect disabled dependencies (packages whose RequiredBy includes an enabling package)
+	// in post-order so dependencies are re-enabled before dependents.
+	var toEnable []string
+	enablingSet := make(map[string]bool)
+	visiting := make(map[string]bool)
+	var collectDeps func(id string)
+	collectDeps = func(id string) {
+		if enablingSet[id] || visiting[id] {
+			return
+		}
+		visiting[id] = true
+		var depIDs []string
+		for otherID, other := range lock.Packages {
+			if otherID == id || other.Status != "disabled" {
+				continue
+			}
+			if containsStr(other.RequiredBy, id) {
+				depIDs = append(depIDs, otherID)
+			}
+		}
+		sort.Strings(depIDs)
+		for _, depID := range depIDs {
+			collectDeps(depID)
+		}
+		visiting[id] = false
+		enablingSet[id] = true
+		toEnable = append(toEnable, id)
+	}
+	collectDeps(pkgID)
+
+	// Check slot conflicts within the re-enabling batch itself
+	requestedSlots := make(map[string]string)
+	for _, id := range toEnable {
+		cur := lock.Packages[id]
+		for _, slot := range cur.Provides {
+			if !strings.HasPrefix(slot, "slot:") {
+				continue
+			}
+			if prev, exists := requestedSlots[slot]; exists && prev != id {
+				return ChangePlan{}, fmt.Errorf("conflicting packages %s and %s both provide %s", prev, id, slot)
+			}
+			requestedSlots[slot] = id
+		}
+	}
+
+	// Disable any currently-enabled competitor occupying a slot claimed by any package being enabled
+	plan := ChangePlan{}
+	disabledSet := make(map[string]bool)
+	var slotKeys []string
+	for s := range requestedSlots {
+		slotKeys = append(slotKeys, s)
+	}
+	sort.Strings(slotKeys)
+	for _, slot := range slotKeys {
+		incomingID := requestedSlots[slot]
+		var otherIDs []string
+		for otherID := range lock.Packages {
+			otherIDs = append(otherIDs, otherID)
+		}
+		sort.Strings(otherIDs)
+		for _, otherID := range otherIDs {
+			other := lock.Packages[otherID]
+			if enablingSet[otherID] || other.Status != "enabled" || disabledSet[otherID] {
+				continue
+			}
+			for _, oslot := range other.Provides {
+				if oslot == slot {
+					disabledSet[otherID] = true
+					plan.Actions = append(plan.Actions, ChangeAction{
+						Kind:      "disable",
+						PackageID: otherID,
+						Version:   other.Version,
+						Reason:    "slot-conflict",
+						Slot:      slot,
+					})
+					plan.Warnings = append(plan.Warnings, fmt.Sprintf("槽位 %s 互斥：启用 %s 将安全停用现有 %s（保留其 script-opts 配置）", slot, incomingID, otherID))
+					break
+				}
+			}
+		}
+	}
+	for _, id := range toEnable {
+		cur := lock.Packages[id]
+		reason := "dependency"
+		if id == pkgID {
+			reason = "explicit"
+		}
+		plan.Actions = append(plan.Actions, ChangeAction{
+			Kind:      "enable",
+			PackageID: id,
+			Version:   cur.Version,
+			Reason:    reason,
+		})
+	}
+	return plan, nil
 }

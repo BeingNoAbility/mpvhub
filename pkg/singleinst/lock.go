@@ -41,7 +41,7 @@ func (l *Lock) WriteDescriptor(desc StudioDescriptor) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, dst); err != nil {
+	if err := runtimehub.AtomicReplaceFile(tmp, dst); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}

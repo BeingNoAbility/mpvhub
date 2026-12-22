@@ -613,10 +613,10 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
         assert len(insts) == 2, f"expected 2 live mpv instances, got {len(insts)}: {insts}"
         inst_a = insts[0]["instanceId"]
 
-        # Verify live danmaku tuning via generic ext-v1 proxy updates real mpv without touching disk!
+        # Verify live danmaku tuning via generic ext-v1 proxy (client NEVER specifies endpoint!) updates real mpv without touching disk!
         st, raw, _, _, _ = http_req(
             admin_host, "POST", f"/api/admin/ext/{inst_a}/uvu/uvu-anime/tune",
-            {"endpoint": "/v1/ext/danmaku/tune", "patch": {"danmakuOffsetSec": 2.5, "danmakuOpacity": 0.55}},
+            {"patch": {"danmakuOffsetSec": 2.5, "danmakuOpacity": 0.55}},
             headers={"Cookie": admin_cookie, "X-CSRF-Token": admin_csrf},
         )
         assert st == 200, f"live tune failed: {st} {raw}"
@@ -686,8 +686,8 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
                 break
             time.sleep(0.15)
         assert comments_ready and comments_ready["total"] == 2, f"lazy Bangumi comments did not reach ready: {comments_ready}"
-        # Verify typed RichText AST JSON (no raw HTML)
-        first_nodes = comments_ready["threads"][0]["content"]["nodes"]
+        # Verify neutral ext-v1 wire schema (`items`) & typed RichText AST JSON (no raw HTML)
+        first_nodes = comments_ready["items"][0]["content"]["nodes"]
         assert any(n.get("kind") == "styled" and n.get("style") == "SPOILER" for n in first_nodes), f"unexpected RichText AST: {first_nodes}"
 
         # Verify Companion blocks non-whitelisted /v1/config/reload (403)
@@ -725,7 +725,10 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
     m1b_rt_dir = os.path.join(td, f"m1b_rt_{os.getpid()}")
     os.makedirs(m1b_cfg_dir, exist_ok=True)
     os.makedirs(m1b_rt_dir, mode=0o700, exist_ok=True)
-    orig_conf_text = "# User original mpv.conf\nprofile=gpu-hq\n\n[custom-profile]\ndeband=no\n"
+    # Seed multi-file include="~~/extra_user.conf" to prove DryRun maps sibling configs cleanly (P0-C2)!
+    with open(os.path.join(m1b_cfg_dir, "extra_user.conf"), "w", encoding="utf-8") as fh:
+        fh.write("keep-open=yes\n")
+    orig_conf_text = "# User original mpv.conf\ninclude=\"~~/extra_user.conf\"\nprofile=gpu-hq\n\n[custom-profile]\ndeband=no\n"
     orig_conf_path = os.path.join(m1b_cfg_dir, "mpv.conf")
     with open(orig_conf_path, "w", encoding="utf-8") as fh:
         fh.write(orig_conf_text)
@@ -842,7 +845,7 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
 
     # 8) M2 Real Vanilla mpv Signed Marketplace E2E:
     #    mpvhub-regtool keygen + deterministic pack + Ed25519 sign/verify -> local HTTP signed registry ->
-    #    Studio /api/admin/store/{index,plan,apply,script-opts,toggle} -> REAL mpv loads installed plugin & shader ->
+    #    Studio /api/admin/store/{index,plan,apply,script-opts} -> REAL mpv loads installed plugin & shader ->
     #    disable verified in real mpv -> uninstall preserves user-modified script-opts & restores input.conf cleanly!
     regtool_bin = env_base["MPVHUB_REGTOOL_BIN"]
     m2_root = os.path.join(td, f"m2_{os.path.basename(mpv_bin)}_{os.getpid()}")
@@ -998,6 +1001,7 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
     env_m2 = env_base.copy()
     env_m2["MPVHUB_REGISTRY_URL"] = f"http://127.0.0.1:{reg_port}"
     env_m2["MPVHUB_REGISTRY_PUBKEY"] = f"e2e-k1:{pub_info['publicKeyHex']}"
+    env_m2["MPVHUB_REGISTRY_ALLOW_LOOPBACK"] = "1"
 
     p_studio3 = subprocess.Popen(
         [mpvhub_bin, "studio", "--no-browser", "--no-idle-exit",
@@ -1090,9 +1094,11 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
         p8.wait(timeout=5)
         p8 = None
 
-        # 8e. Disable demo/hello-m2 -> real mpv no longer loads it!
-        st, raw, _ = req3("POST", "/api/admin/store/toggle", {"packageId": "demo/hello-m2", "enabled": False}, headers=auth3)
-        assert st == 200, f"toggle disable failed: {st} {raw}"
+        # 8e. Disable demo/hello-m2 via ChangePlan (/plan + /apply) -> real mpv no longer loads it!
+        st, raw, _ = req3("POST", "/api/admin/store/plan", {"togglePackageId": "demo/hello-m2", "toggleEnabled": False}, headers=auth3)
+        assert st == 200, f"toggle plan failed: {st} {raw}"
+        st, raw, _ = req3("POST", "/api/admin/store/apply", {"togglePackageId": "demo/hello-m2", "toggleEnabled": False}, headers=auth3)
+        assert st == 200, f"toggle apply disable failed: {st} {raw}"
         assert not os.path.exists(os.path.join(m2_cfg_dir, "scripts", "hello_m2.lua"))
         sock8b = os.path.join(td, f"mpv8b_{os.getpid()}.sock")
         p8 = subprocess.Popen(

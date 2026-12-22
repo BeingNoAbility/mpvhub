@@ -6,6 +6,17 @@
 
 ---
 
+## 快速上手（Quick Start · 3 步即用）
+
+1. **下载预编译归档**：从 [GitHub Releases](https://github.com/BeingNoAbility/mpvhub/releases) 下载对应平台的 `mpvhub-<tag>-<os>-<arch>.{tar.gz,zip}`。
+2. **放置二进制并首次放行**：
+   - 将 `mpvhub`（Windows 为 `mpvhub.exe`）放入系统 `PATH` 或 `mpv` 配置目录下的 `~~/.mpvhub/bin/`；
+   - **macOS 首次放行**（未公证二进制）：`xattr -dr com.apple.quarantine /path/to/mpvhub`；
+   - （可选）将归档内的 `mpvhub.lua` 放入 `mpv` 的 `scripts/` 目录，并在 `input.conf` 绑定 `Ctrl+, script-message mpvhub-open`（默认零抢键，并在打开时自动注册当前 `mpv` 窗口支持热预览与手机遥控）。
+3. **启动控制中心**：终端直接执行 `mpvhub studio`（或在 `mpv` 内按绑定的 `Ctrl+,`），浏览器自动打开安全控制面板 → 运行 **Config Doctor 零写入体检**、可视化调校 `mpv.conf` 或一键应用开箱配方。
+
+---
+
 ## 插件导航（Plugin Navigation）
 
 `mpvhub` 本体保持 **100% 插件中立**（由编译期 + 源码纯净度门禁 `TestMPVHubPurityGate` 强制保障），所有第一方扩展插件均独立维护在 [`plugins/`](plugins/README.md) 目录下，拥有各自独立的文档、构建入口与测试：
@@ -130,7 +141,7 @@ go vet ./...
 go test -count=1 -v -race ./...
 
 # 2. 注册表分片 YAML Schema 校验
-python3 registry/scripts/build-index.py --registry-dir registry --validate-schema --out /tmp/mpvhub-index.json
+python3 registry/scripts/build-index.py --registry-dir registry --validate-schema --draft --out /tmp/mpvhub-index.json
 
 # 3. 前端类型检查与生产构建
 cd webui && npm run typecheck && npm run build && cd ..

@@ -14,3 +14,43 @@
 
 - **Admin 调参扩展**：实现 `GET /v1/extension/schema`、`POST /v1/config/validate`、`POST /v1/config/reload` 及内存级调参接口（零磁盘写权限，落盘由 `mpvhub` 经 CAS 原子写入完成）。
 - **手机副屏扩展**：实现 `GET /v1/companion/manifest` 声明数据驱动的标签原语（`thread-list`、`article-list`、`search-picker`、`quick-sliders`）与路由白名单，无需修改 `mpvhub` 前端即可热插拔展示。
+
+### 最小 `ext-v1` 契约示例
+
+1. **向 `runtimehub` 注册的 `extensions[]` 条目**：
+```json
+{
+  "pluginId": "acme/my-plugin",
+  "displayName": "My Plugin",
+  "configFile": "script-opts/my_plugin.json",
+  "adminSchemaEndpoint": "/v1/extension/schema",
+  "adminValidateEndpoint": "/v1/config/validate",
+  "adminReloadEndpoint": "/v1/config/reload",
+  "companionManifestEndpoint": "/v1/companion/manifest",
+  "allowedCompanionRoutes": [
+    "GET /v1/companion/manifest",
+    "GET /v1/ext/items",
+    "POST /v1/ext/tune"
+  ]
+}
+```
+
+2. **`GET /v1/companion/manifest` 响应示例**：
+```json
+{
+  "pluginId": "acme/my-plugin",
+  "displayName": "My Plugin",
+  "statusMetric": { "label": "状态", "stateKey": "itemCount" },
+  "quickActions": [{ "action": "toggle_feature", "stateKey": "enabled", "onLabel": "关", "offLabel": "开" }],
+  "tabs": [
+    { "id": "list", "label": "列表", "primitive": "thread-list", "endpoint": "/v1/ext/items" },
+    {
+      "id": "tune",
+      "label": "微调",
+      "primitive": "quick-sliders",
+      "endpoint": "/v1/ext/tune",
+      "sliders": [{ "key": "opacity", "label": "透明度", "min": 0.1, "max": 1.0, "step": 0.05, "format": "percent" }]
+    }
+  ]
+}
+```

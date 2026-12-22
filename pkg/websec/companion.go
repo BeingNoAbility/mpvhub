@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -140,9 +142,42 @@ func (g *CompanionGuard) ActiveDeviceCount() int {
 	return n
 }
 
+func isValidIPLiteralHost(rawHost string) bool {
+	h := strings.TrimSpace(rawHost)
+	if h == "" {
+		return false
+	}
+	host := h
+	if parsedHost, _, err := net.SplitHostPort(h); err == nil {
+		host = parsedHost
+	} else if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		host = h[1 : len(h)-1]
+	}
+	return net.ParseIP(host) != nil
+}
+
+func validateCompanionOriginAndFetchSite(w http.ResponseWriter, r *http.Request) bool {
+	if sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); sfs != "" && sfs != "same-origin" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden_fetch_site"})
+		return false
+	}
+	if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" {
+		u, err := url.Parse(orig)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !strings.EqualFold(u.Host, strings.TrimSpace(r.Host)) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden_origin"})
+			return false
+		}
+	}
+	return true
+}
+
 func (g *CompanionGuard) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		applyBaseSecurityHeaders(w, r)
+		if !isValidIPLiteralHost(r.Host) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden_host"})
+			return
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -152,6 +187,9 @@ func (g *CompanionGuard) Middleware(next http.Handler) http.Handler {
 func (g *CompanionGuard) HandlePair(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	if !validateCompanionOriginAndFetchSite(w, r) {
 		return
 	}
 	if !isJSONContentType(r) {
@@ -277,6 +315,9 @@ func (g *CompanionGuard) HandleLogout(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
 		return
 	}
+	if !validateCompanionOriginAndFetchSite(w, r) {
+		return
+	}
 	sess, sid, ok := g.lookupSession(r)
 	if ok {
 		gotCSRF := strings.TrimSpace(r.Header.Get("X-CSRF-Token"))
@@ -301,7 +342,11 @@ func (g *CompanionGuard) HandleLogout(w http.ResponseWriter, r *http.Request) {
 
 func (g *CompanionGuard) RequireAuth(next http.HandlerFunc, isWrite bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); sfs != "" && sfs != "same-origin" {
+		if isWrite {
+			if !validateCompanionOriginAndFetchSite(w, r) {
+				return
+			}
+		} else if sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); sfs != "" && sfs != "same-origin" {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden_fetch_site"})
 			return
 		}

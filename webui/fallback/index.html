@@ -17,7 +17,7 @@
     <p>当前二进制未内置编译后的前端 SPA（未使用 <code>-tags embed_webui</code> 编译）。</p>
     <p>HTTP / SSE 控制面 API 与 CLI 已正常运行；如需完整 WebUI，请先构建前端：</p>
     <pre><code>cd webui &amp;&amp; npm ci &amp;&amp; npm run build
-cd ../daemon &amp;&amp; go build -tags embed_webui ./cmd/mpvhub</code></pre>
+cd .. &amp;&amp; go build -tags embed_webui ./cmd/mpvhub</code></pre>
   </div>
 </body>
 </html>

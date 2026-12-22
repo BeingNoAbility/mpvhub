@@ -67,20 +67,25 @@ jobs:
         run: |
           TMP_REG="$(mktemp /tmp/mpvhub-registry-XXXXXX.json)"
           trap 'rm -f "$TMP_REG"' EXIT
-          python3 registry/scripts/build-index.py --registry-dir registry --validate-schema --out "$TMP_REG"
+          python3 registry/scripts/build-index.py --registry-dir registry --validate-schema --draft --out "$TMP_REG"
 
       - name: Run Go vet & unit/security/purity tests (-race)
         run: |
           go vet ./...
           go test -count=1 -v -race ./...
 
-      - name: Run portable vanilla mpv IPC & dual-plane integration tests
-        run: python3 scripts/test-mpv-integration.py
+      - name: Run portable vanilla mpv IPC & dual-plane integration tests (embedded production WebUI)
+        run: |
+          TMP_HUB="$(mktemp /tmp/mpvhub-embed-XXXXXX)"
+          trap 'rm -f "$TMP_HUB"' EXIT
+          CGO_ENABLED=0 go build -tags embed_webui -o "$TMP_HUB" ./cmd/mpvhub
+          MPVHUB_BIN="$TMP_HUB" python3 scripts/test-mpv-integration.py
 
-      - name: Package cross-platform release archives (mpvhub + plugins/uvu-anime)
+      - name: Package cross-platform release archives (mpvhub + plugins/uvu-anime + registry packages)
         run: |
           rm -rf dist/archives
           mkdir -p dist/archives
+          go build -o dist/mpvhub-regtool ./cmd/mpvhub-regtool
           build_target() {
             local goos="$1"
             local goarch="$2"
@@ -117,6 +122,13 @@ jobs:
             else
               tar -C "$uvu_dir" -czf "dist/archives/uvu-anime-${RELEASE_TAG}-${label}.tar.gz" .
             fi
+
+            # 3) Registry-ready ~~/ root-layout deterministic package (scripts/uvu/...)
+            local reg_src="dist/reg-uvu-anime-$label"
+            rm -rf "$reg_src"
+            mkdir -p "$reg_src/uvu"
+            cp "$uvu_dir/uvu/main.lua" "$uvu_dir/uvu/uvu-anime${ext}" "$reg_src/uvu/"
+            ./dist/mpvhub-regtool pack --src "$reg_src" --prefix scripts --out "dist/archives/uvu-anime-registry-${RELEASE_TAG}-${label}.tar.gz" > "dist/archives/uvu-anime-registry-${RELEASE_TAG}-${label}.meta.json"
           }
           build_target linux amd64 linux-amd64
           build_target linux arm64 linux-arm64

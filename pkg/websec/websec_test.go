@@ -203,6 +203,28 @@ func TestCompanionGuardPairingLockoutAndRevocation(t *testing.T) {
 	mux.HandleFunc("/api/companion/session", cg.HandleSession)
 	handler := cg.Middleware(mux)
 
+	// DNS Rebinding Host (non-IP hostname) and cross-origin HandlePair MUST be rejected with 403!
+	{
+		badHostReq := httptest.NewRequest(http.MethodPost, "http://evil.example:12345/api/companion/pair", bytes.NewBufferString(`{"code":"000000"}`))
+		badHostReq.Host = "evil.example:12345"
+		badHostReq.Header.Set("Content-Type", "application/json")
+		badHostRec := httptest.NewRecorder()
+		handler.ServeHTTP(badHostRec, badHostReq)
+		if badHostRec.Code != http.StatusForbidden {
+			t.Fatalf("DNS Host on Companion MUST return 403, got %d", badHostRec.Code)
+		}
+	}
+	{
+		badOrigReq := httptest.NewRequest(http.MethodPost, "http://192.0.2.50:12345/api/companion/pair", bytes.NewBufferString(`{"code":"000000"}`))
+		badOrigReq.Header.Set("Content-Type", "application/json")
+		badOrigReq.Header.Set("Origin", "http://evil.example")
+		badOrigRec := httptest.NewRecorder()
+		handler.ServeHTTP(badOrigRec, badOrigReq)
+		if badOrigRec.Code != http.StatusForbidden {
+			t.Fatalf("Cross-origin HandlePair MUST return 403, got %d", badOrigRec.Code)
+		}
+	}
+
 	p := cg.GeneratePairing()
 	// 5 global failures invalidate active pairing immediately
 	for i := 1; i <= 5; i++ {

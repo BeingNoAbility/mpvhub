@@ -86,7 +86,7 @@ jobs:
         run: |
           TMP_REG="$(mktemp /tmp/mpvhub-registry-XXXXXX.json)"
           trap 'rm -f "$TMP_REG"' EXIT
-          python3 registry/scripts/build-index.py --registry-dir registry --validate-schema --out "$TMP_REG"
+          python3 registry/scripts/build-index.py --registry-dir registry --validate-schema --draft --out "$TMP_REG"
 
       - name: Run pure-Go no-Node fallback compile, Go vet & unit/security/purity tests (-race)
         run: |
@@ -133,8 +133,12 @@ jobs:
             GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -o /dev/null ./plugins/uvu-anime/cmd/uvu-anime
           done
 
-      - name: Run portable vanilla mpv IPC & dual-plane integration tests
-        run: python3 scripts/test-mpv-integration.py
+      - name: Run portable vanilla mpv IPC & dual-plane integration tests (embedded production WebUI)
+        run: |
+          TMP_HUB="$(mktemp /tmp/mpvhub-embed-XXXXXX)"
+          trap 'rm -f "$TMP_HUB"' EXIT
+          CGO_ENABLED=0 go build -tags embed_webui -o "$TMP_HUB" ./cmd/mpvhub
+          MPVHUB_BIN="$TMP_HUB" python3 scripts/test-mpv-integration.py
 
       - name: Cross-compile dual binaries (mpvhub + uvu-anime across linux/darwin/windows)
         run: |

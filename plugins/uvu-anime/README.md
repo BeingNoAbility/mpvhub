@@ -49,6 +49,7 @@ mpv --script=./plugins/uvu-anime/uvu_plugin.lua /path/to/video.mkv
 | `Shift+C` (`C`) | 打开/关闭 Bangumi 单集评论与条目长评 OSD 抽屉（首次打开懒加载归属） |
 | `Shift+M` (`M`) | 打开免输入法分页手动匹配选择器（弹幕与 Bangumi 条目） |
 | `Shift+D` (`D`) | 开关弹幕显示 |
+| `Ctrl+,` | 打开 `mpvhub Studio` 可视化调参面板（可在 `script-opts/uvu_plugin.conf` 通过 `key_studio` 自定义，或使用 `script-message uvu-open-studio`） |
 | `Alt+[` / `Alt+]` | 弹幕时间轴微调 `-0.5s` / `+0.5s`（范围 `[-60s, +60s]`） |
 | `j` / `J` | 切换主字幕轨并自动跳过注入的 `UvU Danmaku` 轨（可在 `script-opts/uvu_plugin.conf` 自定义 `key_sub_next` / `key_sub_prev`） |
 | `Alt+j` / `Alt+J` | `mpv >= 0.39` 切换次字幕轨并跳过主轨与弹幕轨（`key_sec_sub_next` / `key_sec_sub_prev`） |
@@ -82,10 +83,10 @@ JSON 配置默认从 `mpv` 活动配置根目录加载（`~~/script-opts/uvu_plu
 
 ---
 
-## 与 `mpvhub` 联动
+## 与 `mpvhub` 联动与共存
 
-启动 `mpvhub studio` 后，运行中的 `uvu-anime` 实例会自动通过本机 `runtimehub` 注册 `ext-v1` 扩展能力：
-- **桌面端 Studio**：自动渲染实时无写盘弹幕调参面板，保存时经 `mpvhub` 完成校验与 CAS 原子写盘；
+- **安装共存**：将 `mpvhub` 二进制放入系统 `PATH` 或 `~~/.mpvhub/bin/`；将 `uvu-anime` 解压至 `~~/scripts/uvu/`。二者完全解耦：可仅装 `uvu-anime` 离线使用，也可搭配 `mpvhub` 获得 WebUI 调参与手机副屏（若已装 `uvu-anime` 可按 `Ctrl+,` 直接唤起 Studio，无需重复装 `mpvhub.lua` 绑定同一热键）。
+- **桌面端 Studio**：自动通过本机 `runtimehub` 发现运行中的 `uvu-anime` 实例并渲染实时无写盘弹幕调参面板，保存时经 `mpvhub` 完成校验与 CAS 原子写盘；
 - **手机端 Companion 副屏**：自动展示「单集评论 / 条目长评 / 搜番改绑 / 弹幕微调」四个数据驱动标签页，无需修改 `mpvhub` 本体代码。
 
 ---

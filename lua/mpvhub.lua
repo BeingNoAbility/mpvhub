@@ -46,9 +46,18 @@ local function find_mpvhub_bin()
     return exe
 end
 
+local function expand_path(p)
+    if not p or p == "" then return "" end
+    local ok, expanded = pcall(mp.command_native, { "expand-path", p })
+    if ok and type(expanded) == "string" and expanded ~= "" then
+        return expanded
+    end
+    return p
+end
+
 local function ensure_ipc_socket(bin)
     local existing = mp.get_property("input-ipc-server")
-    if existing and existing ~= "" then return existing end
+    if existing and existing ~= "" then return expand_path(existing) end
     local pid = utils.getpid and utils.getpid() or math.random(10000, 99999)
     local sock
     if is_windows then
@@ -70,14 +79,39 @@ local function ensure_ipc_socket(bin)
     return sock
 end
 
+local function current_pid()
+    if utils.getpid then return utils.getpid() end
+    return 0
+end
+
+local function current_media_title()
+    local t = mp.get_property("media-title")
+    if t and t ~= "" then return t end
+    local f = mp.get_property("filename")
+    if f and f ~= "" then return f end
+    return ""
+end
+
 local function open_studio()
     local bin = find_mpvhub_bin()
-    ensure_ipc_socket(bin)
+    local sock = ensure_ipc_socket(bin)
     local args = { bin, "studio" }
     local cfg_dir = resolve_mpv_config_dir()
     if cfg_dir ~= "" then
         table.insert(args, "--mpv-config-dir")
         table.insert(args, cfg_dir)
+    end
+    local pid = current_pid()
+    if sock and sock ~= "" and pid > 0 then
+        table.insert(args, "--attach-socket")
+        table.insert(args, sock)
+        table.insert(args, "--attach-pid")
+        table.insert(args, tostring(pid))
+        local title = current_media_title()
+        if title ~= "" then
+            table.insert(args, "--attach-title")
+            table.insert(args, title)
+        end
     end
     mp.command_native_async({
         name = "subprocess",
@@ -93,7 +127,35 @@ local function open_studio()
     end)
 end
 
-mp.register_script_message("mpvhub-open", open_studio)
+-- Keep title synchronized for plain mpv instances when switching files
+local registered_once = false
+mp.register_event("file-loaded", function()
+    if not registered_once then return end
+    local bin = find_mpvhub_bin()
+    local sock = expand_path(mp.get_property("input-ipc-server"))
+    local pid = current_pid()
+    if sock == "" or pid <= 0 then return end
+    local args = { bin, "register-mpv", "--mpv-pid", tostring(pid), "--mpv-socket", sock }
+    local cfg_dir = resolve_mpv_config_dir()
+    if cfg_dir ~= "" then
+        table.insert(args, "--mpv-config-dir")
+        table.insert(args, cfg_dir)
+    end
+    local title = current_media_title()
+    if title ~= "" then
+        table.insert(args, "--title")
+        table.insert(args, title)
+    end
+    mp.command_native_async({ name = "subprocess", args = args, playback_only = false, detach = true }, function() end)
+end)
+
+mp.register_script_message("mpvhub-open", function()
+    registered_once = true
+    open_studio()
+end)
 if opts.open_key and opts.open_key ~= "" then
-    mp.add_key_binding(opts.open_key, "mpvhub-open", open_studio)
+    mp.add_key_binding(opts.open_key, "mpvhub-open", function()
+        registered_once = true
+        open_studio()
+    end)
 end

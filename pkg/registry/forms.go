@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -35,30 +36,67 @@ type ScriptOptsForm struct {
 }
 
 var (
-	reReadOptionsCall = regexp.MustCompile(`read_options\s*\(\s*([a-zA-Z_][a-zA-Z0-9_]*)(?:\s*,\s*["']([^"']+)["'])?`)
-	reLuaTableStart   = regexp.MustCompile(`(?:local\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*\{`)
-	reLuaKV           = regexp.MustCompile(`^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(.+?)\s*,?\s*(?:--(.*))?$`)
-	reHexColor        = regexp.MustCompile(`^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$`)
+	reReadOptionsCall   = regexp.MustCompile(`read_options\s*\(\s*([a-zA-Z_][a-zA-Z0-9_]*)(?:\s*,\s*["']([^"']+)["'])?`)
+	reLuaTableStart     = regexp.MustCompile(`(?:local\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*\{`)
+	reLuaKV             = regexp.MustCompile(`^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(.+?)\s*,?\s*$`)
+	reHexColor          = regexp.MustCompile(`^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$`)
+	reSafeScriptOptName = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 )
+
+// splitLuaInlineComment strips trailing Lua `-- ...` comments without cutting `--` inside quoted strings.
+func splitLuaInlineComment(line string) (code, comment string) {
+	inSingle, inDouble, escaped := false, false, false
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if (inSingle || inDouble) && ch == '\\' {
+			escaped = true
+			continue
+		}
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if !inSingle && !inDouble && ch == '-' && i+1 < len(line) && line[i+1] == '-' {
+			return strings.TrimSpace(line[:i]), strings.TrimSpace(line[i+2:])
+		}
+	}
+	return strings.TrimSpace(line), ""
+}
 
 // ScanLuaReadOptions statically scans a Lua script for `options.read_options(tbl, "id")`
 // and parses top-level literal defaults (NEVER executing Lua!). Expressions fall back to raw string.
 func ScanLuaReadOptions(luaSource, fallbackName string) (scriptOptsID string, fields []ScriptOptField) {
+	id, tableName := findLuaReadOptionsCall(luaSource, fallbackName)
+	if tableName == "" {
+		return id, nil
+	}
+	return id, scanLuaTableDefaults(luaSource, tableName)
+}
+
+func findLuaReadOptionsCall(luaSource, fallbackName string) (scriptOptsID, tableName string) {
 	scriptOptsID = fallbackName
 	norm := strings.ReplaceAll(luaSource, "\r\n", "\n")
-
-	tableName := ""
 	if m := reReadOptionsCall.FindStringSubmatch(norm); m != nil {
 		tableName = m[1]
 		if strings.TrimSpace(m[2]) != "" {
 			scriptOptsID = strings.TrimSpace(m[2])
 		}
 	}
-	if tableName == "" {
-		return scriptOptsID, nil
-	}
+	return scriptOptsID, tableName
+}
 
+func scanLuaTableDefaults(luaSource, tableName string) []ScriptOptField {
+	norm := strings.ReplaceAll(luaSource, "\r\n", "\n")
 	lines := strings.Split(norm, "\n")
+	var fields []ScriptOptField
 	inTable := false
 	depth := 0
 	var commentBuf []string
@@ -68,7 +106,8 @@ func ScanLuaReadOptions(luaSource, fallbackName string) (scriptOptsID string, fi
 		if !inTable {
 			if m := reLuaTableStart.FindStringSubmatch(line); m != nil && m[1] == tableName {
 				inTable = true
-				depth = strings.Count(line, "{") - strings.Count(line, "}")
+				codeOnly, _ := splitLuaInlineComment(line)
+				depth = strings.Count(codeOnly, "{") - strings.Count(codeOnly, "}")
 				if depth <= 0 {
 					inTable = false
 				}
@@ -76,9 +115,6 @@ func ScanLuaReadOptions(luaSource, fallbackName string) (scriptOptsID string, fi
 			continue
 		}
 
-		// Track nested braces so nested sub-tables don't pollute top-level keys
-		openCount := strings.Count(line, "{")
-		closeCount := strings.Count(line, "}")
 		if depth == 1 && trim == "}" {
 			break
 		}
@@ -91,11 +127,14 @@ func ScanLuaReadOptions(luaSource, fallbackName string) (scriptOptsID string, fi
 			continue
 		}
 
-		if depth == 1 {
-			if m := reLuaKV.FindStringSubmatch(line); m != nil {
+		codeOnly, inlineDesc := splitLuaInlineComment(line)
+		openCount := strings.Count(codeOnly, "{")
+		closeCount := strings.Count(codeOnly, "}")
+
+		if depth == 1 && codeOnly != "" {
+			if m := reLuaKV.FindStringSubmatch(codeOnly); m != nil {
 				key := m[1]
 				rawVal := strings.TrimSpace(m[2])
-				inlineDesc := strings.TrimSpace(m[3])
 				desc := strings.Join(commentBuf, " ")
 				if inlineDesc != "" {
 					if desc != "" {
@@ -123,7 +162,7 @@ func ScanLuaReadOptions(luaSource, fallbackName string) (scriptOptsID string, fi
 			break
 		}
 	}
-	return scriptOptsID, fields
+	return fields
 }
 
 func parseLuaLiteral(raw string) (string, string) {
@@ -228,8 +267,13 @@ func DiscoverScriptOptsForm(mpvConfigDir string, pkg *PackageManifest, locked *L
 		fieldsByKey[f.Key] = f
 	}
 
-	// Step A: Scan installed .lua scripts & script-modules (L1 static literal scan; never executes Lua)
+	// Step A: Scan installed .lua scripts & submodules (supports cross-file default table lookup; never executes Lua)
 	if locked != nil {
+		type luaSourceFile struct {
+			rel     string
+			content string
+		}
+		var luaFiles []luaSourceFile
 		for _, f := range locked.Files {
 			if strings.HasSuffix(strings.ToLower(f.Path), ".lua") {
 				full := filepath.Join(mpvConfigDir, filepath.FromSlash(f.Path))
@@ -237,18 +281,37 @@ func DiscoverScriptOptsForm(mpvConfigDir string, pkg *PackageManifest, locked *L
 					full = filepath.Join(mpvConfigDir, filepath.FromSlash(locked.DisabledDir), filepath.FromSlash(f.Path))
 				}
 				if raw, err := os.ReadFile(full); err == nil {
-					fallback := strings.TrimSuffix(filepath.Base(f.Path), ".lua")
-					if fallback == "main" {
-						fallback = filepath.Base(filepath.Dir(f.Path))
+					luaFiles = append(luaFiles, luaSourceFile{rel: f.Path, content: string(raw)})
+				}
+			}
+		}
+		for _, lf := range luaFiles {
+			fallback := strings.TrimSuffix(filepath.Base(lf.rel), ".lua")
+			if fallback == "main" {
+				fallback = filepath.Base(filepath.Dir(lf.rel))
+			}
+			id, tableName := findLuaReadOptionsCall(lf.content, fallback)
+			if tableName == "" {
+				continue
+			}
+			if form.ScriptOptsName == "" && id != "" {
+				form.ScriptOptsName = id
+			}
+			scanned := scanLuaTableDefaults(lf.content, tableName)
+			if len(scanned) == 0 {
+				// Cross-file lookup for split Lua modules (e.g. defaults defined in sibling .lua)
+				for _, other := range luaFiles {
+					if other.rel == lf.rel {
+						continue
 					}
-					id, scanned := ScanLuaReadOptions(string(raw), fallback)
-					if form.ScriptOptsName == "" && id != "" {
-						form.ScriptOptsName = id
-					}
-					for _, sf := range scanned {
-						upsert(sf)
+					if alt := scanLuaTableDefaults(other.content, tableName); len(alt) > 0 {
+						scanned = alt
+						break
 					}
 				}
+			}
+			for _, sf := range scanned {
+				upsert(sf)
 			}
 		}
 	}
@@ -257,7 +320,14 @@ func DiscoverScriptOptsForm(mpvConfigDir string, pkg *PackageManifest, locked *L
 		form.ScriptOptsName = parts[len(parts)-1]
 	}
 
-	// Step B: Read disk script-opts/<id>.conf (both template comments and current disk overrides!)
+	// Strictly validate ScriptOptsName BEFORE touching disk (prevents GET path traversal e.g. "../mpv")
+	cleanOptName := strings.TrimSpace(form.ScriptOptsName)
+	if cleanOptName == "" || !reSafeScriptOptName.MatchString(cleanOptName) || strings.Contains(cleanOptName, "..") {
+		return ScriptOptsForm{}, fmt.Errorf("invalid scriptOptsName %q", form.ScriptOptsName)
+	}
+	form.ScriptOptsName = cleanOptName
+
+	// Step B: Read disk script-opts/<id>.conf (preserving Lua/L2 defaults while overlaying disk values)
 	confPath := filepath.Join(mpvConfigDir, "script-opts", form.ScriptOptsName+".conf")
 	form.ConfPath = confPath
 	diskRaw, rev, _ := mpvconf.ReadFileWithRevision(confPath)
@@ -271,6 +341,7 @@ func DiscoverScriptOptsForm(mpvConfigDir string, pkg *PackageManifest, locked *L
 				}
 				fieldsByKey[tf.Key] = cur
 			} else {
+				tf.Default = ""
 				tf.Source = "disk"
 				upsert(tf)
 			}

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvguard"
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvipc"
 	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
@@ -48,12 +49,15 @@ type PreviewManager struct {
 	onStatus   func(PreviewStatus)
 	onActive   func(bool)
 
+	opMu        sync.Mutex // serializes AttachExternal, StartSandbox, and Stop to prevent orphan sandboxes
 	mu          sync.Mutex
+	sessionGen  uint64
 	mode        string
 	instanceID  string
 	client      *mpvipc.Client
 	guard       *mpvguard.PropertyGuard
 	cmd         *exec.Cmd
+	waitDone    chan struct{}
 	sandboxDir  string
 	sandboxSock string
 	cancelLoop  context.CancelFunc
@@ -83,13 +87,72 @@ func (p *PreviewManager) Status() PreviewStatus {
 	return st
 }
 
+func resolveMpvMediaPath(pathVal, workDir string) string {
+	p := strings.TrimSpace(pathVal)
+	if p == "" {
+		return ""
+	}
+	if strings.Contains(p, "://") || filepath.IsAbs(p) {
+		return p
+	}
+	if wd := strings.TrimSpace(workDir); wd != "" {
+		return filepath.Join(wd, p)
+	}
+	return p
+}
+
+// QueryInstanceMediaInfo opens a short-lived IPC connection to a running mpv socket to read
+// its active media path (resolving relative paths via working-directory) and playback position.
+func QueryInstanceMediaInfo(ctx context.Context, mpvSocket string) (string, float64) {
+	if strings.TrimSpace(mpvSocket) == "" {
+		return "", 0
+	}
+	qctx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+	defer cancel()
+	client, err := mpvipc.Connect(qctx, mpvSocket)
+	if err != nil {
+		return "", 0
+	}
+	defer client.Close()
+	pathVal, err := client.GetPropertyString(qctx, "path")
+	if err != nil || strings.TrimSpace(pathVal) == "" {
+		return "", 0
+	}
+	workDir, _ := client.GetPropertyString(qctx, "working-directory")
+	posVal, _ := client.GetPropertyFloat(qctx, "time-pos")
+	return resolveMpvMediaPath(pathVal, workDir), posVal
+}
+
+// ActiveMediaInfo queries the currently attached external mpv's active media path and time-pos
+// so switching to sandbox preview can resume right at the user's current frame.
+func (p *PreviewManager) ActiveMediaInfo(ctx context.Context) (string, float64) {
+	p.mu.Lock()
+	client := p.client
+	mode := p.mode
+	p.mu.Unlock()
+	if client == nil || mode != "external" {
+		return "", 0
+	}
+	qctx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer cancel()
+	pathVal, err := client.GetPropertyString(qctx, "path")
+	if err != nil || strings.TrimSpace(pathVal) == "" {
+		return "", 0
+	}
+	workDir, _ := client.GetPropertyString(qctx, "working-directory")
+	posVal, _ := client.GetPropertyFloat(qctx, "time-pos")
+	return resolveMpvMediaPath(pathVal, workDir), posVal
+}
+
 // AttachExternal connects to a running user mpv IPC socket for non-destructive live hot-tuning.
 // External mpv processes are NEVER restarted or terminated by PreviewManager.
 func (p *PreviewManager) AttachExternal(ctx context.Context, mpvSocket, instanceID string) (PreviewStatus, error) {
 	if strings.TrimSpace(mpvSocket) == "" {
 		return PreviewStatus{}, errors.New("external instance has no mpv IPC socket")
 	}
-	_ = p.Stop(ctx, false)
+	p.opMu.Lock()
+	defer p.opMu.Unlock()
+	_ = p.stopLocked(ctx, false)
 
 	client, err := mpvipc.Connect(ctx, mpvSocket)
 	if err != nil {
@@ -98,6 +161,8 @@ func (p *PreviewManager) AttachExternal(ctx context.Context, mpvSocket, instance
 	loopCtx, cancel := context.WithCancel(context.Background())
 
 	p.mu.Lock()
+	p.sessionGen++
+	gen := p.sessionGen
 	p.mode = "external"
 	p.instanceID = instanceID
 	p.client = client
@@ -115,31 +180,25 @@ func (p *PreviewManager) AttachExternal(ctx context.Context, mpvSocket, instance
 	if p.onActive != nil {
 		p.onActive(true)
 	}
-	go p.pollTelemetryLoop(loopCtx, client)
+	go p.pollTelemetryLoop(loopCtx, client, gen)
 	return st, nil
 }
 
 // StartSandbox spawns an isolated single-instance sandbox preview mpv using staged config files,
-// preserving startTimePos when switching from an existing video, or using a generated test pattern.
-func (p *PreviewManager) StartSandbox(ctx context.Context, mpvBin, mpvConfText, managedConfText, mediaPath string, startTimePos float64) (PreviewStatus, error) {
+// mapping realConfigDir's sibling includes/shaders read-only and preserving startTimePos.
+func (p *PreviewManager) StartSandbox(ctx context.Context, mpvBin, realConfigDir, mpvConfText, managedConfText, mediaPath string, startTimePos float64) (PreviewStatus, error) {
 	if strings.TrimSpace(mpvBin) == "" {
 		return PreviewStatus{}, errors.New("mpv binary not found")
 	}
-	_ = p.Stop(ctx, false)
+	p.opMu.Lock()
+	defer p.opMu.Unlock()
+	_ = p.stopLocked(ctx, false)
 
 	sbDir, err := os.MkdirTemp("", "mpvhub-sandbox-*")
 	if err != nil {
 		return PreviewStatus{}, err
 	}
-	if err := os.MkdirAll(filepath.Join(sbDir, ".mpvhub"), 0o700); err != nil {
-		_ = os.RemoveAll(sbDir)
-		return PreviewStatus{}, err
-	}
-	if err := os.WriteFile(filepath.Join(sbDir, "mpv.conf"), []byte(mpvConfText), 0o600); err != nil {
-		_ = os.RemoveAll(sbDir)
-		return PreviewStatus{}, err
-	}
-	if err := os.WriteFile(filepath.Join(sbDir, ".mpvhub", "managed.mpv.conf"), []byte(managedConfText), 0o600); err != nil {
+	if err := mpvenv.StageIsolatedConfigDir(realConfigDir, sbDir, mpvConfText, managedConfText); err != nil {
 		_ = os.RemoveAll(sbDir)
 		return PreviewStatus{}, err
 	}
@@ -174,11 +233,11 @@ func (p *PreviewManager) StartSandbox(ctx context.Context, mpvBin, mpvConfText, 
 		"--image-display-duration=inf",
 		"--input-ipc-server=" + sockPath,
 	}
-	if startTimePos > 0 && targetMedia != "" {
+	if startTimePos > 0 && !math.IsNaN(startTimePos) && !math.IsInf(startTimePos, 0) && targetMedia != "" {
 		args = append(args, fmt.Sprintf("--start=%.2f", startTimePos))
 	}
 	if targetMedia != "" {
-		args = append(args, targetMedia)
+		args = append(args, "--", targetMedia)
 	}
 
 	cmd := exec.Command(mpvBin, args...)
@@ -193,17 +252,24 @@ func (p *PreviewManager) StartSandbox(ctx context.Context, mpvBin, mpvConfText, 
 	if err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
+		if runtime.GOOS != "windows" {
+			_ = os.Remove(sockPath)
+		}
 		_ = os.RemoveAll(sbDir)
 		return PreviewStatus{}, fmt.Errorf("connect sandbox mpv IPC: %w", err)
 	}
 
 	loopCtx, cancel := context.WithCancel(context.Background())
+	waitDone := make(chan struct{})
 	p.mu.Lock()
+	p.sessionGen++
+	gen := p.sessionGen
 	p.mode = "sandbox"
 	p.instanceID = ""
 	p.client = client
 	p.guard = mpvguard.NewPropertyGuard()
 	p.cmd = cmd
+	p.waitDone = waitDone
 	p.sandboxDir = sbDir
 	p.sandboxSock = sockPath
 	p.cancelLoop = cancel
@@ -220,9 +286,10 @@ func (p *PreviewManager) StartSandbox(ctx context.Context, mpvBin, mpvConfText, 
 	}
 	go func() {
 		_ = cmd.Wait()
-		_ = p.Stop(context.Background(), false)
+		close(waitDone)
+		p.stopIfGen(gen, false)
 	}()
-	go p.pollTelemetryLoop(loopCtx, client)
+	go p.pollTelemetryLoop(loopCtx, client, gen)
 	return st, nil
 }
 
@@ -250,8 +317,26 @@ func (p *PreviewManager) ApplyProperty(ctx context.Context, key string, val any)
 
 // Stop tears down the active preview session.
 // On external attachment with commit=false, atomically rolls back every guarded property without touching the user's mpv process.
-// On sandbox mode, cleanly quits and cleans up ONLY the managed sandbox process.
+// On sandbox mode, cleanly quits and waits for process exit before cleaning up sbDir.
 func (p *PreviewManager) Stop(ctx context.Context, commit bool) error {
+	p.opMu.Lock()
+	defer p.opMu.Unlock()
+	return p.stopLocked(ctx, commit)
+}
+
+func (p *PreviewManager) stopIfGen(gen uint64, commit bool) {
+	p.opMu.Lock()
+	defer p.opMu.Unlock()
+	p.mu.Lock()
+	cur := p.sessionGen
+	p.mu.Unlock()
+	if cur != gen {
+		return
+	}
+	_ = p.stopLocked(context.Background(), commit)
+}
+
+func (p *PreviewManager) stopLocked(ctx context.Context, commit bool) error {
 	p.mu.Lock()
 	if p.mode == "none" && p.client == nil && p.cmd == nil {
 		p.mu.Unlock()
@@ -261,6 +346,7 @@ func (p *PreviewManager) Stop(ctx context.Context, commit bool) error {
 	client := p.client
 	guard := p.guard
 	cmd := p.cmd
+	waitDone := p.waitDone
 	sbDir := p.sandboxDir
 	sbSock := p.sandboxSock
 	cancel := p.cancelLoop
@@ -270,6 +356,7 @@ func (p *PreviewManager) Stop(ctx context.Context, commit bool) error {
 	p.client = nil
 	p.guard = nil
 	p.cmd = nil
+	p.waitDone = nil
 	p.sandboxDir = ""
 	p.sandboxSock = ""
 	p.cancelLoop = nil
@@ -297,7 +384,19 @@ func (p *PreviewManager) Stop(ctx context.Context, commit bool) error {
 		client.Close()
 	}
 	if mode == "sandbox" && cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
+		if waitDone != nil {
+			select {
+			case <-waitDone:
+			case <-time.After(400 * time.Millisecond):
+				_ = cmd.Process.Kill()
+				select {
+				case <-waitDone:
+				case <-time.After(800 * time.Millisecond):
+				}
+			}
+		} else {
+			_ = cmd.Process.Kill()
+		}
 	}
 	if sbSock != "" && runtime.GOOS != "windows" {
 		_ = os.Remove(sbSock)
@@ -314,7 +413,7 @@ func (p *PreviewManager) Stop(ctx context.Context, commit bool) error {
 	return nil
 }
 
-func (p *PreviewManager) pollTelemetryLoop(ctx context.Context, client *mpvipc.Client) {
+func (p *PreviewManager) pollTelemetryLoop(ctx context.Context, client *mpvipc.Client, gen uint64) {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -323,7 +422,7 @@ func (p *PreviewManager) pollTelemetryLoop(ctx context.Context, client *mpvipc.C
 		case <-ctx.Done():
 			return
 		case <-client.Done():
-			_ = p.Stop(context.Background(), true)
+			p.stopIfGen(gen, true)
 			return
 		case <-ticker.C:
 			pctx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)

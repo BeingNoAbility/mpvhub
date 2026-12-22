@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { adminGet, adminPost } from './api';
+import { DiffView } from './DiffView';
 import type { CASConflictPayload, ExtensionDecl, FileRevision } from '../shared/types';
 
 interface FieldSpec {
@@ -44,7 +45,9 @@ export default function ExtPanel({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
-  const [conflict, setConflict] = useState<CASConflictPayload | null>(null);
+  const [conflict, setConflict] = useState<(CASConflictPayload & { diskDiffFromExpected?: string }) | null>(null);
+
+  const isDirty = useMemo(() => JSON.stringify(values) !== JSON.stringify(savedValues), [values, savedValues]);
 
   const clientSeqRef = useRef(0);
   const pendingPatchRef = useRef<Record<string, unknown>>({});
@@ -75,32 +78,42 @@ export default function ExtPanel({
     return () => {
       if (throttleTimerRef.current !== null) {
         window.clearTimeout(throttleTimerRef.current);
+        throttleTimerRef.current = null;
       }
+      pendingPatchRef.current = {};
     };
   }, [instanceId, ext.pluginId]);
 
-  const flushLiveTune = async () => {
-    if (inFlightRef.current || !schema?.tuneEndpoint) return;
+  const flushLiveTune = async (): Promise<boolean> => {
+    if (inFlightRef.current || !schema?.tuneEndpoint) return true;
     const keys = Object.keys(pendingPatchRef.current);
-    if (keys.length === 0) return;
+    if (keys.length === 0) return true;
 
     const patch = { ...pendingPatchRef.current };
     pendingPatchRef.current = {};
     const seq = ++clientSeqRef.current;
     inFlightRef.current = true;
+    let ok = true;
     try {
       await adminPost(`${basePath}/tune`, {
-        endpoint: schema.tuneEndpoint,
         patch: { ...patch, clientSeq: seq },
       });
     } catch (e) {
+      ok = false;
       setMsg({ kind: 'err', text: `实时预览失败: ${(e as Error).message}` });
     } finally {
       inFlightRef.current = false;
       if (Object.keys(pendingPatchRef.current).length > 0) {
-        throttleTimerRef.current = window.setTimeout(() => void flushLiveTune(), 80);
+        if (throttleTimerRef.current !== null) {
+          window.clearTimeout(throttleTimerRef.current);
+        }
+        throttleTimerRef.current = window.setTimeout(() => {
+          throttleTimerRef.current = null;
+          void flushLiveTune();
+        }, 80);
       }
     }
+    return ok;
   };
 
   const updateField = (field: FieldSpec, nextVal: unknown) => {
@@ -119,8 +132,17 @@ export default function ExtPanel({
   const resetDraft = async () => {
     setValues({ ...savedValues });
     if (schema?.tuneEndpoint) {
-      pendingPatchRef.current = { ...savedValues };
-      await flushLiveTune();
+      const liveRestore: Record<string, unknown> = {};
+      for (const grp of schema.groups) {
+        for (const f of grp.fields) {
+          if (f.live && f.key in savedValues) {
+            liveRestore[f.key] = savedValues[f.key];
+          }
+        }
+      }
+      pendingPatchRef.current = liveRestore;
+      const ok = await flushLiveTune();
+      if (!ok) return;
     }
     setMsg({ kind: 'ok', text: '已撤销未保存修改并恢复实时画面' });
   };
@@ -165,7 +187,8 @@ export default function ExtPanel({
           </div>
         </div>
         <div class="row">
-          <button onClick={() => void resetDraft()} disabled={saving}>撤销草稿</button>
+          {isDirty && <span class="badge warn">有未保存修改</span>}
+          <button onClick={() => void resetDraft()} disabled={saving || !isDirty}>撤销草稿</button>
           <button class="primary" onClick={() => void saveConfig()} disabled={saving}>
             {saving ? '保存中...' : '保存至配置文件'}
           </button>
@@ -180,9 +203,13 @@ export default function ExtPanel({
           <div class="small muted">
             目标文件在你读取后已被其他程序修改。你的当前草稿已安全保留，请选择处理方式：
           </div>
-          <pre class="small" style={{ background: '#0c0f15', padding: '10px', borderRadius: '8px', overflow: 'auto', maxHeight: '180px' }}>
-            {conflict.currentDiskText || '(磁盘文件已为空或被删除)'}
-          </pre>
+          {conflict.diskDiffFromExpected ? (
+            <DiffView diff={conflict.diskDiffFromExpected} title="磁盘现状与当前草稿差异" />
+          ) : (
+            <pre class="small" style={{ background: '#0c0f15', padding: '10px', borderRadius: '8px', overflow: 'auto', maxHeight: '180px' }}>
+              {conflict.currentDiskText || '(磁盘文件已为空或被删除)'}
+            </pre>
+          )}
           <div class="row">
             <button onClick={() => void loadSchema()}>1. 放弃草稿并重载磁盘最新态</button>
             <button class="primary" onClick={() => void saveConfig(conflict.actualRevision)}>
@@ -249,8 +276,8 @@ export default function ExtPanel({
                       value={String(val ?? '')}
                       onChange={(e) => {
                         const raw = (e.target as HTMLSelectElement).value;
-                        const num = Number(raw);
-                        updateField(f, Number.isNaN(num) ? raw : num);
+                        const matched = (f.options || []).find((opt) => String(opt.value) === raw);
+                        updateField(f, matched ? matched.value : raw);
                       }}
                     >
                       {(f.options || []).map((opt) => (

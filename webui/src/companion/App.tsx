@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { bootstrapCompanionSession, compGet, compPost, pairWithCode } from './api';
+import {
+  bootstrapCompanionSession,
+  clearCompanionCsrf,
+  compGet,
+  compPost,
+  pairWithCode,
+  setCompanionUnauthorizedHandler,
+} from './api';
 import { RichTextView } from '../shared/RichTextView';
 import { formatTime, formatUnixTs, type PublicInstance, type RichText } from '../shared/types';
 
@@ -60,7 +67,7 @@ interface ManifestTab {
   endpoint?: string;
   detailEndpoint?: string;
   searchEndpoint?: string;
-  episodesEndpoint?: string;
+  childrenEndpoint?: string;
   selectEndpoint?: string;
   title?: string;
   emptyMessage?: string;
@@ -100,17 +107,14 @@ interface ThreadItem {
 interface ThreadListResp {
   status: 'loading' | 'ready' | 'unmatched' | 'conflict' | 'error';
   error?: string;
-  subjectTitle?: string;
-  episodeTitle?: string;
-  episodeSort?: number;
+  metaLabel?: string;
   sortMode: string;
   total: number;
-  threads: ThreadItem[];
+  items: ThreadItem[];
 }
 
 interface ArticleSummary {
-  id: number;
-  blogId: number;
+  itemId: number;
   author: string;
   title: string;
   summary: string;
@@ -121,27 +125,38 @@ interface ArticleSummary {
 interface ArticleListResp {
   status: 'loading' | 'ready' | 'unmatched' | 'conflict' | 'error';
   error?: string;
-  subjectTitle?: string;
+  metaLabel?: string;
   total: number;
   hasMore: boolean;
-  reviews: ArticleSummary[];
+  items: ArticleSummary[];
 }
 
 interface ArticleDetail {
-  blogId: number;
+  itemId: number;
   title: string;
   author: string;
   content: RichText;
   comments: ReplyItem[];
 }
 
+interface ChildPickItem {
+  itemId: number;
+  itemCode: string;
+  itemTitle: string;
+}
+
+const MAX_LOADING_POLLS = 8;
+
 export function App() {
   const [auth, setAuth] = useState<'loading' | 'ready' | 'pair'>('loading');
   const [pairCode, setPairCode] = useState('');
   const [pairErr, setPairErr] = useState('');
+  const [sseErr, setSseErr] = useState('');
+  const [actionErr, setActionErr] = useState('');
 
   const [instances, setInstances] = useState<PublicInstance[]>([]);
   const [selectedId, setSelectedId] = useState('');
+  const [selectedExtId, setSelectedExtId] = useState('');
   const [offlineReading, setOfflineReading] = useState(false);
 
   const [state, setState] = useState<CompanionState | null>(null);
@@ -152,53 +167,76 @@ export function App() {
   const [sortMode, setSortMode] = useState<'default' | 'hot' | 'latest'>('default');
   const [revealSpoilers, setRevealSpoilers] = useState(false);
   const [threads, setThreads] = useState<ThreadListResp | null>(null);
+  const [loadingPolls, setLoadingPolls] = useState(0);
 
   // Generic article-list / detail reader state (preserved in offline mode if mpv closes)
   const [articles, setArticles] = useState<ArticleListResp | null>(null);
   const [selectedArticle, setSelectedArticle] = useState<ArticleDetail | null>(null);
+  const selectedArticleRef = useRef<ArticleDetail | null>(null);
+  selectedArticleRef.current = selectedArticle;
+  const selectedIdRef = useRef<string>('');
+  selectedIdRef.current = selectedId;
 
   // Generic 1-level / 2-level search-picker state
   const [searchTarget, setSearchTarget] = useState('');
   const [searchKw, setSearchKw] = useState('');
   const [searchItems, setSearchItems] = useState<{ id: number; title: string; subtitle?: string }[]>([]);
   const [pickedGroup, setPickedGroup] = useState<{ id: number; title: string } | null>(null);
-  const [subItems, setSubItems] = useState<{ episodeId: number; episodeNumber: string; episodeTitle: string }[]>([]);
+  const [subItems, setSubItems] = useState<ChildPickItem[]>([]);
   const [searchMsg, setSearchMsg] = useState('');
 
   const esRef = useRef<EventSource | null>(null);
+  const sseFailCountRef = useRef(0);
   const clientSeqRef = useRef(0);
+  const pendingTuneRef = useRef<Record<string, unknown>>({});
+  const tuneTimerRef = useRef<number | null>(null);
+  const draggingUntilRef = useRef<number>(0);
 
   const activeInstance = useMemo(
     () => instances.find((i) => i.instanceId === selectedId) || null,
     [instances, selectedId],
   );
-  const primaryExt = activeInstance?.extensions?.[0] || null;
-  const extBase = activeInstance && primaryExt
-    ? `/api/companion/instances/${encodeURIComponent(activeInstance.instanceId)}/ext/${primaryExt.pluginId}`
+  const instanceExts = activeInstance?.extensions || [];
+  const activeExt = useMemo(
+    () => instanceExts.find((e) => e.pluginId === selectedExtId) || instanceExts[0] || null,
+    [instanceExts, selectedExtId],
+  );
+  const extBase = activeInstance && activeExt
+    ? `/api/companion/instances/${encodeURIComponent(activeInstance.instanceId)}/ext/${activeExt.pluginId}`
     : '';
 
-  const connectSSE = () => {
+  const closeSSE = () => {
     if (esRef.current) {
       esRef.current.close();
       esRef.current = null;
     }
+  };
+
+  const connectSSE = () => {
+    closeSSE();
+    sseFailCountRef.current = 0;
+    setSseErr('');
     const es = new EventSource('/api/companion/events');
     esRef.current = es;
+
     const handleInstances = (list: PublicInstance[]) => {
+      sseFailCountRef.current = 0;
+      setSseErr('');
       setInstances(list);
-      setSelectedId((prev) => {
-        if (prev && list.some((i) => i.instanceId === prev)) {
-          setOfflineReading(false);
-          return prev;
-        }
-        if (prev && selectedArticle) {
-          setOfflineReading(true);
-          return prev;
-        }
+      const curId = selectedIdRef.current;
+      if (curId && list.some((i) => i.instanceId === curId)) {
         setOfflineReading(false);
-        return list[0]?.instanceId || '';
-      });
+        return;
+      }
+      // Preserve offline reader cleanly using latest ref (no stale closure, no side-effects in state updater!)
+      if (curId && selectedArticleRef.current) {
+        setOfflineReading(true);
+        return;
+      }
+      setOfflineReading(false);
+      setSelectedId(list[0]?.instanceId || '');
     };
+
     es.addEventListener('snapshot', (ev) => {
       try {
         const d = JSON.parse((ev as MessageEvent).data);
@@ -211,14 +249,36 @@ export function App() {
         handleInstances(d.payload?.instances || []);
       } catch { /* ignore */ }
     });
+    es.onerror = () => {
+      sseFailCountRef.current += 1;
+      if (sseFailCountRef.current >= 3) {
+        closeSSE();
+        void compGet('/api/companion/session')
+          .then(() => {
+            setSseErr('与电脑端副屏连接已断开（可能已停止副屏或网络切换），请点击重试或重新配对。');
+          })
+          .catch(() => {
+            // 401 is intercepted globally by compGet -> returns cleanly to pairing screen.
+            setSseErr('与电脑端副屏连接已断开（可能已停止副屏或网络切换），请点击重试或重新配对。');
+          });
+      }
+    };
   };
 
   useEffect(() => {
-    const onPageHide = () => {
-      esRef.current?.close();
-      esRef.current = null;
-    };
+    const onPageHide = () => closeSSE();
     window.addEventListener('pagehide', onPageHide);
+    setCompanionUnauthorizedHandler(() => {
+      closeSSE();
+      clearCompanionCsrf();
+      setState(null);
+      setManifest(null);
+      setSelectedArticle(null);
+      setOfflineReading(false);
+      setPairErr('会话已断开或已被电脑端撤销，请重新扫码或输入配对码。');
+      setAuth('pair');
+    });
+
     (async () => {
       const r = await bootstrapCompanionSession();
       if (!r.ok) {
@@ -235,19 +295,28 @@ export function App() {
       connectSSE();
     })();
     return () => {
+      setCompanionUnauthorizedHandler(null);
       window.removeEventListener('pagehide', onPageHide);
+      if (tuneTimerRef.current !== null) window.clearTimeout(tuneTimerRef.current);
       onPageHide();
     };
   }, []);
 
   useEffect(() => {
+    if (activeExt && activeExt.pluginId !== selectedExtId) {
+      setSelectedExtId(activeExt.pluginId);
+    }
+  }, [activeExt?.pluginId]);
+
+  useEffect(() => {
     if (auth !== 'ready' || !selectedId || offlineReading) return;
     let alive = true;
     const refreshState = async () => {
+      if (Date.now() < draggingUntilRef.current) return;
       try {
         const st = await compGet<CompanionState>(`/api/companion/instances/${encodeURIComponent(selectedId)}/state`);
-        if (alive) setState(st);
-      } catch { /* handled by SSE */ }
+        if (alive && Date.now() >= draggingUntilRef.current) setState(st);
+      } catch { /* handled by 401 handler / SSE */ }
     };
     void refreshState();
     const timer = window.setInterval(() => {
@@ -260,14 +329,16 @@ export function App() {
   }, [auth, selectedId, offlineReading]);
 
   useEffect(() => {
-    if (!extBase || !primaryExt?.companionManifestEndpoint) {
+    if (!extBase || !activeExt?.companionManifestEndpoint) {
       setManifest(null);
+      setThreads(null);
+      setArticles(null);
       return;
     }
     let alive = true;
     (async () => {
       try {
-        const m = await compGet<CompanionManifest>(`${extBase}${primaryExt.companionManifestEndpoint}`);
+        const m = await compGet<CompanionManifest>(`${extBase}${activeExt.companionManifestEndpoint}`);
         if (!alive) return;
         setManifest(m);
         setActiveTabId((prev) => (m.tabs.some((t) => t.id === prev) ? prev : m.tabs[0]?.id || ''));
@@ -275,93 +346,134 @@ export function App() {
         if (pickerTab?.targets?.length) {
           setSearchTarget((prev) => (pickerTab.targets!.some((tg) => tg.id === prev) ? prev : pickerTab.targets![0].id));
         }
-      } catch { /* ignore */ }
+      } catch (e) {
+        if (alive) setActionErr(`加载扩展清单失败：${(e as Error).message}`);
+      }
     })();
     return () => { alive = false; };
-  }, [extBase, primaryExt?.companionManifestEndpoint]);
+  }, [extBase, activeExt?.companionManifestEndpoint]);
 
   const activeTab = manifest?.tabs.find((t) => t.id === activeTabId) || null;
   const activeSearchTarget = activeTab?.targets?.find((tg) => tg.id === searchTarget) || activeTab?.targets?.[0] || null;
 
   const loadThreads = async (refresh = false) => {
     if (!extBase || !activeTab?.endpoint) return;
+    setActionErr('');
     try {
       const q = `?sort=${sortMode}${refresh ? '&refresh=1' : ''}`;
       const data = await compGet<ThreadListResp>(`${extBase}${activeTab.endpoint}${q}`);
       setThreads(data);
+      if (data.status !== 'loading') setLoadingPolls(0);
     } catch (e) {
-      setThreads({ status: 'error', error: (e as Error).message, sortMode, total: 0, threads: [] });
+      setThreads({ status: 'error', error: (e as Error).message, sortMode, total: 0, items: [] });
     }
   };
 
   const loadArticles = async (more = false) => {
     if (!extBase || !activeTab?.endpoint) return;
+    setActionErr('');
     try {
       const data = await compGet<ArticleListResp>(`${extBase}${activeTab.endpoint}${more ? '?more=1' : ''}`);
       setArticles(data);
+      if (data.status !== 'loading') setLoadingPolls(0);
     } catch (e) {
-      setArticles({ status: 'error', error: (e as Error).message, total: 0, hasMore: false, reviews: [] });
+      setArticles({ status: 'error', error: (e as Error).message, total: 0, hasMore: false, items: [] });
     }
   };
 
   useEffect(() => {
     if (!activeTab || offlineReading) return;
+    setLoadingPolls(0);
     if (activeTab.primitive === 'thread-list') {
       void loadThreads(false);
     } else if (activeTab.primitive === 'article-list') {
       void loadArticles(false);
     }
-  }, [activeTab?.id, activeTab?.primitive, sortMode, selectedId, offlineReading]);
+  }, [activeTab?.id, activeTab?.primitive, sortMode, selectedId, activeExt?.pluginId, offlineReading]);
 
-  // Auto-recheck while extension lazy-loads remote metadata.
+  // Bounded auto-recheck while extension lazy-loads remote metadata (stops after MAX_LOADING_POLLS).
   useEffect(() => {
     if (threads?.status !== 'loading' && articles?.status !== 'loading') return;
+    if (loadingPolls >= MAX_LOADING_POLLS) return;
     const t = window.setTimeout(() => {
+      setLoadingPolls((n) => n + 1);
       if (activeTab?.primitive === 'thread-list') void loadThreads(false);
       if (activeTab?.primitive === 'article-list') void loadArticles(false);
     }, 1500);
     return () => window.clearTimeout(t);
-  }, [threads?.status, articles?.status, activeTab?.primitive]);
+  }, [threads?.status, articles?.status, activeTab?.primitive, loadingPolls]);
 
   const sendPlayback = async (action: string, value?: number) => {
     if (!selectedId || offlineReading) return;
+    setActionErr('');
     try {
       const next = await compPost<CompanionState>(
         `/api/companion/instances/${encodeURIComponent(selectedId)}/playback`,
         { action, value },
       );
       setState(next);
-    } catch { /* ignore */ }
+    } catch (e) {
+      setActionErr(`播控操作失败：${(e as Error).message}`);
+    }
   };
 
-  const sendQuickTune = async (patch: Record<string, unknown>) => {
+  const flushQuickTune = async () => {
     if (!extBase || !activeTab?.endpoint) return;
+    const patch = { ...pendingTuneRef.current };
+    if (Object.keys(patch).length === 0) return;
+    pendingTuneRef.current = {};
     const seq = ++clientSeqRef.current;
     try {
       const res = await compPost<{ state: CompanionState }>(`${extBase}${activeTab.endpoint}`, { ...patch, clientSeq: seq });
-      if (res.state) setState(res.state);
-    } catch { /* ignore */ }
+      if (res.state && seq === clientSeqRef.current && Object.keys(pendingTuneRef.current).length === 0) setState(res.state);
+    } catch (e) {
+      setActionErr(`微调失败：${(e as Error).message}`);
+    }
+  };
+
+  const queueQuickTune = (patch: Record<string, unknown>, immediate = false) => {
+    draggingUntilRef.current = Date.now() + 800;
+    setState((prev) => (prev ? { ...prev, ...patch } : prev));
+    pendingTuneRef.current = { ...pendingTuneRef.current, ...patch };
+    if (immediate) {
+      if (tuneTimerRef.current !== null) {
+        window.clearTimeout(tuneTimerRef.current);
+        tuneTimerRef.current = null;
+      }
+      void flushQuickTune();
+      return;
+    }
+    if (tuneTimerRef.current === null) {
+      tuneTimerRef.current = window.setTimeout(() => {
+        tuneTimerRef.current = null;
+        void flushQuickTune();
+      }, 100);
+    }
   };
 
   const handlePairSubmit = async (e: Event) => {
     e.preventDefault();
     setPairErr('');
-    const r = await pairWithCode(pairCode);
-    if (!r.ok) {
-      if (r.error === 'pairing_invalidated') {
-        setPairErr('错误次数达到 5 次，当前配对码已作废，请在电脑端点击「刷新配对码」重试。');
-      } else if (r.error === 'pairing_expired') {
-        setPairErr('配对码已过期，请在电脑端重新生成。');
-      } else {
-        setPairErr(`配对码不正确（剩余机会 ${r.attemptsRemaining ?? 0} 次）`);
+    try {
+      const r = await pairWithCode(pairCode);
+      if (!r.ok) {
+        if (r.error === 'pairing_invalidated') {
+          setPairErr('错误次数达到 5 次，当前配对码已作废，请在电脑端点击「刷新配对码」重试。');
+        } else if (r.error === 'pairing_expired') {
+          setPairErr('配对码已过期，请在电脑端重新生成。');
+        } else {
+          setPairErr(`配对码不正确（剩余机会 ${r.attemptsRemaining ?? 0} 次）`);
+        }
+        return;
       }
-      return;
+      setAuth('ready');
+      const res = await compGet<{ instances: PublicInstance[] }>('/api/companion/instances');
+      setInstances(res.instances || []);
+      if (res.instances?.[0]) setSelectedId(res.instances[0].instanceId);
+      connectSSE();
+    } catch (err) {
+      setPairErr(`网络异常：${(err as Error).message}`);
     }
-    setAuth('ready');
-    const res = await compGet<{ instances: PublicInstance[] }>('/api/companion/instances');
-    setInstances(res.instances || []);
-    if (res.instances?.[0]) setSelectedId(res.instances[0].instanceId);
-    connectSSE();
   };
 
   if (auth === 'loading') {
@@ -423,6 +535,36 @@ export function App() {
         )}
       </div>
 
+      {/* Multi-extension selector when an instance exposes >1 Companion extension */}
+      {instanceExts.length > 1 && !selectedArticle && (
+        <div class="row small" style={{ gap: '6px' }}>
+          <span class="muted">扩展：</span>
+          {instanceExts.map((ext) => (
+            <button
+              key={ext.pluginId}
+              class={activeExt?.pluginId === ext.pluginId ? 'primary' : ''}
+              onClick={() => setSelectedExtId(ext.pluginId)}
+            >
+              {ext.displayName}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {sseErr && (
+        <div class="banner err row between small">
+          <span>{sseErr}</span>
+          <button onClick={connectSSE}>重试连接</button>
+        </div>
+      )}
+
+      {actionErr && (
+        <div class="banner err row between small">
+          <span>{actionErr}</span>
+          <button onClick={() => setActionErr('')}>关闭</button>
+        </div>
+      )}
+
       {offlineReading && (
         <div class="banner row between small">
           <span>原 mpv 窗口已关闭，当前保留只读离线阅读模式。</span>
@@ -446,6 +588,13 @@ export function App() {
               {tab.label}
             </button>
           ))}
+        </div>
+      )}
+
+      {/* Plain mpv window without extensions */}
+      {activeInstance && instanceExts.length === 0 && !selectedArticle && (
+        <div class="card small muted">
+          当前窗口为纯净 mpv 实例，可直接使用底部遥控栏控制播放、暂停、跳转与音量。
         </div>
       )}
 
@@ -489,11 +638,18 @@ export function App() {
             </div>
             <div class="row" style={{ gap: '6px' }}>
               <button onClick={() => setRevealSpoilers((v) => !v)}>{revealSpoilers ? '隐剧透' : '显剧透'}</button>
-              <button onClick={() => void loadThreads(true)}>刷新</button>
+              <button onClick={() => { setLoadingPolls(0); void loadThreads(true); }}>刷新</button>
             </div>
           </div>
 
-          {threads?.status === 'loading' && <div class="card muted">正在自动匹配并加载内容...</div>}
+          {threads?.status === 'loading' && (
+            <div class="card row between muted">
+              <span>{loadingPolls >= MAX_LOADING_POLLS ? '匹配超时，请手动刷新或搜索绑定。' : '正在自动匹配并加载内容...'}</span>
+              {loadingPolls >= MAX_LOADING_POLLS && (
+                <button onClick={() => { setLoadingPolls(0); void loadThreads(true); }}>重试</button>
+              )}
+            </div>
+          )}
           {threads?.status === 'error' && <div class="banner err">{threads.error}</div>}
           {(threads?.status === 'unmatched' || threads?.status === 'conflict') && (
             <div class="card stack">
@@ -510,9 +666,9 @@ export function App() {
           {threads?.status === 'ready' && (
             <div class="stack">
               <div class="small muted">
-                {threads.subjectTitle} {threads.episodeSort ? `· #${threads.episodeSort}` : ''} {threads.episodeTitle}（共 {threads.total} 条）
+                {threads.metaLabel}（共 {threads.total} 条）
               </div>
-              {threads.threads.map((th) => (
+              {(threads.items || []).map((th) => (
                 <div key={th.id} class="card stack" style={{ gap: '8px' }}>
                   <div class="row between small muted">
                     <strong>{th.author}</strong>
@@ -539,7 +695,14 @@ export function App() {
       {/* Primitive: article-list */}
       {!selectedArticle && activeTab?.primitive === 'article-list' && (
         <div class="stack">
-          {articles?.status === 'loading' && <div class="card muted">正在加载文章列表...</div>}
+          {articles?.status === 'loading' && (
+            <div class="card row between muted">
+              <span>{loadingPolls >= MAX_LOADING_POLLS ? '加载超时，请手动重试。' : '正在加载文章列表...'}</span>
+              {loadingPolls >= MAX_LOADING_POLLS && (
+                <button onClick={() => { setLoadingPolls(0); void loadArticles(false); }}>重试</button>
+              )}
+            </div>
+          )}
           {articles?.status === 'error' && <div class="banner err">{articles.error}</div>}
           {(articles?.status === 'unmatched' || articles?.status === 'conflict') && (
             <div class="card stack">
@@ -551,15 +714,20 @@ export function App() {
           )}
           {articles?.status === 'ready' && (
             <div class="stack">
-              {articles.reviews.map((rv) => (
+              {(articles.items || []).map((rv) => (
                 <div
-                  key={rv.blogId}
+                  key={rv.itemId}
                   class="card stack"
                   style={{ cursor: 'pointer', gap: '6px' }}
                   onClick={async () => {
                     if (!extBase || !activeTab.detailEndpoint) return;
-                    const d = await compGet<ArticleDetail>(`${extBase}${activeTab.detailEndpoint}${rv.blogId}`);
-                    setSelectedArticle(d);
+                    setActionErr('');
+                    try {
+                      const d = await compGet<ArticleDetail>(`${extBase}${activeTab.detailEndpoint}${rv.itemId}`);
+                      setSelectedArticle(d);
+                    } catch (e) {
+                      setActionErr(`加载全文失败：${(e as Error).message}`);
+                    }
                   }}
                 >
                   <strong>{rv.title}</strong>
@@ -573,7 +741,7 @@ export function App() {
         </div>
       )}
 
-      {/* Primitive: search-picker (1-level or 2-level) */}
+      {/* Primitive: search-picker (1-level or 2-level, 100% neutral wire schema) */}
       {!selectedArticle && activeTab?.primitive === 'search-picker' && (
         <div class="card stack">
           {activeTab.targets && activeTab.targets.length > 0 && (
@@ -595,6 +763,7 @@ export function App() {
               e.preventDefault();
               if (!extBase || !activeTab.searchEndpoint || !searchKw.trim()) return;
               setSearchMsg('');
+              setActionErr('');
               setPickedGroup(null);
               try {
                 const res = await compPost<{ items: { id: number; title: string; subtitle?: string }[] }>(
@@ -625,25 +794,30 @@ export function App() {
                 <strong>选择子项：{pickedGroup.title}</strong>
                 <button onClick={() => setPickedGroup(null)}>{activeSearchTarget?.backLabel || '返回列表'}</button>
               </div>
-              {subItems.map((ep) => (
+              {subItems.map((ch) => (
                 <button
-                  key={ep.episodeId}
+                  key={ch.itemId}
                   style={{ textAlign: 'left' }}
                   onClick={async () => {
                     if (!extBase || !activeTab.selectEndpoint) return;
-                    await compPost(`${extBase}${activeTab.selectEndpoint}`, {
-                      target: activeSearchTarget?.id || '',
-                      animeId: pickedGroup.id,
-                      animeTitle: pickedGroup.title,
-                      episodeId: ep.episodeId,
-                      episodeNumber: ep.episodeNumber,
-                      episodeTitle: ep.episodeTitle,
-                    });
-                    setSearchMsg(`已绑定：${pickedGroup.title} · #${ep.episodeNumber}`);
-                    setPickedGroup(null);
+                    setActionErr('');
+                    try {
+                      await compPost(`${extBase}${activeTab.selectEndpoint}`, {
+                        target: activeSearchTarget?.id || '',
+                        groupId: pickedGroup.id,
+                        groupTitle: pickedGroup.title,
+                        itemId: ch.itemId,
+                        itemCode: ch.itemCode,
+                        itemTitle: ch.itemTitle,
+                      });
+                      setSearchMsg(`已绑定：${pickedGroup.title} · #${ch.itemCode}`);
+                      setPickedGroup(null);
+                    } catch (err) {
+                      setActionErr(`绑定失败：${(err as Error).message}`);
+                    }
                   }}
                 >
-                  #{ep.episodeNumber} · {ep.episodeTitle}
+                  #{ch.itemCode} · {ch.itemTitle}
                 </button>
               ))}
             </div>
@@ -655,22 +829,27 @@ export function App() {
                   style={{ textAlign: 'left' }}
                   onClick={async () => {
                     if (!extBase || !activeTab.selectEndpoint) return;
-                    if (activeSearchTarget?.twoLevel && activeTab.episodesEndpoint) {
-                      const res = await compGet<{ episodes: { episodeId: number; episodeNumber: string; episodeTitle: string }[] }>(
-                        `${extBase}${activeTab.episodesEndpoint}${it.id}`,
-                      );
-                      setPickedGroup({ id: it.id, title: it.title });
-                      setSubItems(res.episodes || []);
-                    } else {
-                      const field = activeSearchTarget?.selectField || 'subjectId';
-                      await compPost(`${extBase}${activeTab.selectEndpoint}`, {
-                        target: activeSearchTarget?.id || '',
-                        [field]: it.id,
-                      });
-                      setSearchMsg(`已绑定：${it.title}`);
-                      if (activeSearchTarget?.switchToTabId) {
-                        setActiveTabId(activeSearchTarget.switchToTabId);
+                    setActionErr('');
+                    try {
+                      if (activeSearchTarget?.twoLevel && activeTab.childrenEndpoint) {
+                        const res = await compGet<{ children: ChildPickItem[] }>(
+                          `${extBase}${activeTab.childrenEndpoint}${it.id}`,
+                        );
+                        setPickedGroup({ id: it.id, title: it.title });
+                        setSubItems(res.children || []);
+                      } else {
+                        const field = activeSearchTarget?.selectField || 'itemId';
+                        await compPost(`${extBase}${activeTab.selectEndpoint}`, {
+                          target: activeSearchTarget?.id || '',
+                          [field]: it.id,
+                        });
+                        setSearchMsg(`已绑定：${it.title}`);
+                        if (activeSearchTarget?.switchToTabId) {
+                          setActiveTabId(activeSearchTarget.switchToTabId);
+                        }
                       }
+                    } catch (err) {
+                      setActionErr(`操作失败：${(err as Error).message}`);
                     }
                   }}
                 >
@@ -683,7 +862,7 @@ export function App() {
         </div>
       )}
 
-      {/* Primitive: quick-sliders (in-memory only, 100% plugin-declared) */}
+      {/* Primitive: quick-sliders (in-memory only, 100ms throttled + drag suppression) */}
       {!selectedArticle && activeTab?.primitive === 'quick-sliders' && state && (
         <div class="card stack">
           <div class="row between">
@@ -695,7 +874,7 @@ export function App() {
                   <button
                     key={tg.key}
                     class={cur ? 'primary' : ''}
-                    onClick={() => void sendQuickTune({ [tg.key]: !cur })}
+                    onClick={() => queueQuickTune({ [tg.key]: !cur }, true)}
                   >
                     {cur ? tg.onLabel : tg.offLabel}
                   </button>
@@ -721,7 +900,7 @@ export function App() {
                   max={sl.max}
                   step={sl.step}
                   value={raw}
-                  onInput={(e) => void sendQuickTune({ [sl.key]: Number((e.target as HTMLInputElement).value) })}
+                  onInput={(e) => queueQuickTune({ [sl.key]: Number((e.target as HTMLInputElement).value) })}
                 />
               </div>
             );

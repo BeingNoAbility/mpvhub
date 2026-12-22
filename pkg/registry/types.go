@@ -11,6 +11,7 @@ const (
 	MaxIndexUncompressedBytes = 16 * 1024 * 1024  // 16 MiB anti-gzip-bomb limit
 	MaxArchiveUnpackedBytes   = 128 * 1024 * 1024 // 128 MiB unpacked safety limit
 	MaxArchiveEntries         = 2048
+	MaxIndexTTLDays           = 90 // upper bound on signature expiresAt - generatedAt
 )
 
 // SignatureEntry holds one Ed25519 signature bound to a keyId (supports dual-sign rotation).
@@ -129,6 +130,7 @@ type PackageManifest struct {
 	Requires        []string               `json:"requires,omitempty"` // package IDs
 	Artifacts       []ArtifactSpec         `json:"artifacts"`
 	MpvConfPatches  map[string]string      `json:"mpvConfPatches,omitempty"`
+	ShaderFiles     []string               `json:"shaderFiles,omitempty"` // ordered ~~/-relative GLSL shaders -> glsl-shaders-append
 	InputBindings   []mpvconf.InputBinding `json:"inputBindings,omitempty"`
 	ScriptOptsName  string                 `json:"scriptOptsName,omitempty"`
 	OptionsSchema   []OptionSchemaField    `json:"optionsSchema,omitempty"`
@@ -177,6 +179,7 @@ type LockedPackage struct {
 	Provides       []string               `json:"provides,omitempty"`
 	Files          []OwnedFile            `json:"files"`
 	MpvConfPatches map[string]string      `json:"mpvConfPatches,omitempty"`
+	ShaderFiles    []string               `json:"shaderFiles,omitempty"`
 	InputBindings  []mpvconf.InputBinding `json:"inputBindings,omitempty"`
 	ScriptOptsName string                 `json:"scriptOptsName,omitempty"`
 	DisabledDir    string                 `json:"disabledDir,omitempty"`

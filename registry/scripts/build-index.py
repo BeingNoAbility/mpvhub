@@ -2,7 +2,7 @@
 """
 Thin YAML -> canonical RegistryIndex JSON + JSON Schema validator.
 All deterministic .tar.gz packing, static Lua risk scanning, and Ed25519 signing
-live strictly inside the zero-dep Go binary `daemon/cmd/mpvhub-regtool` (single source of truth).
+live strictly inside the zero-dep Go binary `cmd/mpvhub-regtool` (single source of truth).
 """
 import argparse
 import glob
@@ -22,6 +22,7 @@ def main():
     p.add_argument("--registry-dir", default="registry", help="Root registry directory")
     p.add_argument("--out", required=True, help="Output canonical raw JSON path for mpvhub-regtool build-index")
     p.add_argument("--validate-schema", action="store_true", help="Validate manifests & recipes against JSON Schemas")
+    p.add_argument("--draft", action="store_true", help="Allow empty artifacts: [] during pre-release catalog authoring")
     args = p.parse_args()
 
     pkg_validator = None
@@ -29,6 +30,8 @@ def main():
     if args.validate_schema:
         from jsonschema import Draft202012Validator
         pkg_schema = json.load(open(os.path.join(args.registry_dir, "schema", "mpv-pkg.schema.json"), encoding="utf-8"))
+        if args.draft:
+            pkg_schema.get("properties", {}).get("artifacts", {}).pop("minItems", None)
         Draft202012Validator.check_schema(pkg_schema)
         pkg_validator = Draft202012Validator(pkg_schema)
 

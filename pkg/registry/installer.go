@@ -66,12 +66,38 @@ func classifyFileKind(rel string) string {
 		return "script"
 	case strings.HasPrefix(r, "script-opts/"):
 		return "script-opts"
+	case strings.HasPrefix(r, "script-modules/"):
+		return "script-module"
 	case strings.HasPrefix(r, "shaders/"):
 		return "shader"
 	case strings.HasPrefix(r, "fonts/"):
 		return "font"
 	default:
 		return "other"
+	}
+}
+
+// isAllowedPackageInstallPath enforces that extracted package files may ONLY land inside standard
+// mpv plugin/asset directories (never root mpv.conf / input.conf / .mpvhub/* or hidden dot-dirs).
+func isAllowedPackageInstallPath(rel string) bool {
+	r := filepath.ToSlash(strings.TrimSpace(rel))
+	if r == "" || strings.HasPrefix(r, "/") || strings.Contains(r, "..") {
+		return false
+	}
+	parts := strings.Split(r, "/")
+	if len(parts) < 2 {
+		return false
+	}
+	for _, seg := range parts {
+		if seg == "" || strings.HasPrefix(seg, ".") {
+			return false
+		}
+	}
+	switch parts[0] {
+	case "scripts", "script-opts", "script-modules", "shaders", "fonts":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -146,10 +172,11 @@ func RecomputeManagedConfigs(mpvConfigDir string, lf Lockfile, extraGlobalOpts m
 		if lp.Status != "enabled" {
 			continue
 		}
-		if len(lp.MpvConfPatches) > 0 {
+		if len(lp.MpvConfPatches) > 0 || len(lp.ShaderFiles) > 0 {
 			patches = append(patches, mpvconf.PluginPatch{
-				PluginID: lp.ID,
-				Options:  lp.MpvConfPatches,
+				PluginID:    lp.ID,
+				Options:     lp.MpvConfPatches,
+				ShaderFiles: lp.ShaderFiles,
 			})
 		}
 		bindings = append(bindings, lp.InputBindings...)
@@ -161,8 +188,14 @@ func RecomputeManagedConfigs(mpvConfigDir string, lf Lockfile, extraGlobalOpts m
 		Profiles:      curState.Profiles,
 	}
 	mpvConfBytes = mpvconf.MountManagedAnchor(userMpvRaw)
-	managedBytes = mpvconf.RenderManagedMpvConf(nextState)
-	inputConfBytes = mpvconf.UpdateInputConf(curInputRaw, bindings)
+	managedBytes, err = mpvconf.RenderManagedMpvConf(nextState)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	inputConfBytes, err = mpvconf.UpdateInputConf(curInputRaw, bindings)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	return mpvConfBytes, managedBytes, inputConfBytes, nil
 }
 
@@ -196,13 +229,9 @@ func downloadArtifact(ctx context.Context, source TapConfig, art ArtifactSpec, d
 	}
 	var lastErr error
 	for _, u := range urls {
-		raw, err := fetchRawResource(ctx, u, MaxArchiveUnpackedBytes)
-		if err != nil {
+		if err := downloadToFileStream(ctx, u, dstFile, MaxArchiveUnpackedBytes); err != nil {
 			lastErr = err
 			continue
-		}
-		if err := os.WriteFile(dstFile, raw, 0o600); err != nil {
-			return err
 		}
 		return nil
 	}
@@ -225,6 +254,9 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 		}
 	}
 
+	if err := validateOptionMap("change-plan", plan.ManagedOptions); err != nil {
+		return LoadLockfile(opts.MpvConfigDir), err
+	}
 	byID := make(map[string]PackageManifest, len(index.Packages))
 	for _, p := range index.Packages {
 		byID[p.ID] = p
@@ -238,7 +270,7 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 		return lf, err
 	}
 
-	// Track newly created files and moved files so any failure rolls back 100% cleanly!
+	// Track newly created, moved, and trashed files so any failure rolls back 100% atomically!
 	var createdFiles []string
 	type movedRecord struct{ from, to string }
 	var movedFiles []movedRecord
@@ -279,7 +311,45 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 	}
 	defer os.RemoveAll(stagingRoot)
 
-	// 1. Execute disable actions (slot conflicts)
+	trashCounter := 0
+	moveToTrash := func(absPath string) error {
+		if _, serr := os.Stat(absPath); serr != nil {
+			return nil
+		}
+		trashCounter++
+		trashDst := filepath.Join(stagingRoot, "trash", fmt.Sprintf("%04d_%s", trashCounter, filepath.Base(absPath)))
+		if merr := os.MkdirAll(filepath.Dir(trashDst), 0o700); merr != nil {
+			return merr
+		}
+		if rerr := os.Rename(absPath, trashDst); rerr != nil {
+			// Cross-device fallback: copy into trash then remove original
+			raw, rerr2 := os.ReadFile(absPath)
+			if rerr2 != nil {
+				return rerr
+			}
+			st, _ := os.Stat(absPath)
+			mode := os.FileMode(0o644)
+			if st != nil {
+				mode = st.Mode().Perm()
+			}
+			if werr := os.WriteFile(trashDst, raw, mode); werr != nil {
+				return werr
+			}
+			if rmErr := os.Remove(absPath); rmErr != nil {
+				return rmErr
+			}
+			backedUpOverwrites = append(backedUpOverwrites, struct {
+				dst  string
+				data []byte
+				mode os.FileMode
+			}{dst: absPath, data: raw, mode: mode})
+			return nil
+		}
+		movedFiles = append(movedFiles, movedRecord{from: absPath, to: trashDst})
+		return nil
+	}
+
+	// 1. Execute disable actions (explicit or slot conflicts)
 	for _, act := range plan.Actions {
 		if act.Kind != "disable" {
 			continue
@@ -315,8 +385,54 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 		lf.Packages[act.PackageID] = lp
 	}
 
-	// 2. Execute install / upgrade actions
+	// 1b. Execute enable actions (restoring previously disabled scripts cleanly inside the same transaction)
 	for _, act := range plan.Actions {
+		if act.Kind != "enable" {
+			continue
+		}
+		lp, ok := lf.Packages[act.PackageID]
+		if !ok || lp.Status == "enabled" {
+			continue
+		}
+		progress("enable", act.PackageID)
+		if lp.DisabledDir != "" {
+			disAbs := filepath.Join(opts.MpvConfigDir, filepath.FromSlash(lp.DisabledDir))
+			for _, f := range lp.Files {
+				if f.Kind != "script" {
+					continue
+				}
+				src := filepath.Join(disAbs, filepath.FromSlash(f.Path))
+				dst := filepath.Join(opts.MpvConfigDir, filepath.FromSlash(f.Path))
+				if _, serr := os.Stat(src); serr != nil {
+					continue
+				}
+				if merr := os.MkdirAll(filepath.Dir(dst), 0o755); merr != nil {
+					rollbackAll()
+					return lf, merr
+				}
+				if rerr := os.Rename(src, dst); rerr != nil {
+					rollbackAll()
+					return lf, rerr
+				}
+				movedFiles = append(movedFiles, movedRecord{from: src, to: dst})
+			}
+		}
+		lp.Status = "enabled"
+		lp.DisabledDir = ""
+		lf.Packages[act.PackageID] = lp
+		if pkg, hasManifest := byID[act.PackageID]; hasManifest {
+			for _, depID := range pkg.Requires {
+				if dep, ok := lf.Packages[depID]; ok && !containsStr(dep.RequiredBy, pkg.ID) {
+					dep.RequiredBy = append(dep.RequiredBy, pkg.ID)
+					sort.Strings(dep.RequiredBy)
+					lf.Packages[depID] = dep
+				}
+			}
+		}
+	}
+
+	// 2. Execute install / upgrade actions
+	for actIdx, act := range plan.Actions {
 		if act.Kind != "install" && act.Kind != "upgrade" {
 			continue
 		}
@@ -325,35 +441,83 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 			rollbackAll()
 			return lf, fmt.Errorf("missing manifest for %s", act.PackageID)
 		}
+		if err := ValidatePackageManifest(pkg); err != nil {
+			rollbackAll()
+			return lf, err
+		}
 		art, err := SelectArtifact(pkg, runtime.GOOS, runtime.GOARCH)
 		if err != nil {
 			rollbackAll()
 			return lf, err
 		}
+		normFmt, err := NormalizeArchiveFormat(art.Format)
+		if err != nil {
+			rollbackAll()
+			return lf, err
+		}
 		progress("download", pkg.ID+"@"+pkg.Version)
-		archPath := filepath.Join(stagingRoot, strings.ReplaceAll(pkg.ID, "/", "_")+"."+nonEmpty(art.Format, "tar.gz"))
+		archExt := ".tar.gz"
+		if normFmt == "zip" {
+			archExt = ".zip"
+		}
+		archPath := filepath.Join(stagingRoot, fmt.Sprintf("pkg-%04d%s", actIdx, archExt))
+		cleanStage := filepath.Clean(stagingRoot) + string(filepath.Separator)
+		if !strings.HasPrefix(filepath.Clean(archPath), cleanStage) {
+			rollbackAll()
+			return lf, fmt.Errorf("security block: staging archive path escaped stagingRoot")
+		}
 		if err := downloadArtifact(ctx, source, *art, archPath); err != nil {
 			rollbackAll()
 			return lf, fmt.Errorf("download %s: %w", pkg.ID, err)
 		}
 
-		extractDir := filepath.Join(stagingRoot, "u_"+strings.ReplaceAll(pkg.ID, "/", "_"))
+		extractDir := filepath.Join(stagingRoot, fmt.Sprintf("u-%04d", actIdx))
 		progress("verify", pkg.ID)
-		extracted, err := VerifyAndExtract(archPath, art.SHA256, art.Format, extractDir, art.Executables)
+		extracted, err := VerifyAndExtract(archPath, art.SHA256, normFmt, extractDir, art.Executables)
 		if err != nil {
 			rollbackAll()
 			return lf, fmt.Errorf("verify/extract %s: %w", pkg.ID, err)
 		}
+		for _, ef := range extracted {
+			if !isAllowedPackageInstallPath(ef.RelPath) {
+				rollbackAll()
+				return lf, fmt.Errorf("security block: %s archive entry %q is outside allowed package directories (scripts/, script-opts/, script-modules/, shaders/, fonts/)", pkg.ID, ef.RelPath)
+			}
+		}
 
-		// Local static risk re-scan to guarantee zero undeclared binaries
+		// Local static risk re-scan: EVERY compiled native binary must be explicitly whitelisted in art.Executables!
 		scanRep, err := ScanDirectory(extractDir)
 		if err != nil {
 			rollbackAll()
 			return lf, err
 		}
-		if scanRep.HasNativeBinary && len(art.Executables) == 0 && !containsStr(pkg.RiskBadges, "native-binary") {
-			rollbackAll()
-			return lf, fmt.Errorf("security block: %s contains undeclared native binary", pkg.ID)
+		execAllow := make(map[string]bool, len(art.Executables))
+		for _, ex := range art.Executables {
+			execAllow[filepath.ToSlash(filepath.Clean(strings.TrimSpace(ex)))] = true
+		}
+		for _, finding := range scanRep.Findings {
+			if finding.Rule == "compiled-binary" {
+				norm := filepath.ToSlash(filepath.Clean(finding.File))
+				if !execAllow[norm] {
+					rollbackAll()
+					return lf, fmt.Errorf("security block: %s contains undeclared native binary %q", pkg.ID, norm)
+				}
+			}
+		}
+
+		// Verify every declared ShaderFiles entry belongs to files actually extracted from THIS package!
+		if len(pkg.ShaderFiles) > 0 {
+			extractedSet := make(map[string]bool, len(extracted))
+			for _, ef := range extracted {
+				extractedSet[ef.RelPath] = true
+			}
+			for _, sh := range pkg.ShaderFiles {
+				rel := strings.TrimPrefix(strings.TrimSpace(sh), "~~/")
+				if !extractedSet[rel] {
+					rollbackAll()
+					return lf, fmt.Errorf("security block: %s declares shaderFile %q not present in package archive", pkg.ID, sh)
+				}
+			}
 		}
 
 		prevPkg, hadPrev := lf.Packages[pkg.ID]
@@ -442,11 +606,8 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 			})
 		}
 
-		// Clean up obsolete files from older version of this package (excluding user-modified script-opts)
+		// Clean up obsolete files from older version of this package (reversible via stagingRoot/trash!)
 		if hadPrev {
-			if prevPkg.DisabledDir != "" {
-				_ = os.RemoveAll(filepath.Join(opts.MpvConfigDir, filepath.FromSlash(prevPkg.DisabledDir)))
-			}
 			newSet := make(map[string]bool, len(newOwned))
 			for _, nf := range newOwned {
 				newSet[nf.Path] = true
@@ -456,7 +617,10 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 					continue
 				}
 				oldAbs := filepath.Join(opts.MpvConfigDir, filepath.FromSlash(oldF.Path))
-				_ = os.Remove(oldAbs)
+				if err := moveToTrash(oldAbs); err != nil {
+					rollbackAll()
+					return lf, err
+				}
 				delete(ownerOf, oldF.Path)
 			}
 		}
@@ -471,13 +635,20 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 			Provides:       pkg.Provides,
 			Files:          newOwned,
 			MpvConfPatches: pkg.MpvConfPatches,
+			ShaderFiles:    pkg.ShaderFiles,
 			InputBindings:  pkg.InputBindings,
 			ScriptOptsName: pkg.ScriptOptsName,
 			InstalledAt:    time.Now().UnixMilli(),
 		}
 		lf.Packages[pkg.ID] = lp
 
-		// Update RequiredBy references on dependencies
+		// Rebuild RequiredBy references cleanly (removing stale deps from previous version first!)
+		for id, other := range lf.Packages {
+			if containsStr(other.RequiredBy, pkg.ID) {
+				other.RequiredBy = removeStr(other.RequiredBy, pkg.ID)
+				lf.Packages[id] = other
+			}
+		}
 		for _, depID := range pkg.Requires {
 			if dep, ok := lf.Packages[depID]; ok && !containsStr(dep.RequiredBy, pkg.ID) {
 				dep.RequiredBy = append(dep.RequiredBy, pkg.ID)
@@ -487,7 +658,8 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 		}
 	}
 
-	// 3. Execute remove actions (preserve user-modified script-opts!)
+	// 3. Execute remove actions (preserve user-modified script-opts; reversible via stagingRoot/trash!)
+	var cleanupDirsAfterCommit []string
 	for _, act := range plan.Actions {
 		if act.Kind != "remove" {
 			continue
@@ -508,11 +680,13 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 					continue
 				}
 			}
-			_ = os.Remove(target)
-			pruneEmptyParentDirs(filepath.Dir(target), opts.MpvConfigDir)
+			if err := moveToTrash(target); err != nil {
+				rollbackAll()
+				return lf, err
+			}
 		}
 		if lp.DisabledDir != "" {
-			_ = os.RemoveAll(filepath.Join(opts.MpvConfigDir, filepath.FromSlash(lp.DisabledDir)))
+			cleanupDirsAfterCommit = append(cleanupDirsAfterCommit, filepath.Join(opts.MpvConfigDir, filepath.FromSlash(lp.DisabledDir)))
 		}
 		delete(lf.Packages, act.PackageID)
 		for id, other := range lf.Packages {
@@ -523,6 +697,8 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 
 	// 4. Declaratively regenerate managed.mpv.conf + mpv.conf anchor + input.conf
 	progress("configure", "regenerating managed.mpv.conf & input.conf")
+	prevMpvRaw, _, _ := mpvconf.ReadFileWithRevision(filepath.Join(opts.MpvConfigDir, "mpv.conf"))
+	prevManagedRaw, _, _ := mpvconf.ReadFileWithRevision(filepath.Join(opts.MpvConfigDir, filepath.FromSlash(mpvconf.ManagedRelPath)))
 	prevInputRaw, _, _ := mpvconf.ReadFileWithRevision(filepath.Join(opts.MpvConfigDir, "input.conf"))
 	nextMpvConf, nextManaged, nextInput, err := RecomputeManagedConfigs(opts.MpvConfigDir, lf, plan.ManagedOptions)
 	if err != nil {
@@ -539,7 +715,7 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 	// 6. Real mpv Dry-run verification BEFORE committing!
 	if opts.MpvBin != "" {
 		progress("dry-run", "validating with mpv")
-		dr, derr := mpvenv.DryRunConfig(ctx, opts.MpvBin, string(nextMpvConf), string(nextManaged))
+		dr, derr := mpvenv.DryRunConfigDiff(ctx, opts.MpvBin, opts.MpvConfigDir, string(prevMpvRaw), string(prevManagedRaw), string(nextMpvConf), string(nextManaged))
 		if derr != nil {
 			rollbackAll()
 			return lf, derr
@@ -570,87 +746,37 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 		return lf, err
 	}
 
+	// Post-commit cleanup of now-empty disabled dirs & parent dirs
+	for _, d := range cleanupDirsAfterCommit {
+		_ = os.RemoveAll(d)
+	}
+	for _, act := range plan.Actions {
+		if act.Kind == "enable" || act.Kind == "upgrade" {
+			_ = os.RemoveAll(filepath.Join(opts.MpvConfigDir, filepath.FromSlash(safeDisabledSubdir(act.PackageID))))
+		}
+	}
+	for _, m := range movedFiles {
+		pruneEmptyParentDirs(filepath.Dir(m.from), opts.MpvConfigDir)
+	}
+
 	progress("done", "complete")
 	return lf, nil
 }
 
-// SetPackageEnabled enables or disables an already-installed package cleanly (moving ONLY scripts/ entrypoints).
+// SetPackageEnabled delegates directly to PlanToggle + ApplyChangePlan (single transactional engine).
 func SetPackageEnabled(ctx context.Context, mpvConfigDir, mpvBin, pkgID string, enable bool) (Lockfile, error) {
 	lf := LoadLockfile(mpvConfigDir)
-	lp, ok := lf.Packages[pkgID]
-	if !ok {
-		return lf, fmt.Errorf("package %q is not installed", pkgID)
+	plan, err := PlanToggle(lf, pkgID, enable)
+	if err != nil {
+		return lf, err
 	}
-	if (enable && lp.Status == "enabled") || (!enable && lp.Status == "disabled") {
+	if len(plan.Actions) == 0 {
 		return lf, nil
 	}
-
-	snap, _ := mpvconf.CreateSnapshot(mpvConfigDir, "", fmt.Sprintf("toggle-%s-%v", pkgID, enable), []string{
-		"mpv.conf", mpvconf.ManagedRelPath, "input.conf", LockfileRelPath,
-	})
-
-	if enable {
-		if lp.DisabledDir != "" {
-			disAbs := filepath.Join(mpvConfigDir, filepath.FromSlash(lp.DisabledDir))
-			for _, f := range lp.Files {
-				if f.Kind != "script" {
-					continue
-				}
-				src := filepath.Join(disAbs, filepath.FromSlash(f.Path))
-				dst := filepath.Join(mpvConfigDir, filepath.FromSlash(f.Path))
-				if _, err := os.Stat(src); err == nil {
-					_ = os.MkdirAll(filepath.Dir(dst), 0o755)
-					if rerr := os.Rename(src, dst); rerr != nil {
-						return lf, rerr
-					}
-				}
-			}
-			_ = os.RemoveAll(disAbs)
-		}
-		lp.Status = "enabled"
-		lp.DisabledDir = ""
-	} else {
-		disRel := safeDisabledSubdir(pkgID)
-		disAbs := filepath.Join(mpvConfigDir, filepath.FromSlash(disRel))
-		for _, f := range lp.Files {
-			if f.Kind != "script" {
-				continue
-			}
-			src := filepath.Join(mpvConfigDir, filepath.FromSlash(f.Path))
-			dst := filepath.Join(disAbs, filepath.FromSlash(f.Path))
-			if _, err := os.Stat(src); err == nil {
-				_ = os.MkdirAll(filepath.Dir(dst), 0o755)
-				if rerr := os.Rename(src, dst); rerr != nil {
-					return lf, rerr
-				}
-			}
-		}
-		lp.Status = "disabled"
-		lp.DisabledDir = disRel
-	}
-	lf.Packages[pkgID] = lp
-
-	prevInputRaw, _, _ := mpvconf.ReadFileWithRevision(filepath.Join(mpvConfigDir, "input.conf"))
-	nextMpvConf, nextManaged, nextInput, err := RecomputeManagedConfigs(mpvConfigDir, lf, nil)
-	if err != nil {
-		_, _ = mpvconf.RollbackSnapshot(mpvConfigDir, snap.ID)
-		return lf, err
-	}
-	if mpvBin != "" {
-		if dr, derr := mpvenv.DryRunConfig(ctx, mpvBin, string(nextMpvConf), string(nextManaged)); derr != nil || !dr.OK {
-			_, _ = mpvconf.RollbackSnapshot(mpvConfigDir, snap.ID)
-			return lf, fmt.Errorf("dry-run failed after toggle: %v %+v", derr, dr.Issues)
-		}
-	}
-	_, _ = mpvconf.AtomicWriteFile(filepath.Join(mpvConfigDir, filepath.FromSlash(mpvconf.ManagedRelPath)), nextManaged)
-	_, _ = mpvconf.AtomicWriteFile(filepath.Join(mpvConfigDir, "mpv.conf"), nextMpvConf)
-	if string(nextInput) != string(prevInputRaw) {
-		_, _ = mpvconf.AtomicWriteFile(filepath.Join(mpvConfigDir, "input.conf"), nextInput)
-	}
-	if err := SaveLockfile(mpvConfigDir, lf); err != nil {
-		return lf, err
-	}
-	return lf, nil
+	return ApplyChangePlan(ctx, ApplyOptions{
+		MpvConfigDir: mpvConfigDir,
+		MpvBin:       mpvBin,
+	}, RegistryIndex{}, TapConfig{}, plan)
 }
 
 func pruneEmptyParentDirs(dir, stopAt string) {

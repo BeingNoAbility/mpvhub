@@ -30,6 +30,16 @@ type ExtractedFile struct {
 // PackDeterministicTarGz builds a 100% byte-for-byte reproducible .tar.gz from srcDir
 // (mtime=0, uid=gid=0, sorted lexical paths, zero gzip header timestamp).
 func PackDeterministicTarGz(srcDir, dstPath string) (string, int64, error) {
+	return PackDeterministicTarGzWithPrefix(srcDir, dstPath, "")
+}
+
+// PackDeterministicTarGzWithPrefix packs srcDir into a deterministic .tar.gz, optionally prepending
+// a normalized path prefix (e.g. "scripts") to every entry so archives match ~~/ root layout.
+func PackDeterministicTarGzWithPrefix(srcDir, dstPath, prefix string) (string, int64, error) {
+	cleanPrefix := strings.Trim(filepath.ToSlash(strings.TrimSpace(prefix)), "/")
+	if strings.Contains(cleanPrefix, "..") {
+		return "", 0, fmt.Errorf("invalid archive prefix %q", prefix)
+	}
 	var rels []string
 	err := filepath.WalkDir(srcDir, func(p string, d fs.DirEntry, werr error) error {
 		if werr != nil {
@@ -95,8 +105,12 @@ func PackDeterministicTarGz(srcDir, dstPath string) (string, int64, error) {
 		if st.Mode()&0o111 != 0 {
 			mode = 0o755
 		}
+		entryName := rel
+		if cleanPrefix != "" {
+			entryName = cleanPrefix + "/" + rel
+		}
 		hdr := &tar.Header{
-			Name:     rel,
+			Name:     entryName,
 			Mode:     mode,
 			Size:     int64(len(raw)),
 			ModTime:  time.Unix(0, 0).UTC(),
@@ -229,6 +243,7 @@ func extractTarGz(archivePath, destDir string, execSet map[string]bool) ([]Extra
 
 	var out []ExtractedFile
 	var totalBytes int64
+	seen := make(map[string]bool)
 	entries := 0
 	for {
 		hdr, err := tr.Next()
@@ -262,7 +277,12 @@ func extractTarGz(archivePath, destDir string, execSet map[string]bool) ([]Extra
 		if err != nil {
 			return nil, err
 		}
-		if hdr.Size < 0 || totalBytes+hdr.Size > MaxArchiveUnpackedBytes {
+		lowRel := strings.ToLower(rel)
+		if seen[lowRel] {
+			return nil, fmt.Errorf("duplicate archive entry blocked (archive shadowing): %q", rel)
+		}
+		seen[lowRel] = true
+		if hdr.Size < 0 || hdr.Size > MaxArchiveUnpackedBytes-totalBytes {
 			return nil, fmt.Errorf("archive unpacked size exceeds limit (%d bytes)", MaxArchiveUnpackedBytes)
 		}
 		ef, err := writeSafeExtractedFile(destDir, rel, io.LimitReader(tr, MaxArchiveUnpackedBytes-totalBytes+1), execSet[rel])
@@ -290,9 +310,11 @@ func extractZip(archivePath, destDir string, execSet map[string]bool) ([]Extract
 
 	var out []ExtractedFile
 	var totalBytes int64
+	seen := make(map[string]bool)
 	for _, zf := range zr.File {
-		if zf.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("zip entry %q rejected (symlink disallowed)", zf.Name)
+		mode := zf.Mode()
+		if mode&(os.ModeSymlink|os.ModeDevice|os.ModeCharDevice|os.ModeNamedPipe|os.ModeSocket) != 0 {
+			return nil, fmt.Errorf("zip entry %q rejected (disallowed special file mode %v)", zf.Name, mode)
 		}
 		if zf.FileInfo().IsDir() {
 			if _, err := sanitizeArchiveRelPath(zf.Name); err != nil {
@@ -304,6 +326,11 @@ func extractZip(archivePath, destDir string, execSet map[string]bool) ([]Extract
 		if err != nil {
 			return nil, err
 		}
+		lowRel := strings.ToLower(rel)
+		if seen[lowRel] {
+			return nil, fmt.Errorf("duplicate zip entry blocked (archive shadowing): %q", rel)
+		}
+		seen[lowRel] = true
 		rc, err := zf.Open()
 		if err != nil {
 			return nil, err

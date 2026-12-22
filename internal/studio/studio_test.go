@@ -47,8 +47,9 @@ func TestAtomicWritePreservesSymlinkAndEnforcesCAS(t *testing.T) {
 		t.Fatalf("ReadFileWithRevision failed: rev=%+v err=%v", rev1, err)
 	}
 
+	mpvRoot := filepath.Join(td, "mpv")
 	// Write with matching CAS succeeds and preserves symlink
-	rev2, conflict, err := studio.AtomicWriteWithCAS(linkPath, snapDir, []byte(`{"overlayOpacity":0.5}`), &rev1)
+	rev2, conflict, err := studio.AtomicWriteWithCAS(mpvRoot, linkPath, snapDir, []byte(`{"overlayOpacity":0.5}`), &rev1)
 	if err != nil || conflict != nil {
 		t.Fatalf("expected clean CAS write: conflict=%+v err=%v", conflict, err)
 	}
@@ -66,7 +67,7 @@ func TestAtomicWritePreservesSymlinkAndEnforcesCAS(t *testing.T) {
 	}
 
 	// Stale rev1 must trigger CAS conflict (409)
-	_, conflict2, err := studio.AtomicWriteWithCAS(linkPath, snapDir, []byte(`{"overlayOpacity":0.9}`), &rev1)
+	_, conflict2, err := studio.AtomicWriteWithCAS(mpvRoot, linkPath, snapDir, []byte(`{"overlayOpacity":0.9}`), &rev1)
 	if err != nil || conflict2 == nil {
 		t.Fatalf("expected CAS conflict on stale revision, got conflict=%+v err=%v", conflict2, err)
 	}
@@ -83,6 +84,18 @@ func TestResolveSafeScriptOptsPathBlocksTraversal(t *testing.T) {
 	for _, bad := range []string{"../mpv.conf", "script-opts/../../etc/passwd", "scripts/evil.lua"} {
 		if _, err := studio.ResolveSafeScriptOptsPath(base, bad); err == nil {
 			t.Fatalf("traversal path %q should have been blocked", bad)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		outside := filepath.Join(t.TempDir(), "outside.json")
+		_ = os.WriteFile(outside, []byte("{}"), 0o644)
+		_ = os.MkdirAll(filepath.Join(base, "script-opts"), 0o755)
+		escapeLink := filepath.Join(base, "script-opts", "escape.json")
+		if err := os.Symlink(outside, escapeLink); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := studio.ResolveSafeScriptOptsPath(base, "script-opts/escape.json"); err == nil {
+			t.Fatal("symlink escaping outside script-opts/ MUST be blocked by EvalSymlinks check!")
 		}
 	}
 }

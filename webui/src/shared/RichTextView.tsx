@@ -6,6 +6,19 @@ function isSafeHttpUrl(url?: string): boolean {
   return !!url && /^https?:\/\//i.test(url.trim());
 }
 
+const SAFE_COLOR_NAMES = new Set([
+  'black', 'white', 'red', 'green', 'blue', 'yellow', 'orange', 'purple', 'pink',
+  'cyan', 'magenta', 'gray', 'grey', 'silver', 'gold', 'brown', 'navy', 'teal', 'lime', 'olive', 'maroon',
+]);
+
+function safeCssColor(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const s = raw.trim();
+  if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(s)) return s;
+  if (SAFE_COLOR_NAMES.has(s.toLowerCase())) return s.toLowerCase();
+  return undefined;
+}
+
 function SpoilerSpan({ children, globalReveal }: { children: VNode[]; globalReveal: boolean }) {
   const [localReveal, setLocalReveal] = useState(false);
   const revealed = globalReveal || localReveal;
@@ -67,8 +80,10 @@ function renderNode(node: RichTextNode, idx: number, globalReveal: boolean): VNo
           return <blockquote key={idx} class="rt-quote">{children}</blockquote>;
         case 'SPOILER':
           return <SpoilerSpan key={idx} globalReveal={globalReveal}>{children}</SpoilerSpan>;
-        case 'COLOR':
-          return <span key={idx} style={node.value ? { color: node.value } : undefined}>{children}</span>;
+        case 'COLOR': {
+          const safeCol = safeCssColor(node.value);
+          return <span key={idx} style={safeCol ? { color: safeCol } : undefined}>{children}</span>;
+        }
         case 'SIZE': {
           const px = Number(node.value);
           const safePx = Number.isFinite(px) && px >= 10 && px <= 32 ? px : undefined;

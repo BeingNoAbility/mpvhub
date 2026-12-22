@@ -22,6 +22,7 @@ type EffectiveIndexResult struct {
 	PreviewOnly   bool              `json:"previewOnly"`
 	SecurityError string            `json:"securityError,omitempty"`
 	FetchError    string            `json:"fetchError,omitempty"`
+	StateWarning  string            `json:"stateWarning,omitempty"`
 }
 
 // ResolveTaps returns the official tap (honoring optional MPVHUB_REGISTRY_* env overrides)
@@ -65,12 +66,13 @@ func ResolveTaps(state RegistryState) []TapConfig {
 	return out
 }
 
-// IsSecurityError reports whether an error is a hard cryptographic or anti-rollback failure.
+// IsSecurityError reports whether an error is a hard cryptographic, validation, or anti-rollback failure.
 func IsSecurityError(err error) bool {
 	return errors.Is(err, ErrIndexRollback) ||
 		errors.Is(err, ErrIndexSignature) ||
 		errors.Is(err, ErrIndexGzipBomb) ||
-		errors.Is(err, ErrIndexDigestInvalid)
+		errors.Is(err, ErrIndexDigestInvalid) ||
+		errors.Is(err, ErrIndexValidation)
 }
 
 // FetchEffectiveIndex fetches and verifies the selected tap's signed index, persisting anti-rollback
@@ -98,7 +100,9 @@ func FetchEffectiveIndex(ctx context.Context, mpvConfigDir, tapID string) Effect
 	vr, err := FetchSignedIndex(ctx, selected, &state, time.Now())
 	if err == nil {
 		if mpvConfigDir != "" {
-			_ = SaveRegistryState(mpvConfigDir, state)
+			if serr := BumpMaxSerial(mpvConfigDir, selected.ID, vr.Envelope.Serial); serr != nil {
+				res.StateWarning = "无法持久化防回滚 maxSerial 状态：" + serr.Error()
+			}
 		}
 		res.Index = vr.Index
 		res.Envelope = vr.Envelope

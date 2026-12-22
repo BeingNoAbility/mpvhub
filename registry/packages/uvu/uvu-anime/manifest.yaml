@@ -8,31 +8,37 @@ summaryZh: 三档无损弹幕渲染 + Bangumi 单集评论/长评 + 手机副屏
 category: extension
 version: 0.2.0
 homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/uvu-anime
-license: MIT
+license: GPL-3.0
 provides:
 - slot:danmaku
 artifacts: []
 scriptOptsName: uvu_plugin
 optionsSchema:
-- key: auto_load
-  label: Auto Load Danmaku
-  labelZh: 开播自动匹配弹幕
+- key: prefer_external_prompt
+  label: Prefer Native OS Search Dialog
+  labelZh: 使用系统原生搜索框（Linux 中文输入法）
   type: bool
-  default: 'yes'
-- key: danmaku_alpha
-  label: Danmaku Opacity
-  labelZh: 弹幕不透明度
-  type: number
-  default: '0.85'
-  min: 0.1
-  max: 1
-- key: font_size
-  label: Font Size
-  labelZh: 弹幕字号
-  type: number
-  default: '38'
-  min: 18
-  max: 72
+  default: 'no'
+- key: key_comments
+  label: Comments HUD Key
+  labelZh: 评论抽屉快捷键
+  type: string
+  default: C
+- key: key_manual
+  label: Manual Match Key
+  labelZh: 手动匹配快捷键
+  type: string
+  default: M
+- key: key_danmaku
+  label: Toggle Danmaku Key
+  labelZh: 弹幕开关快捷键
+  type: string
+  default: D
+- key: key_studio
+  label: Open Studio Key
+  labelZh: 打开控制中心快捷键
+  type: string
+  default: Ctrl+,
 riskBadges:
 - native-binary
 - subprocess-network

@@ -94,11 +94,13 @@ const GROUPS = [
 
 export default function MpvConfPanel({
   instances,
+  activeInstance,
   telemetry,
   pendingFix,
   onClearPendingFix,
 }: {
   instances: PublicInstance[];
+  activeInstance?: PublicInstance | null;
   telemetry: PreviewStatus | null;
   pendingFix: { options: Record<string, string>; reason: string } | null;
   onClearPendingFix: () => void;
@@ -114,11 +116,18 @@ export default function MpvConfPanel({
 
   const [staged, setStaged] = useState<{ mpvConfDiff: string; managedDiff: string; stagedManagedText: string; dryRun?: DryRunResult } | null>(null);
   const [commitReason, setCommitReason] = useState('mpvhub-config-commit');
-  const [conflict, setConflict] = useState<CASConflictPayload & { diskDiffFromExpected?: string } | null>(null);
+  const [conflict, setConflict] = useState<(CASConflictPayload & {
+    conflictFile?: string;
+    actualMpvConfRevision?: FileRevision;
+    actualManagedRevision?: FileRevision;
+    diskDiffFromExpected?: string;
+  }) | null>(null);
   const [showSnaps, setShowSnaps] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const previewTimersRef = useRef<Record<string, number>>({});
+  const targetInstance = activeInstance || instances[0] || null;
   const preview = telemetry || data?.preview || { active: false, mode: 'none', hwdecFallback: false, deltaDrops3s: 0, estimatedVfFps: 0, paused: false, telemetryGray: true, timePos: 0 };
 
   const loadConf = async () => {
@@ -138,6 +147,9 @@ export default function MpvConfPanel({
 
   useEffect(() => {
     void loadConf();
+    return () => {
+      Object.values(previewTimersRef.current).forEach((id) => window.clearTimeout(id));
+    };
   }, []);
 
   // Ctrl+K bilingual search shortcut
@@ -191,7 +203,7 @@ export default function MpvConfPanel({
     }
   };
 
-  const runCommit = async (overrideRev?: FileRevision) => {
+  const runCommit = async (overrideRevs?: { mpvConf?: FileRevision; managed?: FileRevision }) => {
     if (!data) return;
     setBusy(true);
     setMsg(null);
@@ -199,8 +211,8 @@ export default function MpvConfPanel({
     try {
       const next = await adminPost<MpvConfResp>('/api/admin/mpvconf/commit', {
         globalOptions: draft,
-        expectedMpvConfRevision: overrideRev?.path.endsWith('mpv.conf') && !overrideRev.path.includes('.mpvhub') ? overrideRev : data.mpvConfRevision,
-        expectedManagedRevision: overrideRev?.path.includes('.mpvhub') ? overrideRev : data.managedRevision,
+        expectedMpvConfRevision: overrideRevs?.mpvConf ?? data.mpvConfRevision,
+        expectedManagedRevision: overrideRevs?.managed ?? data.managedRevision,
         reason: commitReason,
       });
       setData(next);
@@ -208,7 +220,16 @@ export default function MpvConfPanel({
       setStaged(null);
       setMsg({ kind: 'ok', text: '已通过 mpv 实机 Dry-run，自动创建事务快照并原子提交配置！' });
     } catch (e) {
-      const err = e as Error & { status?: number; body?: CASConflictPayload & { diskDiffFromExpected?: string; dryRun?: DryRunResult } };
+      const err = e as Error & {
+        status?: number;
+        body?: CASConflictPayload & {
+          conflictFile?: string;
+          actualMpvConfRevision?: FileRevision;
+          actualManagedRevision?: FileRevision;
+          diskDiffFromExpected?: string;
+          dryRun?: DryRunResult;
+        };
+      };
       if (err.status === 409 && err.body) {
         setConflict(err.body);
       } else if (err.status === 422 && err.body?.dryRun) {
@@ -222,16 +243,31 @@ export default function MpvConfPanel({
     }
   };
 
-  const setOptValue = (opt: EnrichedOption, val: string) => {
+  const schedulePreviewApply = (key: string, val: string) => {
+    if (previewTimersRef.current[key]) {
+      window.clearTimeout(previewTimersRef.current[key]);
+    }
+    previewTimersRef.current[key] = window.setTimeout(() => {
+      delete previewTimersRef.current[key];
+      void adminPost('/api/admin/preview/apply', { key, value: val }).catch((err) => {
+        setMsg({ kind: 'err', text: `热预览属性 ${key} 失败: ${(err as Error).message}` });
+      });
+    }, 100);
+  };
+
+  const setOptValue = (opt: EnrichedOption, val: string, removeFromDraft = false) => {
     const next = { ...draft };
-    if (val === '') {
+    if (removeFromDraft || (val === '' && opt.control !== 'string')) {
       delete next[opt.key];
     } else {
       next[opt.key] = val;
     }
     setDraft(next);
-    if (preview.active && opt.livePreview && val !== '') {
-      void adminPost('/api/admin/preview/apply', { key: opt.key, value: val }).catch(() => {});
+    if (preview.active && opt.livePreview) {
+      const targetVal = (removeFromDraft || val === '') ? (opt.userValue || opt.mpvDefault || opt.default || '') : val;
+      if (targetVal !== '') {
+        schedulePreviewApply(opt.key, targetVal);
+      }
     }
   };
 
@@ -294,23 +330,26 @@ export default function MpvConfPanel({
           <div class="row">
             {!preview.active ? (
               <>
-                {instances[0] && (
+                {targetInstance && (
                   <button
                     onClick={async () => {
                       try {
-                        await adminPost('/api/admin/preview/attach', { instanceId: instances[0].instanceId });
-                        setMsg({ kind: 'ok', text: `已附着到 ${instances[0].displayName}（仅开放 ⚡ 热预览，取消即原子还原）` });
+                        await adminPost('/api/admin/preview/attach', { instanceId: targetInstance.instanceId });
+                        setMsg({ kind: 'ok', text: `已附着到 ${targetInstance.displayName}（仅开放 ⚡ 热预览，取消即原子还原）` });
                       } catch (e) { setMsg({ kind: 'err', text: (e as Error).message }); }
                     }}
                   >
-                    ⚡ 附着活跃窗口热预览
+                    ⚡ 附着窗口热预览 ({targetInstance.displayName})
                   </button>
                 )}
                 <button
                   onClick={async () => {
                     try {
-                      await adminPost('/api/admin/preview/sandbox', { globalOptions: draft });
-                      setMsg({ kind: 'ok', text: '已启动独立沙盒试看窗口（完整加载暂存配置含需重启参数）' });
+                      await adminPost('/api/admin/preview/sandbox', {
+                        globalOptions: draft,
+                        instanceId: targetInstance?.instanceId || '',
+                      });
+                      setMsg({ kind: 'ok', text: '已启动独立沙盒试看窗口（完整加载暂存配置、插件补丁与当前播放进度）' });
                     } catch (e) { setMsg({ kind: 'err', text: (e as Error).message }); }
                   }}
                 >
@@ -321,8 +360,12 @@ export default function MpvConfPanel({
               <button
                 class="danger"
                 onClick={async () => {
-                  await adminPost('/api/admin/preview/stop', { commit: false });
-                  setMsg({ kind: 'ok', text: preview.mode === 'external' ? '已停止预览并原子回滚全部临时修改的属性' : '已关闭沙盒试看窗口' });
+                  try {
+                    await adminPost('/api/admin/preview/stop', { commit: false });
+                    setMsg({ kind: 'ok', text: preview.mode === 'external' ? '已停止预览并原子回滚全部临时修改的属性' : '已关闭沙盒试看窗口' });
+                  } catch (e) {
+                    setMsg({ kind: 'err', text: `停止预览失败: ${(e as Error).message}` });
+                  }
                 }}
               >
                 停止并撤销临时预览
@@ -370,12 +413,26 @@ export default function MpvConfPanel({
       {/* CAS 409 Conflict 3-Option Draft-Preserving Modal */}
       {conflict && (
         <div class="card stack" style={{ borderColor: 'var(--warn)' }}>
-          <strong>检测到磁盘外部修改冲突（HTTP 409 CAS Conflict）</strong>
+          <strong>检测到磁盘外部修改冲突（HTTP 409 CAS Conflict{conflict.conflictFile ? ` · ${conflict.conflictFile}` : ''}）</strong>
           <div class="small muted">文件在你打开后被外部编辑器修改，你的表单草稿已完整保留：</div>
-          <DiffView diff={conflict.diskDiffFromExpected || ''} title="磁盘最新态与当前草稿差异" />
+          {conflict.diskDiffFromExpected?.trim() ? (
+            <DiffView diff={conflict.diskDiffFromExpected} title="磁盘最新态与当前草稿差异" />
+          ) : (
+            <pre class="small" style={{ background: '#0c0f15', padding: '10px', borderRadius: '8px', overflow: 'auto', maxHeight: '180px' }}>
+              {conflict.currentDiskText || '(磁盘文件已为空或被外部删除)'}
+            </pre>
+          )}
           <div class="row">
             <button onClick={() => void loadConf()}>1. 放弃草稿重载磁盘最新态</button>
-            <button class="primary" onClick={() => void runCommit(conflict.actualRevision)}>2. 自动快照后强制覆盖磁盘</button>
+            <button
+              class="primary"
+              onClick={() => void runCommit({
+                mpvConf: conflict.actualMpvConfRevision ?? (conflict.conflictFile === 'mpv.conf' ? conflict.actualRevision : data.mpvConfRevision),
+                managed: conflict.actualManagedRevision ?? (conflict.conflictFile !== 'mpv.conf' ? conflict.actualRevision : data.managedRevision),
+              })}
+            >
+              2. 自动快照后强制覆盖磁盘
+            </button>
             <button
               onClick={() => {
                 const ta = document.createElement('textarea');
@@ -460,9 +517,13 @@ export default function MpvConfPanel({
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '12px' }}>
           {filteredCatalog.map((opt) => {
             const hasDraft = opt.key in draft;
-            const curVal = hasDraft ? draft[opt.key] : opt.effectiveValue;
-            const sourceLabel = hasDraft ? 'mpvhub 托管' : opt.source === 'user' ? `用户手写 ${opt.sourceLocation}` : '默认';
-            const sourceClass = hasDraft ? 'badge ok' : opt.source === 'user' ? 'badge warn' : 'badge';
+            const fallbackVal = opt.userValue || opt.mpvDefault || opt.default || '';
+            const curVal = hasDraft ? draft[opt.key] : (opt.source === 'managed' ? fallbackVal : opt.effectiveValue);
+            const hasUserVal = Boolean(opt.userValue);
+            const sourceLabel = hasDraft ? 'mpvhub 托管' : hasUserVal ? `用户手写 ${opt.sourceLocation || ''}`.trim() : '默认';
+            const sourceClass = hasDraft ? 'badge ok' : hasUserVal ? 'badge warn' : 'badge';
+            const parsedNum = Number(curVal);
+            const sliderVal = curVal !== '' && Number.isFinite(parsedNum) ? parsedNum : (opt.min ?? 0);
 
             return (
               <div key={opt.key} class="card stack" style={{ gap: '8px', opacity: opt.supportedByMpv ? 1 : 0.6 }}>
@@ -480,7 +541,7 @@ export default function MpvConfPanel({
                       <button
                         title="移出托管（恢复用户或默认）"
                         style={{ padding: '2px 7px' }}
-                        onClick={() => setOptValue(opt, '')}
+                        onClick={() => setOptValue(opt, '', true)}
                       >
                         ×
                       </button>
@@ -491,13 +552,13 @@ export default function MpvConfPanel({
                 <div class="small muted">{opt.description}</div>
 
                 {opt.control === 'bool' && (
-                  <select value={curVal} onChange={(e) => setOptValue(opt, (e.target as HTMLSelectElement).value)}>
+                  <select value={curVal} disabled={!opt.supportedByMpv} onChange={(e) => setOptValue(opt, (e.target as HTMLSelectElement).value)}>
                     <option value="yes">yes (开启)</option>
                     <option value="no">no (关闭)</option>
                   </select>
                 )}
                 {opt.control === 'select' && (
-                  <select value={curVal} onChange={(e) => setOptValue(opt, (e.target as HTMLSelectElement).value)}>
+                  <select value={curVal} disabled={!opt.supportedByMpv} onChange={(e) => setOptValue(opt, (e.target as HTMLSelectElement).value)}>
                     {!opt.choices?.some((c) => c.value === curVal) && curVal && (
                       <option value={curVal}>{curVal} (当前值)</option>
                     )}
@@ -512,10 +573,11 @@ export default function MpvConfPanel({
                   <div class="row">
                     <input
                       type="range"
+                      disabled={!opt.supportedByMpv}
                       min={opt.min ?? 0}
                       max={opt.max ?? 100}
                       step={opt.step ?? 1}
-                      value={Number(curVal) || opt.min || 0}
+                      value={sliderVal}
                       onInput={(e) => setOptValue(opt, (e.target as HTMLInputElement).value)}
                       style={{ flex: 1 }}
                     />
@@ -525,6 +587,7 @@ export default function MpvConfPanel({
                 {opt.control === 'string' && (
                   <input
                     type="text"
+                    disabled={!opt.supportedByMpv}
                     value={curVal}
                     onInput={(e) => setOptValue(opt, (e.target as HTMLInputElement).value)}
                   />

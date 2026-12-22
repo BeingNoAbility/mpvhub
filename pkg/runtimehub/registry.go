@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -122,7 +123,7 @@ func Register(runtimeDir string, rec InstanceRecord) (string, error) {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return "", err
 	}
-	if err := os.Rename(tmp, dst); err != nil {
+	if err := AtomicReplaceFile(tmp, dst); err != nil {
 		_ = os.Remove(tmp)
 		return "", err
 	}
@@ -146,7 +147,7 @@ func NewRPCClient(rec InstanceRecord, timeout time.Duration) *http.Client {
 		timeout = 3 * time.Second
 	}
 	tr := &http.Transport{
-		DisableKeepAlives: false,
+		DisableKeepAlives: true,
 	}
 	if rec.RPCNetwork == "unix" {
 		sockPath := rec.RPCAddr
@@ -158,6 +159,9 @@ func NewRPCClient(rec InstanceRecord, timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout:   timeout,
 		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 }
 
@@ -209,6 +213,21 @@ func Ping(ctx context.Context, rec InstanceRecord) bool {
 	return true
 }
 
+func isInstanceAlive(ctx context.Context, rec InstanceRecord) bool {
+	if rec.Kind == "mpv" && rec.RPCAddr == "" {
+		if rec.MpvPID <= 0 || strings.TrimSpace(rec.MpvSocket) == "" || !watchdog.IsParentAlive(rec.MpvPID) {
+			return false
+		}
+		if runtime.GOOS != "windows" {
+			if _, err := os.Stat(rec.MpvSocket); err != nil {
+				return false
+			}
+		}
+		return true
+	}
+	return rec.PID > 0 && watchdog.IsParentAlive(rec.PID) && Ping(ctx, rec)
+}
+
 // ListLive reads all instance descriptors, reaps stale/dead records (verifying both PID liveness and /v1/ping),
 // and returns surviving instances ordered newest-first.
 func ListLive(ctx context.Context, runtimeDir string) ([]InstanceRecord, error) {
@@ -235,13 +254,40 @@ func ListLive(ctx context.Context, runtimeDir string) ([]InstanceRecord, error) 
 			_ = os.Remove(full)
 			continue
 		}
-		alive := rec.PID > 0 && watchdog.IsParentAlive(rec.PID) && Ping(ctx, rec)
-		if !alive {
+		if !isInstanceAlive(ctx, rec) {
 			Unregister(runtimeDir, rec.InstanceID, rec.RPCNetwork, rec.RPCAddr)
 			continue
 		}
 		live = append(live, rec)
 	}
+	// Deduplicate by MpvPID: when both mpvhub.lua (kind:"mpv") and an extension daemon (RPCAddr/Extensions)
+	// attach to the same mpv window, keep the richer extension record so Admin/Companion never show duplicates.
+	isRich := func(r InstanceRecord) bool {
+		return strings.TrimSpace(r.RPCAddr) != "" || len(r.Extensions) > 0
+	}
+	bestByMpvPID := make(map[int]InstanceRecord)
+	var deduped []InstanceRecord
+	for _, rec := range live {
+		if rec.MpvPID <= 0 {
+			deduped = append(deduped, rec)
+			continue
+		}
+		prev, exists := bestByMpvPID[rec.MpvPID]
+		if !exists {
+			bestByMpvPID[rec.MpvPID] = rec
+			continue
+		}
+		curRich, prevRich := isRich(rec), isRich(prev)
+		if (curRich && !prevRich) ||
+			(curRich == prevRich && rec.StartedAt > prev.StartedAt) ||
+			(curRich == prevRich && rec.StartedAt == prev.StartedAt && rec.InstanceID < prev.InstanceID) {
+			bestByMpvPID[rec.MpvPID] = rec
+		}
+	}
+	for _, rec := range bestByMpvPID {
+		deduped = append(deduped, rec)
+	}
+	live = deduped
 	sort.Slice(live, func(i, j int) bool {
 		if live[i].StartedAt != live[j].StartedAt {
 			return live[i].StartedAt > live[j].StartedAt
@@ -264,7 +310,7 @@ func FindLive(ctx context.Context, runtimeDir, instanceID string) (*InstanceReco
 	if err := json.Unmarshal(raw, &rec); err != nil {
 		return nil, err
 	}
-	if rec.PID <= 0 || !watchdog.IsParentAlive(rec.PID) || !Ping(ctx, rec) {
+	if !isInstanceAlive(ctx, rec) {
 		Unregister(runtimeDir, rec.InstanceID, rec.RPCNetwork, rec.RPCAddr)
 		return nil, os.ErrNotExist
 	}

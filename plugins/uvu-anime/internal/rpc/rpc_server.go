@@ -35,10 +35,12 @@ type RPCServer struct {
 	rpcAddr    string
 	rpcSecret  string
 
-	listener net.Listener
-	server   *http.Server
-	mu       sync.Mutex
-	closed   bool
+	listener  net.Listener
+	server    *http.Server
+	mu        sync.Mutex
+	closed    bool
+	lastTitle string
+	lastPath  string
 }
 
 type ServerOptions struct {
@@ -161,11 +163,15 @@ func (s *RPCServer) RPCAddr() string    { return s.rpcAddr }
 
 func (s *RPCServer) registerMetadata(mediaTitle, sanitizedPath string) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.closed {
-		s.mu.Unlock()
 		return nil
 	}
-	s.mu.Unlock()
+	if s.lastTitle == mediaTitle && s.lastPath == sanitizedPath && s.lastTitle != "" {
+		return nil
+	}
+	s.lastTitle = mediaTitle
+	s.lastPath = sanitizedPath
 
 	rec := runtimehub.InstanceRecord{
 		InstanceID:    s.instanceID,
@@ -417,7 +423,7 @@ func (s *RPCServer) handleCompanionManifest(w http.ResponseWriter, r *http.Reque
 				"label":            "搜番改绑",
 				"primitive":        "search-picker",
 				"searchEndpoint":   "/v1/ext/match/search",
-				"episodesEndpoint": "/v1/ext/match/episodes/",
+				"childrenEndpoint": "/v1/ext/match/episodes/",
 				"selectEndpoint":   "/v1/ext/match/select",
 				"targets": []map[string]any{
 					{
@@ -425,7 +431,7 @@ func (s *RPCServer) handleCompanionManifest(w http.ResponseWriter, r *http.Reque
 						"label":         "Bangumi 评论条目标定",
 						"placeholder":   "输入中文番剧名或 Bangumi 条目 ID",
 						"twoLevel":      false,
-						"selectField":   "subjectId",
+						"selectField":   "itemId",
 						"switchToTabId": "comments",
 					},
 					{
@@ -476,7 +482,6 @@ func (s *RPCServer) handleDanmakuTune(w http.ResponseWriter, r *http.Request) {
 	writeRPCJSON(w, http.StatusOK, map[string]any{
 		"clientSeq": patch.ClientSeq,
 		"state":     snap.ToCompanion(),
-		"config":    snap.Config,
 	})
 }
 
@@ -488,7 +493,24 @@ func (s *RPCServer) handleComments(w http.ResponseWriter, r *http.Request) {
 		writeRPCJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		return
 	}
-	writeRPCJSON(w, http.StatusOK, snap)
+	metaParts := []string{}
+	if snap.SubjectTitle != "" {
+		metaParts = append(metaParts, snap.SubjectTitle)
+	}
+	if snap.EpisodeSort != nil {
+		metaParts = append(metaParts, fmt.Sprintf("第%d话", *snap.EpisodeSort))
+	}
+	if snap.EpisodeTitle != "" {
+		metaParts = append(metaParts, snap.EpisodeTitle)
+	}
+	writeRPCJSON(w, http.StatusOK, map[string]any{
+		"status":    snap.Status,
+		"error":     snap.Error,
+		"metaLabel": strings.Join(metaParts, " · "),
+		"sortMode":  snap.SortMode,
+		"total":     snap.Total,
+		"items":     snap.Threads,
+	})
 }
 
 func (s *RPCServer) handleReviews(w http.ResponseWriter, r *http.Request) {
@@ -498,14 +520,32 @@ func (s *RPCServer) handleReviews(w http.ResponseWriter, r *http.Request) {
 		writeRPCJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		return
 	}
-	writeRPCJSON(w, http.StatusOK, snap)
+	items := make([]map[string]any, 0, len(snap.Reviews))
+	for _, rv := range snap.Reviews {
+		items = append(items, map[string]any{
+			"itemId":    rv.BlogID,
+			"author":    rv.Author,
+			"title":     rv.Title,
+			"summary":   rv.Summary,
+			"replies":   rv.Replies,
+			"updatedAt": rv.UpdatedAt,
+		})
+	}
+	writeRPCJSON(w, http.StatusOK, map[string]any{
+		"status":    snap.Status,
+		"error":     snap.Error,
+		"metaLabel": snap.SubjectTitle,
+		"total":     snap.Total,
+		"hasMore":   snap.HasMore,
+		"items":     items,
+	})
 }
 
 func (s *RPCServer) handleReviewDetail(w http.ResponseWriter, r *http.Request) {
 	rawID := strings.TrimPrefix(r.URL.Path, "/v1/ext/reviews/")
 	blogID, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64)
 	if err != nil || blogID <= 0 {
-		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_blog_id"})
+		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_item_id"})
 		return
 	}
 	detail, err := s.engine.GetReviewDetailByID(r.Context(), blogID)
@@ -513,7 +553,13 @@ func (s *RPCServer) handleReviewDetail(w http.ResponseWriter, r *http.Request) {
 		writeRPCJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
-	writeRPCJSON(w, http.StatusOK, detail)
+	writeRPCJSON(w, http.StatusOK, map[string]any{
+		"itemId":   detail.BlogID,
+		"title":    detail.Title,
+		"author":   detail.Author,
+		"content":  detail.Content,
+		"comments": detail.Comments,
+	})
 }
 
 func (s *RPCServer) handleMatchSearch(w http.ResponseWriter, r *http.Request) {
@@ -539,20 +585,28 @@ func (s *RPCServer) handleMatchSearch(w http.ResponseWriter, r *http.Request) {
 
 func (s *RPCServer) handleMatchEpisodes(w http.ResponseWriter, r *http.Request) {
 	rawID := strings.TrimPrefix(r.URL.Path, "/v1/ext/match/episodes/")
-	animeID, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64)
-	if err != nil || animeID <= 0 {
-		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_anime_id"})
+	groupID, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64)
+	if err != nil || groupID <= 0 {
+		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_group_id"})
 		return
 	}
-	title, eps, err := s.engine.ListMatchEpisodes(r.Context(), animeID)
+	title, eps, err := s.engine.ListMatchEpisodes(r.Context(), groupID)
 	if err != nil {
 		writeRPCJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
+	children := make([]map[string]any, 0, len(eps))
+	for _, ep := range eps {
+		children = append(children, map[string]any{
+			"itemId":    ep.EpisodeID,
+			"itemCode":  ep.EpisodeNumber,
+			"itemTitle": ep.EpisodeTitle,
+		})
+	}
 	writeRPCJSON(w, http.StatusOK, map[string]any{
-		"animeId":    animeID,
-		"animeTitle": title,
-		"episodes":   eps,
+		"groupId":    groupID,
+		"groupTitle": title,
+		"children":   children,
 	})
 }
 
@@ -561,10 +615,26 @@ func (s *RPCServer) handleMatchSelect(w http.ResponseWriter, r *http.Request) {
 		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
 		return
 	}
-	var req app.MatchSelectRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
+	var wire struct {
+		Target     string `json:"target"`
+		GroupID    int64  `json:"groupId"`
+		GroupTitle string `json:"groupTitle"`
+		ItemID     int64  `json:"itemId"`
+		ItemCode   string `json:"itemCode"`
+		ItemTitle  string `json:"itemTitle"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&wire); err != nil {
 		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
 		return
+	}
+	req := app.MatchSelectRequest{
+		Target:       wire.Target,
+		SubjectID:    wire.ItemID,
+		AnimeID:      wire.GroupID,
+		AnimeTitle:   wire.GroupTitle,
+		EpisodeID:    wire.ItemID,
+		EpisodeNum:   wire.ItemCode,
+		EpisodeTitle: wire.ItemTitle,
 	}
 	snap, err := s.engine.SelectMatch(r.Context(), req)
 	if err != nil {

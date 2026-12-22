@@ -145,6 +145,11 @@ func AtomicWriteFile(targetPath string, content []byte) (FileRevision, error) {
 		return FileRevision{}, err
 	}
 
+	var existingMode os.FileMode
+	if st, serr := os.Stat(realTarget); serr == nil && !st.IsDir() {
+		existingMode = st.Mode().Perm()
+	}
+
 	tmpFile, err := os.CreateTemp(parentDir, ".mpvhub-tmp-*")
 	if err != nil {
 		if os.IsPermission(err) || strings.Contains(strings.ToLower(err.Error()), "read-only") {
@@ -156,6 +161,11 @@ func AtomicWriteFile(targetPath string, content []byte) (FileRevision, error) {
 	cleanup := func() {
 		_ = tmpFile.Close()
 		_ = os.Remove(tmpPath)
+	}
+	if existingMode != 0 {
+		_ = tmpFile.Chmod(existingMode)
+	} else {
+		_ = tmpFile.Chmod(0o644)
 	}
 	if _, err := tmpFile.Write(content); err != nil {
 		cleanup()
@@ -177,9 +187,9 @@ func AtomicWriteFile(targetPath string, content []byte) (FileRevision, error) {
 	return rev, err
 }
 
-// AtomicWriteWithCAS checks expected revision, creates a snapshot backup if snapshotRoot != "",
-// and atomically writes content while preserving symlinks.
-func AtomicWriteWithCAS(targetPath, snapshotRoot, reason string, content []byte, expected *FileRevision) (FileRevision, *CASConflictError, error) {
+// AtomicWriteWithCAS checks expected revision, creates a snapshot backup relative to mpvConfigDir
+// (if snapshotRoot != ""), and atomically writes content while preserving symlinks & permissions.
+func AtomicWriteWithCAS(mpvConfigDir, targetPath, snapshotRoot, reason string, content []byte, expected *FileRevision) (FileRevision, *CASConflictError, error) {
 	curBytes, curRev, err := ReadFileWithRevision(targetPath)
 	if err != nil {
 		return FileRevision{}, nil, err
@@ -190,14 +200,25 @@ func AtomicWriteWithCAS(targetPath, snapshotRoot, reason string, content []byte,
 			return FileRevision{}, &CASConflictError{
 				ExpectedRevision:     *expected,
 				ActualRevision:       curRev,
-				DiskDiffFromExpected: ComputeUnifiedDiff(string(content), string(curBytes), filepath.Base(targetPath)),
+				DiskDiffFromExpected: ComputeUnifiedDiff(string(curBytes), string(content), filepath.Base(targetPath)),
 				CurrentDiskText:      string(curBytes),
 			}, nil
 		}
 	}
 
 	if snapshotRoot != "" {
-		_, _ = CreateSnapshot(filepath.Dir(targetPath), snapshotRoot, reason, []string{filepath.Base(targetPath)})
+		baseDir := strings.TrimSpace(mpvConfigDir)
+		relPath := filepath.Base(targetPath)
+		if baseDir != "" {
+			if r, rerr := filepath.Rel(baseDir, targetPath); rerr == nil && !strings.HasPrefix(r, "..") && !filepath.IsAbs(r) {
+				relPath = filepath.ToSlash(r)
+			} else {
+				baseDir = filepath.Dir(targetPath)
+			}
+		} else {
+			baseDir = filepath.Dir(targetPath)
+		}
+		_, _ = CreateSnapshot(baseDir, snapshotRoot, reason, []string{relPath})
 	}
 	rev, werr := AtomicWriteFile(targetPath, content)
 	return rev, nil, werr

@@ -218,10 +218,36 @@ func main() {
 		fmt.Printf("OK: %sd %s\n", sub, fs.Arg(0))
 		return
 
+	case "register-mpv":
+		fs := flag.NewFlagSet("register-mpv", flag.ExitOnError)
+		runtimeDir := fs.String("runtime-dir", "", "optional override runtime directory")
+		mpvConfigDir := fs.String("mpv-config-dir", "", "mpv config root (expanded ~~/)")
+		mpvSocket := fs.String("mpv-socket", "", "mpv IPC socket or pipe path")
+		mpvPID := fs.Int("mpv-pid", 0, "mpv process PID")
+		title := fs.String("title", "", "optional current media title")
+		_ = fs.Parse(args)
+		rtDir := *runtimeDir
+		if rtDir == "" {
+			var err error
+			rtDir, err = runtimehub.EnsureRuntimeDir()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "mpvhub register-mpv: %v\n", err)
+				os.Exit(1)
+			}
+		}
+		if err := studio.RegisterPlainMpvInstance(rtDir, *mpvPID, *mpvSocket, *mpvConfigDir, *title); err != nil {
+			fmt.Fprintf(os.Stderr, "mpvhub register-mpv: %v\n", err)
+			os.Exit(1)
+		}
+		return
+
 	case "studio":
 		fs := flag.NewFlagSet("studio", flag.ExitOnError)
 		mpvConfigDir := fs.String("mpv-config-dir", "", "mpv config root (expanded ~~/)")
 		runtimeDir := fs.String("runtime-dir", "", "optional override runtime directory")
+		attachSocket := fs.String("attach-socket", "", "optional mpv IPC socket to register as kind=mpv")
+		attachPID := fs.Int("attach-pid", 0, "optional mpv PID for --attach-socket")
+		attachTitle := fs.String("attach-title", "", "optional media title for --attach-socket")
 		noBrowser := fs.Bool("no-browser", false, "do not launch OS default browser automatically")
 		noIdleExit := fs.Bool("no-idle-exit", false, "disable automatic idle shutdown")
 		_ = fs.Parse(args)
@@ -232,6 +258,9 @@ func main() {
 		if err := studio.Run(ctx, studio.Options{
 			RuntimeDir:   *runtimeDir,
 			MpvConfigDir: *mpvConfigDir,
+			AttachSocket: *attachSocket,
+			AttachMpvPID: *attachPID,
+			AttachTitle:  *attachTitle,
 			NoBrowser:    *noBrowser,
 			NoIdleExit:   *noIdleExit,
 		}); err != nil {

@@ -1,14 +1,26 @@
 package studio
 
 import (
+	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvipc"
 	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
 )
 
 func isCompanionRouteAllowed(method, endpoint string, allowed []string) bool {
+	if !isSafeRPCEndpoint(endpoint) {
+		return false
+	}
+	low := strings.ToLower(endpoint)
+	// Hard deny config/admin paths on Companion regardless of any extension whitelist.
+	if strings.Contains(low, "/config/") || strings.Contains(low, "/admin/") || strings.HasSuffix(low, "/config") || strings.HasSuffix(low, "/admin") {
+		return false
+	}
 	for _, rule := range allowed {
 		parts := strings.SplitN(strings.TrimSpace(rule), " ", 2)
 		if len(parts) != 2 {
@@ -70,6 +82,80 @@ func (s *Server) buildCompanionMux() http.Handler {
 	return s.companionGuard.Middleware(mux)
 }
 
+func readPlainMpvCompanionState(ctx context.Context, rec runtimehub.InstanceRecord) (map[string]any, error) {
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	client, err := mpvipc.Connect(cctx, rec.MpvSocket)
+	if err != nil {
+		return nil, err
+	}
+	defer client.Close()
+
+	paused, _ := client.GetPropertyBool(cctx, "pause")
+	timePos, _ := client.GetPropertyFloat(cctx, "time-pos")
+	duration, _ := client.GetPropertyFloat(cctx, "duration")
+	vol, _ := client.GetPropertyFloat(cctx, "volume")
+	title, _ := client.GetPropertyString(cctx, "media-title")
+	if strings.TrimSpace(title) == "" {
+		title = rec.ToPublic().DisplayName
+	}
+	return map[string]any{
+		"displayName": title,
+		"paused":      paused,
+		"timePos":     timePos,
+		"duration":    duration,
+		"volume":      vol,
+	}, nil
+}
+
+func execPlainMpvPlayback(ctx context.Context, rec runtimehub.InstanceRecord, body []byte) (map[string]any, int, error) {
+	var act struct {
+		Action string  `json:"action"`
+		Value  float64 `json:"value"`
+	}
+	if err := json.Unmarshal(body, &act); err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	client, err := mpvipc.Connect(cctx, rec.MpvSocket)
+	if err != nil {
+		return nil, http.StatusBadGateway, err
+	}
+	defer client.Close()
+
+	switch act.Action {
+	case "toggle_pause":
+		_, _ = client.Command(cctx, []any{"cycle", "pause"})
+	case "seek_rel":
+		if act.Value >= -600 && act.Value <= 600 {
+			_, _ = client.Command(cctx, []any{"seek", act.Value, "relative"})
+		}
+	case "volume_delta":
+		if act.Value >= -50 && act.Value <= 50 {
+			_, _ = client.Command(cctx, []any{"add", "volume", act.Value})
+		}
+	default:
+		return nil, http.StatusBadRequest, nil
+	}
+
+	paused, _ := client.GetPropertyBool(cctx, "pause")
+	timePos, _ := client.GetPropertyFloat(cctx, "time-pos")
+	duration, _ := client.GetPropertyFloat(cctx, "duration")
+	vol, _ := client.GetPropertyFloat(cctx, "volume")
+	title, _ := client.GetPropertyString(cctx, "media-title")
+	if strings.TrimSpace(title) == "" {
+		title = rec.ToPublic().DisplayName
+	}
+	return map[string]any{
+		"displayName": title,
+		"paused":      paused,
+		"timePos":     timePos,
+		"duration":    duration,
+		"volume":      vol,
+	}, http.StatusOK, nil
+}
+
 func (s *Server) handleCompanionInstance(w http.ResponseWriter, r *http.Request) {
 	trimmed := strings.TrimPrefix(r.URL.Path, "/api/companion/instances/")
 	parts := strings.SplitN(trimmed, "/", 2)
@@ -90,6 +176,15 @@ func (s *Server) handleCompanionInstance(w http.ResponseWriter, r *http.Request)
 
 		switch {
 		case sub == "state" && r.Method == http.MethodGet:
+			if rec.Kind == "mpv" && rec.RPCAddr == "" {
+				st, serr := readPlainMpvCompanionState(r.Context(), *rec)
+				if serr != nil {
+					writeJSONResp(w, http.StatusBadGateway, map[string]string{"error": serr.Error()})
+					return
+				}
+				writeJSONResp(w, http.StatusOK, st)
+				return
+			}
 			status, raw, rerr := doInstanceRPC(r.Context(), *rec, http.MethodGet, "/v1/state?scope=companion", nil)
 			if rerr != nil {
 				writeJSONResp(w, http.StatusBadGateway, map[string]string{"error": rerr.Error()})
@@ -103,6 +198,19 @@ func (s *Server) handleCompanionInstance(w http.ResponseWriter, r *http.Request)
 			body, rerr := io.ReadAll(io.LimitReader(r.Body, 8192))
 			if rerr != nil {
 				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "read_body_failed"})
+				return
+			}
+			if rec.Kind == "mpv" && rec.RPCAddr == "" {
+				st, code, perr := execPlainMpvPlayback(r.Context(), *rec, body)
+				if perr != nil {
+					writeJSONResp(w, code, map[string]string{"error": perr.Error()})
+					return
+				}
+				if code != http.StatusOK {
+					writeJSONResp(w, code, map[string]string{"error": "unsupported_playback_action"})
+					return
+				}
+				writeJSONResp(w, http.StatusOK, st)
 				return
 			}
 			status, raw, rerr := doInstanceRPC(r.Context(), *rec, http.MethodPost, "/v1/playback", body)
@@ -127,7 +235,7 @@ func (s *Server) handleCompanionInstance(w http.ResponseWriter, r *http.Request)
 				writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "extension_not_found"})
 				return
 			}
-			// Strictly enforce extension's Companion whitelist; physically never permits config save/reload.
+			// Strictly enforce path hygiene + extension's Companion whitelist; physically never permits config/admin routes.
 			if !isCompanionRouteAllowed(r.Method, targetPath, ext.AllowedCompanionRoutes) {
 				writeJSONResp(w, http.StatusForbidden, map[string]string{"error": "route_not_allowed_in_companion"})
 				return

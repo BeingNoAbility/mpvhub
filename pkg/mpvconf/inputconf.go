@@ -1,6 +1,9 @@
 package mpvconf
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // InputBinding represents one managed keybinding line for input.conf.
 type InputBinding struct {
@@ -12,16 +15,23 @@ type InputBinding struct {
 // UpdateInputConf updates ONLY the anchored mpvhub-managed block inside input.conf,
 // leaving all user bindings and special comments (including uosc #menu: / #! metadata)
 // outside the anchors 100% untouched byte-for-byte (with BOM and CRLF preservation).
-func UpdateInputConf(existingRaw []byte, bindings []InputBinding) []byte {
+// Returns an error if any binding contains disallowed control characters or invalid keys.
+func UpdateInputConf(existingRaw []byte, bindings []InputBinding) ([]byte, error) {
 	norm, fmtInfo := DetectFormat(existingRaw)
 
 	var blockLines []string
 	blockLines = append(blockLines, ManagedAnchorBegin)
 	for _, b := range bindings {
+		if hasControlChar(b.Key) || hasControlChar(b.Command) || hasControlChar(b.Comment) {
+			return nil, fmt.Errorf("input binding for key %q contains disallowed control characters", b.Key)
+		}
 		k := strings.TrimSpace(b.Key)
 		cmd := strings.TrimSpace(b.Command)
 		if k == "" || cmd == "" {
 			continue
+		}
+		if strings.ContainsAny(k, " \t") {
+			return nil, fmt.Errorf("input binding key %q must not contain whitespace", k)
 		}
 		line := k + " " + cmd
 		if c := strings.TrimSpace(b.Comment); c != "" {
@@ -53,7 +63,7 @@ func UpdateInputConf(existingRaw []byte, bindings []InputBinding) []byte {
 		}
 	} else {
 		if len(bindings) == 0 {
-			return existingRaw
+			return existingRaw, nil
 		}
 		trimmed := strings.TrimRight(norm, "\n")
 		if trimmed == "" {
@@ -65,5 +75,5 @@ func UpdateInputConf(existingRaw []byte, bindings []InputBinding) []byte {
 	if updated != "" && !strings.HasSuffix(updated, "\n") {
 		updated += "\n"
 	}
-	return ApplyFormat(updated, fmtInfo)
+	return ApplyFormat(updated, fmtInfo), nil
 }

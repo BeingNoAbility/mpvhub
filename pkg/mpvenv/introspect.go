@@ -73,9 +73,11 @@ var (
 	reDefaultVal  = regexp.MustCompile(`\(default:\s*(.*?)\)\s*$`)
 	reAliasFor    = regexp.MustCompile(`alias(?:\s+\[deprecated\])?\s+for\s+([a-zA-Z0-9_-]+)`)
 	reSemver      = regexp.MustCompile(`mpv\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?[^\s]*)`)
-	reLogError    = regexp.MustCompile(`(?i)(Error parsing option|setting option .* failed|Error in |missing closing|Failed to open|Option .* was removed|File not found|Cannot open file|unknown profile)`)
+	reLogError    = regexp.MustCompile(`(?i)(Error parsing option|setting option .* failed|Error in |missing closing|unparsable|Failed to open|Option .* was removed|File not found|Cannot open file|unknown profile)`)
 	reLogWarning  = regexp.MustCompile(`(?i)(Warning:.*deprecated|is deprecated|was deprecated)`)
-	reFileLineRef = regexp.MustCompile(`([^/\s:]+\.conf):(\d+)`)
+	reFileLineRef  = regexp.MustCompile(`([^/\s:]+\.conf):(\d+)`)
+	reDryRunTmp    = regexp.MustCompile(`mpvhub-dryrun-[^/\\\s:]+`)
+	reLogTimestamp = regexp.MustCompile(`^\[\s*\d+\.\d+\]`)
 )
 
 // ParseListOptions parses the exact stdout of `mpv --list-options`, supporting indented
@@ -300,10 +302,84 @@ func (c *Capabilities) SearchOptions(query string, limit int) []OptionSpec {
 	return all
 }
 
+// StageIsolatedConfigDir populates dstDir with staged mpv.conf + .mpvhub/managed.mpv.conf and
+// safely maps sibling user configs (e.g. profiles.conf) plus shaders/ and fonts/ from realConfigDir
+// so multi-file include="~~/..." setups validate and preview accurately without touching scripts/.
+func StageIsolatedConfigDir(realConfigDir, dstDir, mpvConfContent, managedConfContent string) error {
+	if err := os.MkdirAll(filepath.Join(dstDir, ".mpvhub"), 0o700); err != nil {
+		return err
+	}
+	if realConfigDir = strings.TrimSpace(realConfigDir); realConfigDir != "" {
+		if entries, err := os.ReadDir(realConfigDir); err == nil {
+			for _, ent := range entries {
+				name := ent.Name()
+				low := strings.ToLower(name)
+				if name == "mpv.conf" || name == ".mpvhub" || name == "scripts" || name == "script-opts" || name == "watch_later" || low == ".git" {
+					continue
+				}
+				src := filepath.Join(realConfigDir, name)
+				dst := filepath.Join(dstDir, name)
+				isDir := ent.IsDir()
+				if !isDir && ent.Type()&os.ModeSymlink != 0 {
+					if st, serr := os.Stat(src); serr == nil && st.IsDir() {
+						isDir = true
+					}
+				}
+				if isDir {
+					if err := os.Symlink(src, dst); err != nil {
+						_ = copyDirReadOnly(src, dst, 64)
+					}
+					continue
+				}
+				if strings.HasSuffix(low, ".conf") || strings.HasSuffix(low, ".glsl") {
+					if raw, rerr := os.ReadFile(src); rerr == nil && len(raw) <= 2*1024*1024 {
+						_ = os.WriteFile(dst, raw, 0o400)
+					}
+				}
+			}
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dstDir, "mpv.conf"), []byte(mpvConfContent), 0o600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dstDir, ".mpvhub", "managed.mpv.conf"), []byte(managedConfContent), 0o600); err != nil {
+		return err
+	}
+	return nil
+}
+
+func copyDirReadOnly(srcDir, dstDir string, maxFiles int) error {
+	if err := os.MkdirAll(dstDir, 0o700); err != nil {
+		return err
+	}
+	count := 0
+	return filepath.WalkDir(srcDir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || count >= maxFiles {
+			return nil
+		}
+		rel, rerr := filepath.Rel(srcDir, p)
+		if rerr != nil || rel == "." {
+			return nil
+		}
+		target := filepath.Join(dstDir, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o700)
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		count++
+		if raw, rerr := os.ReadFile(p); rerr == nil && len(raw) <= 4*1024*1024 {
+			_ = os.WriteFile(target, raw, 0o400)
+		}
+		return nil
+	})
+}
+
 // DryRunConfig validates staged mpv.conf + .mpvhub/managed.mpv.conf against the real mpv binary
 // inside an isolated --config-dir (NEVER passing --no-config, which disables ~~/ expansion!) and
 // parses --log-file + stderr (NEVER trusting exit==0 alone, since mpv 0.37 exits 0 on invalid options).
-func DryRunConfig(ctx context.Context, mpvBin string, mpvConfContent, managedConfContent string) (DryRunResult, error) {
+func DryRunConfig(ctx context.Context, mpvBin, realConfigDir, mpvConfContent, managedConfContent string) (DryRunResult, error) {
 	if strings.TrimSpace(mpvBin) == "" {
 		var ok bool
 		mpvBin, ok = DiscoverBinary("")
@@ -317,13 +393,7 @@ func DryRunConfig(ctx context.Context, mpvBin string, mpvConfContent, managedCon
 	}
 	defer os.RemoveAll(tmpDir)
 
-	if err := os.MkdirAll(filepath.Join(tmpDir, ".mpvhub"), 0o700); err != nil {
-		return DryRunResult{}, err
-	}
-	if err := os.WriteFile(filepath.Join(tmpDir, "mpv.conf"), []byte(mpvConfContent), 0o600); err != nil {
-		return DryRunResult{}, err
-	}
-	if err := os.WriteFile(filepath.Join(tmpDir, ".mpvhub", "managed.mpv.conf"), []byte(managedConfContent), 0o600); err != nil {
+	if err := StageIsolatedConfigDir(realConfigDir, tmpDir, mpvConfContent, managedConfContent); err != nil {
 		return DryRunResult{}, err
 	}
 	logPath := filepath.Join(tmpDir, "dryrun.log")
@@ -365,6 +435,51 @@ func DryRunConfig(ctx context.Context, mpvBin string, mpvConfContent, managedCon
 		combined += string(outBytes)
 	}
 	return ParseDryRunLog(combined, exitCode), nil
+}
+
+func normalizeDryRunMsg(msg string) string {
+	s := reLogTimestamp.ReplaceAllString(strings.TrimSpace(msg), "")
+	return reDryRunTmp.ReplaceAllString(strings.TrimSpace(s), "<dryrun>")
+}
+
+// DryRunConfigDiff validates staged mpv.conf + managed.mpv.conf against real mpv.
+// When the staged dry-run reports errors, it runs a baseline dry-run on the existing disk config
+// and only blocks on errors newly introduced by the staged changes (downgrading pre-existing user
+// config errors to warnings so unrelated saves are never falsely blocked).
+func DryRunConfigDiff(ctx context.Context, mpvBin, realConfigDir, curMpvConf, curManagedConf, nextMpvConf, nextManagedConf string) (DryRunResult, error) {
+	dr, err := DryRunConfig(ctx, mpvBin, realConfigDir, nextMpvConf, nextManagedConf)
+	if err != nil || dr.OK {
+		return dr, err
+	}
+	baseDR, berr := DryRunConfig(ctx, mpvBin, realConfigDir, curMpvConf, curManagedConf)
+	if berr != nil || baseDR.OK {
+		return dr, nil
+	}
+	baseErrs := make(map[string]bool)
+	for _, iss := range baseDR.Issues {
+		if iss.Severity == "error" {
+			baseErrs[normalizeDryRunMsg(iss.Message)] = true
+		}
+	}
+	if len(baseErrs) == 0 {
+		return dr, nil
+	}
+	hasNewErr := false
+	for i := range dr.Issues {
+		if dr.Issues[i].Severity != "error" {
+			continue
+		}
+		if baseErrs[normalizeDryRunMsg(dr.Issues[i].Message)] {
+			dr.Issues[i].Severity = "warning"
+			dr.Issues[i].Message = "[pre-existing] " + dr.Issues[i].Message
+		} else {
+			hasNewErr = true
+		}
+	}
+	if !hasNewErr {
+		dr.OK = true
+	}
+	return dr, nil
 }
 
 // ParseDryRunLog extracts structured errors and warnings from mpv dry-run output.

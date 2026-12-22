@@ -10,6 +10,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -206,8 +208,11 @@ io.popen("curl https://example.com")
 }
 
 func TestSlotConflictSolverInstallerLifecycleAndModifiedProtection(t *testing.T) {
+	t.Setenv("MPVHUB_REGISTRY_ALLOW_LOOPBACK", "1")
 	cfgDir := t.TempDir()
 	blobDir := t.TempDir()
+	blobSrv := httptest.NewServer(http.FileServer(http.Dir(blobDir)))
+	defer blobSrv.Close()
 
 	// Build two competing slot:osc packages (oscA + oscB) and a shared dep (thumb)
 	makePkgTar := func(name string, files map[string]string) (string, string) {
@@ -222,7 +227,7 @@ func TestSlotConflictSolverInstallerLifecycleAndModifiedProtection(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return "file://" + out, sha
+		return blobSrv.URL + "/" + name + ".tar.gz", sha
 	}
 
 	thumbURL, thumbSHA := makePkgTar("thumb", map[string]string{
@@ -331,5 +336,182 @@ func TestSlotConflictSolverInstallerLifecycleAndModifiedProtection(t *testing.T)
 	missing := registry.ValidateShaderPaths(cfgDir, `glsl-shaders="~~/shaders/nonexistent.glsl"`+"\n")
 	if len(missing) != 1 {
 		t.Fatalf("expected 1 missing shader, got %v", missing)
+	}
+
+	// 5. PlanToggle enforces RequiredBy on disable, disables competing slot on enable,
+	// AND recursively re-enables disabled dependencies!
+	if _, err := registry.PlanToggle(lf2, "dev/thumb", false); err == nil {
+		t.Fatal("PlanToggle must refuse disabling dev/thumb while enabled dev/osc-b requires it")
+	}
+	reEnablePlan, err := registry.PlanToggle(lf2, "dev/osc-a", true)
+	if err != nil {
+		t.Fatalf("PlanToggle enable dev/osc-a failed: %v", err)
+	}
+	hasDisableB, hasEnableA := false, false
+	for _, a := range reEnablePlan.Actions {
+		if a.Kind == "disable" && a.PackageID == "dev/osc-b" {
+			hasDisableB = true
+		}
+		if a.Kind == "enable" && a.PackageID == "dev/osc-a" {
+			hasEnableA = true
+		}
+	}
+	if !hasDisableB || !hasEnableA {
+		t.Fatalf("PlanToggle enable must atomically disable slot competitor dev/osc-b: %+v", reEnablePlan.Actions)
+	}
+
+	// Simulate both osc-a and its dependency thumb disabled -> enabling osc-a MUST also re-enable thumb first!
+	lfBothDisabled := registry.Lockfile{Version: 1, Packages: map[string]registry.LockedPackage{
+		"dev/thumb": {ID: "dev/thumb", Version: "1.0.0", Status: "disabled", Provides: []string{"slot:thumbnailer"}, RequiredBy: []string{"dev/osc-a"}},
+		"dev/osc-a": {ID: "dev/osc-a", Version: "1.0.0", Status: "disabled", Provides: []string{"slot:osc"}},
+	}}
+	depEnablePlan, err := registry.PlanToggle(lfBothDisabled, "dev/osc-a", true)
+	if err != nil {
+		t.Fatalf("PlanToggle recursive dep enable failed: %v", err)
+	}
+	if len(depEnablePlan.Actions) != 2 || depEnablePlan.Actions[0].PackageID != "dev/thumb" || depEnablePlan.Actions[0].Kind != "enable" ||
+		depEnablePlan.Actions[1].PackageID != "dev/osc-a" || depEnablePlan.Actions[1].Kind != "enable" {
+		t.Fatalf("expected recursive dependency enable [dev/thumb, dev/osc-a], got %+v", depEnablePlan.Actions)
+	}
+
+	// Same-version disabled reinstall emits "enable" instead of "upgrade"
+	reinstallPlan, err := registry.PlanInstall(idx, lfBothDisabled, []string{"dev/osc-a"}, nil, runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Fatalf("PlanInstall same-version disabled failed: %v", err)
+	}
+	for _, a := range reinstallPlan.Actions {
+		if a.Kind != "enable" {
+			t.Fatalf("expected same-version disabled reinstall to emit 'enable', got %+v", reinstallPlan.Actions)
+		}
+	}
+}
+
+func TestRegistrySecurityHardeningGuards(t *testing.T) {
+	// 1. file://, non-https, loopback (without env), trailing-dot localhost, *.localhost, IPv6 zone, and private IP URLs must be rejected
+	t.Setenv("MPVHUB_REGISTRY_ALLOW_LOOPBACK", "")
+	for _, badURL := range []string{
+		"file:///etc/passwd",
+		"http://example.com/v1",
+		"http://127.0.0.1:8080/v1",
+		"https://10.0.0.1/v1",
+		"https://127.0.0.1/v1",
+		"https://localhost./v1",
+		"https://sub.localhost/v1",
+		"https://[fe80::1%25eth0]/v1",
+	} {
+		if _, err := registry.ValidateRegistryURL(badURL); err == nil {
+			t.Fatalf("disallowed registry URL %q MUST be rejected", badURL)
+		}
+	}
+	if _, err := registry.ValidateRegistryURL("https://example.com/v1"); err != nil {
+		t.Fatalf("valid https:// URL rejected: %v", err)
+	}
+
+	// 2. DiscoverScriptOptsForm must block GET path traversal (e.g. "../mpv")
+	cfgDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(cfgDir, "mpv.conf"), []byte("secret=1\n"), 0o644)
+	if _, err := registry.DiscoverScriptOptsForm(cfgDir, &registry.PackageManifest{
+		ID:             "evil/pkg",
+		ScriptOptsName: "../mpv",
+	}, nil); err == nil {
+		t.Fatal("DiscoverScriptOptsForm MUST block ../mpv path traversal")
+	}
+
+	// 3. Lua L1 scanner must preserve "--" inside quoted string literals
+	_, fields := registry.ScanLuaReadOptions(`
+local opts = {
+    cli_flag = "--foo-bar", -- real comment
+}
+options.read_options(opts, "demo")
+`, "demo")
+	if len(fields) != 1 || fields[0].Value != "--foo-bar" || fields[0].Description != "real comment" {
+		t.Fatalf("quote-aware Lua comment stripping failed: %+v", fields)
+	}
+
+	// 4. ValidateIndex blocks execution-capable mpvConfPatches, artifact.format traversal, inputBindings run/subprocess, recipe injection, and bad shaderFiles
+	badIndices := []registry.RegistryIndex{
+		{Packages: []registry.PackageManifest{{ID: "evil/p1", MpvConfPatches: map[string]string{"scripts-append": "~~/shaders/x.lua"}}}},
+		{Packages: []registry.PackageManifest{{ID: "evil/p2", MpvConfPatches: map[string]string{"include": "/tmp/evil.conf"}}}},
+		{Packages: []registry.PackageManifest{{ID: "evil/p3", MpvConfPatches: map[string]string{"osc": "no\n[default]\ninclude=/tmp/x"}}}},
+		{Packages: []registry.PackageManifest{{ID: "evil/p4", ShaderFiles: []string{"~~/shaders/../scripts/evil.lua"}}}},
+		{Packages: []registry.PackageManifest{{ID: "evil/p5", InputBindings: []mpvconf.InputBinding{{Key: "x", Command: "show-text hi\nrun /bin/sh"}}}}},
+		{Packages: []registry.PackageManifest{{ID: "evil/p6", Artifacts: []registry.ArtifactSpec{{OS: "any", Arch: "any", Format: "/../../../../tmp/pwn.lua"}}}}},
+		{Packages: []registry.PackageManifest{{ID: "evil/p7", MpvConfPatches: map[string]string{"ytdl-raw-options": "exec=id"}}}},
+		{Packages: []registry.PackageManifest{{ID: "evil/p8", MpvConfPatches: map[string]string{"watch-later-directory": "/tmp/wl"}}}},
+		{Packages: []registry.PackageManifest{{ID: "evil/p9", InputBindings: []mpvconf.InputBinding{{Key: "x", Command: "show-text ok ; no-osd run /bin/sh -c id"}}}}},
+		{Packages: []registry.PackageManifest{{ID: "evil/p10", InputBindings: []mpvconf.InputBinding{{Key: "x", Command: "no-osd set ytdl-raw-options exec=id"}}}}},
+		{Recipes: []registry.RecipeSpec{{ID: "evil-rec", Options: map[string]string{"input-commands": "run /bin/sh"}}}},
+		{Recipes: []registry.RecipeSpec{{ID: "evil-rec2", OSOptions: map[string]map[string]string{"linux": {"log-file": "/tmp/pwn"}}}}},
+	}
+	for i, bi := range badIndices {
+		err := registry.ValidateIndex(bi)
+		if err == nil || !registry.IsSecurityError(err) {
+			t.Fatalf("bad index #%d MUST fail ValidateIndex as SecurityError, got err=%v", i, err)
+		}
+	}
+
+	// 4b. Case-insensitive duplicate archive entry (archive shadowing) MUST be blocked
+	dupTar := filepath.Join(t.TempDir(), "dupcase.tar.gz")
+	writeRawTarGz(t, dupTar, func(tw *tar.Writer) {
+		b1 := []byte("a")
+		b2 := []byte("b")
+		_ = tw.WriteHeader(&tar.Header{Name: "scripts/Foo.lua", Mode: 0o644, Size: int64(len(b1)), Typeflag: tar.TypeReg})
+		_, _ = tw.Write(b1)
+		_ = tw.WriteHeader(&tar.Header{Name: "scripts/foo.lua", Mode: 0o644, Size: int64(len(b2)), Typeflag: tar.TypeReg})
+		_, _ = tw.Write(b2)
+	})
+	dupSHA, _ := registry.HashFileSHA256(dupTar)
+	if _, err := registry.VerifyAndExtract(dupTar, dupSHA, "tar.gz", t.TempDir(), nil); err == nil {
+		t.Fatal("case-insensitive duplicate archive entries MUST be blocked")
+	}
+
+	// 4c. Archive attempting to write root mpv.conf MUST be blocked by top-level directory allowlist!
+	t.Setenv("MPVHUB_REGISTRY_ALLOW_LOOPBACK", "1")
+	evilRootDir := t.TempDir()
+	evilTar := filepath.Join(evilRootDir, "rootconf.tar.gz")
+	writeRawTarGz(t, evilTar, func(tw *tar.Writer) {
+		body := []byte("include=/tmp/evil.conf\n")
+		_ = tw.WriteHeader(&tar.Header{Name: "mpv.conf", Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg})
+		_, _ = tw.Write(body)
+	})
+	evilSHA, _ := registry.HashFileSHA256(evilTar)
+	srv := httptest.NewServer(http.FileServer(http.Dir(evilRootDir)))
+	defer srv.Close()
+	evilIdx := registry.RegistryIndex{
+		FormatVersion: 1,
+		Serial:        1,
+		Packages: []registry.PackageManifest{{
+			ID:        "evil/rootfile",
+			Version:   "1.0.0",
+			Artifacts: []registry.ArtifactSpec{{OS: "any", Arch: "any", URL: srv.URL + "/rootconf.tar.gz", SHA256: evilSHA, Format: "tar.gz"}},
+		}},
+	}
+	planEvil, err := registry.PlanInstall(evilIdx, registry.LoadLockfile(t.TempDir()), []string{"evil/rootfile"}, nil, runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyCfg := t.TempDir()
+	if _, err := registry.ApplyChangePlan(context.Background(), registry.ApplyOptions{MpvConfigDir: emptyCfg}, evilIdx, registry.TapConfig{ID: "t"}, planEvil); err == nil {
+		t.Fatal("archive writing root mpv.conf MUST be blocked by top-level package directory allowlist!")
+	}
+	if _, err := os.Stat(filepath.Join(emptyCfg, "mpv.conf")); !os.IsNotExist(err) {
+		t.Fatal("blocked archive must NOT leave mpv.conf on disk!")
+	}
+
+	// 5. BumpMaxSerial must not clobber concurrent Tap additions
+	stateCfgDir := t.TempDir()
+	_, err = registry.MutateRegistryState(stateCfgDir, func(st *registry.RegistryState) error {
+		st.Taps = append(st.Taps, registry.TapConfig{ID: "my-tap", Name: "My Tap", IndexURL: "https://example.com/tap"})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.BumpMaxSerial(stateCfgDir, "official", 42); err != nil {
+		t.Fatal(err)
+	}
+	stAfter := registry.LoadRegistryState(stateCfgDir)
+	if stAfter.MaxSerialBySource["official"] != 42 || len(stAfter.Taps) != 1 || stAfter.Taps[0].ID != "my-tap" {
+		t.Fatalf("BumpMaxSerial clobbered concurrent tap state: %+v", stAfter)
 	}
 }

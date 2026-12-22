@@ -83,6 +83,7 @@ func runPack(args []string) {
 	fs := flag.NewFlagSet("pack", flag.ExitOnError)
 	srcDir := fs.String("src", "", "source package directory")
 	outPath := fs.String("out", "", "output .tar.gz path")
+	prefix := fs.String("prefix", "", "optional path prefix inside archive (e.g. scripts)")
 	_ = fs.Parse(args)
 	if *srcDir == "" || *outPath == "" {
 		fatal(fmt.Errorf("--src and --out are required"))
@@ -92,7 +93,13 @@ func runPack(args []string) {
 	if err != nil {
 		fatal(err)
 	}
-	sha, size, err := registry.PackDeterministicTarGz(*srcDir, *outPath)
+	cleanPrefix := strings.Trim(filepath.ToSlash(strings.TrimSpace(*prefix)), "/")
+	if cleanPrefix != "" {
+		for i := range riskRep.Findings {
+			riskRep.Findings[i].File = cleanPrefix + "/" + strings.TrimLeft(riskRep.Findings[i].File, "/")
+		}
+	}
+	sha, size, err := registry.PackDeterministicTarGzWithPrefix(*srcDir, *outPath, *prefix)
 	if err != nil {
 		fatal(err)
 	}
@@ -125,6 +132,9 @@ func runBuildIndex(args []string) {
 	var idx registry.RegistryIndex
 	if err := json.Unmarshal(rawIn, &idx); err != nil {
 		fatal(fmt.Errorf("parse input index JSON: %w", err))
+	}
+	if err := registry.ValidateIndex(idx); err != nil {
+		fatal(fmt.Errorf("validate input index: %w", err))
 	}
 	now := time.Now().UTC()
 	idx.FormatVersion = 1

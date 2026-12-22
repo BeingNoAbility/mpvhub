@@ -30,6 +30,9 @@ import (
 type Options struct {
 	RuntimeDir     string
 	MpvConfigDir   string
+	AttachSocket   string // optional: register plain mpv instance (kind="mpv")
+	AttachMpvPID   int
+	AttachTitle    string
 	NoBrowser      bool
 	NoIdleExit     bool
 	InitialTimeout time.Duration
@@ -42,6 +45,9 @@ type Server struct {
 	runtimeDir   string
 	mpvConfigDir string
 	noIdleExit   bool
+
+	// writeMu serializes ALL config/extension/store file mutations and snapshot rollbacks across routes.
+	writeMu sync.Mutex
 
 	lock          *singleinst.Lock
 	adminListener net.Listener
@@ -79,6 +85,9 @@ func Run(ctx context.Context, opts Options) error {
 		if err != nil {
 			return err
 		}
+	}
+	if opts.AttachSocket != "" && opts.AttachMpvPID > 0 {
+		_ = RegisterPlainMpvInstance(rtDir, opts.AttachMpvPID, opts.AttachSocket, opts.MpvConfigDir, opts.AttachTitle)
 	}
 
 	// Acquire single-instance lock; if already running, mint a fresh 30s bootstrap token and open browser.
@@ -265,6 +274,9 @@ func (s *Server) CompanionPort() int {
 }
 
 func (s *Server) Close() {
+	if s.cancelRun != nil {
+		s.cancelRun()
+	}
 	if s.previewMgr != nil {
 		_ = s.previewMgr.Stop(context.Background(), false)
 	}
@@ -309,8 +321,38 @@ func (s *Server) handleInternalMintBootstrap(w http.ResponseWriter, r *http.Requ
 	writeJSONResp(w, http.StatusOK, map[string]string{"token": tok})
 }
 
+// RegisterPlainMpvInstance registers a lightweight kind:"mpv" instance (no HTTP RPC needed)
+// so vanilla mpvhub users can attach live hot-preview and control playback from Companion.
+// Skips registration when a richer extension/RPC instance for the exact same MpvPID is already live.
+func RegisterPlainMpvInstance(runtimeDir string, mpvPID int, mpvSocket, mpvConfigDir, title string) error {
+	if runtimeDir == "" || mpvPID <= 0 || strings.TrimSpace(mpvSocket) == "" {
+		return errors.New("missing runtimeDir, mpvPID, or mpvSocket")
+	}
+	lctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if live, err := runtimehub.ListLive(lctx, runtimeDir); err == nil {
+		for _, inst := range live {
+			if inst.MpvPID == mpvPID && (inst.RPCAddr != "" || len(inst.Extensions) > 0) {
+				return nil
+			}
+		}
+	}
+	rec := runtimehub.InstanceRecord{
+		InstanceID:   fmt.Sprintf("mpv-%d", mpvPID),
+		Kind:         "mpv",
+		PID:          mpvPID,
+		MpvPID:       mpvPID,
+		MpvSocket:    strings.TrimSpace(mpvSocket),
+		MpvConfigDir: strings.TrimSpace(mpvConfigDir),
+		MediaTitle:   strings.TrimSpace(title),
+		StartedAt:    time.Now().UnixMilli(),
+	}
+	_, err := runtimehub.Register(runtimeDir, rec)
+	return err
+}
+
 func requestBootstrapFromRunning(ctx context.Context, desc singleinst.StudioDescriptor) (string, error) {
-	tr := &http.Transport{}
+	tr := &http.Transport{DisableKeepAlives: true}
 	baseURL := "http://" + desc.ControlAddr
 	if desc.ControlNetwork == "unix" {
 		baseURL = "http://unix"
@@ -441,7 +483,9 @@ func (s *Server) watchInstancesLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if s.adminSSE.ActiveCount() == 0 && s.companionSSE.ActiveCount() == 0 {
+			adminActive := s.adminSSE != nil && s.adminSSE.ActiveCount() > 0
+			compActive := s.companionSSE != nil && s.companionSSE.ActiveCount() > 0
+			if !adminActive && !compActive {
 				continue
 			}
 			lctx, cancel := context.WithTimeout(ctx, 600*time.Millisecond)
@@ -459,8 +503,12 @@ func (s *Server) watchInstancesLoop(ctx context.Context) {
 			if cur != prevHash {
 				prevHash = cur
 				payload := map[string]any{"instances": pub}
-				s.adminSSE.Publish("instances.changed", payload)
-				s.companionSSE.Publish("instances.changed", payload)
+				if s.adminSSE != nil {
+					s.adminSSE.Publish("instances.changed", payload)
+				}
+				if s.companionSSE != nil {
+					s.companionSSE.Publish("instances.changed", payload)
+				}
 			}
 		}
 	}
@@ -695,6 +743,9 @@ func RunCompanionStandalone(ctx context.Context, opts Options) error {
 			return err
 		}
 	}
+	if opts.AttachSocket != "" && opts.AttachMpvPID > 0 {
+		_ = RegisterPlainMpvInstance(rtDir, opts.AttachMpvPID, opts.AttachSocket, opts.MpvConfigDir, opts.AttachTitle)
+	}
 	s := &Server{
 		runtimeDir:     rtDir,
 		mpvConfigDir:   opts.MpvConfigDir,
@@ -713,6 +764,8 @@ func RunCompanionStandalone(ctx context.Context, opts Options) error {
 		return err
 	}
 	defer s.stopCompanion()
+
+	go s.watchInstancesLoop(ctx)
 
 	status := s.buildCompanionStatusPayload("")
 	fmt.Fprintf(os.Stdout, "mpvhub companion listening on port %d (%s)\n", port, status["baseUrl"])

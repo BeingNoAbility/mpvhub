@@ -89,6 +89,7 @@ interface StoreIndexResponse {
   previewOnly: boolean;
   securityError?: string;
   fetchError?: string;
+  stateWarning?: string;
   lockfile: Lockfile;
   os: string;
   arch: string;
@@ -96,7 +97,7 @@ interface StoreIndexResponse {
 }
 
 interface ChangeAction {
-  kind: 'install' | 'upgrade' | 'disable' | 'remove';
+  kind: 'install' | 'upgrade' | 'enable' | 'disable' | 'remove';
   packageId: string;
   version?: string;
   oldVersion?: string;
@@ -173,8 +174,10 @@ function actionLabel(kind: ChangeAction['kind']): { text: string; cls: string } 
       return { text: '安装', cls: 'badge ok' };
     case 'upgrade':
       return { text: '升级', cls: 'badge ok' };
+    case 'enable':
+      return { text: '启用', cls: 'badge ok' };
     case 'disable':
-      return { text: '停用(互斥)', cls: 'badge warn' };
+      return { text: '停用', cls: 'badge warn' };
     case 'remove':
       return { text: '卸载', cls: 'badge err' };
   }
@@ -201,7 +204,7 @@ export default function StorePanel({
 
   // Atomic ChangePlan modal
   const [pendingPlan, setPendingPlan] = useState<{
-    req: { tapId?: string; packages?: string[]; recipeId?: string; removePackageId?: string };
+    req: { tapId?: string; packages?: string[]; recipeId?: string; removePackageId?: string; togglePackageId?: string; toggleEnabled?: boolean };
     resp: PlanResponse;
     title: string;
   } | null>(null);
@@ -259,7 +262,7 @@ export default function StorePanel({
   }, [packages, category, query]);
 
   const requestPlan = async (
-    req: { tapId?: string; packages?: string[]; recipeId?: string; removePackageId?: string },
+    req: { tapId?: string; packages?: string[]; recipeId?: string; removePackageId?: string; togglePackageId?: string; toggleEnabled?: boolean },
     title: string,
   ) => {
     setBusy(true);
@@ -292,19 +295,11 @@ export default function StorePanel({
     }
   };
 
-  const togglePackage = async (pkgId: string, enabled: boolean) => {
-    setBusy(true);
-    setErrMsg('');
-    setOkMsg('');
-    try {
-      await adminPost('/api/admin/store/toggle', { packageId: pkgId, enabled });
-      setOkMsg(`${enabled ? '已启用' : '已停用'} ${pkgId}`);
-      await loadIndex(tapId);
-    } catch (e) {
-      setErrMsg((e as Error).message || '切换状态失败');
-    } finally {
-      setBusy(false);
-    }
+  const togglePackage = (pkgId: string, enabled: boolean) => {
+    void requestPlan(
+      { togglePackageId: pkgId, toggleEnabled: enabled },
+      `${enabled ? '启用' : '停用'} ${pkgId}`,
+    );
   };
 
   const openScriptOpts = async (pkgId: string) => {
@@ -337,6 +332,7 @@ export default function StorePanel({
     try {
       const next = await adminPost<ScriptOptsForm>('/api/admin/store/script-opts', {
         packageId: optForm.packageId,
+        tapId,
         scriptOptsName: optForm.scriptOptsName,
         updates: optDraft,
         expectedRevision: overrideRev || optForm.fileRevision,
@@ -392,8 +388,9 @@ export default function StorePanel({
     setErrMsg('');
     try {
       await adminPost('/api/admin/store/taps', { action: 'remove', id });
+      const nextTap = tapId === id ? 'official' : tapId;
       if (tapId === id) setTapId('official');
-      await loadIndex('official');
+      await loadIndex(nextTap);
     } catch (e) {
       setErrMsg((e as Error).message || '删除软件源失败');
     } finally {
@@ -442,6 +439,9 @@ export default function StorePanel({
         )}
         {data?.expired && data.freezeWarning && (
           <div class="banner">{data.freezeWarning}</div>
+        )}
+        {data?.stateWarning && (
+          <div class="banner">{data.stateWarning}</div>
         )}
         {errMsg && <div class="banner err">{errMsg}</div>}
         {okMsg && <div class="banner" style={{ borderColor: 'rgba(60,208,112,0.45)', background: 'rgba(60,208,112,0.12)', color: '#8ef5b3' }}>{okMsg}</div>}
@@ -554,7 +554,7 @@ export default function StorePanel({
 
       {/* Sub-tab 2: Recipes */}
       {subTab === 'recipes' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(440px, 1fr))', gap: '12px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 340px), 1fr))', gap: '12px' }}>
           {recipes.map((rec) => {
             const osOpts = rec.osOptions?.[data?.os || 'linux'] || {};
             const mergedOpts = { ...(rec.options || {}), ...osOpts };
@@ -701,6 +701,9 @@ export default function StorePanel({
                             value={val}
                             onChange={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLSelectElement).value })}
                           >
+                            {val && !f.choices.includes(val) && (
+                              <option value={val}>{val} (当前磁盘值)</option>
+                            )}
                             {f.choices.map((c) => <option key={c} value={c}>{c}</option>)}
                           </select>
                         ) : f.type === 'number' ? (
@@ -866,7 +869,7 @@ export default function StorePanel({
           <div class="card stack" style={{ maxWidth: '680px', width: '100%', maxHeight: '86vh', overflow: 'auto' }}>
             <div class="row between">
               <h3 style={{ margin: 0 }}>确认变更计划：{pendingPlan.title}</h3>
-              <button disabled={busy} onClick={() => setPendingPlan(null)}>取消</button>
+              <button disabled={busy} onClick={() => { setPendingPlan(null); setErrMsg(''); }}>取消</button>
             </div>
 
             {pendingPlan.resp.plan.warnings && pendingPlan.resp.plan.warnings.length > 0 && (
@@ -906,8 +909,18 @@ export default function StorePanel({
               <DiffView diff={pendingPlan.resp.managedDiff} title="managed.mpv.conf 变更预览" />
             )}
 
+            {pendingPlan.resp.previewOnly && !pendingPlan.req.removePackageId && !pendingPlan.req.togglePackageId && (
+              <div class="banner small">
+                当前处于离线精选预览模式（未连接到可用的 Ed25519 签名索引源），仅支持浏览变更计划。请先在「软件源 Taps」配置可访问的签名源后再执行安装。
+              </div>
+            )}
+
             {busy && storeProgress && (
               <div class="small muted">进度：[{storeProgress.step}] {storeProgress.detail}</div>
+            )}
+
+            {errMsg && (
+              <div class="banner err small">{errMsg}</div>
             )}
 
             <div class="row between">
@@ -915,10 +928,10 @@ export default function StorePanel({
                 执行前自动创建回滚快照并运行真实 mpv Dry-run 校验，任一步失败自动全量回滚。
               </span>
               <div class="row">
-                <button disabled={busy} onClick={() => setPendingPlan(null)}>取消</button>
+                <button disabled={busy} onClick={() => { setPendingPlan(null); setErrMsg(''); }}>取消</button>
                 <button
                   class="primary"
-                  disabled={busy || Boolean(pendingPlan.resp.expired) || (Boolean(pendingPlan.resp.previewOnly) && !pendingPlan.req.removePackageId)}
+                  disabled={busy || Boolean(pendingPlan.resp.expired) || (Boolean(pendingPlan.resp.previewOnly) && !pendingPlan.req.removePackageId && !pendingPlan.req.togglePackageId)}
                   onClick={() => void confirmApply()}
                 >
                   {busy ? '执行中...' : '确认执行'}

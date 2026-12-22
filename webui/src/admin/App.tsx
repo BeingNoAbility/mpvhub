@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { adminGet, bootstrapAdminSession } from './api';
+import { adminGet, bootstrapAdminSession, setAdminUnauthorizedHandler } from './api';
 import { CompanionPanel, type CompanionStatus } from './CompanionPanel';
 import type { PreviewStatus } from './MpvConfPanel';
 import type { StoreProgress } from './StorePanel';
@@ -99,6 +99,10 @@ export function App() {
       }
     };
     window.addEventListener('pagehide', onPageHide);
+    setAdminUnauthorizedHandler(() => {
+      onPageHide();
+      setAuthState('unauth');
+    });
 
     (async () => {
       const res = await bootstrapAdminSession();
@@ -115,6 +119,7 @@ export function App() {
     })();
 
     return () => {
+      setAdminUnauthorizedHandler(null);
       window.removeEventListener('pagehide', onPageHide);
       onPageHide();
     };
@@ -167,8 +172,8 @@ export function App() {
   const selectedExt = activeExtensions.find((e) => e.pluginId === selectedExtId) || null;
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '230px 1fr', minHeight: '100vh' }}>
-      <aside style={{ borderRight: '1px solid var(--border)', padding: '16px', background: '#12161f' }} class="stack">
+    <div class="admin-shell">
+      <aside class="admin-aside stack">
         <div>
           <div style={{ fontSize: '18px', fontWeight: 700 }}>mpvhub Studio</div>
           <div class="small muted">跨平台 mpv 控制中心</div>
@@ -265,9 +270,16 @@ export function App() {
                 <span class="badge">活跃 mpv 实例：{instances.length}</span>
               </div>
               {instances.length === 0 ? (
-                <p class="muted" style={{ margin: 0 }}>
-                  尚未检测到运行中的 mpv 扩展实例。启动带插件的 mpv 播放视频后，此处会自动发现并出现对应扩展控制面板。
-                </p>
+                <div class="stack">
+                  <p class="muted" style={{ margin: 0 }}>
+                    尚未检测到运行中的 mpv 窗口。即使未启动播放器，也可以直接体检配置、可视化调整 mpv.conf 或浏览插件与配方市场：
+                  </p>
+                  <div class="row">
+                    <button class="primary" onClick={() => setActiveNav('doctor')}>运行 Config Doctor 体检</button>
+                    <button onClick={() => setActiveNav('store')}>浏览一键开箱配方</button>
+                    <button onClick={() => setActiveNav('mpvconf')}>可视化配置 mpv</button>
+                  </div>
+                </div>
               ) : (
                 <div class="stack">
                   {instances.map((inst) => (
@@ -323,6 +335,7 @@ export function App() {
             ? (
               <MpvConfPanelComp
                 instances={instances}
+                activeInstance={activeInstance}
                 telemetry={telemetry}
                 pendingFix={pendingFix}
                 onClearPendingFix={() => setPendingFix(null)}
@@ -337,10 +350,22 @@ export function App() {
             : <div class="card muted">正在按需加载插件与配方市场...</div>
         )}
 
-        {activeNav.startsWith('ext:') && activeInstance && selectedExt && (
-          ExtPanelComp
-            ? <ExtPanelComp instanceId={activeInstance.instanceId} ext={selectedExt} />
-            : <div class="card muted">正在按需加载扩展视图...</div>
+        {activeNav.startsWith('ext:') && (
+          activeInstance && selectedExt
+            ? (
+              ExtPanelComp
+                ? <ExtPanelComp instanceId={activeInstance.instanceId} ext={selectedExt} />
+                : <div class="card muted">正在按需加载扩展视图...</div>
+            )
+            : (
+              <div class="card stack">
+                <strong>当前扩展所属的 mpv 窗口已退出或不可用</strong>
+                <div class="small muted">请从左侧选择其他活跃 mpv 窗口，或返回控制台总览。</div>
+                <div>
+                  <button class="primary" onClick={() => setActiveNav('overview')}>返回总览</button>
+                </div>
+              </div>
+            )
         )}
       </main>
     </div>

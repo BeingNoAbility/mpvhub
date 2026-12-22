@@ -144,6 +144,11 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 	for k, v := range managedState.GlobalOptions {
 		eff[k] = v
 	}
+	for _, pp := range managedState.PluginPatches {
+		for k, v := range pp.Options {
+			eff[k] = v
+		}
+	}
 
 	// Scan scripts/ for installed plugins (read-only)
 	scriptsDir := filepath.Join(env.ConfigDir, "scripts")
@@ -287,7 +292,7 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 
 	// Rule 10: Real mpv Dry-run validation of current existing config (zero writes to user dir!)
 	if env.MpvFound && (len(userRaw) > 0 || len(managedRaw) > 0) {
-		if dr, err := mpvenv.DryRunConfig(ctx, env.MpvBin, string(userRaw), string(managedRaw)); err == nil {
+		if dr, err := mpvenv.DryRunConfig(ctx, env.MpvBin, env.ConfigDir, string(userRaw), string(managedRaw)); err == nil {
 			rep.DryRun = &dr
 			for idx, iss := range dr.Issues {
 				src := iss.File

@@ -78,6 +78,13 @@ func TestMPVHubPurityGate(t *testing.T) {
 					t.Errorf("neutrality violation: %s contains hardcoded plugin token %q", relSlash, tok)
 				}
 			}
+			if strings.HasPrefix(relSlash, "webui/src/companion/") {
+				for _, domTok := range []string{"animeid", "episodeid", "episodesort", "blogid", "subjectid"} {
+					if strings.Contains(low, domTok) {
+						t.Errorf("companion neutrality violation: %s contains domain field %q", relSlash, domTok)
+					}
+				}
+			}
 			return nil
 		})
 	}

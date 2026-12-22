@@ -1,9 +1,10 @@
 package studio
 
 import (
+	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -20,7 +21,6 @@ func (s *Server) registerStoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/store/index", s.adminGuard.RequireAuth(s.handleStoreIndex, false))
 	mux.HandleFunc("/api/admin/store/plan", s.adminGuard.RequireAuth(s.handleStorePlan, true))
 	mux.HandleFunc("/api/admin/store/apply", s.adminGuard.RequireAuth(s.handleStoreApply, true))
-	mux.HandleFunc("/api/admin/store/toggle", s.adminGuard.RequireAuth(s.handleStoreToggle, true))
 	mux.HandleFunc("/api/admin/store/script-opts", s.adminGuard.RequireAuth(s.handleStoreScriptOpts, false))
 	mux.HandleFunc("/api/admin/store/taps", s.adminGuard.RequireAuth(s.handleStoreTaps, true))
 }
@@ -47,6 +47,7 @@ func (s *Server) handleStoreIndex(w http.ResponseWriter, r *http.Request) {
 		"previewOnly":   eff.PreviewOnly,
 		"securityError": eff.SecurityError,
 		"fetchError":    eff.FetchError,
+		"stateWarning":  eff.StateWarning,
 		"lockfile":      lf,
 		"os":            runtime.GOOS,
 		"arch":          runtime.GOARCH,
@@ -60,6 +61,8 @@ type storePlanRequest struct {
 	Packages               []string `json:"packages,omitempty"`
 	RecipeID               string   `json:"recipeId,omitempty"`
 	RemovePackageID        string   `json:"removePackageId,omitempty"`
+	TogglePackageID        string   `json:"togglePackageId,omitempty"`
+	ToggleEnabled          *bool    `json:"toggleEnabled,omitempty"`
 	ForceOverwriteModified bool     `json:"forceOverwriteModified,omitempty"`
 }
 
@@ -73,6 +76,52 @@ func findRecipe(idx registry.RegistryIndex, id string) *registry.RecipeSpec {
 		}
 	}
 	return nil
+}
+
+func computePlanManagedDiff(configDir string, lf registry.Lockfile, idx registry.RegistryIndex, plan registry.ChangePlan) string {
+	if configDir == "" {
+		return ""
+	}
+	curManagedRaw, _, _ := mpvconf.ReadFileWithRevision(filepath.Join(configDir, filepath.FromSlash(mpvconf.ManagedRelPath)))
+	simLock := registry.Lockfile{Version: lf.Version, Packages: make(map[string]registry.LockedPackage, len(lf.Packages))}
+	for k, v := range lf.Packages {
+		simLock.Packages[k] = v
+	}
+	byID := make(map[string]registry.PackageManifest, len(idx.Packages))
+	for _, p := range idx.Packages {
+		byID[p.ID] = p
+	}
+	for _, act := range plan.Actions {
+		switch act.Kind {
+		case "disable":
+			if lp, ok := simLock.Packages[act.PackageID]; ok {
+				lp.Status = "disabled"
+				simLock.Packages[act.PackageID] = lp
+			}
+		case "enable":
+			if lp, ok := simLock.Packages[act.PackageID]; ok {
+				lp.Status = "enabled"
+				simLock.Packages[act.PackageID] = lp
+			}
+		case "remove":
+			delete(simLock.Packages, act.PackageID)
+		case "install", "upgrade":
+			if pkg, ok := byID[act.PackageID]; ok {
+				simLock.Packages[act.PackageID] = registry.LockedPackage{
+					ID:             pkg.ID,
+					Version:        pkg.Version,
+					Status:         "enabled",
+					MpvConfPatches: pkg.MpvConfPatches,
+					ShaderFiles:    pkg.ShaderFiles,
+					InputBindings:  pkg.InputBindings,
+				}
+			}
+		}
+	}
+	if _, nextManaged, _, derr := registry.RecomputeManagedConfigs(configDir, simLock, plan.ManagedOptions); derr == nil {
+		return mpvconf.ComputeUnifiedDiff(string(curManagedRaw), string(nextManaged), mpvconf.ManagedRelPath)
+	}
+	return ""
 }
 
 func (s *Server) handleStorePlan(w http.ResponseWriter, r *http.Request) {
@@ -95,7 +144,21 @@ func (s *Server) handleStorePlan(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSONResp(w, http.StatusOK, map[string]any{
-			"plan": plan,
+			"plan":        plan,
+			"managedDiff": computePlanManagedDiff(env.ConfigDir, lf, registry.RegistryIndex{}, plan),
+		})
+		return
+	}
+
+	if strings.TrimSpace(req.TogglePackageID) != "" && req.ToggleEnabled != nil {
+		plan, err := registry.PlanToggle(lf, strings.TrimSpace(req.TogglePackageID), *req.ToggleEnabled)
+		if err != nil {
+			writeJSONResp(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSONResp(w, http.StatusOK, map[string]any{
+			"plan":        plan,
+			"managedDiff": computePlanManagedDiff(env.ConfigDir, lf, registry.RegistryIndex{}, plan),
 		})
 		return
 	}
@@ -123,48 +186,12 @@ func (s *Server) handleStorePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Compute preview managed.mpv.conf diff when recipe options or package patches are involved.
-	managedDiff := ""
-	if env.ConfigDir != "" {
-		curManagedRaw, _, _ := mpvconf.ReadFileWithRevision(filepath.Join(env.ConfigDir, filepath.FromSlash(mpvconf.ManagedRelPath)))
-		simLock := registry.Lockfile{Version: lf.Version, Packages: make(map[string]registry.LockedPackage, len(lf.Packages))}
-		for k, v := range lf.Packages {
-			simLock.Packages[k] = v
-		}
-		byID := make(map[string]registry.PackageManifest, len(eff.Index.Packages))
-		for _, p := range eff.Index.Packages {
-			byID[p.ID] = p
-		}
-		for _, act := range plan.Actions {
-			switch act.Kind {
-			case "disable":
-				if lp, ok := simLock.Packages[act.PackageID]; ok {
-					lp.Status = "disabled"
-					simLock.Packages[act.PackageID] = lp
-				}
-			case "install", "upgrade":
-				if pkg, ok := byID[act.PackageID]; ok {
-					simLock.Packages[act.PackageID] = registry.LockedPackage{
-						ID:             pkg.ID,
-						Version:        pkg.Version,
-						Status:         "enabled",
-						MpvConfPatches: pkg.MpvConfPatches,
-						InputBindings:  pkg.InputBindings,
-					}
-				}
-			}
-		}
-		if _, nextManaged, _, derr := registry.RecomputeManagedConfigs(env.ConfigDir, simLock, plan.ManagedOptions); derr == nil {
-			managedDiff = mpvconf.ComputeUnifiedDiff(string(curManagedRaw), string(nextManaged), mpvconf.ManagedRelPath)
-		}
-	}
-
 	writeJSONResp(w, http.StatusOK, map[string]any{
 		"plan":          plan,
 		"expired":       eff.Expired,
 		"freezeWarning": eff.FreezeWarning,
 		"previewOnly":   eff.PreviewOnly,
-		"managedDiff":   managedDiff,
+		"managedDiff":   computePlanManagedDiff(env.ConfigDir, lf, eff.Index, plan),
 	})
 }
 
@@ -182,20 +209,28 @@ func (s *Server) handleStoreApply(w http.ResponseWriter, r *http.Request) {
 	s.idleCtrl.AddInFlightJob(1)
 	defer s.idleCtrl.AddInFlightJob(-1)
 
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
 	env, _ := s.resolveEnvAndCaps(r.Context())
 	lf := registry.LoadLockfile(env.ConfigDir)
 
 	var (
-		plan   registry.ChangePlan
-		idx    registry.RegistryIndex
-		source registry.TapConfig
+		plan    registry.ChangePlan
+		idx     registry.RegistryIndex
+		source  registry.TapConfig
 		expired bool
-		err    error
+		err     error
 	)
 
 	if strings.TrimSpace(req.RemovePackageID) != "" {
-		// Uninstalling works cleanly even offline — only lockfile metadata is needed!
 		plan, err = registry.PlanRemove(lf, strings.TrimSpace(req.RemovePackageID))
+		if err != nil {
+			writeJSONResp(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			return
+		}
+	} else if strings.TrimSpace(req.TogglePackageID) != "" && req.ToggleEnabled != nil {
+		plan, err = registry.PlanToggle(lf, strings.TrimSpace(req.TogglePackageID), *req.ToggleEnabled)
 		if err != nil {
 			writeJSONResp(w, http.StatusConflict, map[string]string{"error": err.Error()})
 			return
@@ -255,36 +290,6 @@ func (s *Server) handleStoreApply(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleStoreToggle(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
-		return
-	}
-	var req struct {
-		PackageID string `json:"packageId"`
-		Enabled   bool   `json:"enabled"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil || strings.TrimSpace(req.PackageID) == "" {
-		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
-		return
-	}
-
-	s.idleCtrl.AddInFlightJob(1)
-	defer s.idleCtrl.AddInFlightJob(-1)
-
-	env, _ := s.resolveEnvAndCaps(r.Context())
-	lf, err := registry.SetPackageEnabled(r.Context(), env.ConfigDir, env.MpvBin, strings.TrimSpace(req.PackageID), req.Enabled)
-	if err != nil {
-		writeJSONResp(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
-		return
-	}
-	s.adminSSE.Publish("store.changed", map[string]any{"lockfile": lf})
-	writeJSONResp(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"lockfile": lf,
-	})
-}
-
 func (s *Server) handleStoreScriptOpts(w http.ResponseWriter, r *http.Request) {
 	env, _ := s.resolveEnvAndCaps(r.Context())
 	switch r.Method {
@@ -315,16 +320,16 @@ func (s *Server) handleStoreScriptOpts(w http.ResponseWriter, r *http.Request) {
 		}
 		form, err := registry.DiscoverScriptOptsForm(env.ConfigDir, pkgPtr, lockedPtr)
 		if err != nil {
-			writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 		writeJSONResp(w, http.StatusOK, form)
 
 	case http.MethodPost:
-		// Enforce CSRF + JSON content type manually because GET/POST share this route path.
 		s.adminGuard.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 			var req struct {
 				PackageID        string                `json:"packageId"`
+				TapID            string                `json:"tapId,omitempty"`
 				ScriptOptsName   string                `json:"scriptOptsName"`
 				Updates          map[string]string     `json:"updates"`
 				ExpectedRevision *mpvconf.FileRevision `json:"expectedRevision,omitempty"`
@@ -346,29 +351,31 @@ func (s *Server) handleStoreScriptOpts(w http.ResponseWriter, r *http.Request) {
 					cleanUpdates[k] = v
 				}
 			}
-			confPath := filepath.Join(env.ConfigDir, "script-opts", optName+".conf")
-			curRaw, curRev, err := mpvconf.ReadFileWithRevision(confPath)
+
+			confPath, perr := ResolveSafeScriptOptsPath(env.ConfigDir, "script-opts/"+optName+".conf")
+			if perr != nil {
+				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": perr.Error()})
+				return
+			}
+
+			s.writeMu.Lock()
+			curRaw, _, err := mpvconf.ReadFileWithRevision(confPath)
 			if err != nil {
+				s.writeMu.Unlock()
 				writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 				return
 			}
 			nextRaw := mpvconf.UpdateScriptOpts(curRaw, cleanUpdates)
-			if req.ExpectedRevision != nil {
-				exp := req.ExpectedRevision
-				if exp.Exists != curRev.Exists || (curRev.Exists && exp.SHA256 != curRev.SHA256) {
-					writeJSONResp(w, http.StatusConflict, mpvconf.CASConflictError{
-						ExpectedRevision:     *exp,
-						ActualRevision:       curRev,
-						DiskDiffFromExpected: mpvconf.ComputeUnifiedDiff(string(nextRaw), string(curRaw), "script-opts/"+optName+".conf"),
-						CurrentDiskText:      string(curRaw),
-					})
-					return
-				}
+			snapRoot := mpvconf.SnapshotsDir(env.ConfigDir)
+			newRev, conflict, werr := mpvconf.AtomicWriteWithCAS(env.ConfigDir, confPath, snapRoot, "script-opts-"+optName, nextRaw, req.ExpectedRevision)
+			s.writeMu.Unlock()
+
+			if conflict != nil {
+				writeJSONResp(w, http.StatusConflict, conflict)
+				return
 			}
-			_, _ = mpvconf.CreateSnapshot(env.ConfigDir, "", "script-opts-"+optName, []string{"script-opts/" + optName + ".conf"})
-			newRev, err := mpvconf.AtomicWriteFile(confPath, nextRaw)
-			if err != nil {
-				writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			if werr != nil {
+				writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": werr.Error()})
 				return
 			}
 
@@ -379,10 +386,10 @@ func (s *Server) handleStoreScriptOpts(w http.ResponseWriter, r *http.Request) {
 				lockedPtr = &lpCopy
 			}
 			var pkgPtr *registry.PackageManifest
-			for i := range registry.BuiltinPreviewIndex().Packages {
-				p := registry.BuiltinPreviewIndex().Packages[i]
-				if p.ID == req.PackageID {
-					pkgPtr = &p
+			eff := registry.FetchEffectiveIndex(r.Context(), env.ConfigDir, req.TapID)
+			for i := range eff.Index.Packages {
+				if eff.Index.Packages[i].ID == req.PackageID {
+					pkgPtr = &eff.Index.Packages[i]
 					break
 				}
 			}
@@ -410,8 +417,11 @@ func (s *Server) handleStoreTaps(w http.ResponseWriter, r *http.Request) {
 		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
 		return
 	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
 	env, _ := s.resolveEnvAndCaps(r.Context())
-	state := registry.LoadRegistryState(env.ConfigDir)
 
 	switch req.Action {
 	case "add":
@@ -427,27 +437,53 @@ func (s *Server) handleStoreTaps(w http.ResponseWriter, r *http.Request) {
 		if tap.Name == "" {
 			tap.Name = tap.ID
 		}
-		u, err := url.Parse(tap.IndexURL)
-		if err != nil || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost"))) {
+		if _, err := registry.ValidateRegistryURL(tap.IndexURL); err != nil {
 			writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "tap_url_must_be_https"})
 			return
+		}
+		cleanMirrors := make([]string, 0, len(tap.Mirrors))
+		for _, m := range tap.Mirrors {
+			m = strings.TrimSpace(m)
+			if m == "" {
+				continue
+			}
+			if _, err := registry.ValidateRegistryURL(m); err != nil {
+				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "tap_mirror_url_must_be_https"})
+				return
+			}
+			cleanMirrors = append(cleanMirrors, m)
+		}
+		tap.Mirrors = cleanMirrors
+
+		for i := range tap.PublicKeys {
+			tap.PublicKeys[i].KeyID = strings.TrimSpace(tap.PublicKeys[i].KeyID)
+			tap.PublicKeys[i].PublicKeyHex = strings.TrimSpace(tap.PublicKeys[i].PublicKeyHex)
+			rawPub, derr := hex.DecodeString(tap.PublicKeys[i].PublicKeyHex)
+			if tap.PublicKeys[i].KeyID == "" || derr != nil || len(rawPub) != ed25519.PublicKeySize {
+				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_tap_ed25519_pubkey"})
+				return
+			}
 		}
 		if len(tap.PublicKeys) == 0 && !tap.AllowUnsigned {
 			writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "tap_requires_pubkey_or_explicit_allow_unsigned"})
 			return
 		}
-		replaced := false
-		for i := range state.Taps {
-			if state.Taps[i].ID == tap.ID {
-				state.Taps[i] = tap
-				replaced = true
-				break
+
+		state, err := registry.MutateRegistryState(env.ConfigDir, func(st *registry.RegistryState) error {
+			replaced := false
+			for i := range st.Taps {
+				if st.Taps[i].ID == tap.ID {
+					st.Taps[i] = tap
+					replaced = true
+					break
+				}
 			}
-		}
-		if !replaced {
-			state.Taps = append(state.Taps, tap)
-		}
-		if err := registry.SaveRegistryState(env.ConfigDir, state); err != nil {
+			if !replaced {
+				st.Taps = append(st.Taps, tap)
+			}
+			return nil
+		})
+		if err != nil {
 			writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
@@ -459,15 +495,18 @@ func (s *Server) handleStoreTaps(w http.ResponseWriter, r *http.Request) {
 			writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "cannot_remove_official_tap"})
 			return
 		}
-		filtered := make([]registry.TapConfig, 0, len(state.Taps))
-		for _, t := range state.Taps {
-			if t.ID != target {
-				filtered = append(filtered, t)
+		state, err := registry.MutateRegistryState(env.ConfigDir, func(st *registry.RegistryState) error {
+			filtered := make([]registry.TapConfig, 0, len(st.Taps))
+			for _, t := range st.Taps {
+				if t.ID != target {
+					filtered = append(filtered, t)
+				}
 			}
-		}
-		state.Taps = filtered
-		delete(state.MaxSerialBySource, target)
-		if err := registry.SaveRegistryState(env.ConfigDir, state); err != nil {
+			st.Taps = filtered
+			delete(st.MaxSerialBySource, target)
+			return nil
+		})
+		if err != nil {
 			writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}

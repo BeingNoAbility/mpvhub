@@ -72,13 +72,15 @@ func BuiltinPreviewIndex() RegistryIndex {
 			{
 				ID: "uvu/uvu-anime", Namespace: "uvu", Slug: "uvu-anime", Name: "UvU Anime", DisplayNameZH: "UvU 弹幕与 Bangumi 评论",
 				Summary: "Cross-platform Danmaku (Dandanplay) + Bangumi Comments HUD & Phone Companion", SummaryZH: "三档无损弹幕渲染 + Bangumi 单集评论/长评 + 手机副屏联动扩展",
-				Category: "extension", Version: "0.2.0", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/uvu-anime", License: "MIT",
+				Category: "extension", Version: "0.2.0", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/uvu-anime", License: "GPL-3.0",
 				Provides: []string{"slot:danmaku"},
 				ScriptOptsName: "uvu_plugin", RiskBadges: []string{"native-binary", "subprocess-network"}, StudioExtension: true,
 				OptionsSchema: []OptionSchemaField{
-					{Key: "auto_load", Label: "Auto Load Danmaku", LabelZH: "开播自动匹配弹幕", Type: "bool", Default: "yes"},
-					{Key: "danmaku_alpha", Label: "Danmaku Opacity", LabelZH: "弹幕不透明度", Type: "number", Default: "0.85", Min: fptr(0.1), Max: fptr(1.0)},
-					{Key: "font_size", Label: "Font Size", LabelZH: "弹幕字号", Type: "number", Default: "38", Min: fptr(18), Max: fptr(72)},
+					{Key: "prefer_external_prompt", Label: "Prefer Native OS Search Dialog", LabelZH: "使用系统原生搜索框（Linux 中文输入法）", Type: "bool", Default: "no"},
+					{Key: "key_comments", Label: "Comments HUD Key", LabelZH: "评论抽屉快捷键", Type: "string", Default: "C"},
+					{Key: "key_manual", Label: "Manual Match Key", LabelZH: "手动匹配快捷键", Type: "string", Default: "M"},
+					{Key: "key_danmaku", Label: "Toggle Danmaku Key", LabelZH: "弹幕开关快捷键", Type: "string", Default: "D"},
+					{Key: "key_studio", Label: "Open Studio Key", LabelZH: "打开控制中心快捷键", Type: "string", Default: "Ctrl+,"},
 				},
 			},
 			// Playback Experience Scripts
