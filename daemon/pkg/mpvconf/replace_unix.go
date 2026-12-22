@@ -1,9 +1,9 @@
 //go:build !windows
 
-package studio
+package mpvconf
 
 import "os"
 
-func atomicReplaceFile(tmpPath, dstPath string) error {
+func atomicReplace(tmpPath, dstPath string) error {
 	return os.Rename(tmpPath, dstPath)
 }

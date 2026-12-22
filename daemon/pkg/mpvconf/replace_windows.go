@@ -1,6 +1,6 @@
 //go:build windows
 
-package studio
+package mpvconf
 
 import (
 	"syscall"
@@ -13,11 +13,11 @@ const (
 )
 
 var (
-	kernel32Studio  = syscall.NewLazyDLL("kernel32.dll")
-	procMoveFileExW = kernel32Studio.NewProc("MoveFileExW")
+	kernel32Conf    = syscall.NewLazyDLL("kernel32.dll")
+	procMoveFileExW = kernel32Conf.NewProc("MoveFileExW")
 )
 
-func atomicReplaceFile(tmpPath, dstPath string) error {
+func atomicReplace(tmpPath, dstPath string) error {
 	srcPtr, err := syscall.UTF16PtrFromString(tmpPath)
 	if err != nil {
 		return err

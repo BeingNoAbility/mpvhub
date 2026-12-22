@@ -1,0 +1,457 @@
+package studio
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/mpvconf"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/mpvenv"
+	"github.com/BeingNoAbility/mpvhub/daemon/pkg/runtimehub"
+)
+
+func (s *Server) resolveEnvAndCaps(ctx context.Context) (mpvenv.EnvInfo, *mpvenv.Capabilities) {
+	cfgDir := strings.TrimSpace(s.mpvConfigDir)
+	if cfgDir == "" {
+		if live, err := runtimehub.ListLive(ctx, s.runtimeDir); err == nil {
+			for _, inst := range live {
+				if strings.TrimSpace(inst.MpvConfigDir) != "" {
+					cfgDir = strings.TrimSpace(inst.MpvConfigDir)
+					break
+				}
+			}
+		}
+	}
+	env := mpvenv.Discover(cfgDir, "")
+	var caps *mpvenv.Capabilities
+	if env.MpvFound {
+		if c, err := mpvenv.Introspect(ctx, env.MpvBin); err == nil {
+			caps = c
+		}
+	}
+	return env, caps
+}
+
+func (s *Server) registerConfigRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("/api/admin/env", s.adminGuard.RequireAuth(s.handleAdminEnv, false))
+	mux.HandleFunc("/api/admin/doctor", s.adminGuard.RequireAuth(s.handleAdminDoctor, false))
+	mux.HandleFunc("/api/admin/doctor/ignore", s.adminGuard.RequireAuth(s.handleAdminDoctorIgnore, true))
+	mux.HandleFunc("/api/admin/mpvconf", s.adminGuard.RequireAuth(s.handleAdminMpvConfGet, false))
+	mux.HandleFunc("/api/admin/mpvconf/stage", s.adminGuard.RequireAuth(s.handleAdminMpvConfStage, true))
+	mux.HandleFunc("/api/admin/mpvconf/commit", s.adminGuard.RequireAuth(s.handleAdminMpvConfCommit, true))
+	mux.HandleFunc("/api/admin/mpvconf/rollback", s.adminGuard.RequireAuth(s.handleAdminMpvConfRollback, true))
+
+	mux.HandleFunc("/api/admin/preview/status", s.adminGuard.RequireAuth(s.handlePreviewStatus, false))
+	mux.HandleFunc("/api/admin/preview/attach", s.adminGuard.RequireAuth(s.handlePreviewAttach, true))
+	mux.HandleFunc("/api/admin/preview/sandbox", s.adminGuard.RequireAuth(s.handlePreviewSandbox, true))
+	mux.HandleFunc("/api/admin/preview/apply", s.adminGuard.RequireAuth(s.handlePreviewApply, true))
+	mux.HandleFunc("/api/admin/preview/stop", s.adminGuard.RequireAuth(s.handlePreviewStop, true))
+}
+
+func (s *Server) handleAdminEnv(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	env, caps := s.resolveEnvAndCaps(r.Context())
+	q := r.URL.Query().Get("q")
+	limit := 40
+	if rawLim := r.URL.Query().Get("limit"); rawLim != "" {
+		if v, err := strconv.Atoi(rawLim); err == nil && v > 0 && v <= 200 {
+			limit = v
+		}
+	}
+	var searched []mpvenv.OptionSpec
+	if caps != nil && (q != "" || r.URL.Query().Get("all") == "1") {
+		searched = caps.SearchOptions(q, limit)
+	}
+	writeJSONResp(w, http.StatusOK, map[string]any{
+		"env":          env,
+		"capabilities": caps,
+		"options":      searched,
+	})
+}
+
+func (s *Server) handleAdminDoctor(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	env, caps := s.resolveEnvAndCaps(r.Context())
+	rep := mpvconf.RunDoctor(r.Context(), env, caps)
+	writeJSONResp(w, http.StatusOK, rep)
+}
+
+func (s *Server) handleAdminDoctorIgnore(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	var req struct {
+		ID      string `json:"id"`
+		Ignored bool   `json:"ignored"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil || strings.TrimSpace(req.ID) == "" {
+		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		return
+	}
+	env, caps := s.resolveEnvAndCaps(r.Context())
+	cur := mpvconf.LoadDoctorIgnores(env.ConfigDir)
+	if req.Ignored {
+		cur[req.ID] = true
+	} else {
+		delete(cur, req.ID)
+	}
+	var list []string
+	for k := range cur {
+		list = append(list, k)
+	}
+	if err := mpvconf.SaveDoctorIgnores(env.ConfigDir, list); err != nil {
+		writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	rep := mpvconf.RunDoctor(r.Context(), env, caps)
+	s.adminSSE.Publish("doctor.updated", rep)
+	writeJSONResp(w, http.StatusOK, rep)
+}
+
+func (s *Server) buildMpvConfState(ctx context.Context) (map[string]any, error) {
+	env, caps := s.resolveEnvAndCaps(ctx)
+	mpvConfPath := filepath.Join(env.ConfigDir, "mpv.conf")
+	managedPath := filepath.Join(env.ConfigDir, filepath.FromSlash(mpvconf.ManagedRelPath))
+
+	userRaw, mpvRev, err := mpvconf.ReadFileWithRevision(mpvConfPath)
+	if err != nil {
+		return nil, err
+	}
+	managedRaw, managedRev, err := mpvconf.ReadFileWithRevision(managedPath)
+	if err != nil {
+		return nil, err
+	}
+
+	userEntries, _ := mpvconf.ParseMpvConf(userRaw)
+	managedState := mpvconf.ParseManagedMpvConf(managedRaw)
+	catalog := mpvconf.BuildEnrichedCatalog(caps, userEntries, managedState)
+	snaps, _ := mpvconf.ListSnapshots(env.ConfigDir)
+
+	return map[string]any{
+		"env":             env,
+		"capabilities":    caps,
+		"catalog":         catalog,
+		"managedState":    managedState,
+		"mpvConfRevision": mpvRev,
+		"managedRevision": managedRev,
+		"snapshots":       snaps,
+		"preview":         s.previewMgr.Status(),
+	}, nil
+}
+
+func (s *Server) handleAdminMpvConfGet(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	payload, err := s.buildMpvConfState(r.Context())
+	if err != nil {
+		writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSONResp(w, http.StatusOK, payload)
+}
+
+func cleanOptionsMap(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if k != "" && v != "" && !strings.ContainsAny(k, "\r\n= ") && !strings.ContainsAny(v, "\r\n") {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func (s *Server) handleAdminMpvConfStage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	var req struct {
+		GlobalOptions map[string]string `json:"globalOptions"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128*1024)).Decode(&req); err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		return
+	}
+	env, _ := s.resolveEnvAndCaps(r.Context())
+	mpvConfPath := filepath.Join(env.ConfigDir, "mpv.conf")
+	managedPath := filepath.Join(env.ConfigDir, filepath.FromSlash(mpvconf.ManagedRelPath))
+
+	userRaw, _, _ := mpvconf.ReadFileWithRevision(mpvConfPath)
+	managedRaw, _, _ := mpvconf.ReadFileWithRevision(managedPath)
+	existingManaged := mpvconf.ParseManagedMpvConf(managedRaw)
+
+	nextManagedState := mpvconf.ManagedState{
+		GlobalOptions: cleanOptionsMap(req.GlobalOptions),
+		PluginPatches: existingManaged.PluginPatches,
+		Profiles:      existingManaged.Profiles,
+	}
+	nextMpvConf := mpvconf.MountManagedAnchor(userRaw)
+	nextManaged := mpvconf.RenderManagedMpvConf(nextManagedState)
+
+	var dryRun *mpvenv.DryRunResult
+	if env.MpvFound {
+		if dr, derr := mpvenv.DryRunConfig(r.Context(), env.MpvBin, string(nextMpvConf), string(nextManaged)); derr == nil {
+			dryRun = &dr
+		}
+	}
+
+	writeJSONResp(w, http.StatusOK, map[string]any{
+		"mpvConfDiff":       mpvconf.ComputeUnifiedDiff(string(userRaw), string(nextMpvConf), "mpv.conf"),
+		"managedDiff":       mpvconf.ComputeUnifiedDiff(string(managedRaw), string(nextManaged), mpvconf.ManagedRelPath),
+		"stagedManagedText": string(nextManaged),
+		"dryRun":            dryRun,
+	})
+}
+
+func (s *Server) handleAdminMpvConfCommit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	var req struct {
+		GlobalOptions           map[string]string     `json:"globalOptions"`
+		ExpectedMpvConfRevision *mpvconf.FileRevision `json:"expectedMpvConfRevision,omitempty"`
+		ExpectedManagedRevision *mpvconf.FileRevision `json:"expectedManagedRevision,omitempty"`
+		Reason                  string                `json:"reason,omitempty"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128*1024)).Decode(&req); err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		return
+	}
+
+	s.idleCtrl.AddInFlightJob(1)
+	defer s.idleCtrl.AddInFlightJob(-1)
+
+	env, _ := s.resolveEnvAndCaps(r.Context())
+	mpvConfPath := filepath.Join(env.ConfigDir, "mpv.conf")
+	managedPath := filepath.Join(env.ConfigDir, filepath.FromSlash(mpvconf.ManagedRelPath))
+
+	userRaw, userRev, err := mpvconf.ReadFileWithRevision(mpvConfPath)
+	if err != nil {
+		writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	managedRaw, managedRev, err := mpvconf.ReadFileWithRevision(managedPath)
+	if err != nil {
+		writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+
+	existingManaged := mpvconf.ParseManagedMpvConf(managedRaw)
+	nextManagedState := mpvconf.ManagedState{
+		GlobalOptions: cleanOptionsMap(req.GlobalOptions),
+		PluginPatches: existingManaged.PluginPatches,
+		Profiles:      existingManaged.Profiles,
+	}
+	nextMpvConf := mpvconf.MountManagedAnchor(userRaw)
+	nextManaged := mpvconf.RenderManagedMpvConf(nextManagedState)
+
+	// CAS check on both mpv.conf and managed.mpv.conf BEFORE writing anything!
+	if req.ExpectedMpvConfRevision != nil {
+		exp := req.ExpectedMpvConfRevision
+		if exp.Exists != userRev.Exists || (userRev.Exists && exp.SHA256 != userRev.SHA256) {
+			writeJSONResp(w, http.StatusConflict, mpvconf.CASConflictError{
+				ExpectedRevision:     *exp,
+				ActualRevision:       userRev,
+				DiskDiffFromExpected: mpvconf.ComputeUnifiedDiff(string(nextMpvConf), string(userRaw), "mpv.conf"),
+				CurrentDiskText:      string(userRaw),
+			})
+			return
+		}
+	}
+	if req.ExpectedManagedRevision != nil {
+		exp := req.ExpectedManagedRevision
+		if exp.Exists != managedRev.Exists || (managedRev.Exists && exp.SHA256 != managedRev.SHA256) {
+			writeJSONResp(w, http.StatusConflict, mpvconf.CASConflictError{
+				ExpectedRevision:     *exp,
+				ActualRevision:       managedRev,
+				DiskDiffFromExpected: mpvconf.ComputeUnifiedDiff(string(nextManaged), string(managedRaw), mpvconf.ManagedRelPath),
+				CurrentDiskText:      string(managedRaw),
+			})
+			return
+		}
+	}
+
+	// Mandatory real mpv Dry-run before atomic commit!
+	if env.MpvFound {
+		dr, derr := mpvenv.DryRunConfig(r.Context(), env.MpvBin, string(nextMpvConf), string(nextManaged))
+		if derr != nil {
+			writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": derr.Error()})
+			return
+		}
+		if !dr.OK {
+			writeJSONResp(w, http.StatusUnprocessableEntity, map[string]any{
+				"error":  "dry_run_failed",
+				"dryRun": dr,
+			})
+			return
+		}
+	}
+
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = "mpvhub-config-commit"
+	}
+	snap, err := mpvconf.CreateSnapshot(env.ConfigDir, "", reason, []string{"mpv.conf", mpvconf.ManagedRelPath})
+	if err != nil {
+		writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+
+	if _, err := mpvconf.AtomicWriteFile(managedPath, nextManaged); err != nil {
+		writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if string(nextMpvConf) != string(userRaw) {
+		if _, err := mpvconf.AtomicWriteFile(mpvConfPath, nextMpvConf); err != nil {
+			_, _ = mpvconf.RollbackSnapshot(env.ConfigDir, snap.ID)
+			writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+
+	// Commit active preview guard so hot-applied properties stay active
+	if s.previewMgr.Status().Active && s.previewMgr.Status().Mode == "external" {
+		_ = s.previewMgr.Stop(r.Context(), true)
+	}
+
+	payload, _ := s.buildMpvConfState(r.Context())
+	payload["snapshot"] = snap
+	s.adminSSE.Publish("config.saved", map[string]any{"snapshotId": snap.ID})
+	writeJSONResp(w, http.StatusOK, payload)
+}
+
+func (s *Server) handleAdminMpvConfRollback(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	var req struct {
+		SnapshotID string `json:"snapshotId"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil || req.SnapshotID == "" {
+		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "missing_snapshot_id"})
+		return
+	}
+	env, _ := s.resolveEnvAndCaps(r.Context())
+	if _, err := mpvconf.RollbackSnapshot(env.ConfigDir, req.SnapshotID); err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	payload, err := s.buildMpvConfState(r.Context())
+	if err != nil {
+		writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.adminSSE.Publish("config.saved", map[string]any{"rolledBackTo": req.SnapshotID})
+	writeJSONResp(w, http.StatusOK, payload)
+}
+
+func (s *Server) handlePreviewStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSONResp(w, http.StatusOK, s.previewMgr.Status())
+}
+
+func (s *Server) handlePreviewAttach(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	var req struct {
+		InstanceID string `json:"instanceId"`
+		MpvSocket  string `json:"mpvSocket,omitempty"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		return
+	}
+	sock := strings.TrimSpace(req.MpvSocket)
+	if sock == "" && req.InstanceID != "" {
+		rec, err := runtimehub.FindLive(r.Context(), s.runtimeDir, req.InstanceID)
+		if err != nil {
+			writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "instance_not_found"})
+			return
+		}
+		sock = rec.MpvSocket
+	}
+	st, err := s.previewMgr.AttachExternal(r.Context(), sock, req.InstanceID)
+	if err != nil {
+		writeJSONResp(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSONResp(w, http.StatusOK, st)
+}
+
+func (s *Server) handlePreviewSandbox(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	var req struct {
+		GlobalOptions map[string]string `json:"globalOptions"`
+		MediaPath     string            `json:"mediaPath,omitempty"`
+		TimePos       float64           `json:"timePos,omitempty"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 128*1024)).Decode(&req)
+
+	env, _ := s.resolveEnvAndCaps(r.Context())
+	userRaw, _, _ := mpvconf.ReadFileWithRevision(filepath.Join(env.ConfigDir, "mpv.conf"))
+	nextMpvConf := mpvconf.MountManagedAnchor(userRaw)
+	nextManaged := mpvconf.RenderManagedMpvConf(mpvconf.ManagedState{
+		GlobalOptions: cleanOptionsMap(req.GlobalOptions),
+	})
+
+	st, err := s.previewMgr.StartSandbox(r.Context(), env.MpvBin, string(nextMpvConf), string(nextManaged), req.MediaPath, req.TimePos)
+	if err != nil {
+		writeJSONResp(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSONResp(w, http.StatusOK, st)
+}
+
+func (s *Server) handlePreviewApply(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	var req struct {
+		Key   string `json:"key"`
+		Value any    `json:"value"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		return
+	}
+	st, err := s.previewMgr.ApplyProperty(r.Context(), req.Key, req.Value)
+	if err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSONResp(w, http.StatusOK, st)
+}
+
+func (s *Server) handlePreviewStop(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	var req struct {
+		Commit bool `json:"commit"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req)
+	_ = s.previewMgr.Stop(r.Context(), req.Commit)
+	writeJSONResp(w, http.StatusOK, s.previewMgr.Status())
+}

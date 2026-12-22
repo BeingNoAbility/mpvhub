@@ -92,7 +92,7 @@ jobs:
             rm -rf "$hub_dir"
             mkdir -p "$hub_dir"
             (cd daemon && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -tags embed_webui -ldflags="$ldflags" -o "../$hub_dir/mpvhub${ext}" ./cmd/mpvhub)
-            cp README.md LICENSE THIRD-PARTY-LICENSES.txt "$hub_dir/"
+            cp mpvhub.lua README.md LICENSE THIRD-PARTY-LICENSES.txt "$hub_dir/"
             if [[ "$goos" == "windows" ]]; then
               (cd "$hub_dir" && zip -r "../archives/mpvhub-${RELEASE_TAG}-${label}.zip" .)
             else

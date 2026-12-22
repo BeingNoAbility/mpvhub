@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { adminGet, bootstrapAdminSession } from './api';
 import { CompanionPanel, type CompanionStatus } from './CompanionPanel';
+import type { PreviewStatus } from './MpvConfPanel';
 import type { PublicInstance } from '../shared/types';
 
 type ExtPanelModule = typeof import('./ExtPanel');
+type DoctorPanelModule = typeof import('./DoctorPanel');
+type MpvConfPanelModule = typeof import('./MpvConfPanel');
 
 interface AdminStatus {
   mpvConfigDir: string;
@@ -12,7 +15,7 @@ interface AdminStatus {
   companion: CompanionStatus;
 }
 
-type NavKey = 'overview' | 'companion' | 'mpvconf' | 'store' | `ext:${string}`;
+type NavKey = 'overview' | 'doctor' | 'mpvconf' | 'companion' | 'store' | `ext:${string}`;
 
 export function App() {
   const [authState, setAuthState] = useState<'loading' | 'ready' | 'unauth'>('loading');
@@ -20,7 +23,11 @@ export function App() {
   const [activeNav, setActiveNav] = useState<NavKey>('overview');
   const [selectedInstanceId, setSelectedInstanceId] = useState<string>('');
   const [sseBanner, setSseBanner] = useState<string>('');
+  const [telemetry, setTelemetry] = useState<PreviewStatus | null>(null);
+  const [pendingFix, setPendingFix] = useState<{ options: Record<string, string>; reason: string } | null>(null);
   const [ExtPanelComp, setExtPanelComp] = useState<ExtPanelModule['default'] | null>(null);
+  const [DoctorPanelComp, setDoctorPanelComp] = useState<DoctorPanelModule['default'] | null>(null);
+  const [MpvConfPanelComp, setMpvConfPanelComp] = useState<MpvConfPanelModule['default'] | null>(null);
   const esRef = useRef<EventSource | null>(null);
   const failCountRef = useRef(0);
 
@@ -52,6 +59,12 @@ export function App() {
       try {
         const parsed = JSON.parse((ev as MessageEvent).data);
         setStatus((prev) => prev ? { ...prev, companion: parsed.payload } : prev);
+      } catch { /* ignore */ }
+    });
+    es.addEventListener('telemetry', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data);
+        if (parsed.payload) setTelemetry(parsed.payload);
       } catch { /* ignore */ }
     });
     es.onerror = () => {
@@ -105,12 +118,16 @@ export function App() {
     }
   }, [activeInstance?.instanceId]);
 
-  // Dynamically load the generic Extension Form chunk ONLY when an extension tab is opened.
+  // Dynamically load Admin feature chunks on demand so initial bundle stays minimal.
   useEffect(() => {
     if (activeNav.startsWith('ext:') && !ExtPanelComp) {
       void import('./ExtPanel').then((mod) => setExtPanelComp(() => mod.default));
+    } else if (activeNav === 'doctor' && !DoctorPanelComp) {
+      void import('./DoctorPanel').then((mod) => setDoctorPanelComp(() => mod.default));
+    } else if (activeNav === 'mpvconf' && !MpvConfPanelComp) {
+      void import('./MpvConfPanel').then((mod) => setMpvConfPanelComp(() => mod.default));
     }
-  }, [activeNav, ExtPanelComp]);
+  }, [activeNav, ExtPanelComp, DoctorPanelComp, MpvConfPanelComp]);
 
   if (authState === 'loading') {
     return <div style={{ padding: '40px', textAlign: 'center' }} class="muted">正在建立本地安全会话...</div>;
@@ -150,18 +167,25 @@ export function App() {
             实例概览 ({instances.length})
           </button>
           <button
-            class={activeNav === 'companion' ? 'primary' : ''}
+            class={activeNav === 'doctor' ? 'primary' : ''}
             style={{ textAlign: 'left' }}
-            onClick={() => setActiveNav('companion')}
+            onClick={() => setActiveNav('doctor')}
           >
-            手机副屏伴侣 {status?.companion?.running ? '●' : ''}
+            Config Doctor 体检
           </button>
           <button
             class={activeNav === 'mpvconf' ? 'primary' : ''}
             style={{ textAlign: 'left' }}
             onClick={() => setActiveNav('mpvconf')}
           >
-            mpv 可视化配置 (M1B)
+            mpv 可视化配置
+          </button>
+          <button
+            class={activeNav === 'companion' ? 'primary' : ''}
+            style={{ textAlign: 'left' }}
+            onClick={() => setActiveNav('companion')}
+          >
+            手机副屏伴侣 {status?.companion?.running ? '●' : ''}
           </button>
           <button
             class={activeNav === 'store' ? 'primary' : ''}
@@ -265,13 +289,30 @@ export function App() {
           />
         )}
 
+        {activeNav === 'doctor' && (
+          DoctorPanelComp
+            ? (
+              <DoctorPanelComp
+                onProposeFix={(opts, reason) => {
+                  setPendingFix({ options: opts, reason });
+                  setActiveNav('mpvconf');
+                }}
+              />
+            )
+            : <div class="card muted">正在加载 Config Doctor...</div>
+        )}
+
         {activeNav === 'mpvconf' && (
-          <div class="card stack">
-            <h2 style={{ margin: 0 }}>mpv 无损可视化配置 & Config Doctor</h2>
-            <p class="muted" style={{ margin: 0 }}>
-              将在 M1B 里程碑上线：动态 `mpv --list-options` 自省、零写入 Config Doctor 体检、`[default]+include` 隔离写入、CAS/Diff/Dry-run 校验与沙盒实时预览。
-            </p>
-          </div>
+          MpvConfPanelComp
+            ? (
+              <MpvConfPanelComp
+                instances={instances}
+                telemetry={telemetry}
+                pendingFix={pendingFix}
+                onClearPendingFix={() => setPendingFix(null)}
+              />
+            )
+            : <div class="card muted">正在加载 mpv 可视化配置...</div>
         )}
 
         {activeNav === 'store' && (

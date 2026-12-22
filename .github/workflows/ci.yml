@@ -160,7 +160,7 @@ jobs:
             build_bin ./cmd/mpvhub embed_webui "$goos" "$goarch" "mpvhub-${goos}-${goarch}${ext}"
             build_bin ./cmd/uvu-anime "" "$goos" "$goarch" "uvu-anime-${goos}-${goarch}${ext}"
           done
-          cp ../uvu_plugin.lua ../README.md ../LICENSE ../THIRD-PARTY-LICENSES.txt ../dist/binaries/
+          cp ../mpvhub.lua ../uvu_plugin.lua ../README.md ../LICENSE ../THIRD-PARTY-LICENSES.txt ../dist/binaries/
           (cd ../dist/binaries && sha256sum * > SHA256SUMS.txt)
 
       - name: Upload build artifacts

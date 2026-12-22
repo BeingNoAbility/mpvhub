@@ -710,6 +710,127 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
         p_studio.kill()
         raise
 
+    # 7) M1B Real Vanilla mpv E2E: CLI Doctor, Dynamic Introspection, [default]+include after trailing [profile],
+    #    DryRun rejecting invalid option despite mpv 0.37 EXIT=0, PropertyGuard rollback, and Snapshot rollback!
+    m1b_cfg_dir = os.path.join(td, f"m1b_cfg_{os.path.basename(mpv_bin)}")
+    m1b_rt_dir = os.path.join(td, f"m1b_rt_{os.getpid()}")
+    os.makedirs(m1b_cfg_dir, exist_ok=True)
+    os.makedirs(m1b_rt_dir, mode=0o700, exist_ok=True)
+    orig_conf_text = "# User original mpv.conf\nprofile=gpu-hq\n\n[custom-profile]\ndeband=no\n"
+    orig_conf_path = os.path.join(m1b_cfg_dir, "mpv.conf")
+    with open(orig_conf_path, "w", encoding="utf-8") as fh:
+        fh.write(orig_conf_text)
+
+    # 7a. CLI `mpvhub doctor --json` must be zero-write and detect deprecated-gpu-hq
+    doc_out = subprocess.check_output(
+        [mpvhub_bin, "doctor", f"--mpv-config-dir={m1b_cfg_dir}", f"--mpv-bin={mpv_bin}", "--json"],
+        env=env_base, text=True,
+    )
+    doc_json = json.loads(doc_out)
+    assert any(f["id"] == "deprecated-gpu-hq" for f in doc_json["findings"]), f"Doctor missed deprecated-gpu-hq: {doc_json}"
+    assert open(orig_conf_path, encoding="utf-8").read() == orig_conf_text, "Doctor must be strictly zero-write!"
+
+    p_studio2 = subprocess.Popen(
+        [mpvhub_bin, "studio", "--no-browser", "--no-idle-exit",
+         f"--mpv-config-dir={m1b_cfg_dir}", f"--runtime-dir={m1b_rt_dir}"],
+        env=env_base, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    p7 = None
+    try:
+        line2 = p_studio2.stdout.readline().strip()
+        m2 = re.search(r"http://(127\.0\.0\.1:\d+)/#token=([0-9a-fA-F]+)", line2)
+        assert m2, f"unexpected studio2 startup line: {line2!r}"
+        h2, tok2 = m2.group(1), m2.group(2)
+
+        def req2(method, path, body=None, headers=None):
+            conn = http.client.HTTPConnection(h2, timeout=8)
+            hdrs = dict(headers or {})
+            payload = None
+            if body is not None:
+                payload = json.dumps(body).encode("utf-8")
+                hdrs.setdefault("Content-Type", "application/json")
+            conn.request(method, path, body=payload, headers=hdrs)
+            resp = conn.getresponse()
+            raw = resp.read()
+            cookies = resp.headers.get_all("Set-Cookie") or []
+            conn.close()
+            return resp.status, raw, cookies
+
+        st, raw, cks = req2("POST", "/api/auth/exchange", {"token": tok2})
+        assert st == 200 and cks
+        ck2 = cks[0].split(";", 1)[0]
+        csrf2 = json.loads(raw)["csrfToken"]
+        auth_h = {"Cookie": ck2, "X-CSRF-Token": csrf2}
+
+        # 7b. Dynamic mpv --list-options introspection
+        st, raw, _ = req2("GET", "/api/admin/env?q=deband", headers=auth_h)
+        assert st == 200
+        env_obj = json.loads(raw)
+        assert env_obj["capabilities"]["optionCount"] > 200, f"expected >200 introspected options: {env_obj}"
+        assert any(o["name"] == "deband" for o in env_obj["options"])
+
+        # 7c. Dry-run MUST block invalid option with HTTP 422 (even when mpv 0.37 exits 0!)
+        st, raw, _ = req2("GET", "/api/admin/mpvconf", headers=auth_h)
+        assert st == 200
+        conf_state = json.loads(raw)
+        st, raw, _ = req2("POST", "/api/admin/mpvconf/commit", {
+            "globalOptions": {"not-a-real-mpvhub-opt": "999"},
+            "expectedMpvConfRevision": conf_state["mpvConfRevision"],
+            "expectedManagedRevision": conf_state["managedRevision"],
+        }, headers=auth_h)
+        assert st == 422 and json.loads(raw)["dryRun"]["ok"] is False, f"expected 422 DryRun block, got {st} {raw}"
+
+        # 7d. Commit valid options -> verify [default]+include takes effect inside REAL mpv despite trailing [custom-profile]!
+        st, raw, _ = req2("POST", "/api/admin/mpvconf/commit", {
+            "globalOptions": {"deband": "yes", "volume": "77"},
+            "expectedMpvConfRevision": conf_state["mpvConfRevision"],
+            "expectedManagedRevision": conf_state["managedRevision"],
+            "reason": "e2e-m1b-test",
+        }, headers=auth_h)
+        assert st == 200, f"valid commit failed: {st} {raw}"
+        commit_resp = json.loads(raw)
+        snap_id = commit_resp["snapshot"]["id"]
+
+        sock7 = os.path.join(td, f"mpv7_{os.getpid()}.sock")
+        p7 = subprocess.Popen(
+            [mpv_bin, f"--config-dir={m1b_cfg_dir}", "--load-scripts=no", "--vo=null", "--ao=null",
+             "--pause=yes", "--keep-open=yes", f"--input-ipc-server={sock7}", plain],
+            env=env_base, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        ipc7 = IpcClient(sock7)
+        assert ipc7.get_prop("deband") is True, f"[default]+include failed to apply deband=yes inside real mpv! got {ipc7.get_prop('deband')!r}"
+        assert abs(float(ipc7.get_prop("volume")) - 77.0) < 0.5, f"expected volume=77 from managed.mpv.conf, got {ipc7.get_prop('volume')!r}"
+
+        # 7e. External PropertyGuard live preview applies brightness=15 and atomically rolls back to 0 without killing mpv!
+        st, raw, _ = req2("POST", "/api/admin/preview/attach", {"mpvSocket": sock7}, headers=auth_h)
+        assert st == 200, f"preview attach failed: {st} {raw}"
+        st, raw, _ = req2("POST", "/api/admin/preview/apply", {"key": "brightness", "value": 15}, headers=auth_h)
+        assert st == 200, f"preview apply failed: {st} {raw}"
+        assert abs(float(ipc7.get_prop("brightness")) - 15.0) < 0.5
+        st, raw, _ = req2("POST", "/api/admin/preview/stop", {"commit": False}, headers=auth_h)
+        assert st == 200
+        assert abs(float(ipc7.get_prop("brightness")) - 0.0) < 0.5, "PropertyGuard rollback did not restore brightness=0!"
+        assert p7.poll() is None, "Stopping external preview must NEVER kill user's mpv process!"
+        ipc7.cmd("quit")
+        ipc7.close()
+        p7.wait(timeout=5)
+        p7 = None
+
+        # 7f. Snapshot rollback restores original mpv.conf byte-for-byte and removes managed.mpv.conf
+        st, raw, _ = req2("POST", "/api/admin/mpvconf/rollback", {"snapshotId": snap_id}, headers=auth_h)
+        assert st == 200, f"rollback failed: {st} {raw}"
+        assert open(orig_conf_path, encoding="utf-8").read() == orig_conf_text, "rollback did not restore original mpv.conf!"
+        assert not os.path.exists(os.path.join(m1b_cfg_dir, ".mpvhub", "managed.mpv.conf"))
+
+        p_studio2.terminate()
+        p_studio2.wait(timeout=5)
+        print("  PASS M1B Doctor + Introspection + [default]+include real mpv + DryRun + PropertyGuard + Snapshot rollback E2E")
+    except Exception:
+        if p7 is not None:
+            p7.kill()
+        p_studio2.kill()
+        raise
+
 
 def resolve_mpv_bins(cli_bins):
     raw = []

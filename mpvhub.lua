@@ -1,0 +1,99 @@
+-- mpvhub pure neutral bridge for Vanilla mpv (>= 0.37)
+-- Zero key hijacking by default: exposes `script-message mpvhub-open` and optional `open_key` in script-opts/mpvhub.conf.
+
+local mp = require 'mp'
+local utils = require 'mp.utils'
+local options = require 'mp.options'
+
+local opts = {
+    mpvhub_bin = "",
+    open_key = "",
+}
+options.read_options(opts, "mpvhub")
+
+local is_windows = package.config:sub(1, 1) == '\\'
+
+local function file_exists(p)
+    if not p or p == "" then return false end
+    local info = utils.file_info(p)
+    return info ~= nil and not info.is_dir
+end
+
+local function resolve_mpv_config_dir()
+    local ok, expanded = pcall(mp.command_native, { "expand-path", "~~/" })
+    if ok and type(expanded) == "string" and expanded ~= "" then
+        return (expanded:gsub("[\\/]+$", ""))
+    end
+    return ""
+end
+
+local function find_mpvhub_bin()
+    local env_bin = os.getenv("MPVHUB_BIN")
+    if env_bin and env_bin ~= "" then return env_bin end
+    if opts.mpvhub_bin and opts.mpvhub_bin ~= "" then return opts.mpvhub_bin end
+
+    local exe = is_windows and "mpvhub.exe" or "mpvhub"
+    local ok, local_bin = pcall(mp.command_native, { "expand-path", "~~/.mpvhub/bin/" .. exe })
+    if ok and type(local_bin) == "string" and file_exists(local_bin) then
+        return local_bin
+    end
+    local sdir = mp.get_script_directory()
+    if sdir and sdir ~= "" then
+        local sep = is_windows and "\\" or "/"
+        local sibling = sdir .. sep .. exe
+        if file_exists(sibling) then return sibling end
+    end
+    return exe
+end
+
+local function ensure_ipc_socket(bin)
+    local existing = mp.get_property("input-ipc-server")
+    if existing and existing ~= "" then return existing end
+    local pid = utils.getpid and utils.getpid() or math.random(10000, 99999)
+    local sock
+    if is_windows then
+        sock = string.format("\\\\.\\pipe\\mpvhub-%d", pid)
+    else
+        local res = mp.command_native({
+            name = "subprocess",
+            args = { bin, "print-runtime-dir" },
+            capture_stdout = true,
+            capture_stderr = false,
+            playback_only = false,
+        })
+        if not res or res.status ~= 0 or not res.stdout then return nil end
+        local base = res.stdout:gsub("%s+$", ""):gsub("/+$", "")
+        if base == "" then return nil end
+        sock = string.format("%s/m-%d.sock", base, pid)
+    end
+    mp.set_property("input-ipc-server", sock)
+    return sock
+end
+
+local function open_studio()
+    local bin = find_mpvhub_bin()
+    ensure_ipc_socket(bin)
+    local args = { bin, "studio" }
+    local cfg_dir = resolve_mpv_config_dir()
+    if cfg_dir ~= "" then
+        table.insert(args, "--mpv-config-dir")
+        table.insert(args, cfg_dir)
+    end
+    mp.command_native_async({
+        name = "subprocess",
+        args = args,
+        playback_only = false,
+        capture_stdout = false,
+        capture_stderr = false,
+        detach = true,
+    }, function(ok, res)
+        if (not ok) or (res and res.status and res.status ~= 0) then
+            mp.osd_message("无法启动 mpvhub Studio（请确认 mpvhub 已在 PATH 或 ~~/.mpvhub/bin/ 中）", 3.5)
+        end
+    end)
+end
+
+mp.register_script_message("mpvhub-open", open_studio)
+if opts.open_key and opts.open_key ~= "" then
+    mp.add_key_binding(opts.open_key, "mpvhub-open", open_studio)
+end

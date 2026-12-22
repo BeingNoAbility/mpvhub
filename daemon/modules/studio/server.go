@@ -50,6 +50,7 @@ type Server struct {
 	adminServer   *http.Server
 	adminSSE      *ssehub.Hub
 	idleCtrl      *ssehub.IdleController
+	previewMgr    *PreviewManager
 
 	ctrlListener net.Listener
 	ctrlNetwork  string
@@ -215,6 +216,11 @@ func startOwnedServer(parentCtx context.Context, rtDir string, lock *singleinst.
 		s.idleCtrl.SetAdminSSECount(n)
 	})
 	s.companionSSE = ssehub.NewHub(func() any { return s.companionSnapshot() }, nil)
+	s.previewMgr = NewPreviewManager(rtDir, func(st PreviewStatus) {
+		s.adminSSE.Publish("telemetry", st)
+	}, func(active bool) {
+		s.idleCtrl.SetSandboxPreviewActive(active)
+	})
 
 	// Internal control server (mint-bootstrap only)
 	ctrlMux := http.NewServeMux()
@@ -259,6 +265,9 @@ func (s *Server) CompanionPort() int {
 }
 
 func (s *Server) Close() {
+	if s.previewMgr != nil {
+		_ = s.previewMgr.Stop(context.Background(), false)
+	}
 	if s.idleCtrl != nil {
 		s.idleCtrl.Stop()
 	}
@@ -374,6 +383,9 @@ func (s *Server) buildAdminMux() http.Handler {
 
 	// Plugin-neutral L3 extension proxy
 	mux.HandleFunc("/api/admin/ext/", s.handleAdminExt)
+
+	// M1B: Env introspection, Config Doctor, lossless mpv.conf & live preview
+	s.registerConfigRoutes(mux)
 
 	// Opt-in LAN Companion Plane controls
 	mux.HandleFunc("/api/admin/companion/status", s.adminGuard.RequireAuth(s.handleCompanionStatus, false))

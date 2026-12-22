@@ -1,0 +1,416 @@
+package mpvenv
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// OptionSpec describes a single option discovered dynamically from `mpv --list-options`.
+type OptionSpec struct {
+	Name       string   `json:"name"`
+	Type       string   `json:"type"`
+	RawSpec    string   `json:"rawSpec"`
+	Default    string   `json:"default,omitempty"`
+	Choices    []string `json:"choices,omitempty"`
+	Deprecated bool     `json:"deprecated,omitempty"`
+	AliasFor   string   `json:"aliasFor,omitempty"`
+	Modifiers  []string `json:"modifiers,omitempty"`
+}
+
+// Capabilities holds dynamically introspected capabilities of the local mpv binary.
+type Capabilities struct {
+	MpvBin        string                `json:"mpvBin"`
+	VersionLine   string                `json:"versionLine"`
+	Version       string                `json:"version"`
+	Libplacebo    string                `json:"libplacebo,omitempty"`
+	FFmpeg        string                `json:"ffmpeg,omitempty"`
+	VOs           []string              `json:"vos"`
+	Hwdecs        []string              `json:"hwdecs"`
+	AudioDevices  []string              `json:"audioDevices,omitempty"`
+	Options       map[string]OptionSpec `json:"-"`
+	OptionCount   int                   `json:"optionCount"`
+	ProbedAt      int64                 `json:"probedAt"`
+}
+
+// DryRunIssue describes one parsed error or warning from mpv's config dry-run log.
+type DryRunIssue struct {
+	Severity string `json:"severity"` // error | warning
+	Line     int    `json:"line,omitempty"`
+	File     string `json:"file,omitempty"`
+	Message  string `json:"message"`
+}
+
+// DryRunResult summarizes config validation against the real local mpv binary.
+type DryRunResult struct {
+	OK       bool          `json:"ok"`
+	ExitCode int           `json:"exitCode"`
+	Issues   []DryRunIssue `json:"issues"`
+	RawLog   string        `json:"rawLog,omitempty"`
+}
+
+type capCacheKey struct {
+	bin   string
+	mtime int64
+	size  int64
+}
+
+var (
+	capCacheMu sync.Mutex
+	capCache   = make(map[capCacheKey]*Capabilities)
+)
+
+var (
+	reOptLine     = regexp.MustCompile(`^ --([a-zA-Z0-9][a-zA-Z0-9_-]*)\s+(.*)$`)
+	reSubOptLine  = regexp.MustCompile(`^\s{2,}--([a-zA-Z0-9][a-zA-Z0-9_-]*)\s*$`)
+	reDefaultVal  = regexp.MustCompile(`\(default:\s*(.*?)\)\s*$`)
+	reAliasFor    = regexp.MustCompile(`alias(?:\s+\[deprecated\])?\s+for\s+([a-zA-Z0-9_-]+)`)
+	reSemver      = regexp.MustCompile(`mpv\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?[^\s]*)`)
+	reLogError    = regexp.MustCompile(`(?i)(Error parsing option|setting option .* failed|Error in |missing closing|Failed to open|Option .* was removed|File not found|Cannot open file|unknown profile)`)
+	reLogWarning  = regexp.MustCompile(`(?i)(Warning:.*deprecated|is deprecated|was deprecated)`)
+	reFileLineRef = regexp.MustCompile(`([^/\s:]+\.conf):(\d+)`)
+)
+
+// ParseListOptions parses the exact stdout of `mpv --list-options`, supporting indented
+// modifier sub-options (e.g. --ad-lavc-o-add) and compound Choices (e.g. "Choices: inf (or an integer)").
+func ParseListOptions(raw string) map[string]OptionSpec {
+	opts := make(map[string]OptionSpec, 512)
+	var lastParent string
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		if m := reSubOptLine.FindStringSubmatch(line); m != nil {
+			sub := m[1]
+			if lastParent != "" {
+				p := opts[lastParent]
+				p.Modifiers = append(p.Modifiers, sub)
+				opts[lastParent] = p
+			}
+			continue
+		}
+		m := reOptLine.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		name := m[1]
+		spec := strings.TrimSpace(m[2])
+		lastParent = name
+
+		opt := OptionSpec{
+			Name:       name,
+			RawSpec:    spec,
+			Deprecated: strings.Contains(strings.ToLower(spec), "[deprecated]"),
+		}
+		if dm := reDefaultVal.FindStringSubmatch(spec); dm != nil {
+			opt.Default = strings.TrimSpace(dm[1])
+			spec = strings.TrimSpace(spec[:len(spec)-len(dm[0])])
+		}
+		if am := reAliasFor.FindStringSubmatch(spec); am != nil {
+			opt.Type = "alias"
+			opt.AliasFor = am[1]
+			opts[name] = opt
+			continue
+		}
+		if strings.HasPrefix(spec, "Choices:") {
+			opt.Type = "choices"
+			rest := strings.TrimSpace(strings.TrimPrefix(spec, "Choices:"))
+			// Strip parenthetical compound clauses like "(or an integer)" or "(0 to 100)"
+			var choices []string
+			inParen := 0
+			var token strings.Builder
+			flush := func() {
+				t := strings.TrimSpace(token.String())
+				token.Reset()
+				if t != "" {
+					choices = append(choices, t)
+				}
+			}
+			for i := 0; i < len(rest); i++ {
+				ch := rest[i]
+				switch ch {
+				case '(':
+					flush()
+					inParen++
+				case ')':
+					if inParen > 0 {
+						inParen--
+					}
+				case ' ', '\t':
+					if inParen == 0 {
+						flush()
+					}
+				default:
+					if inParen == 0 {
+						token.WriteByte(ch)
+					}
+				}
+			}
+			flush()
+			opt.Choices = choices
+		} else {
+			// Take first descriptor phrase before '('
+			base := spec
+			if idx := strings.IndexByte(base, '('); idx > 0 {
+				base = strings.TrimSpace(base[:idx])
+			}
+			opt.Type = strings.ToLower(strings.TrimSpace(base))
+		}
+		opts[name] = opt
+	}
+	return opts
+}
+
+// ParseVOHelp parses `mpv --vo=help` into available video output names.
+func ParseVOHelp(raw string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		if !strings.HasPrefix(line, "  ") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		name := fields[0]
+		if !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// ParseHwdecHelp parses `mpv --hwdec=help` into deduplicated hwdec API names.
+func ParseHwdecHelp(raw string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		if !strings.HasPrefix(line, "  ") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		name := fields[0]
+		if !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func runQuickCmd(ctx context.Context, bin string, args ...string) string {
+	cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	out, _ := exec.CommandContext(cctx, bin, args...).CombinedOutput()
+	return string(out)
+}
+
+// Introspect queries the local mpv binary and caches results by (bin, mtime, size).
+func Introspect(ctx context.Context, mpvBin string) (*Capabilities, error) {
+	if strings.TrimSpace(mpvBin) == "" {
+		var ok bool
+		mpvBin, ok = DiscoverBinary("")
+		if !ok {
+			return nil, fmt.Errorf("mpv executable not found")
+		}
+	}
+	st, err := os.Stat(mpvBin)
+	if err != nil {
+		return nil, err
+	}
+	key := capCacheKey{bin: mpvBin, mtime: st.ModTime().UnixNano(), size: st.Size()}
+
+	capCacheMu.Lock()
+	if cached, ok := capCache[key]; ok {
+		capCacheMu.Unlock()
+		return cached, nil
+	}
+	capCacheMu.Unlock()
+
+	verOut := runQuickCmd(ctx, mpvBin, "--version")
+	listOut := runQuickCmd(ctx, mpvBin, "--list-options")
+	voOut := runQuickCmd(ctx, mpvBin, "--vo=help")
+	hwOut := runQuickCmd(ctx, mpvBin, "--hwdec=help")
+
+	caps := &Capabilities{
+		MpvBin:   mpvBin,
+		VOs:      ParseVOHelp(voOut),
+		Hwdecs:   ParseHwdecHelp(hwOut),
+		Options:  ParseListOptions(listOut),
+		ProbedAt: time.Now().UnixMilli(),
+	}
+	caps.OptionCount = len(caps.Options)
+
+	for i, line := range strings.Split(strings.ReplaceAll(verOut, "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if i == 0 {
+			caps.VersionLine = line
+			if m := reSemver.FindStringSubmatch(line); m != nil {
+				caps.Version = m[1]
+			}
+		} else if strings.HasPrefix(strings.ToLower(line), "libplacebo version:") {
+			caps.Libplacebo = strings.TrimSpace(strings.SplitN(line, ":", 2)[1])
+		} else if strings.HasPrefix(strings.ToLower(line), "ffmpeg version:") {
+			caps.FFmpeg = strings.TrimSpace(strings.SplitN(line, ":", 2)[1])
+		}
+	}
+
+	capCacheMu.Lock()
+	capCache[key] = caps
+	capCacheMu.Unlock()
+	return caps, nil
+}
+
+// SearchOptions filters dynamically introspected mpv options by keyword (prefix match first).
+func (c *Capabilities) SearchOptions(query string, limit int) []OptionSpec {
+	if c == nil || len(c.Options) == 0 {
+		return nil
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	var exact, rest []OptionSpec
+	for _, opt := range c.Options {
+		low := strings.ToLower(opt.Name)
+		if q == "" || strings.HasPrefix(low, q) {
+			exact = append(exact, opt)
+		} else if strings.Contains(low, q) || strings.Contains(strings.ToLower(opt.RawSpec), q) {
+			rest = append(rest, opt)
+		}
+	}
+	sort.Slice(exact, func(i, j int) bool { return exact[i].Name < exact[j].Name })
+	sort.Slice(rest, func(i, j int) bool { return rest[i].Name < rest[j].Name })
+	all := append(exact, rest...)
+	if len(all) > limit {
+		all = all[:limit]
+	}
+	return all
+}
+
+// DryRunConfig validates staged mpv.conf + .mpvhub/managed.mpv.conf against the real mpv binary
+// inside an isolated --config-dir (NEVER passing --no-config, which disables ~~/ expansion!) and
+// parses --log-file + stderr (NEVER trusting exit==0 alone, since mpv 0.37 exits 0 on invalid options).
+func DryRunConfig(ctx context.Context, mpvBin string, mpvConfContent, managedConfContent string) (DryRunResult, error) {
+	if strings.TrimSpace(mpvBin) == "" {
+		var ok bool
+		mpvBin, ok = DiscoverBinary("")
+		if !ok {
+			return DryRunResult{OK: false}, fmt.Errorf("mpv executable not found")
+		}
+	}
+	tmpDir, err := os.MkdirTemp("", "mpvhub-dryrun-*")
+	if err != nil {
+		return DryRunResult{}, err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	if err := os.MkdirAll(filepath.Join(tmpDir, ".mpvhub"), 0o700); err != nil {
+		return DryRunResult{}, err
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "mpv.conf"), []byte(mpvConfContent), 0o600); err != nil {
+		return DryRunResult{}, err
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, ".mpvhub", "managed.mpv.conf"), []byte(managedConfContent), 0o600); err != nil {
+		return DryRunResult{}, err
+	}
+	logPath := filepath.Join(tmpDir, "dryrun.log")
+
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(
+		cctx,
+		mpvBin,
+		"--config-dir="+tmpDir,
+		"--load-scripts=no",
+		"--load-stats-overlay=no",
+		"--load-osd-console=no",
+		"--idle=no",
+		"--force-window=no",
+		"--vo=null",
+		"--ao=null",
+		"--frames=0",
+		"--terminal=yes",
+		"--msg-level=all=warn",
+		"--log-file="+logPath,
+	)
+	outBytes, runErr := cmd.CombinedOutput()
+	exitCode := 0
+	if runErr != nil {
+		if ee, ok := runErr.(*exec.ExitError); ok {
+			exitCode = ee.ExitCode()
+		} else {
+			return DryRunResult{OK: false, ExitCode: -1, Issues: []DryRunIssue{{Severity: "error", Message: runErr.Error()}}}, nil
+		}
+	}
+
+	logBytes, _ := os.ReadFile(logPath)
+	combined := string(logBytes)
+	if len(outBytes) > 0 {
+		if combined != "" {
+			combined += "\n"
+		}
+		combined += string(outBytes)
+	}
+	return ParseDryRunLog(combined, exitCode), nil
+}
+
+// ParseDryRunLog extracts structured errors and warnings from mpv dry-run output.
+func ParseDryRunLog(raw string, exitCode int) DryRunResult {
+	res := DryRunResult{
+		OK:       exitCode == 0,
+		ExitCode: exitCode,
+		RawLog:   strings.TrimSpace(raw),
+	}
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		trim := strings.TrimSpace(line)
+		if trim == "" {
+			continue
+		}
+		if strings.Contains(trim, "No files played") {
+			continue
+		}
+		sev := ""
+		if reLogError.MatchString(trim) {
+			sev = "error"
+			res.OK = false
+		} else if reLogWarning.MatchString(trim) {
+			sev = "warning"
+		}
+		if sev == "" {
+			continue
+		}
+		if seen[trim] {
+			continue
+		}
+		seen[trim] = true
+		issue := DryRunIssue{Severity: sev, Message: trim}
+		if fm := reFileLineRef.FindStringSubmatch(trim); fm != nil {
+			issue.File = fm[1]
+			var ln int
+			_, _ = fmt.Sscanf(fm[2], "%d", &ln)
+			issue.Line = ln
+		}
+		res.Issues = append(res.Issues, issue)
+	}
+	if exitCode != 0 && len(res.Issues) == 0 {
+		res.Issues = append(res.Issues, DryRunIssue{
+			Severity: "error",
+			Message:  fmt.Sprintf("mpv exited with code %d", exitCode),
+		})
+	}
+	return res
+}
