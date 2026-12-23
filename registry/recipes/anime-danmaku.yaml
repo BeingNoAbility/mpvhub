@@ -1,11 +1,11 @@
 schemaVersion: 1
 id: anime-danmaku
 name: Anime 4K + Danmaku
-description: uosc + thumbfast + Anime4K + UvU Danmaku & Bangumi Comments + Deband
+description: uosc UI, timeline thumbnails, Anime4K upscaling, danmaku & Bangumi comments, and debanding
 l10n:
   zh-CN:
     name: 二次元追番全家桶
-    description: uosc + 缩略图 + Anime4K + 弹幕/评论扩展 + 去色带，追番一步到位。
+    description: uosc 界面 + 进度条缩略图 + Anime4K 清晰度增强 + 弹幕与番剧评论 + 暗场去色带，追番一步到位。
 packages:
 - tomasklaen/uosc
 - po5/thumbfast

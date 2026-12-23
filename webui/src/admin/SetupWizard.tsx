@@ -115,6 +115,11 @@ export default function SetupWizard({
 
   const selected = SCENARIOS.find((s) => s.id === scenarioId) || SCENARIOS[0];
 
+  const skipStaySimple = () => {
+    setOnboardingDone(true);
+    onClose();
+  };
+
   const skipToPro = () => {
     setUiMode('pro');
     setOnboardingDone(true);
@@ -252,8 +257,8 @@ export default function SetupWizard({
           </div>
           <div class="small muted">{step === 0 ? t('wizard.s0.desc') : t('wizard.subtitle')}</div>
         </div>
-        <button type="button" class="ghost small" onClick={skipToPro}>
-          {t('wizard.skipPro')}
+        <button type="button" class="ghost small" onClick={skipStaySimple}>
+          {t('wizard.skipSimple')}
         </button>
       </div>
 
@@ -397,9 +402,9 @@ export default function SetupWizard({
           <div class="card inset stack" style={{ gap: '8px', padding: '14px' }}>
             <div class="row between">
               <strong>{t(selected.titleKey)}</strong>
-              <span class="badge ok">{t('wizard.safePreviewBadge')}</span>
+              <span class="badge ok">{t('wizard.safePreviewSimple')}</span>
             </div>
-            <div class="small muted">{t('wizard.s3.summary', { count: Object.keys(selected.options).length })}</div>
+            <div class="small muted">{t('wizard.s3.simpleSummary', { count: Object.keys(selected.options).length })}</div>
             {hasConfigDir && !bridgeInstalled && (
               <div class="stack" style={{ gap: '6px', paddingTop: '6px', borderTop: '1px solid var(--border)' }}>
                 <label class="row small" style={{ cursor: 'pointer' }}>
@@ -408,7 +413,7 @@ export default function SetupWizard({
                     checked={connectMpv}
                     onChange={(e) => setConnectMpv((e.target as HTMLInputElement).checked)}
                   />
-                  <span>{t('wizard.s3.connectMpv')}</span>
+                  <span>{t('wizard.s3.simpleConnectMpv')}</span>
                 </label>
                 {connectMpv && (
                   <label class="row small muted" style={{ cursor: 'pointer', paddingLeft: '22px' }}>
@@ -437,7 +442,7 @@ export default function SetupWizard({
                 {t('wizard.finishLater')}
               </button>
               <button type="button" class="primary" disabled={busy} onClick={() => void finishWizard()}>
-                {busy ? t('common.working') : t('wizard.s3.applyBtn')}
+                {busy ? t('common.working') : t('wizard.s3.simpleApplyBtn')}
               </button>
             </div>
           </div>

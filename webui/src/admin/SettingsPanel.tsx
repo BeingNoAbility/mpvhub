@@ -2,7 +2,9 @@ import { useEffect, useState } from 'preact/hooks';
 import { adminGet, adminPost } from './api';
 import { useI18n } from '../i18n';
 import { useUiMode } from './uiMode';
-import { IconCheck, IconPower } from '../shared/Icons';
+import { IconCheck, IconPower, IconShield } from '../shared/Icons';
+import { ToggleSwitch } from '../shared/Controls';
+import { ThemeSwitcher } from '../shared/theme';
 
 export interface InstallHint {
   platform: string;
@@ -230,8 +232,8 @@ export default function SettingsPanel({
     <div class="stack">
       <div class="card row between">
         <div>
-          <h2 style={{ margin: '0 0 4px' }}>{t('settings.title')}</h2>
-          <div class="small muted">{t('settings.subtitle')}</div>
+          <h2 style={{ margin: '0 0 4px' }}>{isPro ? t('settings.title') : t('settings.simpleTitle')}</h2>
+          <div class="small muted">{isPro ? t('settings.subtitle') : t('settings.simpleSubtitle')}</div>
         </div>
         <button class="primary" disabled={busy} onClick={() => void save()}>
           {busy ? t('common.saving') : t('settings.saveBtn')}
@@ -239,6 +241,17 @@ export default function SettingsPanel({
       </div>
 
       {msg && <div class={`banner ${msg.kind}`}>{msg.text}</div>}
+
+      {/* Card 0: Appearance Theme */}
+      <div class="card row between" style={{ gap: '14px' }}>
+        <div class="stack" style={{ gap: '2px' }}>
+          <strong>{t('settings.appearanceTitle')}</strong>
+          <span class="small muted">{t('settings.appearanceDesc')}</span>
+        </div>
+        <div style={{ minWidth: '220px' }}>
+          <ThemeSwitcher />
+        </div>
+      </div>
 
       {/* Card 1: mpv Paths */}
       <div class="card stack">
@@ -389,7 +402,10 @@ export default function SettingsPanel({
               </button>
             )}
           </div>
-          <div class="small muted">{t('settings.mirrorTrustNote')}</div>
+          <div class="row small muted" style={{ gap: '6px' }}>
+            <IconShield size={14} />
+            <span>{isPro ? t('settings.mirrorTrustNote') : t('settings.simpleMirrorTrustNote')}</span>
+          </div>
         </div>
 
         <div class="row between" style={{ paddingTop: '8px', borderTop: '1px solid var(--border)' }}>
@@ -415,14 +431,14 @@ export default function SettingsPanel({
       {/* Card 3: Lifecycle & Quit */}
       <div class="card stack">
         <strong>{t('settings.lifeTitle')}</strong>
-        <label class="row small" style={{ cursor: 'pointer' }}>
-          <input
-            type="checkbox"
+        <div class="row between">
+          <span class="small">{t('settings.autoExitLabel')}</span>
+          <ToggleSwitch
             checked={draft.autoExitOnIdle !== false}
-            onChange={(e) => setDraft({ ...draft, autoExitOnIdle: (e.target as HTMLInputElement).checked })}
+            ariaLabel={t('settings.autoExitLabel')}
+            onChange={(next) => setDraft({ ...draft, autoExitOnIdle: next })}
           />
-          <span>{t('settings.autoExitLabel')}</span>
-        </label>
+        </div>
         {draft.autoExitOnIdle !== false && isPro && (
           <div class="row" style={{ maxWidth: '300px' }}>
             <label class="small muted">{t('settings.idleSecLabel')}</label>
@@ -442,7 +458,7 @@ export default function SettingsPanel({
           </button>
           <button type="button" class="danger" onClick={onQuitStudio}>
             <IconPower size={14} />
-            <span>{t('settings.quitNowBtn')}</span>
+            <span>{isPro ? t('settings.quitNowBtn') : t('settings.simpleQuitNowBtn')}</span>
           </button>
         </div>
       </div>

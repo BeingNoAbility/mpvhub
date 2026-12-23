@@ -2,12 +2,12 @@ schemaVersion: 1
 id: mpvhub/chapter-skip
 namespace: mpvhub
 slug: chapter-skip
-name: Chapter Skip
-summary: Automatically skip OP/ED/Sponsor chapters by regex with colored OSD alerts (L2 full-schema Lua plugin)
+name: Chapter Auto-Skip
+summary: Automatically skip anime openings, endings, and sponsor chapters with one-key undo
 l10n:
   zh-CN:
-    name: 章节自动跳过 (OP/ED)
-    summary: 按关键词正则自动跳过 MKV 片头/片尾/赞助章节，支持一键撤销（L2 完整表单 + secret 0600 示例）
+    name: 片头片尾自动跳过
+    summary: 自动识别并跳过 MKV 剧集的片头、片尾与预告章节，支持一键撤销回到原位置
 category: script
 version: 1.0.0
 minMpvVersion: 0.37.0

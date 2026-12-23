@@ -3,8 +3,19 @@ import { adminGet, adminPost } from './api';
 import { DiffView } from './DiffView';
 import { useI18n, type MessageKey } from '../i18n';
 import { useUiMode } from './uiMode';
-import { IconBolt, IconRefresh } from '../shared/Icons';
+import { IconBolt, IconRefresh, IconShield } from '../shared/Icons';
+import { ToggleSwitch } from '../shared/Controls';
 import type { CASConflictPayload, FileRevision, PublicInstance } from '../shared/types';
+
+function formatChoiceLabel(c: ChoiceOption, locale: string, isSimple: boolean): string {
+  const full = locale === 'en' ? (c.labelEn || c.value) : c.label;
+  if (!isSimple) return full;
+  const m = full.match(/\(([^)]+)\)/);
+  if (m && m[1]) {
+    return m[1].replace(/\s*\/\s*libplacebo/i, '').trim();
+  }
+  return full;
+}
 
 interface ChoiceOption {
   value: string;
@@ -230,7 +241,7 @@ export default function MpvConfPanel({
       setData(next);
       setDraft({ ...(next.managedState?.globalOptions || {}) });
       setStaged(null);
-      setMsg({ kind: 'ok', text: t('mpvconf.commitOk') });
+      setMsg({ kind: 'ok', text: isPro ? t('mpvconf.commitOk') : t('mpvconf.simpleCommitOk') });
     } catch (e) {
       const err = e as Error & {
         status?: number;
@@ -458,7 +469,7 @@ export default function MpvConfPanel({
           {conflict.diskDiffFromExpected?.trim() ? (
             <DiffView diff={conflict.diskDiffFromExpected} title={t('mpvconf.casDiffTitle')} />
           ) : (
-            <pre class="small" style={{ background: '#0c0f15', padding: '10px', borderRadius: '8px', overflow: 'auto', maxHeight: '180px' }}>
+            <pre class="small" style={{ background: 'var(--diff-bg)', padding: '10px', borderRadius: '8px', overflow: 'auto', maxHeight: '180px' }}>
               {conflict.currentDiskText || t('mpvconf.casEmptyDisk')}
             </pre>
           )}
@@ -529,7 +540,7 @@ export default function MpvConfPanel({
             <input
               ref={searchRef}
               type="search"
-              placeholder={t('mpvconf.searchPlaceholder')}
+              placeholder={isPro ? t('mpvconf.searchPlaceholder') : t('mpvconf.simpleSearchPlaceholder')}
               value={query}
               onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
             />
@@ -561,9 +572,9 @@ export default function MpvConfPanel({
             const curVal = hasDraft ? draft[opt.key] : (opt.source === 'managed' ? fallbackVal : opt.effectiveValue);
             const hasUserVal = Boolean(opt.userValue);
             const sourceLabel = hasDraft
-              ? t('mpvconf.srcManaged')
+              ? (isPro ? t('mpvconf.srcManaged') : t('mpvconf.srcSimpleManaged'))
               : hasUserVal
-                ? (isPro ? t('mpvconf.srcUser', { loc: opt.sourceLocation || '' }).trim() : t('mpvconf.srcUser', { loc: '' }).trim())
+                ? (isPro ? t('mpvconf.srcUser', { loc: opt.sourceLocation || '' }).trim() : t('mpvconf.srcSimpleUser'))
                 : t('mpvconf.srcDefault');
             const sourceClass = hasDraft ? 'badge ok' : hasUserVal ? 'badge warn' : 'badge';
             const parsedNum = Number(curVal);
@@ -608,27 +619,59 @@ export default function MpvConfPanel({
 
                 <div>
                   {opt.control === 'bool' && (
-                    <select value={curVal} disabled={!opt.supportedByMpv} onChange={(e) => setOptValue(opt, (e.target as HTMLSelectElement).value)}>
-                      <option value="yes">{t('common.yesOn')}</option>
-                      <option value="no">{t('common.noOff')}</option>
-                    </select>
+                    <ToggleSwitch
+                      checked={curVal === 'yes' || curVal === 'true'}
+                      disabled={!opt.supportedByMpv}
+                      labelOn={t('common.enabled')}
+                      labelOff={t('common.disabled')}
+                      ariaLabel={primaryLabel}
+                      onChange={(on) => setOptValue(opt, on ? 'yes' : 'no')}
+                    />
                   )}
-                  {opt.control === 'select' && (
-                    <select value={curVal} disabled={!opt.supportedByMpv} onChange={(e) => setOptValue(opt, (e.target as HTMLSelectElement).value)}>
-                      {!opt.choices?.some((c) => c.value === curVal) && curVal && (
-                        <option value={curVal}>{t('mpvconf.currentVal', { val: curVal })}</option>
-                      )}
-                      {(opt.choices || []).map((c) => {
-                        const cLabel = locale === 'en' ? (c.labelEn || c.value) : c.label;
-                        const unReason = locale === 'en' ? (c.unsupportedReasonEn || c.unsupportedReason || '') : (c.unsupportedReason || '');
-                        return (
-                          <option key={c.value} value={c.value} disabled={!c.supported}>
-                            {cLabel}{!c.supported ? t('mpvconf.unavailable', { reason: unReason }) : ''}
-                          </option>
-                        );
-                      })}
-                    </select>
-                  )}
+                  {opt.control === 'select' && (() => {
+                    const choices = opt.choices || [];
+                    const useSeg = choices.length >= 2 && choices.length <= 3
+                      && choices.some((c) => c.value === curVal)
+                      && choices.every((c) => formatChoiceLabel(c, locale, isSimple).length <= 14);
+                    if (useSeg) {
+                      return (
+                        <div class="seg-group full" role="group" aria-label={primaryLabel}>
+                          {choices.map((c) => {
+                            const cLabel = formatChoiceLabel(c, locale, isSimple);
+                            const unReason = locale === 'en' ? (c.unsupportedReasonEn || c.unsupportedReason || '') : (c.unsupportedReason || '');
+                            return (
+                              <button
+                                key={c.value}
+                                type="button"
+                                class={`seg-btn ${curVal === c.value ? 'active' : ''}`}
+                                disabled={!opt.supportedByMpv || !c.supported}
+                                title={!c.supported ? unReason : c.value}
+                                onClick={() => setOptValue(opt, c.value)}
+                              >
+                                {cLabel}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    }
+                    return (
+                      <select value={curVal} disabled={!opt.supportedByMpv} onChange={(e) => setOptValue(opt, (e.target as HTMLSelectElement).value)}>
+                        {!choices.some((c) => c.value === curVal) && curVal && (
+                          <option value={curVal}>{t('mpvconf.currentVal', { val: curVal })}</option>
+                        )}
+                        {choices.map((c) => {
+                          const cLabel = formatChoiceLabel(c, locale, isSimple);
+                          const unReason = locale === 'en' ? (c.unsupportedReasonEn || c.unsupportedReason || '') : (c.unsupportedReason || '');
+                          return (
+                            <option key={c.value} value={c.value} disabled={!c.supported}>
+                              {cLabel}{!c.supported ? t('mpvconf.unavailable', { reason: unReason }) : ''}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    );
+                  })()}
                   {opt.control === 'number' && (
                     <div class="row">
                       <input
@@ -697,7 +740,10 @@ export default function MpvConfPanel({
                 <h3 style={{ margin: 0 }}>{isPro ? t('mpvconf.stageTitle') : t('mpvconf.simpleModalTitle')}</h3>
                 {staged.dryRun && (
                   <span class={staged.dryRun.ok ? 'badge ok' : 'badge err'}>
-                    {staged.dryRun.ok ? t('mpvconf.dryRunOk') : t('mpvconf.dryRunFail', { count: staged.dryRun.issues?.length || 1 })}
+                    {staged.dryRun.ok && <IconShield size={12} />}
+                    {staged.dryRun.ok
+                      ? (isPro ? t('mpvconf.dryRunOk') : t('mpvconf.simpleDryRunOk'))
+                      : t('mpvconf.dryRunFail', { count: staged.dryRun.issues?.length || 1 })}
                   </span>
                 )}
               </div>
@@ -745,7 +791,7 @@ export default function MpvConfPanel({
             )}
 
             <div class="row between" style={{ paddingTop: '6px', borderTop: '1px solid var(--border)' }}>
-              <span class="small muted">{t('store.modalFooterHint')}</span>
+              <span class="small muted">{isPro ? t('store.modalFooterHint') : t('mpvconf.simpleModalFooter')}</span>
               <div class="row">
                 <button disabled={busy} onClick={() => setStaged(null)}>{t('common.cancel')}</button>
                 <button

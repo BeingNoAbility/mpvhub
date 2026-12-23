@@ -3,6 +3,8 @@ import { adminGet, adminPost } from './api';
 import { DiffView } from './DiffView';
 import { pickLocalizedField, translate, useI18n } from '../i18n';
 import { useUiMode } from './uiMode';
+import { CategoryIcon, IconShield } from '../shared/Icons';
+import { ToggleSwitch } from '../shared/Controls';
 import {
   normalizeOptionChoice,
   type CASConflictPayload,
@@ -10,6 +12,22 @@ import {
   type OptionChoice,
   type SecretFieldState,
 } from '../shared/types';
+
+const CATEGORY_ORDER: Record<string, number> = {
+  ui: 0,
+  extension: 1,
+  script: 2,
+  shader: 3,
+  font: 4,
+};
+
+function recipeMoodClass(id: string): string {
+  if (id.includes('anime')) return 'mood-anime';
+  if (id.includes('cinema') || id.includes('hdr')) return 'mood-cinema';
+  if (id.includes('laptop') || id.includes('eco')) return 'mood-laptop';
+  if (id.includes('minimal') || id.includes('modern')) return 'mood-minimal';
+  return 'mood-essentials';
+}
 
 interface TrustedKey {
   keyId: string;
@@ -415,14 +433,24 @@ export default function StorePanel({
       const hay = `${p.id} ${p.name} ${loc.name} ${p.summary} ${loc.summary} ${(p.provides || []).join(' ')}`.toLowerCase();
       return hay.includes(q);
     });
-    // Sort Day-1 installable packages first (100% plugin-neutral: live artifact > any artifact > official/L3 > catalog)
-    const rank = (p: PackageManifest) => {
+    // Consumer-friendly neutral sort: installable now -> category (UI -> Extensions -> Scripts -> Shaders -> Fonts) -> OSC/first-party -> id
+    const availRank = (p: PackageManifest) => {
       if (!data?.previewOnly && hasInstallableArtifact(p, data?.os, data?.arch)) return 0;
       if (p.artifacts && p.artifacts.length > 0) return 1;
-      if (p.namespace === 'mpvhub' || Boolean(p.extension)) return 2;
-      return 3;
+      return 2;
     };
-    return [...list].sort((a, b) => rank(a) - rank(b));
+    const catRank = (p: PackageManifest) => CATEGORY_ORDER[p.category] ?? 5;
+    const subRank = (p: PackageManifest) => {
+      if ((p.provides || []).includes('slot:osc')) return 0;
+      if (p.namespace === 'mpvhub') return 1;
+      return 2;
+    };
+    return [...list].sort((a, b) => (
+      availRank(a) - availRank(b)
+      || catRank(a) - catRank(b)
+      || subRank(a) - subRank(b)
+      || a.id.localeCompare(b.id)
+    ));
   }, [packages, category, query, locale, data?.previewOnly, data?.os, data?.arch]);
 
   const effectiveSubTab = isSimple && subTab === 'taps' ? 'catalog' : subTab;
@@ -616,7 +644,7 @@ export default function StorePanel({
       <div class="card stack">
         <div class="row between">
           <div>
-            <h2 style={{ margin: '0 0 4px' }}>{t('store.title')}</h2>
+            <h2 style={{ margin: '0 0 4px' }}>{isPro ? t('store.title') : t('store.simpleTitle')}</h2>
             <div class="small muted">
               {isPro ? t('store.proSubtitle') : t('store.simpleSubtitle')}
             </div>
@@ -649,7 +677,10 @@ export default function StorePanel({
         {(data?.verifiedKeyId || data?.unsigned || (data?.previewOnly && !data.securityError) || (isPro && data?.os)) && (
           <div class="row" style={{ flexWrap: 'wrap' }}>
             {data?.verifiedKeyId && (
-              <span class="badge ok">Ed25519 ({data.verifiedKeyId} · #{data.index.serial})</span>
+              <span class="badge ok">
+                <IconShield size={12} />
+                {isPro ? `Ed25519 (${data.verifiedKeyId} · #${data.index.serial})` : t('store.verifiedSimple')}
+              </span>
             )}
             {data?.fromCache && (
               <span class={data.staleCache ? 'badge warn' : 'badge'}>
@@ -663,7 +694,7 @@ export default function StorePanel({
             {!data?.fromCache && !data?.previewOnly && isPro && (
               <span class="badge">{t('store.liveBadge')}</span>
             )}
-            {data?.unsigned && <span class="badge warn">Unsigned Tap</span>}
+            {data?.unsigned && <span class="badge warn">{t('store.unsignedBanner')}</span>}
             {data?.previewOnly && !data.securityError && (
               <>
                 <span class="badge warn">{t('store.previewBanner')}</span>
@@ -693,13 +724,13 @@ export default function StorePanel({
         <div class="row" style={{ borderTop: '1px solid var(--border)', paddingTop: '12px', flexWrap: 'wrap' }}>
           <div class="seg-group">
             <button type="button" class={`seg-btn ${effectiveSubTab === 'catalog' ? 'active' : ''}`} onClick={() => setSubTab('catalog')}>
-              {t('store.tabCatalog', { count: packages.length })}
+              {isPro ? t('store.tabCatalog', { count: packages.length }) : t('store.simpleTabCatalog', { count: packages.length })}
             </button>
             <button type="button" class={`seg-btn ${effectiveSubTab === 'recipes' ? 'active' : ''}`} onClick={() => setSubTab('recipes')}>
-              {t('store.tabRecipes', { count: recipes.length })}
+              {isPro ? t('store.tabRecipes', { count: recipes.length }) : t('store.simpleTabRecipes', { count: recipes.length })}
             </button>
             <button type="button" class={`seg-btn ${effectiveSubTab === 'installed' ? 'active' : ''}`} onClick={() => setSubTab('installed')}>
-              {t('store.tabInstalled', { count: installedList.length })}
+              {isPro ? t('store.tabInstalled', { count: installedList.length }) : t('store.simpleTabInstalled', { count: installedList.length })}
             </button>
             {isPro && (
               <button type="button" class={`seg-btn ${effectiveSubTab === 'taps' ? 'active' : ''}`} onClick={() => setSubTab('taps')}>
@@ -717,10 +748,10 @@ export default function StorePanel({
             <div class="row" style={{ flexWrap: 'wrap', gap: '6px' }}>
               {[
                 ['all', t('store.catAll')],
-                ['extension', t('store.catExt')],
                 ['ui', t('store.catUi')],
-                ['script', t('store.catScript')],
-                ['shader', t('store.catShader')],
+                ['extension', isPro ? t('store.catExt') : t('store.simpleCatExt')],
+                ['script', isPro ? t('store.catScript') : t('store.simpleCatScript')],
+                ['shader', isPro ? t('store.catShader') : t('store.simpleCatShader')],
                 ['font', t('store.catFont')],
               ].map(([k, label]) => (
                 <button
@@ -736,7 +767,7 @@ export default function StorePanel({
             </div>
             <input
               type="search"
-              placeholder={t('store.searchPlaceholder')}
+              placeholder={isPro ? t('store.searchPlaceholder') : t('store.simpleSearchPlaceholder')}
               value={query}
               onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
               style={{ maxWidth: '260px' }}
@@ -759,31 +790,37 @@ export default function StorePanel({
                     ? t('store.pendingRelease')
                     : t('store.unsupportedPlatform', { os: data?.os || 'os', arch: data?.arch || 'arch' });
                 const loc = pickPkgText(pkg, locale);
-                // Keep card badges crisp (<= 2 high-signal badges in Simple mode; full risk badges always shown in Confirm Modal!)
+                // Keep Simple-mode browsing grid calm (full helper/network disclosure ALWAYS shown in Install Confirm Modal!)
                 const highRiskBadges = (pkg.riskBadges || []).filter((b) => b !== 'pure-script');
-                const visibleRisks = isPro ? highRiskBadges : highRiskBadges.slice(0, 1);
                 return (
                   <div key={pkg.id} class="card stack" style={{ justifyContent: 'space-between', gap: '12px' }}>
-                    <div class="stack" style={{ gap: '6px' }}>
-                      <div class="row between" style={{ flexWrap: 'nowrap' }}>
-                        <strong>{loc.name}</strong>
-                        <span class="small muted">v{pkg.version}</span>
+                    <div class="stack" style={{ gap: '8px' }}>
+                      <div class="row between" style={{ flexWrap: 'nowrap', alignItems: 'flex-start', gap: '10px' }}>
+                        <div class="row" style={{ gap: '10px', flexWrap: 'nowrap', minWidth: 0 }}>
+                          <CategoryIcon category={pkg.category} size={16} />
+                          <div style={{ minWidth: 0 }}>
+                            <strong style={{ display: 'block', lineHeight: 1.3 }}>{loc.name}</strong>
+                            {isPro && (
+                              <div class="small muted">
+                                <code>{pkg.id}</code>{pkg.license ? ` · ${pkg.license}` : ''}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <span class="small muted" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>v{pkg.version}</span>
                       </div>
-                      <div class="small muted">
-                        <code>{pkg.id}</code>{isPro && pkg.license ? ` · ${pkg.license}` : ''}
-                      </div>
-                      <div class="small">{loc.summary}</div>
-                      {(visibleRisks.length > 0 || pkg.extension || (isPro && ((pkg.provides?.length || 0) > 0 || (pkg.shaders?.length || 0) > 0))) && (
+                      <div class="small muted" style={{ color: 'var(--text)', opacity: 0.86 }}>{loc.summary}</div>
+                      {isPro && (highRiskBadges.length > 0 || pkg.extension || (pkg.provides?.length || 0) > 0 || (pkg.shaders?.length || 0) > 0) && (
                         <div class="row" style={{ gap: '5px', flexWrap: 'wrap' }}>
-                          {visibleRisks.map((b) => {
+                          {highRiskBadges.map((b) => {
                             const r = riskLabel(b);
                             return <span key={b} class={r.cls}>{r.text}</span>;
                           })}
-                          {pkg.extension && <span class="badge accent">L3 {isPro ? pkg.extension.protocol : ''}</span>}
-                          {isPro && (pkg.provides || []).map((slot) => (
+                          {pkg.extension && <span class="badge accent">L3 {pkg.extension.protocol}</span>}
+                          {(pkg.provides || []).map((slot) => (
                             <span key={slot} class="badge">{slot}</span>
                           ))}
-                          {isPro && (pkg.shaders || []).map((sh) => (
+                          {(pkg.shaders || []).map((sh) => (
                             <span key={sh.path} class="badge">{sh.stage}</span>
                           ))}
                         </div>
@@ -905,7 +942,8 @@ export default function StorePanel({
                 return Boolean(p && hasInstallableArtifact(p, data?.os, data?.arch));
               });
               return (
-                <div key={rec.id} class="card stack" style={{ justifyContent: 'space-between' }}>
+                <div key={rec.id} class="card recipe-card stack" style={{ justifyContent: 'space-between' }}>
+                  <div class={`recipe-ribbon ${recipeMoodClass(rec.id)}`} aria-hidden="true" />
                   <div class="stack" style={{ gap: '10px' }}>
                     <div class="row between">
                       <h3 style={{ margin: 0 }}>{loc.name}</h3>
@@ -913,7 +951,9 @@ export default function StorePanel({
                     </div>
                     <div class="small muted">{loc.description}</div>
                     <div>
-                      <div class="small muted" style={{ marginBottom: '5px' }}>{t('store.recipeIncludes')}</div>
+                      <div class="small muted" style={{ marginBottom: '5px' }}>
+                        {isPro ? t('store.recipeIncludes') : t('store.simpleRecipeIncludes')}
+                      </div>
                       <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
                         {rec.packages.map((pid) => {
                           const p = pkgById[pid];
@@ -936,7 +976,7 @@ export default function StorePanel({
                         </div>
                       ) : (
                         <details class="disclosure">
-                          <summary>▸ {t('store.recipeToggleOpts', { count: optEntries.length })}</summary>
+                          <summary>▸ {t('store.simpleRecipeToggleOpts', { count: optEntries.length })}</summary>
                           <div class="small" style={{ background: 'var(--panel-inset)', borderRadius: '8px', padding: '8px 10px', fontFamily: 'monospace', marginTop: '6px' }}>
                             {optEntries.map(([k, v]) => (
                               <div key={k}>{k}={v}</div>
@@ -947,14 +987,14 @@ export default function StorePanel({
                     )}
                   </div>
                   <div class="row between" style={{ paddingTop: '8px', borderTop: '1px solid var(--border)' }}>
-                    <span class="small muted">{t('store.recipeSafety')}</span>
+                    <span class="small muted">{isPro ? t('store.recipeSafety') : t('store.simpleRecipeSafety')}</span>
                     {recipeReady ? (
                       <button
                         class="primary"
                         disabled={busy || Boolean(data?.expired)}
-                        onClick={() => void requestPlan({ recipeId: rec.id }, `${t('store.recipeApply')}: ${loc.name}`)}
+                        onClick={() => void requestPlan({ recipeId: rec.id }, loc.name)}
                       >
-                        {t('store.recipeApply')}
+                        {isPro ? t('store.recipeApply') : t('store.simpleRecipeApply')}
                       </button>
                     ) : (
                       <div class="row" style={{ gap: '6px' }}>
@@ -965,7 +1005,7 @@ export default function StorePanel({
                             disabled={busy}
                             onClick={() => onApplyOptions(mergedOpts, `recipe-opts:${rec.id}`)}
                           >
-                            {t('store.recipeApplyOptsOnly')}
+                            {isPro ? t('store.recipeApplyOptsOnly') : t('store.simpleRecipeApplyOptsOnly')}
                           </button>
                         )}
                         <span class="badge">
@@ -989,46 +1029,53 @@ export default function StorePanel({
           <div class="card stack">
             <h3 style={{ margin: 0 }}>{t('store.installedHeading', { count: installedList.length })}</h3>
             {installedList.length === 0 ? (
-              <div class="muted small">{t('store.installedEmpty')}</div>
+              <div class="muted small">{isPro ? t('store.installedEmpty') : t('store.simpleInstalledEmpty')}</div>
             ) : (
-              installedList.map((lp) => (
-                <div key={lp.id} class="card row between" style={{ background: '#11151e' }}>
-                  <div class="stack" style={{ gap: '4px' }}>
+              installedList.map((lp) => {
+                const pkgMeta = pkgById[lp.id];
+                const displayLabel = (!isPro && pkgMeta) ? pickPkgText(pkgMeta, locale).name : lp.id;
+                return (
+                  <div key={lp.id} class="card inset row between">
+                    <div class="stack" style={{ gap: '4px' }}>
+                      <div class="row">
+                        {pkgMeta && <CategoryIcon category={pkgMeta.category} size={15} />}
+                        <strong>{displayLabel}</strong>
+                        <span class="small muted">v{lp.version}</span>
+                        <span class={lp.status === 'enabled' ? 'badge ok' : 'badge warn'}>
+                          {lp.status === 'enabled' ? t('common.enabled') : t('common.disabled')}
+                        </span>
+                        {isPro && <span class="badge">{lp.installReason}</span>}
+                        {isPro && lp.sourceId && <span class="badge">{lp.sourceId}</span>}
+                        {isPro && lp.extension && <span class="badge ok">L3 {lp.extension.protocol}</span>}
+                        {isPro && (lp.provides || []).map((s) => <span key={s} class="badge">{s}</span>)}
+                      </div>
+                      <div class="small muted">
+                        {isPro ? t('store.ownedFiles', { count: lp.files?.length || 0 }) : ''}
+                        {lp.requiredBy && lp.requiredBy.length > 0 ? t('store.requiredBy', { list: lp.requiredBy.join(', ') }) : ''}
+                        {lp.extension ? t('store.liveExtHint') : ''}
+                      </div>
+                    </div>
                     <div class="row">
-                      <strong>{lp.id}</strong>
-                      <span class="small muted">v{lp.version}</span>
-                      <span class={lp.status === 'enabled' ? 'badge ok' : 'badge warn'}>
-                        {lp.status === 'enabled' ? t('common.enabled') : t('common.disabled')}
-                      </span>
-                      <span class="badge">{lp.installReason}</span>
-                      {lp.sourceId && <span class="badge">{lp.sourceId}</span>}
-                      {lp.extension && <span class="badge ok">L3 {lp.extension.protocol}</span>}
-                      {(lp.provides || []).map((s) => <span key={s} class="badge">{s}</span>)}
-                    </div>
-                    <div class="small muted">
-                      {t('store.ownedFiles', { count: lp.files?.length || 0 })}
-                      {lp.requiredBy && lp.requiredBy.length > 0 ? t('store.requiredBy', { list: lp.requiredBy.join(', ') }) : ''}
-                      {lp.extension ? t('store.liveExtHint') : ''}
+                      <button disabled={busy} onClick={() => void openScriptOpts(lp.id)}>
+                        {isPro ? t('store.btnL1L2') : t('store.simpleBtnConfig')}
+                      </button>
+                      <button
+                        disabled={busy}
+                        onClick={() => void togglePackage(lp.id, lp.status !== 'enabled')}
+                      >
+                        {lp.status === 'enabled' ? t('store.actionDisable') : t('store.actionEnable')}
+                      </button>
+                      <button
+                        class="danger"
+                        disabled={busy}
+                        onClick={() => void requestPlan({ removePackageId: lp.id }, `${t('store.actionRemove')} ${displayLabel}`)}
+                      >
+                        {t('store.actionRemove')}
+                      </button>
                     </div>
                   </div>
-                  <div class="row">
-                    <button disabled={busy} onClick={() => void openScriptOpts(lp.id)}>{t('store.btnL1L2')}</button>
-                    <button
-                      disabled={busy}
-                      onClick={() => void togglePackage(lp.id, lp.status !== 'enabled')}
-                    >
-                      {lp.status === 'enabled' ? t('store.actionDisable') : t('store.actionEnable')}
-                    </button>
-                    <button
-                      class="danger"
-                      disabled={busy}
-                      onClick={() => void requestPlan({ removePackageId: lp.id }, `${t('store.actionRemove')} ${lp.id}`)}
-                    >
-                      {t('store.actionRemove')}
-                    </button>
-                  </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
 
@@ -1097,13 +1144,13 @@ export default function StorePanel({
                       </div>
                       <div style={{ width: '260px' }}>
                         {f.type === 'bool' ? (
-                          <select
-                            value={val === 'true' ? 'yes' : val === 'false' ? 'no' : (val || 'no')}
-                            onChange={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLSelectElement).value })}
-                          >
-                            <option value="yes">{t('common.yesOn')}</option>
-                            <option value="no">{t('common.noOff')}</option>
-                          </select>
+                          <ToggleSwitch
+                            checked={val === 'yes' || val === 'true'}
+                            labelOn={t('common.enabled')}
+                            labelOff={t('common.disabled')}
+                            ariaLabel={txt.label}
+                            onChange={(on) => setOptDraft({ ...optDraft, [f.key]: on ? 'yes' : 'no' })}
+                          />
                         ) : f.type === 'select' && normOpts.length > 0 ? (
                           <select
                             value={val}
@@ -1254,7 +1301,7 @@ export default function StorePanel({
           <div class="card stack">
             <h3 style={{ margin: 0 }}>{t('store.tapsHeading')}</h3>
             {(data?.taps || []).map((tapItem) => (
-              <div key={tapItem.id} class="card row between" style={{ background: '#11151e' }}>
+              <div key={tapItem.id} class="card inset row between">
                 <div>
                   <div class="row">
                     <strong>{tapItem.name}</strong>
@@ -1327,93 +1374,136 @@ export default function StorePanel({
       )}
 
       {/* Single-Confirmation Atomic ChangePlan Modal */}
-      {pendingPlan && (
-        <div class="modal-backdrop">
-          <div class="card modal-card stack" role="dialog" aria-modal="true">
-            <div class="row between">
-              <h3 style={{ margin: 0 }}>{t('store.modalTitle', { title: pendingPlan.title })}</h3>
-              <button disabled={busy} onClick={() => { setPendingPlan(null); setErrMsg(''); }}>{t('common.cancel')}</button>
-            </div>
-
-            {pendingPlan.resp.plan.warnings && pendingPlan.resp.plan.warnings.length > 0 && (
-              <div class="banner stack" style={{ gap: '4px' }}>
-                {pendingPlan.resp.plan.warnings.map((w, i) => <div key={i}>{w}</div>)}
-              </div>
-            )}
-
-            {pendingPlan.resp.plan.recommendations && pendingPlan.resp.plan.recommendations.length > 0 && (
-              <div class="card small" style={{ background: '#11151e' }}>
-                {t('store.modalRecommend', { list: pendingPlan.resp.plan.recommendations.join(', ') })}
-              </div>
-            )}
-
-            <div class="stack" style={{ gap: '6px' }}>
-              {pendingPlan.resp.plan.actions.map((act, i) => {
-                const a = actionLabel(act.kind);
-                return (
-                  <div key={`${act.packageId}-${i}`} class="card stack" style={{ background: '#11151e', gap: '4px' }}>
-                    <div class="row between">
-                      <div class="row">
-                        <span class={a.cls}>{a.text}</span>
-                        <strong>{act.packageId}</strong>
-                        {act.version && <span class="small muted">v{act.version}</span>}
-                        <span class="badge">{act.reason}</span>
-                      </div>
-                      <div class="row">
-                        {(act.riskBadges || []).map((b) => {
-                          const r = riskLabel(b);
-                          return <span key={b} class={r.cls}>{r.text}</span>;
-                        })}
-                      </div>
-                    </div>
-                    {act.gatekeeperNotice && (
-                      <div class="small" style={{ color: 'var(--warn)' }}>{act.gatekeeperNotice}</div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            {pendingPlan.resp.managedDiff && (
-              <DiffView diff={pendingPlan.resp.managedDiff} title={t('store.modalManagedDiff')} />
-            )}
-
-            {pendingPlan.resp.inputConfDiff && (
-              <DiffView diff={pendingPlan.resp.inputConfDiff} title={t('store.modalInputDiff')} />
-            )}
-
-            {pendingPlan.resp.previewOnly && !pendingPlan.req.removePackageId && !pendingPlan.req.togglePackageId && (
-              <div class="banner small">
-                {t('store.modalPreviewNotice')}
-              </div>
-            )}
-
-            {busy && storeProgress && (
-              <div class="small muted">{t('store.modalProgress', { step: storeProgress.step, detail: storeProgress.detail })}</div>
-            )}
-
-            {errMsg && (
-              <div class="banner err small">{errMsg}</div>
-            )}
-
-            <div class="row between">
-              <span class="small muted">
-                {t('store.modalFooterHint')}
-              </span>
-              <div class="row">
+      {pendingPlan && (() => {
+        const plan = pendingPlan.resp.plan;
+        const isInstallOrUpgrade = plan.actions.some((a) => a.kind === 'install' || a.kind === 'upgrade');
+        const hasHelperRisk = Boolean(
+          plan.hasNativeBinary
+          || (plan.riskBadges || []).some((b) => b !== 'pure-script')
+          || plan.actions.some((a) => (a.riskBadges || []).some((b) => b !== 'pure-script')),
+        );
+        return (
+          <div class="modal-backdrop">
+            <div class="card modal-card stack" role="dialog" aria-modal="true">
+              <div class="row between">
+                <h3 style={{ margin: 0 }}>
+                  {isPro
+                    ? t('store.modalTitle', { title: pendingPlan.title })
+                    : t('store.simpleModalTitle', { title: pendingPlan.title })}
+                </h3>
                 <button disabled={busy} onClick={() => { setPendingPlan(null); setErrMsg(''); }}>{t('common.cancel')}</button>
-                <button
-                  class="primary"
-                  disabled={busy || Boolean(pendingPlan.resp.expired) || (Boolean(pendingPlan.resp.previewOnly) && !pendingPlan.req.removePackageId && !pendingPlan.req.togglePackageId)}
-                  onClick={() => void confirmApply()}
-                >
-                  {busy ? t('common.working') : t('store.modalConfirm')}
-                </button>
+              </div>
+
+              {!isPro && isInstallOrUpgrade && (
+                <div class={hasHelperRisk ? 'banner info row small' : 'banner ok row small'} style={{ flexWrap: 'nowrap', alignItems: 'flex-start' }}>
+                  <IconShield size={16} />
+                  <span>{hasHelperRisk ? t('store.simpleModalHelperNotice') : t('store.simpleModalPureNotice')}</span>
+                </div>
+              )}
+
+              {plan.warnings && plan.warnings.length > 0 && (
+                <div class="banner stack" style={{ gap: '4px' }}>
+                  {plan.warnings.map((w, i) => <div key={i}>{w}</div>)}
+                </div>
+              )}
+
+              {plan.recommendations && plan.recommendations.length > 0 && (
+                <div class="card inset small">
+                  {t('store.modalRecommend', {
+                    list: plan.recommendations.map((pid) => (!isPro && pkgById[pid] ? pickPkgText(pkgById[pid], locale).name : pid)).join(', '),
+                  })}
+                </div>
+              )}
+
+              <div class="stack" style={{ gap: '6px' }}>
+                {plan.actions.map((act, i) => {
+                  const a = actionLabel(act.kind);
+                  const pkgMeta = pkgById[act.packageId];
+                  const actLabel = (!isPro && pkgMeta) ? pickPkgText(pkgMeta, locale).name : act.packageId;
+                  return (
+                    <div key={`${act.packageId}-${i}`} class="card inset stack" style={{ gap: '4px', padding: '12px 14px' }}>
+                      <div class="row between">
+                        <div class="row">
+                          <span class={a.cls}>{a.text}</span>
+                          <strong>{actLabel}</strong>
+                          {act.version && <span class="small muted">v{act.version}</span>}
+                          {isPro && <span class="badge">{act.reason}</span>}
+                        </div>
+                        {isPro && (
+                          <div class="row">
+                            {(act.riskBadges || []).map((b) => {
+                              const r = riskLabel(b);
+                              return <span key={b} class={r.cls}>{r.text}</span>;
+                            })}
+                          </div>
+                        )}
+                      </div>
+                      {act.gatekeeperNotice && (
+                        <div class="small" style={{ color: 'var(--warn-text)' }}>{act.gatekeeperNotice}</div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {(pendingPlan.resp.managedDiff || pendingPlan.resp.inputConfDiff) && (
+                isPro ? (
+                  <>
+                    {pendingPlan.resp.managedDiff && (
+                      <DiffView diff={pendingPlan.resp.managedDiff} title={t('store.modalManagedDiff')} />
+                    )}
+                    {pendingPlan.resp.inputConfDiff && (
+                      <DiffView diff={pendingPlan.resp.inputConfDiff} title={t('store.modalInputDiff')} />
+                    )}
+                  </>
+                ) : (
+                  <details class="disclosure">
+                    <summary>▸ {t('mpvconf.showRawDiff')}</summary>
+                    <div class="stack" style={{ marginTop: '8px' }}>
+                      {pendingPlan.resp.managedDiff && (
+                        <DiffView diff={pendingPlan.resp.managedDiff} title={t('store.modalManagedDiff')} />
+                      )}
+                      {pendingPlan.resp.inputConfDiff && (
+                        <DiffView diff={pendingPlan.resp.inputConfDiff} title={t('store.modalInputDiff')} />
+                      )}
+                    </div>
+                  </details>
+                )
+              )}
+
+              {pendingPlan.resp.previewOnly && !pendingPlan.req.removePackageId && !pendingPlan.req.togglePackageId && (
+                <div class="banner small">
+                  {t('store.modalPreviewNotice')}
+                </div>
+              )}
+
+              {busy && storeProgress && (
+                <div class="small muted">{t('store.modalProgress', { step: storeProgress.step, detail: storeProgress.detail })}</div>
+              )}
+
+              {errMsg && (
+                <div class="banner err small">{errMsg}</div>
+              )}
+
+              <div class="row between" style={{ paddingTop: '6px', borderTop: '1px solid var(--border)' }}>
+                <span class="small muted">
+                  {isPro ? t('store.modalFooterHint') : t('store.simpleModalFooter')}
+                </span>
+                <div class="row">
+                  <button disabled={busy} onClick={() => { setPendingPlan(null); setErrMsg(''); }}>{t('common.cancel')}</button>
+                  <button
+                    class="primary"
+                    disabled={busy || Boolean(pendingPlan.resp.expired) || (Boolean(pendingPlan.resp.previewOnly) && !pendingPlan.req.removePackageId && !pendingPlan.req.togglePackageId)}
+                    onClick={() => void confirmApply()}
+                  >
+                    {busy ? t('common.working') : (isPro ? t('store.modalConfirm') : t('store.simpleModalConfirm'))}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

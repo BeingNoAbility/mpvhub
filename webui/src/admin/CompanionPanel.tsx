@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { adminGet, adminPost } from './api';
 import { useI18n } from '../i18n';
 import { useUiMode } from './uiMode';
+import { IconShield, IllustPhoneRemote } from '../shared/Icons';
 
 export interface CompanionStatus {
   running: boolean;
@@ -129,12 +130,43 @@ export function CompanionPanel({
             {status?.running ? t('compAdmin.running', { port: status.port }) : t('compAdmin.stopped')}
           </span>
           <button class={status?.running ? 'danger' : 'primary'} onClick={() => void toggleCompanion()} disabled={busy}>
-            {status?.running ? t('compAdmin.btnStop') : t('compAdmin.btnStart')}
+            {status?.running
+              ? (isPro ? t('compAdmin.btnStop') : t('compAdmin.simpleBtnStop'))
+              : (isPro ? t('compAdmin.btnStart') : t('compAdmin.simpleBtnStart'))}
           </button>
         </div>
       </div>
 
       {msg && <div class="banner">{msg}</div>}
+
+      {!status?.running && (
+        <div class="card companion-showcase">
+          <IllustPhoneRemote />
+          <div class="stack" style={{ gap: '12px' }}>
+            <h3 style={{ margin: 0, fontSize: '18px' }}>{t('compAdmin.showcaseTitle')}</h3>
+            <div class="small muted" style={{ maxWidth: '520px' }}>{t('compAdmin.showcaseLead')}</div>
+            <div class="stack small" style={{ gap: '8px' }}>
+              <div class="row" style={{ gap: '9px' }}>
+                <span class="step-dot">1</span>
+                <span>{t('compAdmin.showcaseStep1')}</span>
+              </div>
+              <div class="row" style={{ gap: '9px' }}>
+                <span class="step-dot">2</span>
+                <span>{t('compAdmin.showcaseStep2')}</span>
+              </div>
+            </div>
+            <div class="row" style={{ gap: '12px', paddingTop: '6px' }}>
+              <button type="button" class="primary" onClick={() => void toggleCompanion()} disabled={busy}>
+                {isPro ? t('compAdmin.btnStart') : t('compAdmin.simpleBtnStart')}
+              </button>
+              <span class="row small muted" style={{ gap: '5px' }}>
+                <IconShield size={14} />
+                <span>{t('compAdmin.showcaseSafe')}</span>
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
 
       {status?.running && (
         <div class="card" style={{ display: 'grid', gridTemplateColumns: 'minmax(220px, 240px) 1fr', gap: '22px', alignItems: 'start' }}>

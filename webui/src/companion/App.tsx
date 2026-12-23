@@ -9,6 +9,7 @@ import {
 } from './api';
 import { RichTextView } from '../shared/RichTextView';
 import { LocaleSwitcher, translate, useI18n } from '../i18n';
+import { ThemeSwitcher } from '../shared/theme';
 import {
   formatTime,
   formatUnixTs,
@@ -686,7 +687,10 @@ export function App() {
         <form class="card stack" onSubmit={handlePairSubmit}>
           <div class="row between">
             <h2 style={{ margin: 0 }}>{t('comp.pairTitle')}</h2>
-            <LocaleSwitcher compact />
+            <div class="row" style={{ gap: '6px', flexWrap: 'nowrap' }}>
+          <ThemeSwitcher compact />
+          <LocaleSwitcher compact />
+        </div>
           </div>
           <div class="small muted">{t('comp.pairDesc')}</div>
           {pairErr && <div class="banner err small">{pairErr}</div>}
@@ -740,7 +744,10 @@ export function App() {
             ))
           )}
         </div>
-        <LocaleSwitcher compact />
+        <div class="row" style={{ gap: '6px', flexWrap: 'nowrap' }}>
+          <ThemeSwitcher compact />
+          <LocaleSwitcher compact />
+        </div>
       </div>
 
       {/* Multi-extension selector when 1 mpv window mounts N concurrent L3 plugins */}
@@ -829,7 +836,7 @@ export function App() {
             <div class="stack" style={{ borderTop: '1px solid var(--border)', paddingTop: '12px' }}>
               <strong>{t('comp.commentsCount', { count: selectedArticle.comments.length })}</strong>
               {selectedArticle.comments.map((c) => (
-                <div key={c.id} class="card" style={{ background: '#11151e', padding: '10px' }}>
+                <div key={c.id} class="card inset" style={{ padding: '10px' }}>
                   {(c.author || c.createdAt) && (
                     <div class="row between small muted">
                       <span>{c.author || ''}</span>
@@ -1263,8 +1270,9 @@ export function App() {
             left: 0,
             right: 0,
             bottom: 0,
-            background: 'rgba(18, 22, 31, 0.96)',
+            background: 'var(--panel)',
             borderTop: '1px solid var(--border)',
+            boxShadow: '0 -4px 16px rgba(0, 0, 0, 0.08)',
             padding: '10px 14px',
           }}
         >

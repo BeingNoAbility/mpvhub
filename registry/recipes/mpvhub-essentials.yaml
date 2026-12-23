@@ -1,11 +1,11 @@
 schemaVersion: 1
 id: mpvhub-essentials
-name: mpvhub First-Party Essentials
-description: Official Day-1 ready pack with subtitle pause, chapter skip, sharpen-lite GLSL, Python file remote, and Go bookmarks
+name: mpvhub Official Essentials
+description: "Ready-to-watch official starter pack: subtitle line pause, chapter auto-skip, light sharpening, phone file browser, and timestamp bookmarks"
 l10n:
   zh-CN:
-    name: mpvhub 官方全能开箱套装
-    description: 首发即装即用：逐句字幕暂停 + 章节自动跳过 + 轻量锐化着色器 + 远程选片浏览器 + 时间书签与 A-B 循环。
+    name: mpvhub 官方精选开箱套装
+    description: 官方精选即装即用：外语逐句暂停 + 片头片尾跳过 + 轻度画面锐化 + 手机远程选片 + 时间书签与片段循环。
 packages:
 - mpvhub/sub-pause
 - mpvhub/chapter-skip

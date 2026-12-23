@@ -2,12 +2,12 @@ schemaVersion: 1
 id: mpvhub/bookmarks
 namespace: mpvhub
 slug: bookmarks
-name: Bookmarks & A-B Loop (Go ext-v1)
-summary: Zero-dependency Go ext-v1 timestamp bookmarks & A-B loop companion with 0600 write-only secret support
+name: Bookmarks & A-B Loop
+summary: Save favorite moments, jump between timestamps, and loop A-B clips from mpv or your phone
 l10n:
   zh-CN:
-    name: 时间书签与 A-B 循环 (Go ext-v1)
-    summary: 零依赖 Go 时间戳书签与 A-B 循环副屏扩展（示范 L3 写只 0600 密钥、controls 全控件与多插件同窗并发）
+    name: 时间书签与片段循环
+    summary: 一键收藏精彩画面时间点、随时回跳，并支持手机与快捷键设置 A-B 片段循环
 category: extension
 version: 1.0.0
 minMpvVersion: 0.37.0

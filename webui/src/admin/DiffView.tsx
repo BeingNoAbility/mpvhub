@@ -13,13 +13,13 @@ export function DiffView({ diff, title }: { diff: string; title?: string }) {
         class="small"
         style={{
           margin: 0,
-          background: '#0b0e14',
+          background: 'var(--diff-bg)',
           border: '1px solid var(--border)',
-          borderRadius: '8px',
-          padding: '8px 10px',
+          borderRadius: '10px',
+          padding: '9px 11px',
           overflow: 'auto',
           maxHeight: '240px',
-          lineHeight: 1.45,
+          lineHeight: 1.48,
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
         }}
       >
@@ -29,14 +29,14 @@ export function DiffView({ diff, title }: { diff: string; title?: string }) {
           if (line.startsWith('+++') || line.startsWith('---')) {
             color = 'var(--muted)';
           } else if (line.startsWith('@@')) {
-            bg = 'rgba(95, 168, 255, 0.12)';
-            color = 'var(--accent)';
+            bg = 'var(--accent-bg)';
+            color = 'var(--accent-soft)';
           } else if (line.startsWith('+')) {
-            bg = 'rgba(60, 208, 112, 0.14)';
-            color = '#7ef2a6';
+            bg = 'var(--diff-add-bg)';
+            color = 'var(--diff-add-fg)';
           } else if (line.startsWith('-')) {
-            bg = 'rgba(255, 107, 107, 0.14)';
-            color = '#ff9c9c';
+            bg = 'var(--diff-del-bg)';
+            color = 'var(--diff-del-fg)';
           }
           return (
             <div key={i} style={{ background: bg, color, padding: '0 4px', whiteSpace: 'pre' }}>

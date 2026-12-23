@@ -7,8 +7,22 @@ import type { EnvInfo } from './SettingsPanel';
 import type { PublicInstance } from '../shared/types';
 import { LocaleSwitcher, translate, useI18n } from '../i18n';
 import { UiModeSwitcher, useUiMode } from './uiMode';
+import { ThemeSwitcher } from '../shared/theme';
 import SetupWizard from './SetupWizard';
-import { IconDoctor, IconHome, IconPhone, IconPower, IconPuzzle, IconSettings, IconSliders, IconSparkles, IconStore } from '../shared/Icons';
+import {
+  BrandMark,
+  CategoryIcon,
+  IconDoctor,
+  IconHome,
+  IconPhone,
+  IconPower,
+  IconPuzzle,
+  IconSettings,
+  IconSliders,
+  IconSparkles,
+  IconStore,
+  IllustCinemaHome,
+} from '../shared/Icons';
 
 type ExtPanelModule = typeof import('./ExtPanel');
 type DoctorPanelModule = typeof import('./DoctorPanel');
@@ -287,54 +301,68 @@ export function App() {
     <div class="admin-shell">
       <aside class="admin-aside">
         <div class="stack" style={{ gap: '14px' }}>
-          <div class="admin-brand stack" style={{ gap: '3px' }}>
-            <div style={{ fontSize: '17px', fontWeight: 700, letterSpacing: '-0.01em' }}>mpvhub Studio</div>
-            <div class="small muted">{t('admin.subtitle')}</div>
+          <div class="admin-brand">
+            <BrandMark size={30} />
+            <div class="stack" style={{ gap: '1px', minWidth: 0 }}>
+              <div style={{ fontSize: '16.5px', fontWeight: 700, letterSpacing: '-0.015em', lineHeight: 1.2 }}>
+                {isPro ? 'mpvhub Studio' : 'mpvhub'}
+              </div>
+              <div class="small muted" style={{ fontSize: '11.5px' }}>
+                {isPro ? t('admin.subtitle') : t('admin.simpleSubtitle')}
+              </div>
+            </div>
           </div>
 
           <nav class="stack" style={{ gap: '3px' }}>
             <button
+              type="button"
               class={`nav-item ${activeNav === 'overview' ? 'active' : ''}`}
               onClick={() => setActiveNav('overview')}
             >
               <IconHome />
-              <span>{t('admin.nav.overview', { count: instances.length })}</span>
+              <span>{isPro ? t('admin.nav.overview', { count: instances.length }) : t('admin.nav.simpleOverview')}</span>
+              {!isPro && instances.length > 0 && <span class="live-dot" title={t('overview.playingCount', { count: instances.length })} />}
             </button>
             <button
+              type="button"
               class={`nav-item ${activeNav === 'doctor' ? 'active' : ''}`}
               onClick={() => setActiveNav('doctor')}
             >
               <IconDoctor />
-              <span>{t('admin.nav.doctor')}</span>
+              <span>{isPro ? t('admin.nav.doctor') : t('admin.nav.simpleDoctor')}</span>
             </button>
             <button
+              type="button"
               class={`nav-item ${activeNav === 'mpvconf' ? 'active' : ''}`}
               onClick={() => setActiveNav('mpvconf')}
             >
               <IconSliders />
-              <span>{t('admin.nav.mpvconf')}</span>
+              <span>{isPro ? t('admin.nav.mpvconf') : t('admin.nav.simpleMpvconf')}</span>
             </button>
             <button
+              type="button"
               class={`nav-item ${activeNav === 'store' ? 'active' : ''}`}
               onClick={() => setActiveNav('store')}
             >
               <IconStore />
-              <span>{t('admin.nav.store')}</span>
+              <span>{isPro ? t('admin.nav.store') : t('admin.nav.simpleStore')}</span>
             </button>
             <button
+              type="button"
               class={`nav-item ${activeNav === 'companion' ? 'active' : ''}`}
               onClick={() => setActiveNav('companion')}
             >
               <IconPhone />
-              <span>{t('admin.nav.companion')}</span>
+              <span>{isPro ? t('admin.nav.companion') : t('admin.nav.simpleCompanion')}</span>
               {status?.companion?.running && <span class="badge ok" style={{ marginLeft: 'auto', padding: '1px 6px' }}>ON</span>}
             </button>
             <button
+              type="button"
               class={`nav-item ${activeNav === 'settings' ? 'active' : ''}`}
               onClick={() => setActiveNav('settings')}
             >
               <IconSettings />
-              <span>{t('admin.nav.settings')}</span>
+              <span>{isPro ? t('admin.nav.settings') : t('admin.nav.simpleSettings')}</span>
               {status?.env && !status.env.mpvFound && <span class="badge warn" style={{ marginLeft: 'auto', padding: '1px 6px' }}>!</span>}
             </button>
           </nav>
@@ -357,6 +385,7 @@ export function App() {
         </div>
 
         <div class="aside-footer">
+          <ThemeSwitcher />
           <UiModeSwitcher />
           <LocaleSwitcher />
           <button
@@ -367,7 +396,7 @@ export function App() {
             onClick={() => void quitStudio()}
           >
             <IconPower size={13} />
-            <span>{t('admin.quitBtn')}</span>
+            <span>{isPro ? t('admin.quitBtn') : t('admin.simpleQuitBtn')}</span>
           </button>
         </div>
       </aside>
@@ -437,10 +466,14 @@ export function App() {
             {showBridgeCard && (
               <div class="wizard-card stack">
                 <div class="row between">
-                  <strong>{status!.bridge!.installed ? t('overview.bridgeUpdateTitle') : t('overview.bridgeTitle')}</strong>
+                  <strong>
+                    {status!.bridge!.installed
+                      ? t('overview.bridgeUpdateTitle')
+                      : (isPro ? t('overview.bridgeTitle') : t('overview.simpleBridgeTitle'))}
+                  </strong>
                   {isPro && <code class="small muted">scripts/mpvhub.lua</code>}
                 </div>
-                <div class="small muted">{t('overview.bridgeDesc')}</div>
+                <div class="small muted">{isPro ? t('overview.bridgeDesc') : t('overview.simpleBridgeDesc')}</div>
                 <div class="row between" style={{ flexWrap: 'wrap', gap: '8px' }}>
                   <label class="row small" style={{ cursor: 'pointer' }}>
                     <input
@@ -451,7 +484,9 @@ export function App() {
                     <span>{t('overview.bridgeBindKey')}</span>
                   </label>
                   <button class="primary" disabled={bridgeBusy} onClick={() => void installBridge()}>
-                    {status!.bridge!.installed ? t('overview.bridgeBtnUpdate') : t('overview.bridgeBtnInstall')}
+                    {status!.bridge!.installed
+                      ? t('overview.bridgeBtnUpdate')
+                      : (isPro ? t('overview.bridgeBtnInstall') : t('overview.simpleBridgeBtnInstall'))}
                   </button>
                 </div>
                 {bridgeErr && <div class="banner err small">{bridgeErr}</div>}
@@ -461,27 +496,32 @@ export function App() {
 
             <div class="card stack">
               <div class="row between">
-                <h2 style={{ margin: 0 }}>{t('overview.title')}</h2>
+                <h2 style={{ margin: 0 }}>{isPro ? t('overview.title') : t('overview.simpleTitle')}</h2>
                 {!showWizard && (
-                  <button class="ghost small" onClick={() => setManualWizardOpen(true)}>
+                  <button type="button" class="ghost small" onClick={() => setManualWizardOpen(true)}>
                     <IconSparkles size={13} />
                     <span>{t('wizard.reopenBtn')}</span>
                   </button>
                 )}
               </div>
 
-              <div class="row" style={{ flexWrap: 'wrap' }}>
-                {isPro && (
-                  <>
-                    <span class="badge">{t('overview.configDir', { dir: status?.mpvConfigDir || t('overview.configDirOffline') })}</span>
-                    <span class="badge ok">{t('overview.localSafePlane')}</span>
-                  </>
-                )}
-                <span class="badge">{t('overview.activeCount', { count: instances.length })}</span>
-                {status?.bridge?.installed && status.bridge.upToDate && (
-                  <span class="badge ok">{t('overview.bridgeInstalled')}</span>
-                )}
-              </div>
+              {(isPro || instances.length > 0 || (status?.bridge?.installed && status.bridge.upToDate)) && (
+                <div class="row" style={{ flexWrap: 'wrap' }}>
+                  {isPro && (
+                    <>
+                      <span class="badge">{t('overview.configDir', { dir: status?.mpvConfigDir || t('overview.configDirOffline') })}</span>
+                      <span class="badge ok">{t('overview.localSafePlane')}</span>
+                      <span class="badge">{t('overview.activeCount', { count: instances.length })}</span>
+                    </>
+                  )}
+                  {!isPro && instances.length > 0 && (
+                    <span class="badge ok">{t('overview.playingCount', { count: instances.length })}</span>
+                  )}
+                  {status?.bridge?.installed && status.bridge.upToDate && (
+                    <span class="badge ok">{isPro ? t('overview.bridgeInstalled') : t('overview.readyBadge')}</span>
+                  )}
+                </div>
+              )}
 
               {bridgeErr && !showBridgeCard && <div class="banner err small">{bridgeErr}</div>}
               {bridgeMsg && status?.bridge?.installed && status.bridge.upToDate && (
@@ -489,35 +529,52 @@ export function App() {
               )}
 
               {instances.length === 0 ? (
-                <div class="stack">
-                  <p class="small muted" style={{ margin: 0 }}>
-                    {isSimple ? t('overview.simpleHint') : t('overview.noInstancesHint')}
-                  </p>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
-                    <button type="button" class="task-card" onClick={() => setActiveNav('mpvconf')}>
-                      <div class="row" style={{ color: 'var(--accent)' }}>
-                        <IconSliders />
-                        <strong style={{ color: 'var(--text)' }}>{t('overview.taskConfigTitle')}</strong>
+                <div class="stack" style={{ gap: '16px' }}>
+                  {isSimple ? (
+                    <div class="welcome-hero">
+                      <IllustCinemaHome />
+                      <div class="stack" style={{ gap: '8px', flex: 1 }}>
+                        <div style={{ fontWeight: 600, fontSize: '15px' }}>{t('overview.welcomeLead')}</div>
+                        <div class="stack small muted" style={{ gap: '5px' }}>
+                          <div class="row" style={{ gap: '8px' }}>
+                            <span class="step-dot">1</span>
+                            <span>{t('overview.step1')}</span>
+                          </div>
+                          <div class="row" style={{ gap: '8px' }}>
+                            <span class="step-dot">2</span>
+                            <span>{t('overview.step2')}</span>
+                          </div>
+                        </div>
                       </div>
-                      <span class="small muted">{t('overview.taskConfigDesc')}</span>
-                    </button>
+                    </div>
+                  ) : (
+                    <p class="small muted" style={{ margin: 0 }}>{t('overview.noInstancesHint')}</p>
+                  )}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
                     <button type="button" class="task-card" onClick={() => setActiveNav('store')}>
-                      <div class="row" style={{ color: 'var(--accent)' }}>
-                        <IconStore />
+                      <div class="row">
+                        <CategoryIcon category="ui" size={16} />
                         <strong style={{ color: 'var(--text)' }}>{t('overview.taskStoreTitle')}</strong>
                       </div>
                       <span class="small muted">{t('overview.taskStoreDesc')}</span>
                     </button>
+                    <button type="button" class="task-card" onClick={() => setActiveNav('mpvconf')}>
+                      <div class="row">
+                        <CategoryIcon category="shader" size={16} />
+                        <strong style={{ color: 'var(--text)' }}>{t('overview.taskConfigTitle')}</strong>
+                      </div>
+                      <span class="small muted">{t('overview.taskConfigDesc')}</span>
+                    </button>
                     <button type="button" class="task-card" onClick={() => setActiveNav('doctor')}>
-                      <div class="row" style={{ color: 'var(--accent)' }}>
-                        <IconDoctor />
+                      <div class="row">
+                        <CategoryIcon category="script" size={16} />
                         <strong style={{ color: 'var(--text)' }}>{t('overview.taskDoctorTitle')}</strong>
                       </div>
                       <span class="small muted">{t('overview.taskDoctorDesc')}</span>
                     </button>
                     <button type="button" class="task-card" onClick={() => setActiveNav('companion')}>
-                      <div class="row" style={{ color: 'var(--accent)' }}>
-                        <IconPhone />
+                      <div class="row">
+                        <CategoryIcon category="extension" size={16} />
                         <strong style={{ color: 'var(--text)' }}>{t('overview.taskPhoneTitle')}</strong>
                       </div>
                       <span class="small muted">{t('overview.taskPhoneDesc')}</span>

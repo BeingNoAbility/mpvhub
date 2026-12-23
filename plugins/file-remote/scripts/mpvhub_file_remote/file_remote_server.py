@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 PLUGIN_ID = "mpvhub/file-remote"
-DISPLAY_NAME = "文件远程浏览 (File Remote)"
+DISPLAY_NAME = "手机远程选片"
 CONFIG_REL = "script-opts/mpvhub_file_remote.conf"
 DEFAULT_EXTS = ["mkv", "mp4", "webm", "avi", "mov", "flac", "mp3", "m4a", "opus"]
 MAX_BODY_BYTES = 1024 * 1024

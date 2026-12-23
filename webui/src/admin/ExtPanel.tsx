@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { adminGet, adminPost } from './api';
 import { DiffView } from './DiffView';
 import { useI18n } from '../i18n';
+import { ToggleSwitch } from '../shared/Controls';
 import {
   normalizeOptionChoice,
   type CASConflictPayload,
@@ -406,7 +407,7 @@ export default function ExtPanel({
           ) : conflict.diskDiffFromExpected ? (
             <DiffView diff={conflict.diskDiffFromExpected} title={t('ext.casDiffTitle')} />
           ) : (
-            <pre class="small" style={{ background: '#0c0f15', padding: '10px', borderRadius: '8px', overflow: 'auto', maxHeight: '180px' }}>
+            <pre class="small" style={{ background: 'var(--diff-bg)', padding: '10px', borderRadius: '8px', overflow: 'auto', maxHeight: '180px' }}>
               {conflict.currentDiskText || t('ext.casEmptyDisk')}
             </pre>
           )}
@@ -476,15 +477,16 @@ export default function ExtPanel({
                   </div>
 
                   {f.type === 'bool' ? (
-                    <label class="row small">
-                      <input
-                        type="checkbox"
-                        disabled={Boolean(f.readonly)}
+                    <div>
+                      <ToggleSwitch
                         checked={Boolean(val)}
-                        onChange={(e) => updateField(f, (e.target as HTMLInputElement).checked)}
+                        disabled={Boolean(f.readonly)}
+                        labelOn={t('common.enabled')}
+                        labelOff={t('common.disabled')}
+                        ariaLabel={f.label}
+                        onChange={(next) => updateField(f, next)}
                       />
-                      <span>{val ? t('common.enabled') : t('common.disabled')}</span>
-                    </label>
+                    </div>
                   ) : f.type === 'range' ? (
                     <input
                       type="range"
@@ -603,7 +605,7 @@ export default function ExtPanel({
                   )}
 
                   {f.description && <div class="small muted">{f.description}</div>}
-                  {ferr && <div class="small" style={{ color: '#ff8a8a' }}>{ferr}</div>}
+                  {ferr && <div class="small" style={{ color: 'var(--err-text)' }}>{ferr}</div>}
                 </div>
               );
             })}

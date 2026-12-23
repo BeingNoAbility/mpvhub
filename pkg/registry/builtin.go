@@ -127,42 +127,42 @@ func BuiltinPreviewIndex() RegistryIndex {
 					{Key: "key_studio", Label: "Open Studio Key", L10n: zhOpt("打开控制中心快捷键（留空不占用）"), Type: "string", Default: ""},
 				},
 			},
-			// First-Party v1 Showcase Plugins (mpvhub/*)
+			// First-Party v1 Plugins (mpvhub/*)
 			{
-				SchemaVersion: 1, ID: "mpvhub/sub-pause", Namespace: "mpvhub", Slug: "sub-pause", Name: "Sub Pause (MuJS)",
-				Summary: "Pause automatically at subtitle line boundaries for language learning (L1 MuJS)",
-				L10n:    zhPkg("逐句字幕暂停 (MuJS)", "每句字幕结束自动暂停以便外语精听跟读（零 Schema 自动表单）"),
+				SchemaVersion: 1, ID: "mpvhub/sub-pause", Namespace: "mpvhub", Slug: "sub-pause", Name: "Subtitle Line Pause",
+				Summary: "Automatically pause at the end of each subtitle line for effortless language listening & shadowing",
+				L10n:    zhPkg("外语逐句暂停", "每句字幕播完自动暂停，方便外语精听与影子跟读练习，按快捷键随时继续下一句"),
 				Category: "script", Version: "1.0.0", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/sub-pause", License: "MIT",
 				ScriptOptsName: "sub_pause", RiskBadges: []string{"pure-script"},
 			},
 			{
-				SchemaVersion: 1, ID: "mpvhub/chapter-skip", Namespace: "mpvhub", Slug: "chapter-skip", Name: "Chapter Skip",
-				Summary: "Automatically skip OP/ED/Sponsor chapters by regex with colored OSD alerts",
-				L10n:    zhPkg("章节自动跳过 (OP/ED)", "按关键词正则自动跳过 MKV 片头/片尾/赞助章节，支持一键撤销"),
+				SchemaVersion: 1, ID: "mpvhub/chapter-skip", Namespace: "mpvhub", Slug: "chapter-skip", Name: "Chapter Auto-Skip",
+				Summary: "Automatically skip anime openings, endings, and sponsor chapters with one-key undo",
+				L10n:    zhPkg("片头片尾自动跳过", "自动识别并跳过 MKV 剧集的片头、片尾与预告章节，支持一键撤销回到原位置"),
 				Category: "script", Version: "1.0.0", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/chapter-skip", License: "MIT",
 				Provides: []string{"slot:mpvhub.chapter-skip"}, ScriptOptsName: "chapter_skip", RiskBadges: []string{"pure-script"},
 			},
 			{
-				SchemaVersion: 1, ID: "mpvhub/sharpen-lite", Namespace: "mpvhub", Slug: "sharpen-lite", Name: "Sharpen Lite (GLSL)",
-				Summary: "Lightweight contrast-adaptive sharpen shader at the sharpen pipeline stage",
-				L10n:    zhPkg("轻量对比度锐化着色器", "超低开销末端锐化 GLSL 着色器（5 阶段管线 sharpen 排序）"),
+				SchemaVersion: 1, ID: "mpvhub/sharpen-lite", Namespace: "mpvhub", Slug: "sharpen-lite", Name: "Sharpen Lite",
+				Summary: "Ultra-lightweight contrast sharpening filter that crisps up soft videos with minimal GPU load",
+				L10n:    zhPkg("轻度画面锐化", "极低显卡占用的柔和锐化滤镜，让偏糊的老片和网盘视频线条更清晰自然"),
 				Category: "shader", Version: "1.0.0", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/sharpen-lite", License: "MIT",
 				Shaders: []mpvconf.ShaderEntry{{Path: "~~/shaders/mpvhub_sharpen_lite.glsl", Stage: "sharpen", Order: 10}},
 				RiskBadges: []string{"pure-script"},
 			},
 			{
-				SchemaVersion: 1, ID: "mpvhub/file-remote", Namespace: "mpvhub", Slug: "file-remote", Name: "File Remote (Python ext-v1)",
-				Summary: "Zero-dependency Python ext-v1 N-level media directory browser & remote file switcher",
-				L10n:    zhPkg("远程选片浏览器 (Python ext-v1)", "零依赖 Python 手机副屏 N 级目录浏览、入队与一键切播扩展"),
+				SchemaVersion: 1, ID: "mpvhub/file-remote", Namespace: "mpvhub", Slug: "file-remote", Name: "Remote Media Browser",
+				Summary: "Browse local folders and switch or queue videos right from your phone on the same Wi-Fi",
+				L10n:    zhPkg("手机远程选片", "躺在沙发上用手机浏览电脑里的本地影视文件夹，一键切集或加入播放列表"),
 				Category: "extension", Version: "1.0.0", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/file-remote", License: "MIT",
 				Provides: []string{"slot:media-browser"}, SystemDeps: []string{"python3"}, ScriptOptsName: "mpvhub_file_remote",
 				Extension: &ExtensionSpec{Protocol: "ext-v1", ConfigFile: "script-opts/mpvhub_file_remote.conf", ConfigMode: "0644"},
 				RiskBadges: []string{"subprocess-network"},
 			},
 			{
-				SchemaVersion: 1, ID: "mpvhub/bookmarks", Namespace: "mpvhub", Slug: "bookmarks", Name: "Bookmarks & A-B Loop (Go ext-v1)",
-				Summary: "Zero-dependency Go ext-v1 timestamp bookmarks & A-B loop companion with 0600 secret support",
-				L10n:    zhPkg("时间书签与 A-B 循环 (Go ext-v1)", "零依赖 Go 时间戳书签、删除与 A-B 循环副屏扩展"),
+				SchemaVersion: 1, ID: "mpvhub/bookmarks", Namespace: "mpvhub", Slug: "bookmarks", Name: "Bookmarks & A-B Loop",
+				Summary: "Save favorite moments, jump between timestamps, and loop A-B clips from mpv or your phone",
+				L10n:    zhPkg("时间书签与片段循环", "一键收藏精彩画面时间点、随时回跳，并支持手机与快捷键设置 A-B 片段循环"),
 				Category: "extension", Version: "1.0.0", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/bookmarks", License: "MIT",
 				Provides: []string{"slot:mpvhub.bookmarks"}, ScriptOptsName: "mpvhub_bookmarks",
 				Extension: &ExtensionSpec{Protocol: "ext-v1", ConfigFile: "script-opts/mpvhub_bookmarks.json", ConfigMode: "0600"},
@@ -195,9 +195,9 @@ func BuiltinPreviewIndex() RegistryIndex {
 		},
 		Recipes: []RecipeSpec{
 			{
-				SchemaVersion: 1, ID: "mpvhub-essentials", Name: "mpvhub First-Party Essentials",
-				Description: "Official Day-1 ready pack with subtitle pause, chapter skip, sharpen-lite GLSL, Python file remote, and Go bookmarks",
-				L10n:        zhRec("mpvhub 官方全能开箱套装", "首发即装即用：逐句字幕暂停 + 章节自动跳过 + 轻量锐化着色器 + 远程选片浏览器 + 时间书签与 A-B 循环。"),
+				SchemaVersion: 1, ID: "mpvhub-essentials", Name: "mpvhub Official Essentials",
+				Description: "Ready-to-watch official starter pack: subtitle line pause, chapter auto-skip, light sharpening, phone file browser, and timestamp bookmarks",
+				L10n:        zhRec("mpvhub 官方精选开箱套装", "官方精选即装即用：外语逐句暂停 + 片头片尾跳过 + 轻度画面锐化 + 手机远程选片 + 时间书签与片段循环。"),
 				Packages:    []string{"mpvhub/sub-pause", "mpvhub/chapter-skip", "mpvhub/sharpen-lite", "mpvhub/file-remote", "mpvhub/bookmarks"},
 				Options: map[string]string{
 					"vo": "gpu-next", "profile": "high-quality", "hwdec": "auto-safe",
@@ -211,8 +211,8 @@ func BuiltinPreviewIndex() RegistryIndex {
 			},
 			{
 				SchemaVersion: 1, ID: "minimal-modern", Name: "Minimal Modern",
-				Description: "Clean uosc UI + thumbnails + auto playlist + safe hardware decoding",
-				L10n:        zhRec("极简现代（全平台通用）", "uosc 现代界面 + 进度条缩略图 + 自动连播 + 稳健硬解，零折腾平替商业播放器。"),
+				Description: "Clean uosc interface, timeline thumbnails, auto next episode, and smooth hardware decoding",
+				L10n:        zhRec("极简现代（全平台通用）", "清爽的 uosc 现代界面 + 进度条预览缩略图 + 自动连播下一集 + 流畅省电硬解，开箱即用。"),
 				Packages:    []string{"tomasklaen/uosc", "po5/thumbfast", "mpv-org/autoload", "po5/memo"},
 				Options: map[string]string{
 					"vo": "gpu-next", "profile": "high-quality", "hwdec": "auto-safe",
@@ -226,8 +226,8 @@ func BuiltinPreviewIndex() RegistryIndex {
 			},
 			{
 				SchemaVersion: 1, ID: "anime-danmaku", Name: "Anime 4K + Danmaku",
-				Description: "uosc + thumbfast + Anime4K + UvU Danmaku & Bangumi Comments + Deband",
-				L10n:        zhRec("二次元追番全家桶", "uosc + 缩略图 + Anime4K + 弹幕/评论扩展 + 去色带，追番一步到位。"),
+				Description: "uosc UI, timeline thumbnails, Anime4K upscaling, danmaku & Bangumi comments, and debanding",
+				L10n:        zhRec("二次元追番全家桶", "uosc 界面 + 进度条缩略图 + Anime4K 清晰度增强 + 弹幕与番剧评论 + 暗场去色带，追番一步到位。"),
 				Packages:    []string{"tomasklaen/uosc", "po5/thumbfast", "mpv-org/autoload", "bloc97/anime4k", "uvu/uvu-anime"},
 				Options: map[string]string{
 					"vo": "gpu-next", "profile": "high-quality", "hwdec": "auto-safe",
@@ -243,8 +243,8 @@ func BuiltinPreviewIndex() RegistryIndex {
 			},
 			{
 				SchemaVersion: 1, ID: "cinema-hdr", Name: "Cinema HDR",
-				Description: "libplacebo gpu-next + dynamic HDR tone mapping + SSimSuperRes + KrigBilateral",
-				L10n:        zhRec("电影原盘 HDR 影院", "针对 4K HDR 蓝光原盘调校：libplacebo 动态色调映射 + SSimSuperRes + KrigBilateral + 大缓存。"),
+				Description: "Tuned for 4K HDR movies with natural HDR tone mapping, high-fidelity upscaling, and large NAS buffer",
+				L10n:        zhRec("电影原盘 HDR 影院", "为 4K HDR 电影调校：自然细腻的 HDR 色调映射 + 电影级画质增强 + 512 MiB 大缓冲，局域网看原盘更稳。"),
 				Packages:    []string{"tomasklaen/uosc", "po5/thumbfast", "igv/ssimsuperres", "igv/krigbilateral"},
 				Options: map[string]string{
 					"vo": "gpu-next", "profile": "high-quality", "hwdec": "auto-safe",
@@ -259,8 +259,8 @@ func BuiltinPreviewIndex() RegistryIndex {
 			},
 			{
 				SchemaVersion: 1, ID: "laptop-eco", Name: "Low-Power Laptop",
-				Description: "Fast profile + zero-copy hwdec + lightweight ModernZ UI + low RAM cache",
-				L10n:        zhRec("轻薄本低功耗省电", "核显/电池续航优先：fast 预设 + 零拷贝硬解 + 轻量 ModernZ 底栏 + 低内存缓存。"),
+				Description: "Battery-first setup with lightweight ModernZ controls, low-power hardware decoding, and slim memory buffer",
+				L10n:        zhRec("轻薄本低功耗省电", "笔记本续航优先：轻巧 ModernZ 控制栏 + 省电硬件解码 + 低内存占用，风扇安静、看剧更持久。"),
 				Packages:    []string{"samillion/modernz", "po5/thumbfast", "mpv-org/autoload"},
 				Options: map[string]string{
 					"vo": "gpu", "profile": "fast", "hwdec": "auto-safe",

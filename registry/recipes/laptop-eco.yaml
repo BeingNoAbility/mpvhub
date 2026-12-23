@@ -1,11 +1,11 @@
 schemaVersion: 1
 id: laptop-eco
 name: Low-Power Laptop
-description: Fast profile + zero-copy hwdec + lightweight ModernZ UI + low RAM cache
+description: Battery-first setup with lightweight ModernZ controls, low-power hardware decoding, and slim memory buffer
 l10n:
   zh-CN:
     name: 轻薄本低功耗省电
-    description: 核显/电池续航优先：fast 预设 + 零拷贝硬解 + 轻量 ModernZ 底栏 + 低内存缓存。
+    description: 笔记本续航优先：轻巧 ModernZ 控制栏 + 省电硬件解码 + 低内存占用，风扇安静、看剧更持久。
 packages:
 - samillion/modernz
 - po5/thumbfast

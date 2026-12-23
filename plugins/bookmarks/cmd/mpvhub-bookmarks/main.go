@@ -26,7 +26,7 @@ import (
 
 const (
 	pluginID    = "mpvhub/bookmarks"
-	displayName = "时间书签与 A-B 循环 (Bookmarks)"
+	displayName = "时间书签与片段循环"
 	configRel   = "script-opts/mpvhub_bookmarks.json"
 	envSyncTok  = "MPVHUB_BOOKMARKS_SYNC_TOKEN"
 )

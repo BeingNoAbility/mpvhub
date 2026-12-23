@@ -2,12 +2,12 @@ schemaVersion: 1
 id: mpvhub/sharpen-lite
 namespace: mpvhub
 slug: sharpen-lite
-name: Sharpen Lite (GLSL)
-summary: Lightweight contrast-adaptive sharpen shader demonstrating v1 5-stage shader pipeline ordering
+name: Sharpen Lite
+summary: Ultra-lightweight contrast sharpening filter that crisps up soft videos with minimal GPU load
 l10n:
   zh-CN:
-    name: 轻量对比度锐化着色器
-    summary: 超低开销末端锐化 GLSL 着色器（示范 v1 五阶段着色器管线 sharpen 阶段排序）
+    name: 轻度画面锐化
+    summary: 极低显卡占用的柔和锐化滤镜，让偏糊的老片和网盘视频线条更清晰自然
 category: shader
 version: 1.0.0
 minMpvVersion: 0.37.0

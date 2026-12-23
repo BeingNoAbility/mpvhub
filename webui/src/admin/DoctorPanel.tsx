@@ -1,7 +1,32 @@
 import { useEffect, useState } from 'preact/hooks';
 import { adminGet, adminPost } from './api';
-import { useI18n } from '../i18n';
+import { useI18n, type MessageKey } from '../i18n';
 import { useUiMode } from './uiMode';
+
+const SIMPLE_RULE_CODES = new Set([
+  'mpv-not-found',
+  'macos-iina-hint',
+  'linux-flatpak-mpv-hint',
+  'deprecated-gpu-hq',
+  'dual-osc-conflict',
+  'sub-ass-override-destructive',
+  'gpu-next-opengl-pbo',
+  'hwdec-vf-copy-needed',
+  'hwdec-disabled',
+  'windows-cjk-sub-font',
+  'tip-keep-open',
+  'readonly-nix-symlink',
+]);
+
+const SIMPLE_RULE_FIX_CODES = new Set([
+  'deprecated-gpu-hq',
+  'dual-osc-conflict',
+  'sub-ass-override-destructive',
+  'hwdec-vf-copy-needed',
+  'hwdec-disabled',
+  'windows-cjk-sub-font',
+  'tip-keep-open',
+]);
 
 interface DoctorFinding {
   id: string;
@@ -102,7 +127,11 @@ export default function DoctorPanel({
       )}
 
       <div class="row between small">
-        <span class="muted">{t('doctor.summaryCount', { count: visible.length })}</span>
+        <span class="muted">
+          {isPro
+            ? t('doctor.summaryCount', { count: visible.length })
+            : t('doctor.simpleSummaryCount', { count: visible.length })}
+        </span>
         {isPro && ignoredCount > 0 && (
           <label class="row">
             <input type="checkbox" checked={showIgnored} onChange={(e) => setShowIgnored((e.target as HTMLInputElement).checked)} />
@@ -112,14 +141,22 @@ export default function DoctorPanel({
       </div>
 
       {visible.length === 0 ? (
-        <div class="card banner ok" style={{ textAlign: 'center', padding: '20px' }}>
-          {t('doctor.healthy')}
+        <div class="card banner ok" style={{ textAlign: 'center', padding: '22px' }}>
+          {isPro ? t('doctor.healthy') : t('doctor.simpleHealthy')}
         </div>
       ) : (
         visible.map((f) => {
-          const title = locale === 'en' ? (f.titleEn || f.title) : f.title;
-          const detail = locale === 'en' ? (f.detailEn || f.detail) : f.detail;
-          const fixSummary = locale === 'en' ? (f.fixSummaryEn || f.fixSummary) : f.fixSummary;
+          const code = f.ruleCode || f.id;
+          const useFriendlyRule = !isPro && SIMPLE_RULE_CODES.has(code);
+          const title = useFriendlyRule
+            ? t(`doctor.rule.${code}.title` as MessageKey)
+            : (locale === 'en' ? (f.titleEn || f.title) : f.title);
+          const detail = useFriendlyRule
+            ? t(`doctor.rule.${code}.detail` as MessageKey)
+            : (locale === 'en' ? (f.detailEn || f.detail) : f.detail);
+          const fixSummary = (!isPro && SIMPLE_RULE_FIX_CODES.has(code))
+            ? t(`doctor.rule.${code}.fix` as MessageKey)
+            : (locale === 'en' ? (f.fixSummaryEn || f.fixSummary) : f.fixSummary);
           return (
             <div key={f.id} class="card stack" style={{ gap: '8px', opacity: f.ignored ? 0.65 : 1 }}>
               <div class="row between">
@@ -133,13 +170,14 @@ export default function DoctorPanel({
                 <div class="row">
                   {f.fixOptions && Object.keys(f.fixOptions).length > 0 && (
                     <button
+                      type="button"
                       class="primary"
                       onClick={() => onProposeFix(f.fixOptions!, `doctor-fix:${f.id}`)}
                     >
-                      {t('doctor.proposeFix')}
+                      {isPro ? t('doctor.proposeFix') : t('doctor.simpleProposeFix')}
                     </button>
                   )}
-                  <button class="ghost small" onClick={() => void toggleIgnore(f.id, !f.ignored)}>
+                  <button type="button" class="ghost small" onClick={() => void toggleIgnore(f.id, !f.ignored)}>
                     {f.ignored ? t('doctor.unignore') : t('doctor.ignore')}
                   </button>
                 </div>
@@ -147,7 +185,8 @@ export default function DoctorPanel({
               <div class="small muted">{detail}</div>
               {fixSummary && (
                 <div class="small">
-                  {t('doctor.fixPlan')} {isPro ? <code>{fixSummary}</code> : <span>{fixSummary}</span>}
+                  <span class="muted">{isPro ? t('doctor.fixPlan') : t('doctor.simpleFixPlan')}</span>{' '}
+                  {isPro ? <code>{fixSummary}</code> : <span>{fixSummary}</span>}
                 </div>
               )}
             </div>

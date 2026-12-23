@@ -2,12 +2,12 @@ schemaVersion: 1
 id: mpvhub/sub-pause
 namespace: mpvhub
 slug: sub-pause
-name: Sub Pause (MuJS)
-summary: Pause automatically at subtitle line boundaries for language learning (L1 zero-schema MuJS plugin)
+name: Subtitle Line Pause
+summary: Automatically pause at the end of each subtitle line for effortless language listening & shadowing
 l10n:
   zh-CN:
-    name: 逐句字幕暂停 (MuJS)
-    summary: 每句字幕结束自动暂停以便外语精听跟读（L1 零 Schema 自动表单示例）
+    name: 外语逐句暂停
+    summary: 每句字幕播完自动暂停，方便外语精听与影子跟读练习，按快捷键随时继续下一句
 category: script
 version: 1.0.0
 minMpvVersion: 0.37.0

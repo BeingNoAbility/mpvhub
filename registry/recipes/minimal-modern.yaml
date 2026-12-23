@@ -1,11 +1,11 @@
 schemaVersion: 1
 id: minimal-modern
 name: Minimal Modern
-description: Clean uosc UI + thumbnails + auto playlist + safe hardware decoding
+description: Clean uosc interface, timeline thumbnails, auto next episode, and smooth hardware decoding
 l10n:
   zh-CN:
     name: 极简现代（全平台通用）
-    description: uosc 现代界面 + 进度条缩略图 + 自动连播 + 稳健硬解，零折腾平替商业播放器。
+    description: 清爽的 uosc 现代界面 + 进度条预览缩略图 + 自动连播下一集 + 流畅省电硬解，开箱即用。
 packages:
 - tomasklaen/uosc
 - po5/thumbfast

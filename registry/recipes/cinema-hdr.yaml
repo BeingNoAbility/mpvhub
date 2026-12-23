@@ -1,12 +1,11 @@
 schemaVersion: 1
 id: cinema-hdr
 name: Cinema HDR
-description: libplacebo gpu-next + dynamic HDR tone mapping + SSimSuperRes + KrigBilateral
+description: Tuned for 4K HDR movies with natural HDR tone mapping, high-fidelity upscaling, and large NAS buffer
 l10n:
   zh-CN:
     name: 电影原盘 HDR 影院
-    description: 针对 4K HDR 蓝光原盘调校：libplacebo 动态色调映射 + SSimSuperRes + KrigBilateral
-      + 大缓存。
+    description: 为 4K HDR 电影调校：自然细腻的 HDR 色调映射 + 电影级画质增强 + 512 MiB 大缓冲，局域网看原盘更稳。
 packages:
 - tomasklaen/uosc
 - po5/thumbfast
