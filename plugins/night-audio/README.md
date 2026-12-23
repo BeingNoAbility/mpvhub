@@ -19,4 +19,4 @@ Pure Lua late-night loudness taming and dialogue enhancement for vanilla `mpv >=
 | `Alt+Shift+a` | 一键关闭音效 | `script-message mpvhub-night-audio-off` |
 
 ## 配置文件 / Configuration
-配置路径：`~~/script-opts/night_audio.conf`（支持在 `mpvhub` Studio 中可视化编辑）。
+配置路径：`~~/script-opts/night_audio.conf`（支持在 `mpvhub` Studio 中可视化编辑并实时热推生效；`osd_language=auto` 自动跟随 `mpvhub` 界面语言）。

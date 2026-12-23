@@ -16,4 +16,4 @@ Automatically pauses video playback when you minimize (or optionally unfocus) th
 - `auto_resume`: Auto-resume when window returns (default `yes`)
 - `video_only`: Only act when a non-albumart video track is active (default `yes`)
 - `resume_delay_ms`: Delay in milliseconds before resuming (default `150`)
-- `show_osd` / `osd_color`: OSD status feedback settings
+- `show_osd` / `osd_color` / `osd_language`: OSD status feedback settings (`osd_language=auto` follows `mpvhub` Studio locale live; all `script-opts` changes apply live without restarting `mpv`)

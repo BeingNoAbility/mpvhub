@@ -1,4 +1,4 @@
-# `mpvhub` `mpv-pkg` 插件打包、清单与生态治理规范（v1.0 Frozen）
+# `mpvhub` `mpv-pkg` 插件打包、清单与生态治理规范
 
 > **清单版本**：`schemaVersion: 1` · **权威 JSON Schema**：[`registry/schema/mpv-pkg.schema.json`](../registry/schema/mpv-pkg.schema.json) & [`registry/schema/recipe.schema.json`](../registry/schema/recipe.schema.json)
 >
@@ -10,7 +10,7 @@
 
 全系统（包清单、`lockfile.json`、`runtimehub`、`ext-v1`）共享唯一标识符语法：
 
-| 字段 | 冻结正则 | 说明 |
+| 字段 | 正则约束 | 说明 |
 | --- | --- | --- |
 | `namespace` | `^[a-z0-9][a-z0-9-]{0,31}$` | 仅小写字母、数字与连字符 `-` |
 | `slug` | `^[a-z0-9][a-z0-9_-]{0,63}$` | 允许 `_` 贴合上游脚本名，**严禁 `.`**（根除路径歧义） |
@@ -22,9 +22,9 @@
 
 ---
 
-## 2. 包清单 `manifest.yaml`（`schemaVersion: 1`）
+## 2. 包清单 `manifest.yaml` 与开箱配方 `recipe.yaml`（`schemaVersion: 1`）
 
-所有对象均执行 `additionalProperties: false`（`mpvhub-regtool lint` 启用 `DisallowUnknownFields()` 严禁拼写错误与废弃字段）：
+所有对象均执行 `additionalProperties: false`（`mpvhub-regtool lint` 启用 `DisallowUnknownFields()` 严禁拼写错误与未定义字段）：
 
 ```yaml
 schemaVersion: 1
@@ -65,25 +65,37 @@ shaders:                  # 仅着色器包填写（可选）
 inputBindings:
   - key: Alt+s
     command: script-message smart-subs-search
+    mode: press           # 可选：press（默认）| hold（长按/松手复合键）
     comment: '! Subtitles > Smart Search'   # 以 `!` 或 `menu:` 开头时原样输出 `#!` / `#menu:` 兼容 uosc 菜单协议
+    l10n:
+      zh-CN:
+        comment: 智能检索并同步字幕          # 仅用于 Studio 快捷键面板展示；落盘 input.conf 仍保留原 comment
 optionsSchema:            # L2 表单增强（与 L3 ExtPanel 同构）
   - key: api_key
     label: Provider API Key
     description: Saved with 0600 permissions; write-only protected
+    placeholder: Paste API token
     type: secret          # bool | number | range | string | secret | color | select
     l10n:
       zh-CN:
         label: 接口密钥
         description: 以 0600 权限落盘，写只保护不回显明文
+        placeholder: 粘贴接口令牌
   - key: lang
     label: Preferred Language
     type: select
     default: zh
     options:
       - value: zh
-        label: 中文 (zh)
+        label: Simplified Chinese (zh)
+        l10n:
+          zh-CN:
+            label: 简体中文 (zh)
       - value: en
         label: English (en)
+        l10n:
+          zh-CN:
+            label: English (en)
 artifacts:
   - os: any               # any | linux | darwin | windows
     arch: any             # any | amd64 | arm64
@@ -98,11 +110,26 @@ riskBadges:
   - subprocess-network    # pure-script | subprocess-network | native-binary
 ```
 
-### 版本与依赖规则
-- **严格 SemVer 2.0.0**：支持 `X.Y.Z`、预发布 `-alpha.1` 与构建元数据 `+build`；对上游无 Git Tag 的脚本仓库，采用冻结约定 **`0.0.0+YYYYMMDD.<shortsha>`**（如 `0.0.0+20261222.a1b2c3d`）。
+### 2.1 清单字段、快捷键与本地化规则
+- **严格 SemVer 2.0.0**：支持 `X.Y.Z`、预发布 `-alpha.1` 与构建元数据 `+build`；对上游无 Git Tag 的脚本仓库，采用标准约定 **`0.0.0+YYYYMMDD.<shortsha>`**（如 `0.0.0+20261222.a1b2c3d`）。
 - **禁止隐式降级**：升级时必须满足新版本 SemVer `>=` 已安装版本，否则求解器硬拒绝。
 - **跨 Tap 隔离**：已在 `lockfile.json` 记录 `sourceId` 的包，禁止被其他第三方 Tap 静默劫持升级。
 - **`requires` 语法**：仅支持 `<ns>/<slug>` 与可选下界 `<ns>/<slug>>=X.Y.Z`（故意不做复杂版本区间求解与多版本并存）。
+- **YAML 1.1 字符串引号**：`optionsSchema[].default` 与 `options[].value` 中涉及 `yes` / `no` / `on` / `off` 时必须使用引号（如 `'off'`），避免被 YAML 1.1 解析器误转为布尔值。
+- **`inputBindings[]` 规范**：
+  - **`mode?: "press" | "hold"`（默认 `"press"`）**：普通点按动作使用 `script-message <action>`；需要监听按下/松手事件的复合键须声明 `mode: "hold"`，剥离 `mpv` 命令前缀后动词必须为 `script-binding` 且参数为 `<script>/<name>`（禁止 `script-message` 与 `;` 串接命令），并在脚本内以 `mp.add_key_binding(nil, "<binding>", fn, {complex=true})` 注册。
+  - **`l10n?: Record<bcp47, { comment: string }>`**：Studio 快捷键面板展示用的本地化说明；落盘 `input.conf` 仍原样输出 `comment` 以兼容 `uosc` `#!` / `#menu:` 语法。
+- **`optionsSchema[]` 规范**：
+  - 支持顶层及 `l10n.<bcp47>` 下的可选 **`placeholder?: string`**。
+  - `options[]` 对象形态支持可选 **`l10n?: Record<bcp47, { label: string }>`**（Studio 与 `ExtPanel` 共享）。
+
+### 2.2 开箱配方清单（`recipes/*.yaml`）
+开箱配方遵循 [`recipe.schema.json`](../registry/schema/recipe.schema.json)（`schemaVersion: 1`）：
+- **核心字段**：`id`、`name`、`description`、`l10n`、`packages`（至少 1 个包 ID）、`options`（全局 `mpv.conf` 托管选项）、`osOptions`（按 `linux` / `darwin` / `windows` 分发的平台选项）。
+- **`scriptOptsDefaults?: Record<pkgId, Record<optKey, string>>`**：可选按包预设 `script-opts` 默认值，并受三道门禁严格约束：
+  1. `pkgId` 必须存在于 `recipe.packages` 中且目标包声明了 `scriptOptsName`；
+  2. 严禁包含任何 `type: "secret"` 字段或敏感词键名（如 `token` / `secret` / `password` / `api_key` 等）；
+  3. 若目标包声明了 `optionsSchema`，则 `optKey` 必须存在于其中。应用配方时仅写入目标文件中缺失或仍等于包默认模板值的键，用户已手改项自动保留并在 `ChangePlan` Diff 中显式标注。
 
 ---
 
@@ -129,14 +156,15 @@ riskBadges:
 
 ## 4. 配置优先级、着色器管线与安全红线
 
-### 4.1 `managed.mpv.conf` 渲染优先级
+### 4.1 `managed.mpv.conf` 与托管快捷键渲染优先级
 `mpvhub` 按以下**不可颠倒的顺序**生成 `~~/.mpvhub/managed.mpv.conf`：
 1. `# --- Plugin: <id> ---`（插件提供的基线 `mpvConfPatches`）
 2. `# --- Shader Pipeline ---`（跨包统一阶段排序后的 `glsl-shaders-append`）
 3. `# --- Global Managed Options ---`（用户自己在 Studio 配置的全局托管项，**永远覆盖插件基线**）
 4. `[profile]` 块（仅用户级条件 Profile，插件不可注入任意 `[profile]`）
 
-多插件存在相同 `mpvConfPatches` 键或与已有 `input.conf` / 其他插件 `inputBindings` 冲突时，`ChangePlan` 会显式生成 `Warnings` 并同步展示 **`managedDiff`** 与 **`inputConfDiff`**。
+- **用户热键覆盖（`~~/.mpvhub/keybindings.json`）**：用户在 Studio 针对单个插件进行的改键与禁用状态独立落盘于 `~~/.mpvhub/keybindings.json`，按 `(pkgId, normalizedCommand)` 锚定——插件升级或停用/启用均不丢失用户自定义热键，卸载时自动清理。
+- **跨包冲突检测与零冲突门禁**：多插件存在相同 `mpvConfPatches` 键或与已有 `input.conf` / 其他插件 `inputBindings` 冲突时，`ChangePlan` 会显式生成 `Warnings` 并同步展示 **`managedDiff`** 与 **`inputConfDiff`**。此外，`build-index.py` 在编译官方索引时强制校验所有 `mpvhub/*` 官方包之间、以及同一 `recipe` 内所有包含包之间声明的默认 `inputBindings[].key`（大小写与修饰键顺序归一化后）不得冲突。
 
 ### 4.2 5 阶段着色器管线（`shaders[]`）
 跨包着色器按 `stage rank -> order -> pluginId -> path` 确定性排序，彻底杜绝按字典序导致锐化排在超分之前毁画质的问题：
@@ -150,7 +178,7 @@ riskBadges:
 | `sharpen` | `50` | 末端锐化（如 `adaptive-sharpen`） |
 
 ### 4.3 禁止注入的高危指令（硬拒绝）
-- `mpvConfPatches` 与配方 `options` 严禁写入 `include`、`scripts*`、`load-scripts`、`input-conf`、`input-commands`、`ytdl-raw-options`、`log-file`、`watch-later-directory` 等执行/路径重定向类选项，且所有键值严禁含换行与控制字符。
+- `mpvConfPatches` 与配方 `options` / `osOptions` 严禁写入 `include`、`scripts*`、`load-scripts`、`input-conf`、`input-commands`、`ytdl-raw-options`、`log-file`、`watch-later-directory` 等执行/路径重定向类选项，且所有键值严禁含换行与控制字符。
 - `inputBindings` 严禁包含 `run`、`subprocess` 或通过 `set`/`change-list` 修改上述禁用选项。
 
 ---
@@ -181,7 +209,7 @@ riskBadges:
 1. `~~/.mpvhub/templates/<ns>__<slug>/script-opts/*.conf` 包默认模板与注释；
 2. 静态非执行扫描插件 `.lua` / `.js` / `.mjs` 中的 `read_options` 默认表（支持 Lua `["kebab-key"]` 与 `#RRGGBB` 颜色识别）；
 3. 磁盘 `~~/script-opts/<name>.conf` 用户当前值；
-4. 清单（或 `lockfile`）中的 L2 `optionsSchema`（标签、多语言 `l10n`、类型、`options`、`min/max/step/unit` 与 `secret` 脱敏）。
+4. 清单（或 `lockfile`）中的 L2 `optionsSchema`（标签、多语言 `l10n`、类型、`options`、`options[].l10n`、`placeholder`、`min/max/step/unit` 与 `secret` 脱敏）。
 
 ---
 
@@ -207,28 +235,6 @@ mpvhub-regtool build-index --input raw-index.json --out-dir ./dist/v1 --serial 1
 mpvhub-regtool verify --dir ./dist/v1 --min-serial 1 --pubkey ./keys/tap-2026.pub.json
 ```
 
-> 关于静态风险扫描：可执行文件（ELF / Mach-O / 完整 PE 头 `e_lfanew` + `PE\0\0`）须列入 `artifacts[].executables` 才会赋予 `+x`；动态库（`.so` / `.dylib` / `.dll`）归入 `artifacts[].nativeLibs` 且不加 `+x`；未在清单声明的二进制文件会在安装期被硬拦截。
-
-
----
-
-## 补充约定（v1.0.x 实战补强）
-
-- **`inputBindings[].command` 复合键写法**：除 `script-message <action>` 外，需要 `complex=true` 按下/松手事件的插件须声明 `script-binding <script_name>/<binding>`，并在脚本内以 `mp.add_key_binding(nil, "<binding>", fn, {complex=true})` 注册。
-- **跨包默认热键零冲突门禁**：`build-index.py` 在编译索引时强制校验所有 `mpvhub/*` 官方包之间、以及同一 `recipe` 内所有包含包之间声明的默认 `inputBindings[].key`（大小写与修饰键顺序归一化后）不得冲突。
-- **YAML 1.1 字符串引号**：`optionsSchema[].default` 与 `options[].value` 中涉及 `yes` / `no` / `on` / `off` 时必须使用引号（如 `'off'`），避免被 YAML 1.1 解析器误转为布尔值。
-
----
-
-## v1.1 向后兼容增量字段（保持 `schemaVersion: 1`）
-
-- **`inputBindings[]`**：
-  - `mode?: "press" | "hold"`（默认 `"press"`）：当为 `"hold"` 时，剥离 `mpv` 命令前缀后动词必须为 `script-binding` 且参数为 `<script>/<name>`（禁止 `script-message` 与 `;` 串接命令）。
-  - `l10n?: Record<bcp47, { comment: string }>`：Studio 快捷键面板展示用本地化说明；落盘 `input.conf` 仍原样输出 `comment`。
-- **`optionsSchema[].options[]`（对象形态）**：
-  - `l10n?: Record<bcp47, { label: string }>`：枚举选项本地化标签（Studio 与 `ExtPanel` 共享）。
-- **`optionsSchema[].l10n`**：
-  - 新增可选 `placeholder?: string`。
-- **`recipe.yaml` (`recipe.schema.json`)**：
-  - `scriptOptsDefaults?: Record<pkgId, Record<optKey, string>>`：`pkgId` 必须在 `recipe.packages` 中且目标包声明了 `scriptOptsName`；严禁包含任何 `type: "secret"` 字段或敏感词键名；若目标包声明了 `optionsSchema`，`optKey` 必须存在其中；安装时仅写入缺失或未偏离包默认值的键，保留用户自定义项。
-- **静态扫描提醒**：`mpvhub-regtool lint` 新增非阻断 `riskReport.warnings[]`（如检出 `mp.set_property("vf"/"af", ...)` 时提示改用 `@<ns>_<slug>` 命名滤镜）。
+### 静态风险扫描与非阻断警告（`riskReport`）
+- **二进制声明校验**：可执行文件（ELF / Mach-O / 完整 PE 头 `e_lfanew` + `PE\0\0`）须列入 `artifacts[].executables` 才会赋予 `+x`；动态库（`.so` / `.dylib` / `.dll`）归入 `artifacts[].nativeLibs` 且不加 `+x`；未在清单声明的二进制文件会在安装期被硬拦截。
+- **非阻断安全提醒（`riskReport.warnings[]`）**：`mpvhub-regtool lint` 静态扫描除产出阻断性错误外，还会输出非阻断的 `riskReport.warnings[]` 提示（例如检测到脚本直接调用 `mp.set_property("vf"/"af", ...)` 全量覆盖滤镜链时，提示改用 `@<ns>_<slug>` 命名滤镜配合 `vf add`/`af add`）。

@@ -17,4 +17,4 @@ One-key black bar detection and lossless `video-crop` for ultrawide monitors and
 | `Alt+Shift+c` | 强制还原无损画面（Reset crop） | `script-message mpvhub-auto-crop-reset` |
 
 ## 配置文件 / Configuration
-配置路径：`~~/script-opts/auto_crop.conf`（支持在 `mpvhub` Studio 中可视化编辑）。
+配置路径：`~~/script-opts/auto_crop.conf`（支持在 `mpvhub` Studio 中可视化编辑并实时热推生效；`osd_language=auto` 自动跟随 `mpvhub` 界面语言）。

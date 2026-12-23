@@ -16,4 +16,4 @@ Automatically recovers stalled or unexpectedly dropped NAS, SMB, WebDAV, HTTP, a
 - `reload_on_premature_eof`: Reconnect if a network stream ends early or errors out (default `yes`)
 - `max_retries`: Maximum consecutive retries before giving up (default `5`)
 - `retry_delay_sec`: Base delay before reconnect with exponential backoff up to 30s (default `2`)
-- `show_osd` / `osd_color`: OSD status feedback settings
+- `show_osd` / `osd_color` / `osd_language`: OSD status feedback settings (`osd_language=auto` follows `mpvhub` Studio locale live; all `script-opts` changes apply live without restarting `mpv`)

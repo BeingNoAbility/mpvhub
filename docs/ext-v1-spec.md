@@ -1,4 +1,4 @@
-# `mpvhub` `ext-v1` 运行时扩展协议规范（v1.0 Frozen）
+# `mpvhub` `ext-v1` 运行时扩展协议规范
 
 > **协议版本**：`ext-v1` · **UI Schema 版本**：`schemaVersion: 1` · **配套 JSON Schema**：[`docs/schemas/ext-v1.schema.json`](schemas/ext-v1.schema.json)
 >
@@ -162,7 +162,7 @@
 }
 ```
 
-#### 冻结 8 种同构控件（与 L2 `optionsSchema` 共享字段定义）
+#### 8 种同构控件（与 L2 `optionsSchema` 共享字段定义）
 - `bool`、`number`、`range`、`string`、`secret`、`color`（`#RRGGBB`/`#RRGGBBAA`）、`select`（`options: (string | { value, label })[]`）、`tags`（`string[]`，L3 专有）。
 - 字段通用元数据：`key`, `label`, `description?`, `placeholder?`, `type`, `default?`, `min?`, `max?`, `step?`, `unit?`, `options?`, `live?`, `readonly?`。
   > 提示：`live: true` 仅用于安全可高频节流（100ms）的即时视觉/播控项（如透明度、倍速、开关）；自由路径、URL、正则类文本字段请勿标 `live: true`，避免输入半截时覆盖运行态。
@@ -224,7 +224,7 @@ Studio 在持锁写盘前先读取目标文件 `currentDiskText` 并传给插件
 ### 6.1 强制规则
 1. **实体 ID 全部使用 `string`**（禁止数字强类型假设），所有详情与子级钻取**一律通过 Query 参数（`?id=...`）或 POST JSON Body 传递**，严禁路径拼接。
 2. **状态隔离与视图刷新**：窗口播控由 Studio 负责；插件仅通过 `GET /ext/v1/companion/state`、`POST /ext/v1/companion/tune`、`POST /ext/v1/companion/action`（`{ actionId, value? }`）维护自身状态。`POST /ext/v1/companion/action` 与 `selectEndpoint` 均可返回可选 **`refreshView: true`**，触发副屏自动按当前面包屑/筛选条件重拉当前 `browser`/`thread-list`/`article-list`（例如新增书签或切播更新 `active` 高亮）。
-3. **未知原语降级**：若 `tab.primitive` 不在冻结 4 原语内，前端优雅展示升级提示。
+3. **未知原语降级**：若 `tab.primitive` 不在 4 种规范原语内，前端优雅展示升级提示。
 
 ### 6.2 `GET /ext/v1/companion/manifest`
 顶层字段：`protocolVersion: "ext-v1"`、`schemaVersion: 1`、`pluginId`、`displayName`、`statusMetric?: { label, stateKey, unit? }`、`quickActions?: [{ actionId, stateKey?, value?, onLabel, offLabel? }]`、`tabs: Tab[]`。

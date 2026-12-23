@@ -17,7 +17,7 @@ Clean-room MuJS (`.js`) language-learning helper for `mpv >= 0.37`, featuring au
 - `auto-pause`: Enable automatic pause at subtitle boundaries (default `no`)
 - `pause-mode`: `end` (pause when a line finishes) or `start` (pause when a new line appears)
 - `min-duration`: Minimum subtitle duration in seconds before auto-pause triggers (default `0.25`)
-- `osd-color`: OSD highlight color (default `#5FA8FF`)
+- `osd-color` / `osd-language`: OSD highlight color (default `#5FA8FF`) and message language (`auto` follows `mpvhub` Studio locale live; all `script-opts` changes apply live without restarting `mpv`)
 - `blind-mode`: Start with subtitles hidden for blind listening (default `no`)
 - `peek-duration`: Seconds to temporarily show subtitles on peek (default `2.5`)
 - `replay-padding`: Lead-in seconds before subtitle start when replaying (default `0.05`)

@@ -69,7 +69,7 @@ mpv --script=./plugins/uvu-anime/uvu_plugin.lua /path/to/video.mkv
 
 JSON 配置默认从 `mpv` 活动配置根目录加载（`~~/script-opts/uvu_plugin.json`）：
 
-- **弹幕外观与过滤**：`danmakuFontName`、`hudFontName`、`danmakuFontSize`、`danmakuOpacity`、`danmakuDurationSec`、`danmakuMaxLines`、`danmakuAreaRatio`（`0.25..1.0`）、`danmakuChConvert`（`0` 原文 / `1` 简体 / `2` 繁体）、`danmakuBlockedKeywords`（支持 `re:<regex>`）、`danmakuBlockedSources`、`danmakuDiskCacheEnabled`、`hashTimeoutMillis`
+- **弹幕外观与过滤**：`danmakuFontName`、`hudFontName`、`danmakuFontSize`、`danmakuOpacity`、`danmakuDurationSec`、`danmakuMaxLines`、`danmakuAreaRatio`（`0.25..1.0`）、`danmakuChConvert`（`0` 原文 / `1` 简体 / `2` 繁体，内置零依赖本地双向繁简转换）、`danmakuBlockedKeywords`（支持 `re:<regex>`）、`danmakuBlockedSources`、`danmakuDiskCacheEnabled`、`hashTimeoutMillis`
 - **评论 HUD**：`bangumiCommentsEnabled`、`commentsAutoPause`
 - **Lua 选项（`~~/script-opts/uvu_plugin.conf`）**：`osd_language=auto`（自动跟随 `user-data/mpvhub-locale`）、`prefer_external_prompt=yes`、`key_comments`、`key_manual`、`key_danmaku`、`key_studio`、`key_offset_minus`、`key_offset_plus`、`key_sub_next`、`key_sub_prev`、`key_sec_sub_next`、`key_sec_sub_prev`
 - **常用环境变量覆盖**：
@@ -85,7 +85,7 @@ JSON 配置默认从 `mpv` 活动配置根目录加载（`~~/script-opts/uvu_plu
 
 ## 与 `mpvhub` 联动与共存
 
-- **安装共存**：将 `mpvhub` 二进制放入系统 `PATH` 或 `~~/.mpvhub/bin/`；将 `uvu-anime` 解压至 `~~/scripts/uvu/`。二者完全解耦：可仅装 `uvu-anime` 离线使用，也可搭配 `mpvhub` 获得 WebUI 调参与手机副屏（`mpvhub.lua` 默认负责 `Ctrl+,` 唤起 Studio，`uvu_plugin.lua` 默认 `key_studio=""` 避免热键冲突；独立使用时可在 `script-opts/uvu_plugin.conf` 中配置 `key_studio=Ctrl+,`）。
+- **安装共存与包清单**：将 `mpvhub` 二进制放入系统 `PATH` 或 `~~/.mpvhub/bin/`；将 `uvu-anime` 解压至 `~~/scripts/uvu/`（或直接通过 `mpvhub` 与 [manifest.yaml](manifest.yaml) 安装）。二者完全解耦：可仅装 `uvu-anime` 离线使用，也可搭配 `mpvhub` 获得 WebUI 调参与手机副屏（`mpvhub.lua` 默认负责 `Ctrl+,` 唤起 Studio，`uvu_plugin.lua` 默认 `key_studio=""` 避免热键冲突；独立使用时可在 `script-opts/uvu_plugin.conf` 中配置 `key_studio=Ctrl+,`）。
 - **桌面端 Studio**：自动通过本机 `runtimehub` 发现运行中的 `uvu-anime` 实例并渲染实时无写盘弹幕调参面板，保存时经 `mpvhub` 完成校验与 CAS 原子写盘；
 - **手机端 Companion 副屏**：自动展示「单集评论 / 条目长评 / 搜番改绑 / 弹幕微调」四个数据驱动标签页，无需修改 `mpvhub` 本体代码。
 

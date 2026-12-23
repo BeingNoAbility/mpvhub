@@ -18,4 +18,4 @@ Pure Lua bedtime timer with smooth volume fade-out for vanilla `mpv >= 0.37`.
 | `Ctrl+Alt+t` | 立即取消定时并恢复音量 | `script-message mpvhub-sleep-timer-cancel` |
 
 ## 配置文件 / Configuration
-配置路径：`~~/script-opts/sleep_timer.conf`（支持在 `mpvhub` Studio 中可视化编辑）。
+配置路径：`~~/script-opts/sleep_timer.conf`（支持在 `mpvhub` Studio 中可视化编辑并实时热推生效；`osd_language=auto` 自动跟随 `mpvhub` 界面语言）。

@@ -86,7 +86,8 @@
 - **分离式防回滚 / 防冻结签名**：索引与 `index.v1.sig.json` 分离签发（域分离前缀 `mpvhub-index-v1\n`），支持多公钥轮换、流式 `<= 16 MiB` 抗 Gzip 炸弹解压、本地 `maxSerial` 防回滚硬拒绝、90 天 `expiresAt` 防冻结告警、零信任本地签验缓存（15 分钟软 TTL + 已装插件 `CacheOnly` 0ms 离线快路径）、代理/镜像源回退与第三方 Tap 源（TOFU 公钥锁定）。
 - **确定性打包与静态风险扫描**：内置零依赖工具 `mpvhub-regtool`，两次打包 `.tar.gz` 字节级 SHA-256 一致；客户端与工具链共用同一静态风险扫描器，解压强拦截 Zip-Slip 与软硬链接。
 - **虚拟槽位互斥与单所有权事务**：通过 `provides: ["slot:*"]` 自动将互斥旧脚本移入 `~~/.mpvhub/disabled/` 并保留用户 `script-opts`；单文件单一所有权拒绝静默覆盖未纳管磁盘文件，卸载/升级逐文件 SHA-256 魔改保护。
-- **5 阶段着色器管线与 L1/L2/L3 渐进配置表单**：支持 `pre-deband` → `luma-upscale` → `chroma-upscale` → `sharpen` → `post-color` 确定性排序、L1 非执行 Lua/MuJS 静态扫描、L2 声明式 `optionsSchema`（含写只 `0600` 密钥）与 L3 `ext-v1` 运行时扩展协议。
+- **5 阶段着色器管线与 L1/L2/L3 渐进配置表单**：支持 `pre-scale` → `chroma-upscale` → `luma-upscale` → `post-scale` → `sharpen` 确定性排序、L1 非执行 Lua/MuJS 静态扫描、L2 声明式 `optionsSchema`（含写只 `0600` 密钥、多语言 `l10n` 与 `options[].l10n`）与 L3 `ext-v1` 运行时扩展协议。
+- **实时语言透传、`script-opts` 热推与托管改键**：通过 `user-data/mpvhub-locale` 向在线 `mpv` 窗口实时同步界面语言，经 IPC 热推非密钥 `script-opts` 变更，将按插件热键覆盖（含 `mode: "hold"`）独立保存于 `~~/.mpvhub/keybindings.json`，并支持配方级 `recipe.scriptOptsDefaults` 非破坏预设。
 
 ### 双安全平面与核心中立性
 - **Admin 控制面（`127.0.0.1:<port>`）**：严格 `Host` 防 DNS Rebinding、一次性 30 秒 `#token=` 引导交换 `HttpOnly` Cookie、`X-CSRF-Token` 双重校验、零 CORS、严格 CSP 及可选空闲自动退出。
@@ -151,7 +152,7 @@ mpvhub print-runtime-dir
 ├── webui/                  # Preact + TypeScript 双入口前端与 Go embed 封装
 ├── registry/               # 签名市场 Schema、编译与冲突门禁脚本、32 款生态清单与 7 套开箱配方
 ├── packaging/homebrew/     # Homebrew Formula 模板（mpvhub.rb）
-├── docs/                   # 冻结 v1 插件开发指南、ext-v1 / mpv-pkg 协议规范与 JSON Schema
+├── docs/                   # 插件开发指南、ext-v1 / mpv-pkg 协议规范与 JSON Schema
 ├── examples/               # 零依赖极简 ext-v1 扩展参考示例
 ├── scripts/                # 原版 mpv 端到端集成测试
 └── plugins/                # 12 款第一方独立插件目录（各自含独立 README 与许可证）
@@ -185,7 +186,7 @@ python3 registry/scripts/build-index.py --registry-dir registry --validate-schem
 # 前端类型检查与生产构建
 cd webui && npm run typecheck && npm run build && cd ..
 
-# 原版 mpv 端到端集成与 v1 插件实机测试（需本机安装 mpv 与 ffmpeg）
+# 原版 mpv 端到端集成与插件实机测试（需本机安装 mpv 与 ffmpeg）
 python3 scripts/test-mpv-integration.py
 python3 scripts/test-v1-plugins-e2e.py
 ```
@@ -193,12 +194,12 @@ python3 scripts/test-v1-plugins-e2e.py
 </details>
 
 <details>
-<summary><strong>插件开发文档与冻结 v1 规范</strong></summary>
+<summary><strong>插件开发文档与协议规范</strong></summary>
 
 | 文档 / 资产 | 路径 | 说明 |
 | --- | --- | --- |
 | **插件开发总指南** | [docs/plugin-dev-guide.md](docs/plugin-dev-guide.md) | L1/L2/L3 渐进接入指南、IPC 与滤镜命名约定及 4 步本地调试闭环 |
-| **`ext-v1` 协议规范** | [docs/ext-v1-spec.md](docs/ext-v1-spec.md) | 冻结运行时扩展协议：多插件并发、写只三态 `secret`、非 JSON 写盘与 Companion 原语 |
+| **`ext-v1` 协议规范** | [docs/ext-v1-spec.md](docs/ext-v1-spec.md) | 运行时扩展协议：多插件并发、写只三态 `secret`、非 JSON 写盘与 Companion 原语 |
 | **`ext-v1` JSON Schema** | [docs/schemas/ext-v1.schema.json](docs/schemas/ext-v1.schema.json) | 语言无关 JSON Schema（Draft 2020-12），供任意语言校验与代码生成 |
 | **`mpv-pkg` 打包与清单规范** | [docs/mpv-pkg-spec.md](docs/mpv-pkg-spec.md) | `manifest.yaml`、SemVer 2.0.0、虚拟槽位词表、5 阶段着色器管线与 `mpvhub-regtool` 参考 |
 | **Python 极简 `ext-v1` 示例** | [examples/minimal-ext-py/](examples/minimal-ext-py/) | `<100` 行零外部依赖可运行示例，可直接通过 `mpvhub ext-check` 验证 |

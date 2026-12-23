@@ -1,4 +1,4 @@
-# mpvhub 插件开发指南（v1 冻结版）
+# mpvhub 插件开发指南
 
 > 本文档面向所有为原版 **`mpv >= 0.37`**（Linux / macOS / Windows）编写 Lua/JS 脚本、GLSL 着色器、字体包或独立进程扩展（Go / Python / Rust / Node.js 等）的开发者。
 >
@@ -25,14 +25,23 @@
 | 层级 | 适用插件 | 你需要做的事 | 用户获得的体验 |
 | --- | --- | --- | --- |
 | **L1（零改动即接入）** | 现有上游 Lua / JS 脚本、GLSL 着色器、字体包 | 无需改任何脚本代码！打包符合目录白名单的压缩包 + 1 份 `manifest.yaml` | 市场一键安装/停用/卸载、着色器管线自动排序、自动静态扫描 `read_options` 与 `script-opts/*.conf` 模板生成可视化配置表单 |
-| **L2（精细化配置与安全凭证）** | 希望提供中英文标签、下拉选项、滑块、颜色选择器或 API Key 保护的脚本 | 在 `manifest.yaml` 中补充 `optionsSchema`（7 种控件含 `secret`）与 `l10n` | Studio 渲染中文友好表单；`secret` 密钥自动写只脱敏、`0600` 落盘与 CAS 409 防泄露（离线/本地安装同样生效） |
+| **L2（精细化配置与安全凭证）** | 希望提供中英文标签、下拉选项、滑块、颜色选择器或 API Key 保护的脚本 | 在 `manifest.yaml` 中补充 `optionsSchema`（7 种控件含 `secret`）、`l10n`（含 `options[].l10n` 与 `placeholder`）及 `inputBindings[].l10n` | Studio 渲染双语友好表单（滑动开关、分段胶囊、滑块与中文快捷键说明）；`secret` 密钥自动写只脱敏、`0600` 落盘与 CAS 409 防泄露（离线/本地安装同样生效） |
 | **L3（`ext-v1` 动态扩展）** | 带本地守护进程/服务的高级插件（弹幕、歌词、字幕检索、媒体库浏览、SponsorBlock 等） | 启动本地 HTTP/1.1（Unix Socket 或 `127.0.0.1` TCP + 64 hex secret）实现 [`ext-v1`](ext-v1-spec.md) 规范端点并写入运行期注册文件 | Studio 左侧专属实时调参面板（滑块 100ms 节流零写盘预览 + 动作按钮 + 任意格式原子存盘）+ 手机局域网副屏 4 原语热插拔交互 |
+
+### L1 vs L2 选型与快捷键设计规范
+- **L1（零 `optionsSchema`）**：适合零改动快速适配社区上游脚本（自动扫描 `read_options` 与 `.conf`）。
+- **L2（完整双语 `optionsSchema`）**：消费级插件首选，自动在 Studio 渲染滑动开关、分段胶囊、范围滑块与中英文说明；脚本侧推荐向 `options.read_options(opts, name, on_update)` 传入回调以接收 Studio 实时热推。
+- **点按动作 vs 长按/松手复合键（`inputBindings[]`）**：
+  - 普通触发动作一律使用 `script-message <plugin-action>`（默认 `mode: "press"`）；
+  - 需要监听按下/松手事件的复合键（如长按倍速）须在脚本中通过 `mp.add_key_binding(nil, "<binding>", fn, {complex=true})` 注册，并在 `manifest.yaml` 的 `inputBindings[]` 中声明 `mode: "hold"` 与 `command: script-binding <script_name>/<binding>`（`script_name` 为脚本文件名去掉 `.lua` 扩展名；禁止 `script-message` 与 `;` 串接命令）。
+  - `inputBindings[]` 可选 `l10n: { "zh-CN": { comment: "..." } }` 用于 Studio 快捷键面板本地化展示；写入 `input.conf` 时仍保持原 `comment` 以兼容 `uosc` `#!` / `#menu:` 语法。
+  - 用户在 Studio 中的逐插件改键与禁用状态独立落盘于 `~~/.mpvhub/keybindings.json`，按 `(pkgId, normalizedCommand)` 锚定——插件升级或停/启用时自动保留，卸载时自动清理。
 
 ---
 
-## 3. 跨平台 `mpv` 集成约定（所有 L3 插件必读）
+## 3. 跨平台 `mpv` 集成与运行期约定
 
-为避免多个插件在同一个 `mpv` 窗口内互相踩断 IPC 或抢夺快捷键，所有插件必须遵守以下 4 条冻结约定：
+为避免多个插件在同一个 `mpv` 窗口内互相踩断 IPC、覆盖滤镜链或抢夺快捷键，所有插件必须遵守以下约定：
 
 ### 3.1 唯一 `input-ipc-server` 命名与复用
 启动时**必须优先读取并复用**已存在的 `mp.get_property("input-ipc-server")`（经过 `expand-path` 展开）；仅当为空时，才按以下规范路径设置：
@@ -82,6 +91,25 @@ end
 ### 3.4 窗口基础播控由 Studio 独占
 - 播放/暂停、进度跳转、音量与倍速由 Studio 直连 `mpvSocket` 处理，L3 插件**不要**在注册文件里反复刷新剧集标题，也**不要**重复实现 `/state` 或 `/playback`；注册文件坚持**启动写一次、退出删一次**。
 
+### 3.5 统一语言透传（`user-data/mpvhub-locale`）
+- `lua/mpvhub.lua` 在启动时按优先级（`script-opts/mpvhub.conf` 中的 `locale` → `MPVHUB_LOCALE` → `LC_ALL/LANG` → `en`）将当前语言写入 `user-data/mpvhub-locale`；用户在 Studio 切换界面语言时，后端通过 IPC 实时更新所有在线 `mpv` 窗口的该属性。
+- 推荐插件提供 `osd_language`（或 `osd-language`）选项并默认设为 `auto`，同时读取和监听 `user-data/mpvhub-locale` 以跟随 Studio 热切中英文 OSD：
+  ```lua
+  local loc = mp.get_property_native("user-data/mpvhub-locale")
+  mp.observe_property("user-data/mpvhub-locale", "native", function(_, val)
+      -- 按 val 更新 OSD 语言
+  end)
+  ```
+- **常见坑点**：`user-data/*` 属性在 `mpv` 中若以 `"string"` 格式读取会带 JSON 双引号（例如 `"\"zh-CN\""`），**务必使用 `"native"`**（`mp.get_property_native` / `mp.observe_property(..., "native", ...)`）。
+
+### 3.6 `script-opts` IPC 实时热推（`on_update`）
+- 在 Studio 保存 `script-opts/<name>.conf` 后，后端会向共享同一配置目录的在线 `mpv` 窗口自动发送 `change-list script-opts append <name>-<key>=<val>` 与 `script-message mpvhub-script-opts-updated <name>`（**严禁推送任何 `type: "secret"` 密钥**）。
+- Lua / MuJS 脚本只需向 `options.read_options(opts, name, on_update)` 传入回调即可在单次合批回调中实时生效，无需重启 `mpv`。
+
+### 3.7 动态 `vf` / `af` 命名滤镜与只读运行态属性约定
+- **命名滤镜铁律**：脚本挂载视频/音频滤镜时，必须使用命名标签 `@<ns>_<slug>[_<role>]`（如 `@mpvhub_night_audio`、`@mpvhub_auto_crop_detect`），并仅通过 `vf add`/`vf remove` 或 `af add`/`af remove` 增删自身标签；**严禁**使用 `mp.set_property("vf", ...)` / `mp.set_property("af", ...)` 全量覆盖用户已有滤镜链。
+- **只读运行态属性惯例**：纯脚本对外暴露只读状态供跨脚本联动或集成测试校验时，统一使用 `user-data/<ns>-<slug>-<state>`（如 `user-data/mpvhub-sleep-timer-active`）。
+
 ---
 
 ## 4. 本地开发与验证闭环（4 条命令）
@@ -90,13 +118,16 @@ end
 
 ### 第 1 步：编写与静态检查包目录 / 清单（`mpvhub-regtool lint`）
 ```bash
-# 仅检查清单格式（允许开发期 artifacts: []）
+# 仅检查清单格式（允许开发期草稿 artifacts: []）
 mpvhub-regtool lint --draft path/to/manifest.yaml
 
-# 检查整个插件目录（含目录白名单、L1 Lua/JS 表单扫描预览、静态风险扫描；默认自动跳过 .git）
+# 检查整个插件目录（含目录白名单、L1 表单扫描预览、静态风险扫描与 warnings；默认自动跳过 .git）
 mpvhub-regtool lint --draft --exclude="tests/*" --exclude="*.md" path/to/plugin-dir
 ```
-> 纯 Go 校验器已启用严格 `DisallowUnknownFields()`，任何字段拼写错误或已废弃旧键都会立即报错。
+- 纯 Go 校验器已启用严格 `DisallowUnknownFields()`，任何字段拼写错误或未定义键都会立即报错。
+- 静态扫描除阻断性风险错误外，还会输出非阻断的 `riskReport.warnings[]`（例如检测到 `mp.set_property("vf"/"af", ...)` 时提示改用 `@<ns>_<slug>` 命名滤镜）。
+- **YAML 1.1 引号提示**：PyYAML 遵循 YAML 1.1，未加引号的 `yes`、`no`、`on`、`off` 会被解析为布尔值触发 Schema 字符串校验失败，在 `manifest.yaml` 中（如 `optionsSchema[].default` 与 `options[].value`）须一律写作 `'yes'` / `'no'` / `'on'` / `'off'`。
+- **草稿 vs 发布校验**：正式发布 Schema（`mpv-pkg.schema.json`）要求 `artifacts` 至少包含 1 项制品；本地开发草稿请使用 `mpvhub-regtool lint --draft` 或 `build-index.py --validate-schema --draft`。
 
 ### 第 2 步：确定性打包并生成 `artifact` 片段（`mpvhub-regtool pack`）
 ```bash
@@ -124,10 +155,13 @@ mpvhub install --local --mpv-config-dir=/tmp/test-mpv-cfg \
   dist/my-plugin-1.0.0.tar.gz
 ```
 
-### 跨平台非 Go L3 扩展实战要点（IPC / Windows Named Pipe / 退出清理）
-1. **退出清理顺序**：先删除 `<runtimeDir>/instances/<id>.json`（及 Unix Socket），再短超时关闭 HTTP；写入临时注册文件必须一步 `os.open(..., 0o600)` 避免 `rpcSecret` 泄露窗口。
-2. **冷启动 IPC 重试与 EOF 监听**：连接 `mpv` IPC 时须做 3–5 秒退避重试（避免多 L3 插件并发抢建 `input-ipc-server` 误退出），连上后常驻读流监听 EOF，同时保留 `parentPid` 轮询兜底。
-3. **Windows Named Pipe 零依赖 Python 示例**（读写 `\\.\pipe\mpvhub-<pid>`）：
+### 跨版本 `mpv` 与非 Go L3 扩展实战要点
+1. **`mpv 0.37` vs `0.38+` 跨版本兼容**：
+   - `loadfile` 命令在 `0.37` 为 3 参（`url flags options`），在 `0.38+` 插入 `index` 变为 4 参；重连类脚本请改用 2 参 `mp.commandv("loadfile", path, "replace")`，并在 `file-loaded` 回调中恢复 `time-pos`。
+   - 开启 `keep-open=yes` 时，流媒体异常 `eof-reached` 会自动置 `pause=yes`，重连后须按先前播放状态显式恢复 `pause=no`。
+2. **退出清理顺序**：先删除 `<runtimeDir>/instances/<id>.json`（及 Unix Socket），再短超时关闭 HTTP；写入临时注册文件必须一步 `os.open(..., 0o600)` 避免 `rpcSecret` 泄露窗口。
+3. **冷启动 IPC 重试与 EOF 监听**：连接 `mpv` IPC 时须做 3–5 秒退避重试（避免多 L3 插件并发抢建 `input-ipc-server` 误退出），连上后常驻读流监听 EOF，同时保留 `parentPid` 轮询兜底。
+4. **Windows Named Pipe 零依赖 Python 示例**（读写 `\\.\pipe\mpvhub-<pid>`）：
 ```python
 def mpv_ipc_windows(pipe_path: str, cmd: list) -> dict:
     payload = (json.dumps({"command": cmd, "request_id": 1}) + "\n").encode("utf-8")
@@ -164,9 +198,10 @@ mpvhub ext-check --json your-ns/your-slug
 
 ## 5. 发布到官方市场或自建第三方 Tap
 
-1. **命名规范**：ID 严格遵循 `<namespace>/<slug>`（`namespace`: `^[a-z0-9][a-z0-9-]{0,31}$`，`slug`: `^[a-z0-9][a-z0-9_-]{0,63}$`，**严禁包含 `.`**），`namespace` 须对应上游作者/组织名（详见 [`mpv-pkg-spec.md`](mpv-pkg-spec.md#2-标识符与-namespace-归属规范)）。
-2. **提交官方市场**：向 `registry/packages/<namespace>/<slug>/manifest.yaml` 提交 PR，CI 会自动执行 JSON Schema 校验、纯 Go `regtool lint`、产物 SHA-256 核验与静态风险扫描。
-3. **自建第三方 Tap**：使用 `mpvhub-regtool keygen` + `mpvhub-regtool build-index` 签发带 Ed25519 分离签名（防回滚 `serial` + 防冻结 `expiresAt`）的静态站点，用户在 Studio「软件源 Taps」粘贴 HTTPS URL 与公钥即可 TOFU 接入。
+1. **命名规范**：ID 严格遵循 `<namespace>/<slug>`（`namespace`: `^[a-z0-9][a-z0-9-]{0,31}$`，`slug`: `^[a-z0-9][a-z0-9_-]{0,63}$`，**严禁包含 `.`**），`namespace` 须对应上游作者/组织名（详见 [`mpv-pkg-spec.md`](mpv-pkg-spec.md#1-标识符与-namespace-归属规范)）。
+2. **提交官方市场**：向 `registry/packages/<namespace>/<slug>/manifest.yaml` 提交 PR，CI 会自动执行 JSON Schema 校验、纯 Go `regtool lint`、产物 SHA-256 核验、静态风险扫描，以及官方包之间与同配方内默认热键零冲突校验。
+3. **开箱配方默认值预设（`recipe.scriptOptsDefaults`）**：`recipes/*.yaml` 可选声明 `scriptOptsDefaults: { "<pkgId>": { "<key>": "<value>" } }` 为特定场景预设插件默认选项。目标包必须位于 `recipe.packages` 中且声明了 `scriptOptsName`，三道校验门禁严禁包含任何 `secret` 字段；安装时仅写入缺失或仍等于包默认模板值的键，用户已自定义项自动保留并在 `ChangePlan` Diff 中显式标注。
+4. **自建第三方 Tap**：使用 `mpvhub-regtool keygen` + `mpvhub-regtool build-index` 签发带 Ed25519 分离签名（防回滚 `serial` + 防冻结 `expiresAt`）的静态站点，用户在 Studio「软件源 Taps」粘贴 HTTPS URL 与公钥即可 TOFU 接入。
 
 ---
 
@@ -176,47 +211,3 @@ mpvhub ext-check --json your-ns/your-slug
 - [`docs/mpv-pkg-spec.md`](mpv-pkg-spec.md) — `mpv-pkg` 清单、SemVer、虚拟槽位、5 阶段着色器管线与打包规范
 - [`docs/schemas/ext-v1.schema.json`](schemas/ext-v1.schema.json) — 语言无关 `ext-v1` JSON Schema（Draft 2020-12）
 - [`registry/schema/mpv-pkg.schema.json`](../registry/schema/mpv-pkg.schema.json) — `mpv-pkg` 清单 JSON Schema
-
-
----
-
-## 实战规范与避坑指南（第一方插件实战沉淀）
-
-1. **点按动作 vs 长按/松手复合键**：
-   - 普通触发动作一律使用 `script-message <plugin-action>`；
-   - 需要监听按下/松手事件的复合键（如长按倍速）必须通过 `mp.add_key_binding(nil, "<binding>", fn, {complex=true})` 注册，并在 `manifest.yaml` 的 `inputBindings` 中声明 `command: script-binding <script_name>/<binding>`（`script_name` 对应脚本文件名去掉 `.lua` 扩展名）。
-2. **动态 `vf` / `af` 命名滤镜铁律**：
-   - 脚本挂载视频/音频滤镜时，必须使用命名标签 `@<ns>_<slug>[_<role>]`（如 `@mpvhub_night_audio`、`@mpvhub_auto_crop_detect`），并仅通过 `vf add`/`vf remove` 或 `af add`/`af remove` 增删自身标签；**严禁** `mp.set_property("vf", ...)` / `mp.set_property("af", ...)` 全量覆盖用户已有滤镜链。
-3. **只读运行态属性命名惯例**：
-   - 纯脚本对外暴露只读状态供 E2E 校验或跨脚本联动时，统一使用 `user-data/<ns>-<slug>-<state>`（如 `user-data/mpvhub-sleep-timer-active`）。
-4. **`mpv 0.37` vs `0.38+` 跨版本避坑**：
-   - `loadfile` 命令在 `0.37` 为 3 参（`url flags options`），在 `0.38+` 插入 `index` 变为 4 参；重连类脚本请改用 2 参 `mp.commandv("loadfile", path, "replace")` + `file-loaded` 回调中恢复 `time-pos`。
-   - 开启 `keep-open=yes` 时，流媒体异常 `eof-reached` 会自动置 `pause=yes`，重连后须按先前播放状态显式恢复 `pause=no`。
-5. **YAML 1.1 引号陷阱与草稿校验**：
-   - PyYAML 遵循 YAML 1.1，未加引号的 `yes`、`no`、`on`、`off` 会被解析为布尔值触发 Schema 字符串校验失败，在 `manifest.yaml` 中须一律写作 `'yes'` / `'no'` / `'off'`。
-   - 发布 Schema（`mpv-pkg.schema.json`）强制 `artifacts` 至少包含 1 项制品；本地开发草稿请使用 `mpvhub-regtool lint --draft` 或 `build-index.py --validate-schema --draft`。
-6. **L1 vs L2 选型边界**：
-   - **L1（零 `optionsSchema`）**：适合零改动快速适配社区上游脚本（自动扫描 `read_options` 与 `.conf`）；
-   - **L2（完整双语 `optionsSchema`）**：第一方与精品消费级插件首选，自动在 Studio 渲染滑动开关、分段胶囊、范围滑块与中英文说明；并推荐在脚本中传入 `options.read_options(opts, name, on_update)` 回调为热重载做好准备。
-
----
-
-## v1.1 向后兼容演进能力（零破坏增量）
-
-所有 v1.1 能力均保持 `schemaVersion: 1`，对现网 `v1.0.x` 客户端 100% 前向兼容；仅使用以下可选字段的插件**无需抬高 `minMpvhubVersion`**：
-
-1. **统一语言透传（`user-data/mpvhub-locale`）**：
-   - `lua/mpvhub.lua` 在启动时将用户语言（优先级：`script-opts/mpvhub.conf` `locale` → `MPVHUB_LOCALE` → `LC_ALL/LANG` → `en`）写入 `user-data/mpvhub-locale`；用户在 Studio 切换界面语言时，后端通过 IPC 实时更新所有在线 `mpv` 窗口的该属性。
-   - 插件可在 `osd_language` 设为 `auto`（默认推荐）时优先读取 **`mp.get_property_native("user-data/mpvhub-locale")`**，并监听 **`mp.observe_property("user-data/mpvhub-locale", "native", ...)`** 跟随 Studio 热切中英文 OSD（注意：`user-data/*` 在 mpv 中以 `"string"` 格式读取会带 JSON 双引号如 `"\"zh-CN\""`，务必使用 `"native"`！）。
-2. **选项与热键本地化（`l10n`）**：
-   - `optionsSchema[].options[]` 对象支持可选 `l10n: { "zh-CN": { label: "..." } }`；
-   - `optionsSchema[].l10n` 支持可选 `placeholder`；
-   - `inputBindings[]` 支持可选 `l10n: { "zh-CN": { comment: "..." } }`（仅用于 Studio UI 展示，落盘 `input.conf` 仍保持原 `comment` 以兼容 `uosc` `#!` / `#menu:` 语法）。
-3. **L1/L2 `script-opts` IPC 实时热推**：
-   - 在 Studio 保存 `script-opts/<name>.conf` 后，后端向同配置目录在线 `mpv` 窗口自动发送 `change-list script-opts append <name>-<key>=<val>` 与 `script-message mpvhub-script-opts-updated <name>`（**严禁推送任何 `type: "secret"` 密钥**）。
-   - Lua 脚本传入 `options.read_options(opts, name, on_update)` 即可在单次合批回调中实时生效，无需重启 `mpv`。
-4. **Studio 托管按插件热键改键与 `mode: "hold"`**：
-   - `inputBindings[]` 支持可选 `mode: "press" | "hold"`（默认 `"press"`）。声明 `mode: "hold"` 时，`mpvhub-regtool lint` / `build-index.py` / `ValidatePackageManifest` 强制校验其 `command` 必须为 `script-binding <script>/<name>`。
-   - 用户改键与禁用状态独立落盘于 `~~/.mpvhub/keybindings.json`（按 `(pkgId, normalizedCommand)` 锚定，升级/停启用不丢失，卸载自动清理）。
-5. **配方插件默认值预设（`recipe.scriptOptsDefaults`）**：
-   - `recipes/*.yaml` 可选声明 `scriptOptsDefaults: { "<pkgId>": { "<key>": "<value>" } }`，仅在键缺失或仍等于包默认模板值时写入，已手改项自动保留并在 ChangePlan Diff 中显式标注；三道门禁严禁包含任何 `secret` 键。

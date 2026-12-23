@@ -86,7 +86,8 @@ All 12 first-party plugins are maintained independently under [`plugins/`](plugi
 - **Detached Ed25519 signatures with anti-rollback & anti-freeze**: Signed `index.v1.sig.json` (domain prefix `mpvhub-index-v1\n`), multi-key rotation, streaming `<= 16 MiB` anti-gzip-bomb decompression, local monotonic `maxSerial` enforcement, 90-day `expiresAt` anti-freeze warning, zero-trust local signed disk cache (15m soft TTL + `CacheOnly` instant offline path for installed plugin settings), mirror/proxy fallback, and optional third-party Taps (TOFU key pinning).
 - **Deterministic packaging & static risk scanning**: Built-in `mpvhub-regtool` produces byte-identical `.tar.gz` archives and shares the static risk scanner (detecting subprocess/network calls and native binaries) with the client installer. Extraction strictly blocks Zip-Slip and symlinks/hardlinks.
 - **Virtual slots & single-file ownership**: Mutual exclusion via `provides: ["slot:*"]` moves displaced scripts safely to `~~/.mpvhub/disabled/` while keeping user `script-opts`. Rejects silent overwrites of unmanaged files and protects user-modified files on upgrade/uninstall via per-file SHA-256 tracking.
-- **5-stage GLSL shader pipeline & progressive L1/L2/L3 forms**: Deterministic shader ordering (`pre-deband` → `luma-upscale` → `chroma-upscale` → `sharpen` → `post-color`), L1 static Lua/MuJS `read_options` form discovery, L2 manifest `optionsSchema` (including write-only `0600` secrets), and L3 `ext-v1` live extensions.
+- **5-stage GLSL shader pipeline & progressive L1/L2/L3 forms**: Deterministic shader ordering (`pre-scale` → `chroma-upscale` → `luma-upscale` → `post-scale` → `sharpen`), L1 static Lua/MuJS `read_options` form discovery, L2 manifest `optionsSchema` (including write-only `0600` secrets, `l10n`, and `options[].l10n`), and L3 `ext-v1` live extensions.
+- **Live locale, `script-opts` IPC & managed keybindings**: Syncs `user-data/mpvhub-locale` live to active `mpv` windows, hot-pushes non-secret `script-opts` updates via IPC, isolates per-plugin keybinding overrides (including `mode: "hold"`) in `~~/.mpvhub/keybindings.json`, and supports non-destructive `recipe.scriptOptsDefaults` in Starter Packs.
 
 ### Dual Security Planes & Core Neutrality
 - **Admin Plane (`127.0.0.1:<port>`)**: Strict `Host` validation (anti-DNS-rebinding), one-time 30s `#token=` bootstrap to `HttpOnly` cookie, `X-CSRF-Token`, zero CORS, strict CSP, and optional auto-idle exit.
@@ -149,9 +150,9 @@ mpvhub print-runtime-dir
 ├── pkg/                    # Core stdlib packages (mpvenv, mpvconf, mpvipc, mpvguard, registry, runtimehub, websec, ...)
 ├── lua/mpvhub.lua          # Lightweight zero-hijack mpv bridge script
 ├── webui/                  # Preact + TypeScript dual-entry frontend & Go embed bridge
-├── registry/               # Frozen JSON Schemas, build/validation scripts, 32 manifests & 7 starter recipes
+├── registry/               # JSON Schemas, build/validation scripts, 32 manifests & 7 starter recipes
 ├── packaging/homebrew/     # Homebrew Formula template (mpvhub.rb)
-├── docs/                   # Frozen v1 plugin authoring guide, ext-v1 & mpv-pkg specs, JSON Schemas
+├── docs/                   # Plugin authoring guide, ext-v1 & mpv-pkg specs, JSON Schemas
 ├── examples/               # Zero-dependency minimal ext-v1 Python reference extension
 ├── scripts/                # Real vanilla mpv end-to-end integration test suites
 └── plugins/                # 12 independent first-party plugins (each with its own README & license)
@@ -185,7 +186,7 @@ python3 registry/scripts/build-index.py --registry-dir registry --validate-schem
 # Frontend typecheck & production build
 cd webui && npm run typecheck && npm run build && cd ..
 
-# Real vanilla mpv integration & v1 plugin E2E proof suites (requires mpv + ffmpeg)
+# Real vanilla mpv integration & plugin E2E proof suites (requires mpv + ffmpeg)
 python3 scripts/test-mpv-integration.py
 python3 scripts/test-v1-plugins-e2e.py
 ```
@@ -193,12 +194,12 @@ python3 scripts/test-v1-plugins-e2e.py
 </details>
 
 <details>
-<summary><strong>Plugin Developer Docs & Frozen v1 Specifications</strong></summary>
+<summary><strong>Plugin Developer Docs & Protocol Specifications</strong></summary>
 
 | Document / Asset | Path | Description |
 | --- | --- | --- |
 | **Plugin Authoring Guide** | [docs/plugin-dev-guide.md](docs/plugin-dev-guide.md) | Progressive L1/L2/L3 authoring guide, IPC & filter conventions, and 4-step local test loop |
-| **`ext-v1` Protocol Spec** | [docs/ext-v1-spec.md](docs/ext-v1-spec.md) | Frozen runtime extension protocol: multi-plugin concurrency, write-only `secret` fields, Companion primitives |
+| **`ext-v1` Protocol Spec** | [docs/ext-v1-spec.md](docs/ext-v1-spec.md) | Runtime extension protocol: multi-plugin concurrency, write-only `secret` fields, Companion primitives |
 | **`ext-v1` JSON Schema** | [docs/schemas/ext-v1.schema.json](docs/schemas/ext-v1.schema.json) | Language-agnostic JSON Schema (Draft 2020-12) for validation & code generation |
 | **`mpv-pkg` Package Spec** | [docs/mpv-pkg-spec.md](docs/mpv-pkg-spec.md) | `manifest.yaml`, SemVer 2.0.0, virtual slots, 5-stage shader pipeline & `mpvhub-regtool` reference |
 | **Minimal Python `ext-v1` Example** | [examples/minimal-ext-py/](examples/minimal-ext-py/) | `< 100`-line zero-dependency working extension verified with `mpvhub ext-check` |
