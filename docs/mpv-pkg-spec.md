@@ -217,3 +217,18 @@ mpvhub-regtool verify --dir ./dist/v1 --min-serial 1 --pubkey ./keys/tap-2026.pu
 - **`inputBindings[].command` 复合键写法**：除 `script-message <action>` 外，需要 `complex=true` 按下/松手事件的插件须声明 `script-binding <script_name>/<binding>`，并在脚本内以 `mp.add_key_binding(nil, "<binding>", fn, {complex=true})` 注册。
 - **跨包默认热键零冲突门禁**：`build-index.py` 在编译索引时强制校验所有 `mpvhub/*` 官方包之间、以及同一 `recipe` 内所有包含包之间声明的默认 `inputBindings[].key`（大小写与修饰键顺序归一化后）不得冲突。
 - **YAML 1.1 字符串引号**：`optionsSchema[].default` 与 `options[].value` 中涉及 `yes` / `no` / `on` / `off` 时必须使用引号（如 `'off'`），避免被 YAML 1.1 解析器误转为布尔值。
+
+---
+
+## v1.1 向后兼容增量字段（保持 `schemaVersion: 1`）
+
+- **`inputBindings[]`**：
+  - `mode?: "press" | "hold"`（默认 `"press"`）：当为 `"hold"` 时，剥离 `mpv` 命令前缀后动词必须为 `script-binding` 且参数为 `<script>/<name>`（禁止 `script-message` 与 `;` 串接命令）。
+  - `l10n?: Record<bcp47, { comment: string }>`：Studio 快捷键面板展示用本地化说明；落盘 `input.conf` 仍原样输出 `comment`。
+- **`optionsSchema[].options[]`（对象形态）**：
+  - `l10n?: Record<bcp47, { label: string }>`：枚举选项本地化标签（Studio 与 `ExtPanel` 共享）。
+- **`optionsSchema[].l10n`**：
+  - 新增可选 `placeholder?: string`。
+- **`recipe.yaml` (`recipe.schema.json`)**：
+  - `scriptOptsDefaults?: Record<pkgId, Record<optKey, string>>`：`pkgId` 必须在 `recipe.packages` 中且目标包声明了 `scriptOptsName`；严禁包含任何 `type: "secret"` 字段或敏感词键名；若目标包声明了 `optionsSchema`，`optKey` 必须存在其中；安装时仅写入缺失或未偏离包默认值的键，保留用户自定义项。
+- **静态扫描提醒**：`mpvhub-regtool lint` 新增非阻断 `riskReport.warnings[]`（如检出 `mp.set_property("vf"/"af", ...)` 时提示改用 `@<ns>_<slug>` 命名滤镜）。

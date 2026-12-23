@@ -24,13 +24,14 @@ type ChangeAction struct {
 
 // ChangePlan is produced by the dependency & virtual-slot solver for single-click user confirmation.
 type ChangePlan struct {
-	Actions         []ChangeAction    `json:"actions"`
-	RecipeID        string            `json:"recipeId,omitempty"`
-	ManagedOptions  map[string]string `json:"managedOptions,omitempty"`
-	Recommendations []string          `json:"recommendations,omitempty"`
-	Warnings        []string          `json:"warnings,omitempty"`
-	RiskBadges      []string          `json:"riskBadges,omitempty"`
-	HasNativeBinary bool              `json:"hasNativeBinary"`
+	Actions            []ChangeAction               `json:"actions"`
+	RecipeID           string                       `json:"recipeId,omitempty"`
+	ManagedOptions     map[string]string            `json:"managedOptions,omitempty"`
+	ScriptOptsDefaults map[string]map[string]string `json:"scriptOptsDefaults,omitempty"`
+	Recommendations    []string                     `json:"recommendations,omitempty"`
+	Warnings           []string                     `json:"warnings,omitempty"`
+	RiskBadges         []string                     `json:"riskBadges,omitempty"`
+	HasNativeBinary    bool                         `json:"hasNativeBinary"`
 }
 
 // PlanContext carries optional runtime/environment context for SemVer, Tap isolation, and keybinding conflict checks.
@@ -39,6 +40,7 @@ type PlanContext struct {
 	MpvVersion    string
 	MpvhubVersion string
 	UserInputKeys map[string]string // hand-written user input.conf bindings outside managed anchor
+	Keybindings   KeybindingsStore  // optional user hotkey overrides from ~~/.mpvhub/keybindings.json
 }
 
 // SelectArtifact chooses the best matching artifact for (goos, goarch).
@@ -93,6 +95,9 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 		if err := ValidateRecipe(*recipe); err != nil {
 			return plan, err
 		}
+		if err := ValidateRecipeAgainstPackages(*recipe, byID); err != nil {
+			return plan, err
+		}
 		plan.RecipeID = recipe.ID
 		rootReason = "recipe"
 		targetIDs = append(targetIDs, recipe.Packages...)
@@ -103,6 +108,16 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 		if osMap, ok := recipe.OSOptions[goos]; ok {
 			for k, v := range osMap {
 				plan.ManagedOptions[k] = v
+			}
+		}
+		if len(recipe.ScriptOptsDefaults) > 0 {
+			plan.ScriptOptsDefaults = make(map[string]map[string]string, len(recipe.ScriptOptsDefaults))
+			for pid, kv := range recipe.ScriptOptsDefaults {
+				cp := make(map[string]string, len(kv))
+				for ok, ov := range kv {
+					cp[ok] = ov
+				}
+				plan.ScriptOptsDefaults[pid] = cp
 			}
 		}
 	}
@@ -330,7 +345,7 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 
 	// Simulate post-plan enabled packages to surface multi-plugin mpv.conf & input.conf conflict warnings
 	simEnabled := simulateEnabledPackages(lock, byID, plan)
-	plan.Warnings = append(plan.Warnings, detectConfigAndBindingConflicts(simEnabled, pc.UserInputKeys)...)
+	plan.Warnings = append(plan.Warnings, detectConfigAndBindingConflicts(simEnabled, pc.UserInputKeys, pc.Keybindings)...)
 
 	for b := range badgeSet {
 		plan.RiskBadges = append(plan.RiskBadges, b)
@@ -549,7 +564,7 @@ func PlanToggle(lock Lockfile, pkgID string, enable bool, pctx ...PlanContext) (
 	}
 
 	simEnabled := simulateEnabledPackages(lock, nil, plan)
-	plan.Warnings = append(plan.Warnings, detectConfigAndBindingConflicts(simEnabled, pc.UserInputKeys)...)
+	plan.Warnings = append(plan.Warnings, detectConfigAndBindingConflicts(simEnabled, pc.UserInputKeys, pc.Keybindings)...)
 	return plan, nil
 }
 
@@ -619,7 +634,7 @@ func simulateEnabledPackages(lock Lockfile, byID map[string]PackageManifest, pla
 	return out
 }
 
-func detectConfigAndBindingConflicts(pkgs []simPkgConfig, userKeys map[string]string) []string {
+func detectConfigAndBindingConflicts(pkgs []simPkgConfig, userKeys map[string]string, kb KeybindingsStore) []string {
 	var warnings []string
 
 	// 1. Multi-plugin mpvConfPatches key conflict detection (same key, different values)
@@ -657,29 +672,45 @@ func detectConfigAndBindingConflicts(pkgs []simPkgConfig, userKeys map[string]st
 		}
 	}
 
-	// 2. InputBindings key conflicts (plugin-vs-plugin AND plugin-vs-user input.conf)
-	keyOwners := make(map[string][]string)
+	// 2. Effective InputBindings key conflicts (plugin-vs-plugin AND plugin-vs-user input.conf)
+	userByNorm := make(map[string]string, len(userKeys))
+	for uk, ucmd := range userKeys {
+		if nk := mpvconf.NormalizeKeyToken(uk); nk != "" {
+			userByNorm[nk] = ucmd
+		}
+	}
+	type keyHit struct {
+		display string
+		owners  []string
+	}
+	keyOwners := make(map[string]*keyHit)
 	for _, p := range pkgs {
-		for _, b := range p.bindings {
+		for _, b := range EffectiveBindingsForPackage(p.id, p.bindings, kb) {
 			k := strings.TrimSpace(b.Key)
-			if k == "" {
+			nk := mpvconf.NormalizeKeyToken(k)
+			if nk == "" {
 				continue
 			}
-			keyOwners[k] = append(keyOwners[k], p.id)
+			h := keyOwners[nk]
+			if h == nil {
+				h = &keyHit{display: k}
+				keyOwners[nk] = h
+			}
+			h.owners = append(h.owners, p.id)
 		}
 	}
 	var bKeys []string
-	for k := range keyOwners {
-		bKeys = append(bKeys, k)
+	for nk := range keyOwners {
+		bKeys = append(bKeys, nk)
 	}
 	sort.Strings(bKeys)
-	for _, k := range bKeys {
-		owners := keyOwners[k]
-		if len(owners) > 1 {
-			warnings = append(warnings, fmt.Sprintf("快捷键 %s 被多个插件同时声明（%s），后者将在 input.conf 中生效", k, strings.Join(owners, ", ")))
+	for _, nk := range bKeys {
+		h := keyOwners[nk]
+		if len(h.owners) > 1 {
+			warnings = append(warnings, fmt.Sprintf("快捷键 %s 被多个插件同时声明（%s），后者将在 input.conf 中生效", h.display, strings.Join(h.owners, ", ")))
 		}
-		if userCmd, exists := userKeys[k]; exists {
-			warnings = append(warnings, fmt.Sprintf("快捷键 %s 与用户 input.conf 手写绑定（%s）冲突（托管区追加在末尾，请确认是否调整）", k, userCmd))
+		if userCmd, exists := userByNorm[nk]; exists {
+			warnings = append(warnings, fmt.Sprintf("快捷键 %s 与用户 input.conf 手写绑定（%s）冲突（托管区追加在末尾，请确认是否调整）", h.display, userCmd))
 		}
 	}
 	return warnings

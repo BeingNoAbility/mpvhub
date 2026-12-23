@@ -5,7 +5,7 @@ import type { PreviewStatus } from './MpvConfPanel';
 import type { StoreProgress } from './StorePanel';
 import type { EnvInfo } from './SettingsPanel';
 import type { PublicInstance } from '../shared/types';
-import { LocaleSwitcher, translate, useI18n } from '../i18n';
+import { getLocale, LocaleSwitcher, onLocaleChange, setLocale, translate, useI18n } from '../i18n';
 import { UiModeSwitcher, useUiMode } from './uiMode';
 import { ThemeSwitcher } from '../shared/theme';
 import SetupWizard from './SetupWizard';
@@ -42,6 +42,7 @@ interface BridgeStatus {
 interface AdminStatus {
   mpvConfigDir: string;
   appVersion?: string;
+  locale?: string;
   embeddedWebUI: boolean;
   env?: EnvInfo;
   capabilities?: { version?: string; optionCount?: number } | null;
@@ -182,11 +183,22 @@ export function App() {
       try {
         const st = await adminGet<AdminStatus>('/api/admin/status');
         setStatus(st);
+        const curLoc = getLocale();
+        if (st.locale && !window.localStorage.getItem('mpvhub_locale')) {
+          void setLocale(st.locale, { silent: true });
+        } else if (curLoc && st.locale !== curLoc) {
+          void adminPost('/api/admin/locale', { locale: curLoc }).catch(() => { /* ignore */ });
+        }
       } catch { /* SSE snapshot will hydrate */ }
       connectSSE();
     })();
 
+    const unsubLocale = onLocaleChange((code) => {
+      void adminPost('/api/admin/locale', { locale: code }).catch(() => { /* ignore */ });
+    });
+
     return () => {
+      unsubLocale();
       setAdminUnauthorizedHandler(null);
       window.removeEventListener('pagehide', onPageHide);
       onPageHide();

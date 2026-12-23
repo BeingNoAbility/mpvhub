@@ -173,8 +173,13 @@ func ValidateShaderPaths(mpvConfigDir, managedConfText string) []string {
 }
 
 // RecomputeManagedConfigs deterministically regenerates mpv.conf anchor, managed.mpv.conf, and input.conf
-// from ALL currently enabled packages plus existing/extra user global options.
+// from ALL currently enabled packages plus existing/extra user global options and user keybinding overrides.
 func RecomputeManagedConfigs(mpvConfigDir string, lf Lockfile, extraGlobalOpts map[string]string) (mpvConfBytes, managedBytes, inputConfBytes []byte, err error) {
+	return RecomputeManagedConfigsWithKeybindings(mpvConfigDir, lf, extraGlobalOpts, LoadKeybindings(mpvConfigDir))
+}
+
+// RecomputeManagedConfigsWithKeybindings regenerates managed configs using an explicit KeybindingsStore.
+func RecomputeManagedConfigsWithKeybindings(mpvConfigDir string, lf Lockfile, extraGlobalOpts map[string]string, kb KeybindingsStore) (mpvConfBytes, managedBytes, inputConfBytes []byte, err error) {
 	mpvConfPath := filepath.Join(mpvConfigDir, "mpv.conf")
 	managedPath := filepath.Join(mpvConfigDir, filepath.FromSlash(mpvconf.ManagedRelPath))
 	inputPath := filepath.Join(mpvConfigDir, "input.conf")
@@ -216,10 +221,7 @@ func RecomputeManagedConfigs(mpvConfigDir string, lf Lockfile, extraGlobalOpts m
 				Shaders:  lp.Shaders,
 			})
 		}
-		for _, b := range lp.InputBindings {
-			b.PluginID = lp.ID
-			bindings = append(bindings, b)
-		}
+		bindings = append(bindings, EffectiveBindingsForPackage(lp.ID, lp.InputBindings, kb)...)
 	}
 
 	nextState := mpvconf.ManagedState{
@@ -326,9 +328,23 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 	}
 
 	lf := LoadLockfile(opts.MpvConfigDir)
-	snap, err := mpvconf.CreateSnapshot(opts.MpvConfigDir, "", "store-apply", []string{
-		"mpv.conf", mpvconf.ManagedRelPath, "input.conf", LockfileRelPath,
-	})
+	kb := LoadKeybindings(opts.MpvConfigDir)
+	kbModified := false
+	snapPaths := []string{
+		"mpv.conf", mpvconf.ManagedRelPath, "input.conf", LockfileRelPath, KeybindingsRelPath,
+	}
+	for pid := range plan.ScriptOptsDefaults {
+		optName := ""
+		if p, ok := byID[pid]; ok && p.ScriptOptsName != "" {
+			optName = p.ScriptOptsName
+		} else if lp, ok := lf.Packages[pid]; ok && lp.ScriptOptsName != "" {
+			optName = lp.ScriptOptsName
+		}
+		if optName != "" && reSafeScriptOptName.MatchString(optName) && !strings.Contains(optName, "..") {
+			snapPaths = append(snapPaths, "script-opts/"+optName+".conf")
+		}
+	}
+	snap, err := mpvconf.CreateSnapshot(opts.MpvConfigDir, "", "store-apply", snapPaths)
 	if err != nil {
 		return lf, err
 	}
@@ -845,9 +861,49 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 			cleanupDirsAfterCommit = append(cleanupDirsAfterCommit, filepath.Join(opts.MpvConfigDir, filepath.FromSlash(lp.DocsDir)))
 		}
 		delete(lf.Packages, act.PackageID)
+		if _, hadOv := kb.Overrides[act.PackageID]; hadOv {
+			delete(kb.Overrides, act.PackageID)
+			kbModified = true
+		}
 		for id, other := range lf.Packages {
 			other.RequiredBy = removeStr(other.RequiredBy, act.PackageID)
 			lf.Packages[id] = other
+		}
+	}
+
+	// 3b. Apply recipe.scriptOptsDefaults cleanly (unmodified/missing keys only, strictly zero secrets!)
+	if len(plan.ScriptOptsDefaults) > 0 {
+		evals, derr := evaluateScriptOptsDefaults(opts.MpvConfigDir, lf, byID, plan.ScriptOptsDefaults)
+		if derr != nil {
+			rollbackAll()
+			return lf, derr
+		}
+		for _, ev := range evals {
+			if len(ev.applyMap) == 0 {
+				continue
+			}
+			progress("configure", "seeding "+ev.relPath)
+			if st, serr := os.Stat(ev.absPath); serr == nil && !st.IsDir() {
+				backedUpOverwrites = append(backedUpOverwrites, struct {
+					dst  string
+					data []byte
+					mode os.FileMode
+				}{dst: ev.absPath, data: ev.curRaw, mode: st.Mode()})
+			} else {
+				createdFiles = append(createdFiles, ev.absPath)
+			}
+			if merr := os.MkdirAll(filepath.Dir(ev.absPath), 0o755); merr != nil {
+				rollbackAll()
+				return lf, merr
+			}
+			mode := os.FileMode(0o644)
+			if ev.hasSecrets {
+				mode = 0o600
+			}
+			if werr := os.WriteFile(ev.absPath, ev.nextRaw, mode); werr != nil {
+				rollbackAll()
+				return lf, werr
+			}
 		}
 	}
 
@@ -856,7 +912,7 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 	prevMpvRaw, _, _ := mpvconf.ReadFileWithRevision(filepath.Join(opts.MpvConfigDir, "mpv.conf"))
 	prevManagedRaw, _, _ := mpvconf.ReadFileWithRevision(filepath.Join(opts.MpvConfigDir, filepath.FromSlash(mpvconf.ManagedRelPath)))
 	prevInputRaw, _, _ := mpvconf.ReadFileWithRevision(filepath.Join(opts.MpvConfigDir, "input.conf"))
-	nextMpvConf, nextManaged, nextInput, err := RecomputeManagedConfigs(opts.MpvConfigDir, lf, plan.ManagedOptions)
+	nextMpvConf, nextManaged, nextInput, err := RecomputeManagedConfigsWithKeybindings(opts.MpvConfigDir, lf, plan.ManagedOptions, kb)
 	if err != nil {
 		rollbackAll()
 		return lf, err
@@ -893,6 +949,12 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 	}
 	if string(nextInput) != string(prevInputRaw) {
 		if _, err := mpvconf.AtomicWriteFile(filepath.Join(opts.MpvConfigDir, "input.conf"), nextInput); err != nil {
+			rollbackAll()
+			return lf, err
+		}
+	}
+	if kbModified {
+		if err := SaveKeybindings(opts.MpvConfigDir, kb); err != nil {
 			rollbackAll()
 			return lf, err
 		}

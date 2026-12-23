@@ -177,6 +177,33 @@ var mpvCommandPrefixes = map[string]bool{
 	"nonscalable":       true,
 }
 
+func validateHoldBindingCommand(scope, key, cmd string) error {
+	if strings.Contains(cmd, ";") {
+		return fmt.Errorf("%w: %s hold input binding %q cannot chain multiple commands", ErrIndexValidation, scope, key)
+	}
+	tokens := strings.Fields(strings.TrimSpace(cmd))
+	i := 0
+	for i < len(tokens) && mpvCommandPrefixes[strings.ToLower(tokens[i])] {
+		i++
+	}
+	if i+1 >= len(tokens) || strings.ToLower(tokens[i]) != "script-binding" || !strings.Contains(tokens[i+1], "/") {
+		return fmt.Errorf("%w: %s hold input binding %q must use 'script-binding <script>/<name>' (got %q)", ErrIndexValidation, scope, key, cmd)
+	}
+	return nil
+}
+
+// IsSensitiveScriptOptKeyName detects obvious credential/secret key names for defense-in-depth
+// (blocking accidental inclusion in recipe.scriptOptsDefaults even for L1 packages without optionsSchema).
+func IsSensitiveScriptOptKeyName(key string) bool {
+	low := strings.ToLower(strings.TrimSpace(key))
+	for _, hint := range []string{"secret", "token", "password", "passwd", "apikey", "api_key", "cookie", "auth_key", "private_key"} {
+		if strings.Contains(low, hint) {
+			return true
+		}
+	}
+	return false
+}
+
 func validateInputBindingCommand(scope, cmd string) error {
 	for _, sub := range strings.Split(cmd, ";") {
 		tokens := strings.Fields(strings.TrimSpace(sub))
@@ -372,6 +399,20 @@ func ValidatePackageManifest(pkg PackageManifest) error {
 		if err := validateInputBindingCommand(scope, cmd); err != nil {
 			return err
 		}
+		switch b.Mode {
+		case "", "press":
+		case "hold":
+			if err := validateHoldBindingCommand(scope, k, cmd); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("%w: %s input binding %q has invalid mode %q (expected press or hold)", ErrIndexValidation, scope, k, b.Mode)
+		}
+		for lang, loc := range b.L10n {
+			if hasControlChar(lang) || hasControlChar(loc.Comment) || strings.TrimSpace(loc.Comment) == "" {
+				return fmt.Errorf("%w: %s input binding %q has invalid l10n[%q]", ErrIndexValidation, scope, k, lang)
+			}
+		}
 	}
 	for _, f := range pkg.OptionsSchema {
 		if !reValidOptKey.MatchString(f.Key) || hasControlChar(f.Key) {
@@ -383,8 +424,23 @@ func ValidatePackageManifest(pkg PackageManifest) error {
 		if !validL2FieldTypes[f.Type] {
 			return fmt.Errorf("%w: %s option %q has invalid type %q", ErrIndexValidation, scope, f.Key, f.Type)
 		}
-		if hasControlChar(f.Label) || hasControlChar(f.Description) || hasControlChar(f.Default) {
+		if hasControlChar(f.Label) || hasControlChar(f.Description) || hasControlChar(f.Placeholder) || hasControlChar(f.Default) {
 			return fmt.Errorf("%w: %s option %q contains disallowed control characters", ErrIndexValidation, scope, f.Key)
+		}
+		for lang, loc := range f.L10n {
+			if hasControlChar(lang) || hasControlChar(loc.Label) || hasControlChar(loc.Description) || hasControlChar(loc.Placeholder) {
+				return fmt.Errorf("%w: %s option %q l10n[%q] contains disallowed control characters", ErrIndexValidation, scope, f.Key, lang)
+			}
+		}
+		for _, ch := range f.Options {
+			if hasControlChar(ch.Value) || hasControlChar(ch.Label) {
+				return fmt.Errorf("%w: %s option %q choice contains disallowed control characters", ErrIndexValidation, scope, f.Key)
+			}
+			for lang, loc := range ch.L10n {
+				if hasControlChar(lang) || hasControlChar(loc.Label) || strings.TrimSpace(loc.Label) == "" {
+					return fmt.Errorf("%w: %s option %q choice %q has invalid l10n[%q]", ErrIndexValidation, scope, f.Key, ch.Value, lang)
+				}
+			}
 		}
 	}
 	return nil
@@ -435,18 +491,78 @@ func ValidateRecipe(rec RecipeSpec) error {
 			return err
 		}
 	}
+	if len(rec.ScriptOptsDefaults) > 0 {
+		pkgSet := make(map[string]bool, len(rec.Packages))
+		for _, pid := range rec.Packages {
+			pkgSet[pid] = true
+		}
+		for pid, kv := range rec.ScriptOptsDefaults {
+			if !reValidPkgID.MatchString(pid) {
+				return fmt.Errorf("%w: recipe %s scriptOptsDefaults has invalid package id %q", ErrIndexValidation, rec.ID, pid)
+			}
+			if !pkgSet[pid] {
+				return fmt.Errorf("%w: recipe %s scriptOptsDefaults targets %q which is not in recipe.packages", ErrIndexValidation, rec.ID, pid)
+			}
+			for optK, optV := range kv {
+				if !reValidOptKey.MatchString(optK) || hasControlChar(optK) || hasControlChar(optV) {
+					return fmt.Errorf("%w: recipe %s scriptOptsDefaults.%s has invalid option %q", ErrIndexValidation, rec.ID, pid, optK)
+				}
+				if IsSensitiveScriptOptKeyName(optK) {
+					return fmt.Errorf("%w: recipe %s scriptOptsDefaults refuses secret-like key %s.%s", ErrIndexValidation, rec.ID, pid, optK)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// ValidateRecipeAgainstPackages validates cross-package constraints of recipe.scriptOptsDefaults
+// (target exists, declares scriptOptsName, key exists in optionsSchema when declared, and is never type="secret").
+func ValidateRecipeAgainstPackages(rec RecipeSpec, byID map[string]PackageManifest) error {
+	for pid, kv := range rec.ScriptOptsDefaults {
+		pkg, ok := byID[pid]
+		if !ok {
+			return fmt.Errorf("%w: recipe %s scriptOptsDefaults targets unknown package %q", ErrIndexValidation, rec.ID, pid)
+		}
+		if strings.TrimSpace(pkg.ScriptOptsName) == "" {
+			return fmt.Errorf("%w: recipe %s scriptOptsDefaults targets %s which has no scriptOptsName", ErrIndexValidation, rec.ID, pid)
+		}
+		schemaByKey := make(map[string]OptionSchemaField, len(pkg.OptionsSchema))
+		for _, f := range pkg.OptionsSchema {
+			schemaByKey[f.Key] = f
+		}
+		for optK := range kv {
+			if IsSensitiveScriptOptKeyName(optK) {
+				return fmt.Errorf("%w: recipe %s scriptOptsDefaults refuses secret-like key %s.%s", ErrIndexValidation, rec.ID, pid, optK)
+			}
+			if len(schemaByKey) > 0 {
+				field, exists := schemaByKey[optK]
+				if !exists {
+					return fmt.Errorf("%w: recipe %s scriptOptsDefaults.%s references unknown option %q", ErrIndexValidation, rec.ID, pid, optK)
+				}
+				if field.Type == "secret" {
+					return fmt.Errorf("%w: recipe %s scriptOptsDefaults refuses secret field %s.%s", ErrIndexValidation, rec.ID, pid, optK)
+				}
+			}
+		}
+	}
 	return nil
 }
 
 // ValidateIndex validates every package manifest and recipe in a decoded RegistryIndex.
 func ValidateIndex(idx RegistryIndex) error {
+	byID := make(map[string]PackageManifest, len(idx.Packages))
 	for _, pkg := range idx.Packages {
 		if err := ValidatePackageManifest(pkg); err != nil {
 			return err
 		}
+		byID[pkg.ID] = pkg
 	}
 	for _, rec := range idx.Recipes {
 		if err := ValidateRecipe(rec); err != nil {
+			return err
+		}
+		if err := ValidateRecipeAgainstPackages(rec, byID); err != nil {
 			return err
 		}
 	}

@@ -267,6 +267,9 @@ func runLint(args []string) {
 			for i := range riskRep.Findings {
 				riskRep.Findings[i].File = cleanPrefix + "/" + strings.TrimLeft(riskRep.Findings[i].File, "/")
 			}
+			for i := range riskRep.Warnings {
+				riskRep.Warnings[i].File = cleanPrefix + "/" + strings.TrimLeft(riskRep.Warnings[i].File, "/")
+			}
 		}
 		report["riskReport"] = riskRep
 		report["discoveredL1Fields"] = l1Fields

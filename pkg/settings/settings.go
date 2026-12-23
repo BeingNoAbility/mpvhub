@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -24,10 +25,13 @@ const (
 	redactedPasswordMarker = "********"
 )
 
+var reValidLocale = regexp.MustCompile(`^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$`)
+
 // Settings holds persistent machine-level mpvhub preferences stored at
 // os.UserConfigDir()/mpvhub/settings.json (0600 permissions).
 type Settings struct {
 	SchemaVersion  int    `json:"schemaVersion"`
+	Locale         string `json:"locale,omitempty"`
 	MpvBin         string `json:"mpvBin,omitempty"`
 	MpvConfigDir   string `json:"mpvConfigDir,omitempty"`
 	ProxyMode      string `json:"proxyMode"` // system | custom | direct
@@ -35,6 +39,25 @@ type Settings struct {
 	GithubMirror   string `json:"githubMirror,omitempty"`
 	AutoExitOnIdle *bool  `json:"autoExitOnIdle,omitempty"`
 	IdleExitSec    int    `json:"idleExitSec"`
+}
+
+// ValidateLocale validates and normalizes an optional BCP-47 locale tag (e.g. "zh-CN", "en").
+func ValidateLocale(raw string) (string, error) {
+	loc := strings.TrimSpace(raw)
+	if loc == "" {
+		return "", nil
+	}
+	if hasControlChar(loc) || !reValidLocale.MatchString(loc) {
+		return "", fmt.Errorf("invalid locale %q (expected BCP-47 tag such as zh-CN or en)", raw)
+	}
+	low := strings.ToLower(loc)
+	switch low {
+	case "zh", "zh-cn", "zh-hans", "zh-hans-cn":
+		return "zh-CN", nil
+	case "en", "en-us", "en-gb":
+		return "en", nil
+	}
+	return loc, nil
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -158,6 +181,11 @@ func isAllowedMpvName(p string) bool {
 func Validate(in Settings) (Settings, error) {
 	out := in
 	out.SchemaVersion = 1
+	normLoc, lerr := ValidateLocale(out.Locale)
+	if lerr != nil {
+		return out, lerr
+	}
+	out.Locale = normLoc
 	out.MpvBin = strings.TrimSpace(out.MpvBin)
 	out.MpvConfigDir = strings.TrimSpace(out.MpvConfigDir)
 	out.ProxyMode = strings.ToLower(strings.TrimSpace(out.ProxyMode))

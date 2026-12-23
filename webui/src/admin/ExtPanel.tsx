@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { adminGet, adminPost } from './api';
 import { DiffView } from './DiffView';
-import { useI18n } from '../i18n';
+import { pickOptionChoiceLabel, useI18n } from '../i18n';
 import { ToggleSwitch } from '../shared/Controls';
 import {
   normalizeOptionChoice,
@@ -77,7 +77,7 @@ export default function ExtPanel({
   instanceId: string;
   ext: ExtensionDecl;
 }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [schema, setSchema] = useState<ExtSchemaResp | null>(null);
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [savedValues, setSavedValues] = useState<Record<string, unknown>>({});
@@ -581,7 +581,7 @@ export default function ExtPanel({
                       }}
                     >
                       {normOpts.map((opt) => (
-                        <option key={String(opt.value)} value={String(opt.value)}>{opt.label}</option>
+                        <option key={String(opt.value)} value={String(opt.value)}>{pickOptionChoiceLabel(opt, locale)}</option>
                       ))}
                     </select>
                   ) : f.type === 'tags' ? (

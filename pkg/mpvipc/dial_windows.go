@@ -190,7 +190,8 @@ func (p *overlappedPipe) Close() error {
 }
 
 func dialSocket(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
-	pathPtr, err := syscall.UTF16PtrFromString(addr)
+	normAddr := NormalizeWindowsPipeName(addr)
+	pathPtr, err := syscall.UTF16PtrFromString(normAddr)
 	if err != nil {
 		return nil, err
 	}

@@ -198,3 +198,25 @@ mpvhub ext-check --json your-ns/your-slug
 6. **L1 vs L2 选型边界**：
    - **L1（零 `optionsSchema`）**：适合零改动快速适配社区上游脚本（自动扫描 `read_options` 与 `.conf`）；
    - **L2（完整双语 `optionsSchema`）**：第一方与精品消费级插件首选，自动在 Studio 渲染滑动开关、分段胶囊、范围滑块与中英文说明；并推荐在脚本中传入 `options.read_options(opts, name, on_update)` 回调为热重载做好准备。
+
+---
+
+## v1.1 向后兼容演进能力（零破坏增量）
+
+所有 v1.1 能力均保持 `schemaVersion: 1`，对现网 `v1.0.x` 客户端 100% 前向兼容；仅使用以下可选字段的插件**无需抬高 `minMpvhubVersion`**：
+
+1. **统一语言透传（`user-data/mpvhub-locale`）**：
+   - `lua/mpvhub.lua` 在启动时将用户语言（优先级：`script-opts/mpvhub.conf` `locale` → `MPVHUB_LOCALE` → `LC_ALL/LANG` → `en`）写入 `user-data/mpvhub-locale`；用户在 Studio 切换界面语言时，后端通过 IPC 实时更新所有在线 `mpv` 窗口的该属性。
+   - 插件可在 `osd_language` 设为 `auto`（默认推荐）时优先读取 **`mp.get_property_native("user-data/mpvhub-locale")`**，并监听 **`mp.observe_property("user-data/mpvhub-locale", "native", ...)`** 跟随 Studio 热切中英文 OSD（注意：`user-data/*` 在 mpv 中以 `"string"` 格式读取会带 JSON 双引号如 `"\"zh-CN\""`，务必使用 `"native"`！）。
+2. **选项与热键本地化（`l10n`）**：
+   - `optionsSchema[].options[]` 对象支持可选 `l10n: { "zh-CN": { label: "..." } }`；
+   - `optionsSchema[].l10n` 支持可选 `placeholder`；
+   - `inputBindings[]` 支持可选 `l10n: { "zh-CN": { comment: "..." } }`（仅用于 Studio UI 展示，落盘 `input.conf` 仍保持原 `comment` 以兼容 `uosc` `#!` / `#menu:` 语法）。
+3. **L1/L2 `script-opts` IPC 实时热推**：
+   - 在 Studio 保存 `script-opts/<name>.conf` 后，后端向同配置目录在线 `mpv` 窗口自动发送 `change-list script-opts append <name>-<key>=<val>` 与 `script-message mpvhub-script-opts-updated <name>`（**严禁推送任何 `type: "secret"` 密钥**）。
+   - Lua 脚本传入 `options.read_options(opts, name, on_update)` 即可在单次合批回调中实时生效，无需重启 `mpv`。
+4. **Studio 托管按插件热键改键与 `mode: "hold"`**：
+   - `inputBindings[]` 支持可选 `mode: "press" | "hold"`（默认 `"press"`）。声明 `mode: "hold"` 时，`mpvhub-regtool lint` / `build-index.py` / `ValidatePackageManifest` 强制校验其 `command` 必须为 `script-binding <script>/<name>`。
+   - 用户改键与禁用状态独立落盘于 `~~/.mpvhub/keybindings.json`（按 `(pkgId, normalizedCommand)` 锚定，升级/停启用不丢失，卸载自动清理）。
+5. **配方插件默认值预设（`recipe.scriptOptsDefaults`）**：
+   - `recipes/*.yaml` 可选声明 `scriptOptsDefaults: { "<pkgId>": { "<key>": "<value>" } }`，仅在键缺失或仍等于包默认模板值时写入，已手改项自动保留并在 ChangePlan Diff 中显式标注；三道门禁严禁包含任何 `secret` 键。

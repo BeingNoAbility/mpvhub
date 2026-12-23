@@ -6,12 +6,62 @@ import (
 	"strings"
 )
 
+// InputBindingL10n holds optional localized display text for an InputBinding (UI-only;
+// input.conf always keeps canonical Comment for uosc #! / #menu: compatibility).
+type InputBindingL10n struct {
+	Comment string `json:"comment,omitempty"`
+}
+
 // InputBinding represents one managed keybinding line for input.conf.
 type InputBinding struct {
-	PluginID string `json:"pluginId,omitempty"`
-	Key      string `json:"key"`
-	Command  string `json:"command"`
-	Comment  string `json:"comment,omitempty"`
+	PluginID string                      `json:"pluginId,omitempty"`
+	Key      string                      `json:"key"`
+	Command  string                      `json:"command"`
+	Comment  string                      `json:"comment,omitempty"`
+	Mode     string                      `json:"mode,omitempty"` // press (default) | hold
+	L10n     map[string]InputBindingL10n `json:"l10n,omitempty"`
+}
+
+// NormalizeBindingCommand canonicalizes whitespace in an mpv input command so overrides
+// remain stably keyed by (pluginId, normalizedCommand) across plugin updates.
+func NormalizeBindingCommand(cmd string) string {
+	return strings.Join(strings.Fields(strings.TrimSpace(cmd)), " ")
+}
+
+// NormalizeKeyToken canonicalizes modifier order and casing (e.g. "Shift+Alt+right" -> "alt+shift+right")
+// for consistent cross-plugin and input.conf hotkey conflict detection.
+func NormalizeKeyToken(k string) string {
+	raw := strings.TrimSpace(k)
+	if raw == "" {
+		return ""
+	}
+	parts := strings.Split(raw, "+")
+	if len(parts) <= 1 {
+		return strings.ToLower(raw)
+	}
+	var mods []string
+	for _, p := range parts[:len(parts)-1] {
+		t := strings.ToLower(strings.TrimSpace(p))
+		if t != "" {
+			mods = append(mods, t)
+		}
+	}
+	last := strings.ToLower(strings.TrimSpace(parts[len(parts)-1]))
+	if last == "" {
+		return strings.ToLower(raw)
+	}
+	sort.Strings(mods)
+	return strings.Join(append(mods, last), "+")
+}
+
+// IsValidManagedKey validates a single mpv input.conf key token for user keybinding overrides.
+// Rejects control characters, whitespace, comments (#), and command separators (;).
+func IsValidManagedKey(k string) bool {
+	t := strings.TrimSpace(k)
+	if t == "" || len(t) > 48 || hasControlChar(t) {
+		return false
+	}
+	return !strings.ContainsAny(t, " \t\r\n#;")
 }
 
 // ParseUserInputKeys extracts hand-written key -> command bindings OUTSIDE the mpvhub managed anchor

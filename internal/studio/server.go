@@ -513,6 +513,11 @@ func (s *Server) buildAdminMux() http.Handler {
 		exe, _ := os.Executable()
 		s.writeMu.Lock()
 		st, err := mpvconf.InitBridge(env.ConfigDir, exe, bindKey, luabridge.MpvhubLua)
+		if err == nil {
+			if loc := strings.TrimSpace(s.getSettings().Locale); loc != "" {
+				_ = mpvconf.SetBridgeLocale(env.ConfigDir, loc)
+			}
+		}
 		s.writeMu.Unlock()
 		if err != nil {
 			status := http.StatusInternalServerError
@@ -582,6 +587,7 @@ func (s *Server) adminSnapshot() map[string]any {
 	return map[string]any{
 		"mpvConfigDir":  env.ConfigDir,
 		"appVersion":    registry.AppVersion,
+		"locale":        s.getSettings().Locale,
 		"embeddedWebUI": webui.IsEmbedded(),
 		"env":           env,
 		"capabilities":  caps,

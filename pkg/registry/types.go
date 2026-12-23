@@ -106,13 +106,20 @@ type RecipeL10n struct {
 type OptionL10n struct {
 	Label       string `json:"label,omitempty"`
 	Description string `json:"description,omitempty"`
+	Placeholder string `json:"placeholder,omitempty"`
 }
 
-// OptionChoice represents one select option, supporting both compact string ("foo")
-// and labeled object ({"value":"foo","label":"Foo"}) forms cleanly isomorphic with L3 ExtPanel.
+// OptionChoiceL10n provides optional localized display text for one select choice.
+type OptionChoiceL10n struct {
+	Label string `json:"label,omitempty"`
+}
+
+// OptionChoice represents one select option, supporting compact string ("foo"),
+// labeled object ({"value":"foo","label":"Foo"}), and localized object (with optional l10n) forms.
 type OptionChoice struct {
-	Value string `json:"value"`
-	Label string `json:"label"`
+	Value string                      `json:"value"`
+	Label string                      `json:"label"`
+	L10n  map[string]OptionChoiceL10n `json:"l10n,omitempty"`
 }
 
 func (c *OptionChoice) UnmarshalJSON(data []byte) error {
@@ -120,11 +127,13 @@ func (c *OptionChoice) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &s); err == nil {
 		c.Value = s
 		c.Label = s
+		c.L10n = nil
 		return nil
 	}
 	var obj struct {
-		Value any    `json:"value"`
-		Label string `json:"label"`
+		Value any                         `json:"value"`
+		Label string                      `json:"label"`
+		L10n  map[string]OptionChoiceL10n `json:"l10n,omitempty"`
 	}
 	if err := json.Unmarshal(data, &obj); err != nil {
 		return err
@@ -134,6 +143,7 @@ func (c *OptionChoice) UnmarshalJSON(data []byte) error {
 	if c.Label == "" {
 		c.Label = c.Value
 	}
+	c.L10n = obj.L10n
 	return nil
 }
 
@@ -177,6 +187,7 @@ type RiskReport struct {
 	HasNativeBinary bool          `json:"hasNativeBinary"`
 	HasSubprocess   bool          `json:"hasSubprocess"`
 	Findings        []RiskFinding `json:"findings,omitempty"`
+	Warnings        []RiskFinding `json:"warnings,omitempty"`
 }
 
 // PackageManifest describes one curated mpv plugin, shader, font pack, or L3 extension.
@@ -211,14 +222,15 @@ type PackageManifest struct {
 
 // RecipeSpec describes an OS/capability-aware curated starter bundle.
 type RecipeSpec struct {
-	SchemaVersion int                          `json:"schemaVersion,omitempty"` // 1
-	ID            string                       `json:"id"`
-	Name          string                       `json:"name"`
-	Description   string                       `json:"description"`
-	L10n          map[string]RecipeL10n        `json:"l10n,omitempty"`
-	Packages      []string                     `json:"packages"`
-	Options       map[string]string            `json:"options,omitempty"`
-	OSOptions     map[string]map[string]string `json:"osOptions,omitempty"`
+	SchemaVersion      int                          `json:"schemaVersion,omitempty"` // 1
+	ID                 string                       `json:"id"`
+	Name               string                       `json:"name"`
+	Description        string                       `json:"description"`
+	L10n               map[string]RecipeL10n        `json:"l10n,omitempty"`
+	Packages           []string                     `json:"packages"`
+	Options            map[string]string            `json:"options,omitempty"`
+	OSOptions          map[string]map[string]string `json:"osOptions,omitempty"`
+	ScriptOptsDefaults map[string]map[string]string `json:"scriptOptsDefaults,omitempty"`
 }
 
 // RegistryIndex is the compiled canonical index.v1.json payload.

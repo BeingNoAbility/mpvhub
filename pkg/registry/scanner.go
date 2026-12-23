@@ -26,6 +26,10 @@ var scriptRiskPatterns = []riskPattern{
 	{rule: "network-cli", badge: "subprocess-network", re: regexp.MustCompile(`(?i)["'](?:curl|wget|powershell|Invoke-WebRequest)["']`)},
 }
 
+var scriptWarningPatterns = []riskPattern{
+	{rule: "direct-vf-af-set", badge: "warning", re: regexp.MustCompile(`\bmp\.set_property(?:_native)?\s*\(\s*["'](?:vf|af)["']`)},
+}
+
 // isCompiledBinaryMagic checks ELF, Mach-O, and true Windows PE headers (verifying DOS header e_lfanew -> "PE\0\0"
 // so plain text files starting with "MZ" are never misclassified as native executables).
 func isCompiledBinaryMagic(raw []byte) bool {
@@ -142,6 +146,21 @@ func ScanDirectoryWithExcludes(dir string, excludes []string) (RiskReport, error
 						Rule:    pat.rule,
 						Badge:   pat.badge,
 						Snippet: snip,
+					})
+				}
+			}
+			for _, wp := range scriptWarningPatterns {
+				if wp.re.MatchString(line) {
+					snip := trim
+					if len(snip) > 96 {
+						snip = snip[:96] + "..."
+					}
+					rep.Warnings = append(rep.Warnings, RiskFinding{
+						File:    rel,
+						Line:    idx + 1,
+						Rule:    wp.rule,
+						Badge:   "warning",
+						Snippet: snip + " (prefer named @<ns>_<slug> vf/af add/remove filters)",
 					})
 				}
 			}

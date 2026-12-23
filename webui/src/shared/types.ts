@@ -70,16 +70,21 @@ export interface SecretFieldState {
   maskedHint?: string;
 }
 
+export interface OptionChoiceL10n {
+  label?: string;
+}
+
 export interface OptionChoice {
   value: string | number;
   label: string;
+  l10n?: Record<string, OptionChoiceL10n>;
 }
 
 export function normalizeOptionChoice(opt: string | OptionChoice): OptionChoice {
   if (typeof opt === 'string') {
     return { value: opt, label: opt };
   }
-  return { value: opt.value, label: opt.label || String(opt.value) };
+  return { value: opt.value, label: opt.label || String(opt.value), l10n: opt.l10n };
 }
 
 export interface RichTextNode {

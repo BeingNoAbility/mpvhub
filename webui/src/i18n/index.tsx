@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import en from './locales/en';
 import zhCN from './locales/zh-CN';
+import type { OptionChoice } from '../shared/types';
 import type { LocaleMeta, MessageCatalog, MessageKey, TemplateVars } from './types';
 
 export type { LocaleMeta, MessageCatalog, MessageKey, TemplateVars };
@@ -51,6 +52,14 @@ function syncDocLang(code: string) {
 let currentLocale = detectInitialLocale();
 syncDocLang(currentLocale);
 const listeners = new Set<() => void>();
+const localeChangeHooks = new Set<(code: string) => void>();
+
+export function onLocaleChange(cb: (code: string) => void): () => void {
+  localeChangeHooks.add(cb);
+  return () => {
+    localeChangeHooks.delete(cb);
+  };
+}
 
 export function registerLocale(meta: LocaleMeta): void {
   if (!LOCALES.some((l) => l.code === meta.code)) {
@@ -59,7 +68,7 @@ export function registerLocale(meta: LocaleMeta): void {
   }
 }
 
-export async function setLocale(code: string): Promise<void> {
+export async function setLocale(code: string, opts?: { silent?: boolean }): Promise<void> {
   const matched = matchSupportedLocale(code) || 'en';
   if (!loadedCatalogs[matched]) {
     const meta = LOCALES.find((l) => l.code === matched);
@@ -73,6 +82,9 @@ export async function setLocale(code: string): Promise<void> {
     window.localStorage.setItem(STORAGE_KEY, matched);
   } catch { /* ignore */ }
   listeners.forEach((fn) => fn());
+  if (!opts?.silent) {
+    localeChangeHooks.forEach((fn) => fn(matched));
+  }
 }
 
 // Automatically hydrate any future lazy-loaded locale persisted across page reloads.
@@ -112,6 +124,10 @@ export function pickLocalizedField<T extends object, K extends keyof T>(
   const base = locale.split('-')[0];
   const byBase = l10nMap[base]?.[field];
   return typeof byBase === 'string' && byBase ? byBase : enFallback;
+}
+
+export function pickOptionChoiceLabel(opt: OptionChoice, locale = currentLocale): string {
+  return pickLocalizedField(opt.label || String(opt.value), opt.l10n, 'label', locale);
 }
 
 export function useI18n() {

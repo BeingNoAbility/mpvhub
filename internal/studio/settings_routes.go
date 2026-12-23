@@ -15,6 +15,7 @@ import (
 
 func (s *Server) registerSettingsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/settings", s.adminGuard.RequireAuth(s.handleAdminSettings, false))
+	mux.HandleFunc("/api/admin/locale", s.adminGuard.RequireAuth(s.handleAdminLocale, true))
 	mux.HandleFunc("/api/admin/settings/pick-path", s.adminGuard.RequireAuth(s.handleAdminPickPath, true))
 	mux.HandleFunc("/api/admin/settings/test-network", s.adminGuard.RequireAuth(s.handleAdminTestNetwork, true))
 	mux.HandleFunc("/api/admin/settings/clear-cache", s.adminGuard.RequireAuth(s.handleAdminClearCache, true))
@@ -77,8 +78,12 @@ func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
 				return
 			}
-			// Preserve stored proxy credentials when client sends back unchanged redacted placeholder.
-			merged := settings.MergePreservingProxySecret(req, s.getSettings())
+			// Preserve stored proxy credentials and locale when client omits them or sends back redacted placeholder.
+			curSettings := s.getSettings()
+			if strings.TrimSpace(req.Locale) == "" {
+				req.Locale = curSettings.Locale
+			}
+			merged := settings.MergePreservingProxySecret(req, curSettings)
 			validated, verr := settings.Validate(merged)
 			if verr != nil {
 				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": verr.Error()})
@@ -127,6 +132,48 @@ func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
 	}
+}
+
+func (s *Server) handleAdminLocale(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	var req struct {
+		Locale string `json:"locale"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		return
+	}
+	normLoc, err := settings.ValidateLocale(req.Locale)
+	if err != nil || normLoc == "" {
+		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_locale"})
+		return
+	}
+
+	s.writeMu.Lock()
+	next := s.getSettings()
+	next.Locale = normLoc
+	saved, serr := settings.Save(next)
+	s.writeMu.Unlock()
+	if serr != nil {
+		writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": serr.Error()})
+		return
+	}
+	s.applySettings(saved)
+
+	env, _ := s.resolveEnvAndCaps(r.Context())
+	s.writeMu.Lock()
+	_ = mpvconf.SetBridgeLocale(env.ConfigDir, normLoc)
+	s.writeMu.Unlock()
+
+	liveUpdated := s.broadcastLocaleToMpv(r.Context(), env.ConfigDir, normLoc)
+	writeJSONResp(w, http.StatusOK, map[string]any{
+		"ok":                 true,
+		"locale":             normLoc,
+		"liveUpdatedWindows": liveUpdated,
+	})
 }
 
 func (s *Server) handleAdminPickPath(w http.ResponseWriter, r *http.Request) {

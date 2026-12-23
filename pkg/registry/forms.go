@@ -41,12 +41,14 @@ type ScriptOptField struct {
 
 // ScriptOptsForm is the complete L1/L2 progressive UI form for one plugin.
 type ScriptOptsForm struct {
-	PackageID      string               `json:"packageId"`
-	ScriptOptsName string               `json:"scriptOptsName"`
-	ConfPath       string               `json:"confPath"`
-	FileRevision   mpvconf.FileRevision `json:"fileRevision"`
-	HasSecrets     bool                 `json:"hasSecrets,omitempty"`
-	Fields         []ScriptOptField     `json:"fields"`
+	PackageID                  string               `json:"packageId"`
+	ScriptOptsName             string               `json:"scriptOptsName"`
+	ConfPath                   string               `json:"confPath"`
+	FileRevision               mpvconf.FileRevision `json:"fileRevision"`
+	HasSecrets                 bool                 `json:"hasSecrets,omitempty"`
+	Fields                     []ScriptOptField     `json:"fields"`
+	LiveUpdatedWindows         int                  `json:"liveUpdatedWindows,omitempty"`
+	SecretSavedRequiresRestart bool                 `json:"secretSavedRequiresRestart,omitempty"`
 }
 
 var (

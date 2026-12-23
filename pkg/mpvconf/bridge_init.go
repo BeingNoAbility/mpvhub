@@ -113,3 +113,42 @@ func InitBridge(configDir, mpvhubBin, openKey string, luaSource []byte) (BridgeS
 	}
 	return InspectBridge(configDir, luaSource), nil
 }
+
+// SetBridgeLocale updates `locale=<val>` in script-opts/mpvhub.conf if the bridge script or conf
+// already exists in configDir (never creates files in an uninitialized mpv config directory).
+func SetBridgeLocale(configDir, locale string) error {
+	if strings.TrimSpace(configDir) == "" {
+		return nil
+	}
+	loc := strings.TrimSpace(locale)
+	if hasControlChar(loc) || strings.ContainsAny(loc, " \t\r\n=") {
+		return fmt.Errorf("%w: invalid locale %q", ErrInvalidBridgeOption, locale)
+	}
+	scriptPath := filepath.Join(configDir, "scripts", "mpvhub.lua")
+	confPath := filepath.Join(configDir, "script-opts", "mpvhub.conf")
+	_, scriptErr := os.Stat(scriptPath)
+	_, confErr := os.Stat(confPath)
+	if scriptErr != nil && confErr != nil {
+		return nil
+	}
+	curConf, curRev, err := ReadFileWithRevision(confPath)
+	if err != nil {
+		return err
+	}
+	if len(curConf) == 0 {
+		curConf = []byte("# mpvhub bridge configuration (managed by mpvhub)\n")
+	}
+	nextConf := UpdateScriptOpts(curConf, map[string]string{"locale": loc})
+	if string(nextConf) == string(curConf) {
+		return nil
+	}
+	snapRoot := SnapshotsDir(configDir)
+	_, conflict, werr := AtomicWriteWithCAS(configDir, confPath, snapRoot, "bridge-locale", nextConf, &curRev)
+	if werr != nil {
+		return werr
+	}
+	if conflict != nil {
+		return fmt.Errorf("concurrent modification while updating script-opts/mpvhub.conf locale")
+	}
+	return nil
+}

@@ -8,8 +8,49 @@ local options = require 'mp.options'
 local opts = {
     mpvhub_bin = "",
     open_key = "",
+    locale = "",
 }
-options.read_options(opts, "mpvhub")
+
+local function normalize_locale(raw)
+    if type(raw) ~= "string" then return "" end
+    local s = raw:gsub("^%s+", ""):gsub("%s+$", "")
+    if s == "" then return "" end
+    s = s:gsub("%..*$", ""):gsub("@.*$", ""):gsub("_", "-")
+    local low = s:lower()
+    if low == "c" or low == "posix" then return "" end
+    if low:sub(1, 2) == "zh" then return "zh-CN" end
+    if low:sub(1, 2) == "en" then return "en" end
+    if s:match("^[A-Za-z][A-Za-z][A-Za-z]?[A-Za-z0-9%-]*$") then
+        return s
+    end
+    return ""
+end
+
+local function resolve_effective_locale()
+    local cands = {
+        opts.locale,
+        os.getenv("MPVHUB_LOCALE"),
+        os.getenv("LC_ALL"),
+        os.getenv("LC_MESSAGES"),
+        os.getenv("LANG"),
+    }
+    for _, c in ipairs(cands) do
+        local n = normalize_locale(c)
+        if n ~= "" then return n end
+    end
+    return "en"
+end
+
+local function sync_mpvhub_locale()
+    mp.set_property("user-data/mpvhub-locale", resolve_effective_locale())
+end
+
+options.read_options(opts, "mpvhub", function(list)
+    if list and list.locale then
+        sync_mpvhub_locale()
+    end
+end)
+sync_mpvhub_locale()
 
 local is_windows = package.config:sub(1, 1) == '\\'
 
@@ -126,7 +167,12 @@ local function open_studio()
         detach = true,
     }, function(ok, res)
         if (not ok) or (res and res.status and res.status ~= 0) then
-            mp.osd_message("无法启动 mpvhub Studio（请确认 mpvhub 已在 PATH 或 ~~/.mpvhub/bin/ 中）", 3.5)
+            local loc = mp.get_property_native("user-data/mpvhub-locale") or resolve_effective_locale()
+            if type(loc) == "string" and loc:lower():sub(1, 2) == "zh" then
+                mp.osd_message("无法启动 mpvhub Studio（请确认 mpvhub 已在 PATH 或 ~~/.mpvhub/bin/ 中）", 3.5)
+            else
+                mp.osd_message("Failed to launch mpvhub Studio (ensure mpvhub is in PATH or ~~/.mpvhub/bin/)", 3.5)
+            end
         end
     end)
 end

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { adminGet, adminPost } from './api';
 import { DiffView } from './DiffView';
-import { pickLocalizedField, translate, useI18n } from '../i18n';
+import { pickLocalizedField, pickOptionChoiceLabel, translate, useI18n } from '../i18n';
 import { useUiMode } from './uiMode';
 import { CategoryIcon, IconShield } from '../shared/Icons';
 import { ToggleSwitch } from '../shared/Controls';
@@ -61,6 +61,53 @@ interface RecipeL10n {
 interface OptionL10n {
   label?: string;
   description?: string;
+  placeholder?: string;
+}
+
+interface BindingConflict {
+  source: 'plugin' | 'user-input-conf';
+  owner: string;
+  key: string;
+  command?: string;
+}
+
+interface ResolvedPluginBinding {
+  pluginId: string;
+  command: string;
+  defaultKey: string;
+  effectiveKey: string;
+  disabled: boolean;
+  overridden: boolean;
+  mode: 'press' | 'hold';
+  comment?: string;
+  l10n?: Record<string, { comment?: string }>;
+  conflicts?: BindingConflict[];
+}
+
+interface KeybindingsResponse {
+  packageId: string;
+  bindings: ResolvedPluginBinding[];
+  occupied: Record<string, BindingConflict[]>;
+  inputConfDiff?: string;
+}
+
+interface ScriptOptsDefaultChange {
+  packageId: string;
+  scriptOptsName: string;
+  file: string;
+  key: string;
+  value: string;
+  status: 'apply' | 'preserved-user' | 'already-set';
+  existingValue?: string;
+}
+
+interface ScriptOptsDiff {
+  packageId: string;
+  scriptOptsName: string;
+  file: string;
+  diff: string;
+  changes: ScriptOptsDefaultChange[];
+  preservedCount?: number;
 }
 
 interface ExtensionSpec {
@@ -194,6 +241,7 @@ interface PlanResponse {
   previewOnly?: boolean;
   managedDiff?: string;
   inputConfDiff?: string;
+  scriptOptsDiffs?: ScriptOptsDiff[];
 }
 
 interface ScriptOptField {
@@ -221,6 +269,8 @@ interface ScriptOptsForm {
   fileRevision: FileRevision;
   hasSecrets?: boolean;
   fields: ScriptOptField[];
+  liveUpdatedWindows?: number;
+  secretSavedRequiresRestart?: boolean;
 }
 
 export interface StoreProgress {
@@ -252,11 +302,68 @@ function pickRecipeText(rec: RecipeSpec, locale: string): { name: string; descri
   };
 }
 
-function pickOptText(f: ScriptOptField, locale: string): { label: string; description?: string } {
+function pickOptText(f: ScriptOptField, locale: string): { label: string; description?: string; placeholder?: string } {
   return {
     label: pickLocalizedField(f.label, f.l10n, 'label', locale),
     description: f.description ? pickLocalizedField(f.description, f.l10n, 'description', locale) : undefined,
+    placeholder: f.placeholder ? pickLocalizedField(f.placeholder, f.l10n, 'placeholder', locale) : undefined,
   };
+}
+
+function normalizeKeyToken(k: string): string {
+  const raw = k.trim();
+  if (!raw) return '';
+  const parts = raw.split('+').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (parts.length <= 1) return raw.toLowerCase();
+  const last = parts[parts.length - 1];
+  const mods = parts.slice(0, -1).sort();
+  return [...mods, last].join('+');
+}
+
+function eventToMpvKey(ev: KeyboardEvent): string | null {
+  if (ev.key === 'Escape') return '__CANCEL__';
+  if (['Control', 'Alt', 'Shift', 'Meta', 'Dead', 'Unidentified'].includes(ev.key)) return null;
+  const mods: string[] = [];
+  if (ev.ctrlKey) mods.push('Ctrl');
+  if (ev.altKey) mods.push('Alt');
+  if (ev.shiftKey) mods.push('Shift');
+  if (ev.metaKey) mods.push('Meta');
+  const special: Record<string, string> = {
+    ' ': 'SPACE',
+    ArrowRight: 'RIGHT',
+    ArrowLeft: 'LEFT',
+    ArrowUp: 'UP',
+    ArrowDown: 'DOWN',
+    Enter: 'ENTER',
+    Tab: 'TAB',
+    Backspace: 'BS',
+    Delete: 'DEL',
+    Home: 'HOME',
+    End: 'END',
+    PageUp: 'PGUP',
+    PageDown: 'PGDWN',
+    Insert: 'INS',
+  };
+  let key = special[ev.key] || '';
+  if (!key) {
+    if (/^F([1-9]|1[0-2])$/.test(ev.key)) {
+      key = ev.key;
+    } else if (ev.code.startsWith('Key') && ev.code.length === 4) {
+      key = ev.code[3].toLowerCase();
+    } else if (ev.code.startsWith('Digit') && ev.code.length === 6) {
+      key = ev.code[5];
+    } else if (ev.key.length === 1 && !/[\s#;]/.test(ev.key)) {
+      key = ev.key;
+    } else {
+      return null;
+    }
+  }
+  return mods.length > 0 ? `${mods.join('+')}+${key}` : key;
+}
+
+function cleanBindingLabel(b: ResolvedPluginBinding, locale: string): string {
+  const raw = pickLocalizedField(b.comment || b.command, b.l10n, 'comment', locale);
+  return raw.replace(/^!\s*/, '').replace(/^menu:\s*/i, '').trim();
 }
 
 function isNewerSemVer(candidate: string, installed: string): boolean {
@@ -360,8 +467,9 @@ export default function StorePanel({
     title: string;
   } | null>(null);
 
-  // L1/L2 script-opts editor
+  // L1/L2 script-opts & keybindings editor
   const [optForm, setOptForm] = useState<ScriptOptsForm | null>(null);
+  const [optTab, setOptTab] = useState<'settings' | 'shortcuts'>('settings');
   const [optDraft, setOptDraft] = useState<Record<string, string>>({});
   const [optClearSecrets, setOptClearSecrets] = useState<Record<string, boolean>>({});
   const [newOptKey, setNewOptKey] = useState('');
@@ -371,6 +479,10 @@ export default function StorePanel({
     actualRevision: FileRevision;
     secretsRedacted?: boolean;
   } | null>(null);
+  const [kbData, setKbData] = useState<KeybindingsResponse | null>(null);
+  const [kbDraft, setKbDraft] = useState<Record<string, { key: string; disabled: boolean }>>({});
+  const [recordingCmd, setRecordingCmd] = useState<string | null>(null);
+  const [kbPreviewDiff, setKbPreviewDiff] = useState<string | null>(null);
 
   // Add Tap form
   const [tapForm, setTapForm] = useState({
@@ -509,18 +621,104 @@ export default function StorePanel({
     setOptConflict(null);
   };
 
+  const hydrateKeybindings = (res: KeybindingsResponse) => {
+    setKbData(res);
+    const draft: Record<string, { key: string; disabled: boolean }> = {};
+    for (const b of res.bindings || []) {
+      draft[b.command] = { key: b.effectiveKey || b.defaultKey, disabled: b.disabled };
+    }
+    setKbDraft(draft);
+    setRecordingCmd(null);
+    setKbPreviewDiff(null);
+  };
+
   const openScriptOpts = async (pkgId: string) => {
     setBusy(true);
     setErrMsg('');
     setOptConflict(null);
+    setOptTab('settings');
+    setKbPreviewDiff(null);
     try {
-      const form = await adminGet<ScriptOptsForm>(
-        `/api/admin/store/script-opts?packageId=${encodeURIComponent(pkgId)}&tap=${encodeURIComponent(tapId)}`,
-      );
+      const [form, kb] = await Promise.all([
+        adminGet<ScriptOptsForm>(
+          `/api/admin/store/script-opts?packageId=${encodeURIComponent(pkgId)}&tap=${encodeURIComponent(tapId)}`,
+        ),
+        adminGet<KeybindingsResponse>(
+          `/api/admin/store/keybindings?packageId=${encodeURIComponent(pkgId)}`,
+        ).catch(() => null),
+      ]);
       hydrateOptForm(form);
+      if (kb) {
+        hydrateKeybindings(kb);
+        if ((form.fields || []).length === 0 && (kb.bindings || []).length > 0) {
+          setOptTab('shortcuts');
+        }
+      } else {
+        setKbData(null);
+        setKbDraft({});
+      }
       setSubTab('installed');
     } catch (e) {
       setErrMsg((e as Error).message || t('store.optLoadErr'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!recordingCmd) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const mapped = eventToMpvKey(ev);
+      if (!mapped) return;
+      if (mapped === '__CANCEL__') {
+        setRecordingCmd(null);
+        return;
+      }
+      setKbDraft((prev) => ({
+        ...prev,
+        [recordingCmd]: { key: mapped, disabled: false },
+      }));
+      setKbPreviewDiff(null);
+      setRecordingCmd(null);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [recordingCmd]);
+
+  const submitKeybindings = async (dryRun: boolean, resetAll = false) => {
+    if (!kbData) return;
+    setBusy(true);
+    setErrMsg('');
+    setOkMsg('');
+    try {
+      const overrides: Record<string, { key?: string; disabled?: boolean }> = {};
+      if (!resetAll) {
+        for (const b of kbData.bindings || []) {
+          const d = kbDraft[b.command];
+          if (!d) continue;
+          if (d.disabled) {
+            overrides[b.command] = { disabled: true };
+          } else if (d.key.trim() && normalizeKeyToken(d.key) !== normalizeKeyToken(b.defaultKey)) {
+            overrides[b.command] = { key: d.key.trim(), disabled: false };
+          }
+        }
+      }
+      const res = await adminPost<KeybindingsResponse>('/api/admin/store/keybindings', {
+        packageId: kbData.packageId,
+        overrides: resetAll ? undefined : overrides,
+        resetAll,
+        dryRun,
+      });
+      if (dryRun) {
+        setKbPreviewDiff(res.inputConfDiff || '');
+      } else {
+        hydrateKeybindings(res);
+        setOkMsg(t('store.kbSaved'));
+      }
+    } catch (e) {
+      setErrMsg((e as Error).message || t('store.optSaveErr'));
     } finally {
       setBusy(false);
     }
@@ -544,10 +742,18 @@ export default function StorePanel({
         expectedRevision: overrideRev || optForm.fileRevision,
       });
       hydrateOptForm(next);
-      setOkMsg(t('store.optSaveOk', {
-        name: next.scriptOptsName,
-        sec: next.hasSecrets ? t('store.optSaveSec') : '',
-      }));
+      const liveN = next.liveUpdatedWindows || 0;
+      const secRestart = Boolean(next.secretSavedRequiresRestart);
+      if (liveN > 0) {
+        setOkMsg(secRestart ? t('store.optSaveLiveSecret', { n: liveN }) : t('store.optSaveLive', { n: liveN }));
+      } else if (isPro) {
+        setOkMsg(t('store.optSaveOk', {
+          name: next.scriptOptsName,
+          sec: next.hasSecrets ? t('store.optSaveSec') : '',
+        }));
+      } else {
+        setOkMsg(secRestart || next.hasSecrets ? t('store.optSaveOfflineSecret') : t('store.optSaveOffline'));
+      }
     } catch (e: unknown) {
       const err = e as { status?: number; message?: string; body?: CASConflictPayload };
       if (err.status === 409 && err.body?.actualRevision) {
@@ -1085,213 +1291,407 @@ export default function StorePanel({
             <div class="card stack">
               <div class="row between">
                 <div>
-                  <h3 style={{ margin: 0 }}>{t('store.optTitle', { id: optForm.packageId })}</h3>
-                  <div class="small muted">
-                    {t('store.optSub', {
-                      name: optForm.scriptOptsName,
-                      sec: optForm.hasSecrets ? t('store.optSubSec') : '',
+                  <h3 style={{ margin: 0 }}>
+                    {t('store.optTitle', {
+                      id: !isPro && pkgById[optForm.packageId] ? pickPkgText(pkgById[optForm.packageId], locale).name : optForm.packageId,
                     })}
-                  </div>
+                  </h3>
+                  {isPro && (
+                    <div class="small muted">
+                      {t('store.optSub', {
+                        name: optForm.scriptOptsName,
+                        sec: optForm.hasSecrets ? t('store.optSubSec') : '',
+                      })}
+                    </div>
+                  )}
                 </div>
-                <button onClick={() => { setOptForm(null); setOptConflict(null); }}>{t('common.close')}</button>
+                <div class="row">
+                  {kbData && (kbData.bindings || []).length > 0 && (
+                    <div class="seg" role="tablist">
+                      <button
+                        type="button"
+                        class={`seg-btn ${optTab === 'settings' ? 'active' : ''}`}
+                        onClick={() => setOptTab('settings')}
+                      >
+                        {t('store.tabSettings')}
+                      </button>
+                      <button
+                        type="button"
+                        class={`seg-btn ${optTab === 'shortcuts' ? 'active' : ''}`}
+                        onClick={() => setOptTab('shortcuts')}
+                      >
+                        {t('store.tabShortcuts', { count: kbData.bindings.length })}
+                      </button>
+                    </div>
+                  )}
+                  <button onClick={() => { setOptForm(null); setOptConflict(null); setKbData(null); setRecordingCmd(null); }}>{t('common.close')}</button>
+                </div>
               </div>
 
-              {lockedMap[optForm.packageId]?.extension?.configFile && (
-                <div class="banner small">
-                  {t('store.extConfigHint', { file: lockedMap[optForm.packageId].extension?.configFile || '' })}
-                </div>
-              )}
-
-              {optConflict && (
-                <div class="banner err stack">
-                  <div><strong>{t('store.optCasTitle')}</strong>: {t('store.optCasSub')}</div>
-                  {optConflict.secretsRedacted ? (
-                    <div class="small">{t('store.optCasRedacted')}</div>
-                  ) : (
-                    <DiffView diff={optConflict.diskDiff} title={t('store.optCasDiff')} />
+              {optTab === 'settings' && (
+                <>
+                  {lockedMap[optForm.packageId]?.extension?.configFile && (
+                    <div class="banner small">
+                      {t('store.extConfigHint', { file: lockedMap[optForm.packageId].extension?.configFile || '' })}
+                    </div>
                   )}
-                  <div class="row">
-                    <button onClick={() => void openScriptOpts(optForm.packageId)}>{t('store.optCasReload')}</button>
-                    <button class="primary" onClick={() => void saveScriptOpts(optConflict.actualRevision)}>
-                      {t('store.optCasForce')}
-                    </button>
-                  </div>
-                </div>
-              )}
 
-              <div class="stack">
-                {(optForm.fields || []).map((f) => {
-                  const val = optDraft[f.key] ?? '';
-                  const txt = pickOptText(f, locale);
-                  const normOpts = (f.options || []).map(normalizeOptionChoice);
-                  const isClearing = Boolean(optClearSecrets[f.key]);
-                  return (
-                    <div key={f.key} class="row between" style={{ padding: '8px 0', borderBottom: '1px solid var(--border)', gap: '12px' }}>
-                      <div style={{ flex: '1 1 260px' }}>
-                        <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-                          <strong>{txt.label}{f.unit ? ` (${f.unit})` : ''}</strong>
-                          <code class="small muted">{f.key}</code>
-                          <span class="badge">{f.source}</span>
-                          {f.type === 'secret' && (
-                            <span class={f.secretState?.configured ? 'badge ok' : 'badge'}>
-                              {isClearing
-                                ? t('ext.secretClearing')
-                                : f.secretState?.configured
-                                  ? `${t('ext.secretSet')}${f.secretState.maskedHint ? ` ${f.secretState.maskedHint}` : ''}`
-                                  : t('ext.secretUnset')}
-                            </span>
-                          )}
-                        </div>
-                        {txt.description && <div class="small muted">{txt.description}</div>}
-                      </div>
-                      <div style={{ width: '260px' }}>
-                        {f.type === 'bool' ? (
-                          <ToggleSwitch
-                            checked={val === 'yes' || val === 'true'}
-                            labelOn={t('common.enabled')}
-                            labelOff={t('common.disabled')}
-                            ariaLabel={txt.label}
-                            onChange={(on) => setOptDraft({ ...optDraft, [f.key]: on ? 'yes' : 'no' })}
-                          />
-                        ) : f.type === 'select' && normOpts.length > 0 ? (
-                          <select
-                            value={val}
-                            onChange={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLSelectElement).value })}
-                          >
-                            {val && !normOpts.some((o) => String(o.value) === val) && (
-                              <option value={val}>{t('store.optDiskVal', { val })}</option>
-                            )}
-                            {normOpts.map((opt) => (
-                              <option key={String(opt.value)} value={String(opt.value)}>{opt.label}</option>
-                            ))}
-                          </select>
-                        ) : f.type === 'range' ? (
-                          <div class="row" style={{ gap: '8px' }}>
-                            <input
-                              type="range"
-                              min={f.min ?? 0}
-                              max={f.max ?? 100}
-                              step={f.step ?? 1}
-                              value={Number(val || f.default || f.min || 0)}
-                              onInput={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value })}
-                            />
-                            <span class="badge">{val}{f.unit || ''}</span>
-                          </div>
-                        ) : f.type === 'number' ? (
-                          <input
-                            type="number"
-                            step={f.step ?? 'any'}
-                            min={f.min}
-                            max={f.max}
-                            placeholder={f.placeholder}
-                            value={val}
-                            onInput={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value })}
-                          />
-                        ) : f.type === 'color' ? (
-                          <div class="row" style={{ gap: '6px' }}>
-                            <input
-                              type="color"
-                              style={{ width: '42px', padding: '2px', height: '32px' }}
-                              value={normalizeColorHex(val || f.default || '#ffffff')}
-                              onInput={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value })}
-                            />
-                            <input
-                              type="text"
-                              placeholder={f.placeholder || '#RRGGBB'}
-                              value={val}
-                              onInput={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value })}
-                            />
-                          </div>
-                        ) : f.type === 'secret' ? (
-                          <div class="stack" style={{ gap: '6px' }}>
-                            <input
-                              type="password"
-                              autoComplete="new-password"
-                              disabled={isClearing}
-                              placeholder={
-                                isClearing
-                                  ? t('ext.secretClearPlaceholder')
-                                  : f.secretState?.configured
-                                    ? t('ext.secretKeepPlaceholder')
-                                    : (f.placeholder || t('ext.secretNewPlaceholder'))
-                              }
-                              value={val}
-                              onInput={(e) => {
-                                setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value });
-                                if (isClearing) setOptClearSecrets({ ...optClearSecrets, [f.key]: false });
-                              }}
-                            />
-                            {f.secretState?.configured && (
-                              <button
-                                type="button"
-                                class={isClearing ? 'primary' : 'danger'}
-                                onClick={() => {
-                                  const next = !isClearing;
-                                  setOptClearSecrets({ ...optClearSecrets, [f.key]: next });
-                                  if (next) setOptDraft({ ...optDraft, [f.key]: '' });
-                                }}
-                              >
-                                {isClearing ? t('ext.secretCancelClear') : t('ext.secretClearBtn')}
-                              </button>
-                            )}
-                          </div>
-                        ) : (
-                          <input
-                            type="text"
-                            placeholder={f.placeholder}
-                            value={val}
-                            onInput={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value })}
-                          />
-                        )}
+                  {optConflict && (
+                    <div class="banner err stack">
+                      <div><strong>{t('store.optCasTitle')}</strong>: {t('store.optCasSub')}</div>
+                      {optConflict.secretsRedacted ? (
+                        <div class="small">{t('store.optCasRedacted')}</div>
+                      ) : (
+                        <DiffView diff={optConflict.diskDiff} title={t('store.optCasDiff')} />
+                      )}
+                      <div class="row">
+                        <button onClick={() => void openScriptOpts(optForm.packageId)}>{t('store.optCasReload')}</button>
+                        <button class="primary" onClick={() => void saveScriptOpts(optConflict.actualRevision)}>
+                          {t('store.optCasForce')}
+                        </button>
                       </div>
                     </div>
-                  );
-                })}
-              </div>
+                  )}
 
-              {/* L0 Raw KV append (Pro only) */}
-              {isPro && (
-                <div class="row" style={{ paddingTop: '6px' }}>
-                  <input
-                    type="text"
-                    placeholder={t('store.optRawKeyPlaceholder')}
-                    value={newOptKey}
-                    onInput={(e) => setNewOptKey((e.target as HTMLInputElement).value)}
-                    style={{ maxWidth: '200px' }}
-                  />
-                  <input
-                    type="text"
-                    placeholder={t('store.optRawValPlaceholder')}
-                    value={newOptVal}
-                    onInput={(e) => setNewOptVal((e.target as HTMLInputElement).value)}
-                    style={{ maxWidth: '200px' }}
-                  />
-                  <button
-                    onClick={() => {
-                      const k = newOptKey.trim();
-                      if (!k) return;
-                      setOptDraft({ ...optDraft, [k]: newOptVal.trim() });
-                      if (!optForm.fields.some((f) => f.key === k)) {
-                        setOptForm({
-                          ...optForm,
-                          fields: [...optForm.fields, { key: k, label: k, type: 'string', value: newOptVal.trim(), source: 'raw-kv' }],
-                        });
-                      }
-                      setNewOptKey('');
-                      setNewOptVal('');
-                    }}
-                  >
-                    {t('store.optRawAdd')}
-                  </button>
-                </div>
+                  <div class="stack">
+                    {(optForm.fields || []).map((f) => {
+                      const val = optDraft[f.key] ?? '';
+                      const txt = pickOptText(f, locale);
+                      const normOpts = (f.options || []).map(normalizeOptionChoice);
+                      const isClearing = Boolean(optClearSecrets[f.key]);
+                      const useSegChoice = f.type === 'select'
+                        && normOpts.length >= 2
+                        && normOpts.length <= 3
+                        && (!val || normOpts.some((o) => String(o.value) === val))
+                        && normOpts.every((o) => pickOptionChoiceLabel(o, locale).length <= 16);
+                      return (
+                        <div key={f.key} class="row between" style={{ padding: '8px 0', borderBottom: '1px solid var(--border)', gap: '12px' }}>
+                          <div style={{ flex: '1 1 260px' }}>
+                            <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                              <strong>{txt.label}{f.unit ? ` (${f.unit})` : ''}</strong>
+                              {isPro && <code class="small muted">{f.key}</code>}
+                              {isPro && <span class="badge">{f.source}</span>}
+                              {f.type === 'secret' && (
+                                <span class={f.secretState?.configured ? 'badge ok' : 'badge'}>
+                                  {isClearing
+                                    ? t('ext.secretClearing')
+                                    : f.secretState?.configured
+                                      ? `${t('ext.secretSet')}${f.secretState.maskedHint ? ` ${f.secretState.maskedHint}` : ''}`
+                                      : t('ext.secretUnset')}
+                                </span>
+                              )}
+                            </div>
+                            {txt.description && <div class="small muted">{txt.description}</div>}
+                          </div>
+                          <div style={{ width: '260px' }}>
+                            {f.type === 'bool' ? (
+                              <ToggleSwitch
+                                checked={val === 'yes' || val === 'true'}
+                                labelOn={t('common.enabled')}
+                                labelOff={t('common.disabled')}
+                                ariaLabel={txt.label}
+                                onChange={(on) => setOptDraft({ ...optDraft, [f.key]: on ? 'yes' : 'no' })}
+                              />
+                            ) : useSegChoice ? (
+                              <div class="seg" style={{ width: '100%', display: 'flex' }}>
+                                {normOpts.map((opt) => (
+                                  <button
+                                    key={String(opt.value)}
+                                    type="button"
+                                    class={`seg-btn ${val === String(opt.value) ? 'active' : ''}`}
+                                    style={{ flex: 1, padding: '5px 8px', fontSize: '12.5px' }}
+                                    onClick={() => setOptDraft({ ...optDraft, [f.key]: String(opt.value) })}
+                                  >
+                                    {pickOptionChoiceLabel(opt, locale)}
+                                  </button>
+                                ))}
+                              </div>
+                            ) : f.type === 'select' && normOpts.length > 0 ? (
+                              <select
+                                value={val}
+                                onChange={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLSelectElement).value })}
+                              >
+                                {val && !normOpts.some((o) => String(o.value) === val) && (
+                                  <option value={val}>{t('store.optDiskVal', { val })}</option>
+                                )}
+                                {normOpts.map((opt) => (
+                                  <option key={String(opt.value)} value={String(opt.value)}>
+                                    {pickOptionChoiceLabel(opt, locale)}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : f.type === 'range' ? (
+                              <div class="row" style={{ gap: '8px' }}>
+                                <input
+                                  type="range"
+                                  min={f.min ?? 0}
+                                  max={f.max ?? 100}
+                                  step={f.step ?? 1}
+                                  value={Number(val || f.default || f.min || 0)}
+                                  onInput={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value })}
+                                />
+                                <span class="badge">{val}{f.unit || ''}</span>
+                              </div>
+                            ) : f.type === 'number' ? (
+                              <input
+                                type="number"
+                                step={f.step ?? 'any'}
+                                min={f.min}
+                                max={f.max}
+                                placeholder={txt.placeholder}
+                                value={val}
+                                onInput={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value })}
+                              />
+                            ) : f.type === 'color' ? (
+                              <div class="row" style={{ gap: '6px' }}>
+                                <input
+                                  type="color"
+                                  style={{ width: '42px', padding: '2px', height: '32px' }}
+                                  value={normalizeColorHex(val || f.default || '#ffffff')}
+                                  onInput={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value })}
+                                />
+                                <input
+                                  type="text"
+                                  placeholder={txt.placeholder || '#RRGGBB'}
+                                  value={val}
+                                  onInput={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value })}
+                                />
+                              </div>
+                            ) : f.type === 'secret' ? (
+                              <div class="stack" style={{ gap: '6px' }}>
+                                <input
+                                  type="password"
+                                  autoComplete="new-password"
+                                  disabled={isClearing}
+                                  placeholder={
+                                    isClearing
+                                      ? t('ext.secretClearPlaceholder')
+                                      : f.secretState?.configured
+                                        ? t('ext.secretKeepPlaceholder')
+                                        : (txt.placeholder || t('ext.secretNewPlaceholder'))
+                                  }
+                                  value={val}
+                                  onInput={(e) => {
+                                    setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value });
+                                    if (isClearing) setOptClearSecrets({ ...optClearSecrets, [f.key]: false });
+                                  }}
+                                />
+                                {f.secretState?.configured && (
+                                  <button
+                                    type="button"
+                                    class={isClearing ? 'primary' : 'danger'}
+                                    onClick={() => {
+                                      const next = !isClearing;
+                                      setOptClearSecrets({ ...optClearSecrets, [f.key]: next });
+                                      if (next) setOptDraft({ ...optDraft, [f.key]: '' });
+                                    }}
+                                  >
+                                    {isClearing ? t('ext.secretCancelClear') : t('ext.secretClearBtn')}
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              <input
+                                type="text"
+                                placeholder={txt.placeholder}
+                                value={val}
+                                onInput={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value })}
+                              />
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* L0 Raw KV append (Pro only) */}
+                  {isPro && (
+                    <div class="row" style={{ paddingTop: '6px' }}>
+                      <input
+                        type="text"
+                        placeholder={t('store.optRawKeyPlaceholder')}
+                        value={newOptKey}
+                        onInput={(e) => setNewOptKey((e.target as HTMLInputElement).value)}
+                        style={{ maxWidth: '200px' }}
+                      />
+                      <input
+                        type="text"
+                        placeholder={t('store.optRawValPlaceholder')}
+                        value={newOptVal}
+                        onInput={(e) => setNewOptVal((e.target as HTMLInputElement).value)}
+                        style={{ maxWidth: '200px' }}
+                      />
+                      <button
+                        onClick={() => {
+                          const k = newOptKey.trim();
+                          if (!k) return;
+                          setOptDraft({ ...optDraft, [k]: newOptVal.trim() });
+                          if (!optForm.fields.some((f) => f.key === k)) {
+                            setOptForm({
+                              ...optForm,
+                              fields: [...optForm.fields, { key: k, label: k, type: 'string', value: newOptVal.trim(), source: 'raw-kv' }],
+                            });
+                          }
+                          setNewOptKey('');
+                          setNewOptVal('');
+                        }}
+                      >
+                        {t('store.optRawAdd')}
+                      </button>
+                    </div>
+                  )}
+
+                  <div class="row between">
+                    <span class="small muted">{t('store.optFooterHint')}</span>
+                    <button class="primary" disabled={busy} onClick={() => void saveScriptOpts()}>
+                      {t('store.optSaveBtn')}
+                    </button>
+                  </div>
+                </>
               )}
 
-              <div class="row between">
-                <span class="small muted">{t('store.optFooterHint')}</span>
-                <button class="primary" disabled={busy} onClick={() => void saveScriptOpts()}>
-                  {t('store.optSaveBtn')}
-                </button>
-              </div>
+              {optTab === 'shortcuts' && kbData && (
+                <div class="stack">
+                  {(kbData.bindings || []).length === 0 ? (
+                    <div class="small muted">{t('store.kbEmpty')}</div>
+                  ) : (
+                    (kbData.bindings || []).map((b) => {
+                      const d = kbDraft[b.command] || { key: b.effectiveKey || b.defaultKey, disabled: b.disabled };
+                      const isRec = recordingCmd === b.command;
+                      const nk = d.disabled ? '' : normalizeKeyToken(d.key);
+                      const extHits = nk ? (kbData.occupied?.[nk] || []) : [];
+                      const intraHits = nk
+                        ? (kbData.bindings || []).filter(
+                            (other) => other.command !== b.command && !kbDraft[other.command]?.disabled && normalizeKeyToken(kbDraft[other.command]?.key || other.defaultKey) === nk,
+                          )
+                        : [];
+                      const isCustom = d.disabled || normalizeKeyToken(d.key) !== normalizeKeyToken(b.defaultKey);
+                      return (
+                        <div key={b.command} class="stack" style={{ padding: '10px 0', borderBottom: '1px solid var(--border)', gap: '6px' }}>
+                          <div class="row between" style={{ gap: '10px', flexWrap: 'wrap' }}>
+                            <div class="stack" style={{ gap: '3px', flex: '1 1 240px' }}>
+                              <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                                <strong>{cleanBindingLabel(b, locale)}</strong>
+                                {b.mode === 'hold' && <span class="badge ok">{t('store.kbHoldBadge')}</span>}
+                                {d.disabled && <span class="badge warn">{t('store.kbDisabledBadge')}</span>}
+                                {!d.disabled && isCustom && <span class="badge">{t('store.kbCustomBadge')}</span>}
+                              </div>
+                              {isPro && <code class="small muted">{b.command}</code>}
+                            </div>
+                            <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                              {isPro ? (
+                                <input
+                                  type="text"
+                                  disabled={d.disabled}
+                                  style={{ width: '130px', fontFamily: 'monospace', fontSize: '12.5px' }}
+                                  value={d.disabled ? '' : d.key}
+                                  onInput={(e) => {
+                                    setKbDraft({ ...kbDraft, [b.command]: { key: (e.target as HTMLInputElement).value, disabled: false } });
+                                    setKbPreviewDiff(null);
+                                  }}
+                                />
+                              ) : (
+                                <code class="badge" style={{ fontFamily: 'monospace', fontSize: '12.5px', padding: '5px 10px' }}>
+                                  {d.disabled ? '—' : d.key}
+                                </code>
+                              )}
+                              <button
+                                type="button"
+                                class={isRec ? 'primary' : ''}
+                                disabled={busy}
+                                onClick={() => setRecordingCmd(isRec ? null : b.command)}
+                              >
+                                {isRec ? t('store.kbRecording') : t('store.kbRecord')}
+                              </button>
+                              {isRec && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setKbDraft({ ...kbDraft, [b.command]: { key: 'MBTN_RIGHT', disabled: false } });
+                                    setRecordingCmd(null);
+                                    setKbPreviewDiff(null);
+                                  }}
+                                >
+                                  {t('store.kbMbtnRight')}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => {
+                                  setKbDraft({ ...kbDraft, [b.command]: { key: d.key || b.defaultKey, disabled: !d.disabled } });
+                                  setKbPreviewDiff(null);
+                                }}
+                              >
+                                {d.disabled ? t('store.kbEnable') : t('store.kbDisable')}
+                              </button>
+                              {isCustom && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setKbDraft({ ...kbDraft, [b.command]: { key: b.defaultKey, disabled: false } });
+                                    setKbPreviewDiff(null);
+                                  }}
+                                >
+                                  {t('store.kbReset')}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          {(extHits.length > 0 || intraHits.length > 0) && (
+                            <div class="banner err small" style={{ padding: '6px 10px' }}>
+                              {extHits.map((c, idx) => (
+                                <div key={`e-${idx}`}>
+                                  {c.source === 'user-input-conf'
+                                    ? t('store.kbConflictUser', { cmd: c.command || '' })
+                                    : t('store.kbConflictPlugin', { owner: !isPro && pkgById[c.owner] ? pickPkgText(pkgById[c.owner], locale).name : c.owner })}
+                                </div>
+                              ))}
+                              {intraHits.map((other) => (
+                                <div key={`i-${other.command}`}>
+                                  {t('store.kbConflictPlugin', { owner: cleanBindingLabel(other, locale) })}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+
+                  {kbPreviewDiff !== null && (
+                    isPro ? (
+                      <DiffView diff={kbPreviewDiff || ''} title={t('store.modalInputDiff')} />
+                    ) : (
+                      <details class="disclosure">
+                        <summary>▸ {t('mpvconf.showRawDiff')}</summary>
+                        <div style={{ marginTop: '8px' }}>
+                          <DiffView diff={kbPreviewDiff || ''} title={t('store.modalInputDiff')} />
+                        </div>
+                      </details>
+                    )
+                  )}
+
+                  <div class="row between" style={{ paddingTop: '6px' }}>
+                    <span class="small muted">{t('store.kbFooterHint')}</span>
+                    <div class="row">
+                      <button type="button" disabled={busy} onClick={() => void submitKeybindings(false, true)}>
+                        {t('store.kbResetAll')}
+                      </button>
+                      {kbPreviewDiff === null ? (
+                        <button type="button" class="primary" disabled={busy} onClick={() => void submitKeybindings(true)}>
+                          {t('store.kbSavePreview')}
+                        </button>
+                      ) : (
+                        <button type="button" class="primary" disabled={busy} onClick={() => void submitKeybindings(false)}>
+                          {t('store.kbSaveConfirm')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1448,7 +1848,32 @@ export default function StorePanel({
                 })}
               </div>
 
-              {(pendingPlan.resp.managedDiff || pendingPlan.resp.inputConfDiff) && (
+              {pendingPlan.resp.scriptOptsDiffs && pendingPlan.resp.scriptOptsDiffs.length > 0 && (
+                <div class="card inset stack" style={{ gap: '6px' }}>
+                  <strong class="small">{t('store.modalRecipeOptsTitle')}</strong>
+                  {pendingPlan.resp.scriptOptsDiffs.map((sd) => {
+                    const pkgMeta = pkgById[sd.packageId];
+                    const pkgLabel = (!isPro && pkgMeta) ? pickPkgText(pkgMeta, locale).name : sd.packageId;
+                    return (
+                      <div key={sd.packageId} class="stack" style={{ gap: '4px' }}>
+                        <div class="small"><strong>{pkgLabel}</strong>{isPro ? ` (${sd.file})` : ''}</div>
+                        {(sd.changes || []).filter((c) => c.status !== 'already-set').map((c) => (
+                          <div key={`${c.packageId}-${c.key}`} class="row between small">
+                            <code>{c.key}</code>
+                            {c.status === 'preserved-user' ? (
+                              <span class="badge warn">{t('store.modalRecipeOptsPreserved', { cur: c.existingValue || '' })}</span>
+                            ) : (
+                              <span class="badge ok">{t('store.modalRecipeOptsSet', { val: c.value })}</span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {(pendingPlan.resp.managedDiff || pendingPlan.resp.inputConfDiff || (pendingPlan.resp.scriptOptsDiffs || []).some((d) => d.diff)) && (
                 isPro ? (
                   <>
                     {pendingPlan.resp.managedDiff && (
@@ -1457,6 +1882,9 @@ export default function StorePanel({
                     {pendingPlan.resp.inputConfDiff && (
                       <DiffView diff={pendingPlan.resp.inputConfDiff} title={t('store.modalInputDiff')} />
                     )}
+                    {(pendingPlan.resp.scriptOptsDiffs || []).filter((d) => d.diff).map((d) => (
+                      <DiffView key={d.file} diff={d.diff} title={d.file} />
+                    ))}
                   </>
                 ) : (
                   <details class="disclosure">
@@ -1468,6 +1896,9 @@ export default function StorePanel({
                       {pendingPlan.resp.inputConfDiff && (
                         <DiffView diff={pendingPlan.resp.inputConfDiff} title={t('store.modalInputDiff')} />
                       )}
+                      {(pendingPlan.resp.scriptOptsDiffs || []).filter((d) => d.diff).map((d) => (
+                        <DiffView key={d.file} diff={d.diff} title={d.file} />
+                      ))}
                     </div>
                   </details>
                 )

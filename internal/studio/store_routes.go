@@ -1,6 +1,7 @@
 package studio
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
@@ -9,10 +10,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvconf"
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvipc"
 	"github.com/BeingNoAbility/mpvhub/pkg/registry"
+	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
 )
 
 var reSafeScriptOptName = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
@@ -23,6 +28,7 @@ func (s *Server) registerStoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/store/plan", s.adminGuard.RequireAuth(s.handleStorePlan, true))
 	mux.HandleFunc("/api/admin/store/apply", s.adminGuard.RequireAuth(s.handleStoreApply, true))
 	mux.HandleFunc("/api/admin/store/script-opts", s.adminGuard.RequireAuth(s.handleStoreScriptOpts, false))
+	mux.HandleFunc("/api/admin/store/keybindings", s.adminGuard.RequireAuth(s.handleStoreKeybindings, false))
 	mux.HandleFunc("/api/admin/store/taps", s.adminGuard.RequireAuth(s.handleStoreTaps, true))
 	mux.HandleFunc("/api/admin/store/share/export", s.adminGuard.RequireAuth(s.handleStoreShareExport, false))
 }
@@ -192,6 +198,7 @@ func (s *Server) handleStorePlan(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.TogglePackageID) != "" && req.ToggleEnabled != nil {
 		plan, err := registry.PlanToggle(lf, strings.TrimSpace(req.TogglePackageID), *req.ToggleEnabled, registry.PlanContext{
 			UserInputKeys: userInputKeys,
+			Keybindings:   registry.LoadKeybindings(env.ConfigDir),
 		})
 		if err != nil {
 			writeJSONResp(w, http.StatusConflict, map[string]string{"error": err.Error()})
@@ -218,6 +225,7 @@ func (s *Server) handleStorePlan(w http.ResponseWriter, r *http.Request) {
 		MpvVersion:    mpvVer,
 		MpvhubVersion: registry.AppVersion,
 		UserInputKeys: userInputKeys,
+		Keybindings:   registry.LoadKeybindings(env.ConfigDir),
 	}
 	if req.UpgradeAll {
 		plan, _, err = registry.PlanUpgradeAll(eff.Index, lf, runtime.GOOS, runtime.GOARCH, pctx)
@@ -249,13 +257,25 @@ func (s *Server) handleStorePlan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mDiff, iDiff := computePlanDiffs(env.ConfigDir, lf, eff.Index, plan)
+	scriptOptsDiffs, soWarns, soErr := registry.ComputeScriptOptsDefaultsDiffs(env.ConfigDir, lf, eff.Index, plan)
+	if soErr != nil {
+		writeJSONResp(w, http.StatusUnprocessableEntity, map[string]any{
+			"error":       soErr.Error(),
+			"previewOnly": eff.PreviewOnly,
+		})
+		return
+	}
+	if len(soWarns) > 0 {
+		plan.Warnings = append(plan.Warnings, soWarns...)
+	}
 	writeJSONResp(w, http.StatusOK, map[string]any{
-		"plan":          plan,
-		"expired":       eff.Expired,
-		"freezeWarning": eff.FreezeWarning,
-		"previewOnly":   eff.PreviewOnly,
-		"managedDiff":   mDiff,
-		"inputConfDiff": iDiff,
+		"plan":            plan,
+		"expired":         eff.Expired,
+		"freezeWarning":   eff.FreezeWarning,
+		"previewOnly":     eff.PreviewOnly,
+		"managedDiff":     mDiff,
+		"inputConfDiff":   iDiff,
+		"scriptOptsDiffs": scriptOptsDiffs,
 	})
 }
 
@@ -321,6 +341,7 @@ func (s *Server) handleStoreApply(w http.ResponseWriter, r *http.Request) {
 			MpvVersion:    mpvVer,
 			MpvhubVersion: registry.AppVersion,
 			UserInputKeys: mpvconf.ParseUserInputKeys(inputRaw),
+			Keybindings:   registry.LoadKeybindings(env.ConfigDir),
 		}
 		if req.UpgradeAll {
 			plan, _, err = registry.PlanUpgradeAll(eff.Index, lf, runtime.GOOS, runtime.GOARCH, pctx)
@@ -518,6 +539,7 @@ func (s *Server) handleStoreScriptOpts(w http.ResponseWriter, r *http.Request) {
 				writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 				return
 			}
+			prevKV, _ := mpvconf.ParseScriptOpts(curRaw)
 			nextRaw := mpvconf.UpdateScriptOpts(curRaw, cleanUpdates)
 			snapRoot := mpvconf.SnapshotsDir(env.ConfigDir)
 			newRev, conflict, werr := mpvconf.AtomicWriteWithCASMode(env.ConfigDir, confPath, snapRoot, "script-opts-"+optName, nextRaw, req.ExpectedRevision, forceMode, hasSecrets)
@@ -532,12 +554,307 @@ func (s *Server) handleStoreScriptOpts(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
+			// Compute changed non-secret keys for live IPC push (STRICTLY never push secret fields!).
+			livePush := make(map[string]string)
+			secretChanged := len(clearSet) > 0
+			for k, v := range cleanUpdates {
+				if secretKeys[k] || clearSet[k] || registry.IsSensitiveScriptOptKeyName(k) {
+					secretChanged = true
+					continue
+				}
+				prevVal, existed := prevKV[k]
+				if !existed || strings.TrimSpace(prevVal) != v {
+					livePush[k] = v
+				}
+			}
+			liveUpdated := 0
+			if len(livePush) > 0 {
+				liveUpdated = s.broadcastScriptOptsToMpv(r.Context(), env.ConfigDir, optName, livePush)
+			}
+
 			// If any live L3 ext-v1 extension shares this exact canonical script-opts/*.conf, broadcast reload immediately.
 			_, _ = s.broadcastReloadForConfigPath(r.Context(), confPath, "")
 
 			form, _ := registry.DiscoverScriptOptsForm(env.ConfigDir, pkgPtr, lockedPtr)
 			form.FileRevision = newRev
+			form.LiveUpdatedWindows = liveUpdated
+			form.SecretSavedRequiresRestart = secretChanged
 			writeJSONResp(w, http.StatusOK, form)
+		}, true)(w, r)
+
+	default:
+		writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+	}
+}
+
+func canonicalConfigDir(dir string) string {
+	d := strings.TrimSpace(dir)
+	if d == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(d); err == nil {
+		d = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(d); err == nil {
+		d = resolved
+	}
+	return filepath.Clean(d)
+}
+
+func hasCtrlByte(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// broadcastScriptOptsToMpv pushes changed non-secret script-opts keys live to all running mpv windows
+// sharing the exact canonical MpvConfigDir via `change-list script-opts append <name>-<key>=<val>`
+// plus a trailing `script-message mpvhub-script-opts-updated <name>` notification.
+func (s *Server) broadcastScriptOptsToMpv(ctx context.Context, configDir, optName string, updates map[string]string) int {
+	if len(updates) == 0 || optName == "" || hasCtrlByte(optName) {
+		return 0
+	}
+	targetCanon := canonicalConfigDir(configDir)
+	if targetCanon == "" {
+		return 0
+	}
+	listCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+	wins, err := runtimehub.ListWindows(listCtx, s.runtimeDir)
+	cancel()
+	if err != nil || len(wins) == 0 {
+		return 0
+	}
+	var keys []string
+	for k, v := range updates {
+		if k == "" || hasCtrlByte(k) || hasCtrlByte(v) {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	if len(keys) == 0 {
+		return 0
+	}
+	updated := 0
+	for _, win := range wins {
+		if strings.TrimSpace(win.MpvSocket) == "" {
+			continue
+		}
+		if canonicalConfigDir(win.MpvConfigDir) != targetCanon {
+			continue
+		}
+		wctx, wcancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+		client, cerr := mpvipc.Connect(wctx, win.MpvSocket)
+		if cerr != nil {
+			wcancel()
+			continue
+		}
+		ok := true
+		for _, k := range keys {
+			entry := optName + "-" + k + "=" + updates[k]
+			if _, cmdErr := client.Command(wctx, []any{"change-list", "script-opts", "append", entry}); cmdErr != nil {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			_, _ = client.Command(wctx, []any{"script-message", "mpvhub-script-opts-updated", optName})
+			updated++
+		}
+		client.Close()
+		wcancel()
+	}
+	return updated
+}
+
+// broadcastLocaleToMpv pushes user-data/mpvhub-locale to all running mpv windows sharing configDir.
+func (s *Server) broadcastLocaleToMpv(ctx context.Context, configDir, locale string) int {
+	if strings.TrimSpace(locale) == "" || hasCtrlByte(locale) {
+		return 0
+	}
+	targetCanon := canonicalConfigDir(configDir)
+	if targetCanon == "" {
+		return 0
+	}
+	listCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+	wins, err := runtimehub.ListWindows(listCtx, s.runtimeDir)
+	cancel()
+	if err != nil || len(wins) == 0 {
+		return 0
+	}
+	updated := 0
+	for _, win := range wins {
+		if strings.TrimSpace(win.MpvSocket) == "" {
+			continue
+		}
+		if canonicalConfigDir(win.MpvConfigDir) != targetCanon {
+			continue
+		}
+		wctx, wcancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+		client, cerr := mpvipc.Connect(wctx, win.MpvSocket)
+		if cerr != nil {
+			wcancel()
+			continue
+		}
+		if err := client.SetProperty(wctx, "user-data/mpvhub-locale", locale); err == nil {
+			updated++
+		}
+		client.Close()
+		wcancel()
+	}
+	return updated
+}
+
+func (s *Server) handleStoreKeybindings(w http.ResponseWriter, r *http.Request) {
+	env, _ := s.resolveEnvAndCaps(r.Context())
+	switch r.Method {
+	case http.MethodGet:
+		pkgID := strings.TrimSpace(r.URL.Query().Get("packageId"))
+		if pkgID == "" {
+			writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "missing_package_id"})
+			return
+		}
+		lf := registry.LoadLockfile(env.ConfigDir)
+		if _, ok := lf.Packages[pkgID]; !ok {
+			writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "package_not_installed"})
+			return
+		}
+		kb := registry.LoadKeybindings(env.ConfigDir)
+		inputRaw, rev, _ := mpvconf.ReadFileWithRevision(filepath.Join(env.ConfigDir, "input.conf"))
+		userKeys := mpvconf.ParseUserInputKeys(inputRaw)
+		bindings, occupied := registry.ResolvePackageBindings(pkgID, lf, kb, userKeys)
+		writeJSONResp(w, http.StatusOK, map[string]any{
+			"packageId":         pkgID,
+			"bindings":          bindings,
+			"occupied":          occupied,
+			"inputConfRevision": rev,
+		})
+
+	case http.MethodPost:
+		s.adminGuard.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				PackageID string                                 `json:"packageId"`
+				Overrides map[string]registry.KeybindingOverride `json:"overrides,omitempty"`
+				ResetAll  bool                                   `json:"resetAll,omitempty"`
+				DryRun    bool                                   `json:"dryRun,omitempty"`
+			}
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
+				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+				return
+			}
+			pkgID := strings.TrimSpace(req.PackageID)
+			if pkgID == "" {
+				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "missing_package_id"})
+				return
+			}
+
+			s.writeMu.Lock()
+			defer s.writeMu.Unlock()
+
+			lf := registry.LoadLockfile(env.ConfigDir)
+			lp, ok := lf.Packages[pkgID]
+			if !ok {
+				writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "package_not_installed"})
+				return
+			}
+
+			allowedCmds := make(map[string]string, len(lp.InputBindings))
+			for _, b := range lp.InputBindings {
+				allowedCmds[mpvconf.NormalizeBindingCommand(b.Command)] = strings.TrimSpace(b.Key)
+			}
+
+			kb := registry.LoadKeybindings(env.ConfigDir)
+			if kb.Overrides == nil {
+				kb.Overrides = make(map[string]map[string]registry.KeybindingOverride)
+			}
+			if req.ResetAll {
+				delete(kb.Overrides, pkgID)
+			} else {
+				nextPkgOv := make(map[string]registry.KeybindingOverride)
+				for rawCmd, ov := range req.Overrides {
+					normCmd := mpvconf.NormalizeBindingCommand(rawCmd)
+					defKey, exists := allowedCmds[normCmd]
+					if !exists {
+						writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "unknown_binding_command: " + rawCmd})
+						return
+					}
+					if ov.Disabled {
+						nextPkgOv[normCmd] = registry.KeybindingOverride{Disabled: true}
+						continue
+					}
+					k := strings.TrimSpace(ov.Key)
+					if k == "" || mpvconf.NormalizeKeyToken(k) == mpvconf.NormalizeKeyToken(defKey) {
+						continue
+					}
+					if !mpvconf.IsValidManagedKey(k) {
+						writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_hotkey: " + k})
+						return
+					}
+					nextPkgOv[normCmd] = registry.KeybindingOverride{Key: k, Disabled: false}
+				}
+				if len(nextPkgOv) == 0 {
+					delete(kb.Overrides, pkgID)
+				} else {
+					kb.Overrides[pkgID] = nextPkgOv
+				}
+			}
+
+			normKB, verr := registry.ValidateAndNormalizeKeybindings(kb)
+			if verr != nil {
+				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": verr.Error()})
+				return
+			}
+
+			inputPath := filepath.Join(env.ConfigDir, "input.conf")
+			curInputRaw, _, _ := mpvconf.ReadFileWithRevision(inputPath)
+			_, _, nextInputRaw, rerr := registry.RecomputeManagedConfigsWithKeybindings(env.ConfigDir, lf, nil, normKB)
+			if rerr != nil {
+				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": rerr.Error()})
+				return
+			}
+			inputDiff := mpvconf.ComputeUnifiedDiff(string(curInputRaw), string(nextInputRaw), "input.conf")
+			userKeys := mpvconf.ParseUserInputKeys(curInputRaw)
+			bindings, occupied := registry.ResolvePackageBindings(pkgID, lf, normKB, userKeys)
+
+			if req.DryRun {
+				writeJSONResp(w, http.StatusOK, map[string]any{
+					"ok":            true,
+					"dryRun":        true,
+					"packageId":     pkgID,
+					"inputConfDiff": inputDiff,
+					"bindings":      bindings,
+					"occupied":      occupied,
+				})
+				return
+			}
+
+			if _, serr := mpvconf.CreateSnapshot(env.ConfigDir, "", "keybindings-save", []string{"input.conf", registry.KeybindingsRelPath}); serr != nil {
+				writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": serr.Error()})
+				return
+			}
+			if serr := registry.SaveKeybindings(env.ConfigDir, normKB); serr != nil {
+				writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": serr.Error()})
+				return
+			}
+			if string(nextInputRaw) != string(curInputRaw) {
+				if _, werr := mpvconf.AtomicWriteFile(inputPath, nextInputRaw); werr != nil {
+					writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": werr.Error()})
+					return
+				}
+			}
+			_, nextRev, _ := mpvconf.ReadFileWithRevision(inputPath)
+			s.adminSSE.Publish("store.changed", map[string]any{"lockfile": lf})
+			writeJSONResp(w, http.StatusOK, map[string]any{
+				"ok":                true,
+				"packageId":         pkgID,
+				"inputConfDiff":     inputDiff,
+				"bindings":          bindings,
+				"occupied":          occupied,
+				"inputConfRevision": nextRev,
+			})
 		}, true)(w, r)
 
 	default:
