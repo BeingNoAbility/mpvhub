@@ -18,6 +18,8 @@ import (
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/config"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/dandan"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/match"
+	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/osd"
+	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/security"
 )
 
 // SecretFieldState reports write-only credential status without ever exposing plaintext values.
@@ -368,8 +370,10 @@ func (e *Engine) buildLiveStateLocked() LiveStateSnapshot {
 	if e.commentsState.EpisodeID != nil {
 		epID = *e.commentsState.EpisodeID
 	}
+	// Keep Admin Schema Config.DanmakuOffsetSec as the global base offset so per-episode officialShiftSec
+	// never leaks back into uvu_plugin.json on Save. Effective session offset is exposed via OffsetSec/statusItems.
 	cfgCopy := e.cfg
-	cfgCopy.DanmakuOffsetSec = config.ClampOffsetSec(e.sessionOffsetSec)
+	cfgCopy.DanmakuOffsetSec = config.ClampOffsetSec(e.cfg.DanmakuOffsetSec)
 
 	return LiveStateSnapshot{
 		DisplayName:         display,
@@ -410,6 +414,8 @@ func (e *Engine) ApplyLiveDanmakuTune(ctx context.Context, patch DanmakuTunePatc
 		}
 		needRefresh := false
 		toggledEnable := false
+		chConvertChanged := false
+		hudFontChanged := false
 
 		if patch.DanmakuEnabled != nil && e.cfg.DanmakuEnabled != *patch.DanmakuEnabled {
 			e.cfg.DanmakuEnabled = *patch.DanmakuEnabled
@@ -421,12 +427,21 @@ func (e *Engine) ApplyLiveDanmakuTune(ctx context.Context, patch DanmakuTunePatc
 			e.cfg.DanmakuOpacity = v
 			needRefresh = true
 		}
-		if patch.DanmakuFontName != nil && strings.TrimSpace(*patch.DanmakuFontName) != "" {
-			e.cfg.DanmakuFontName = strings.TrimSpace(*patch.DanmakuFontName)
+		if patch.DanmakuFontName != nil {
+			v := strings.TrimSpace(*patch.DanmakuFontName)
+			if v == "" {
+				v = config.DefaultFontNameForOS()
+			}
+			e.cfg.DanmakuFontName = v
 			needRefresh = true
 		}
-		if patch.HUDFontName != nil && strings.TrimSpace(*patch.HUDFontName) != "" {
-			e.cfg.HUDFontName = strings.TrimSpace(*patch.HUDFontName)
+		if patch.HUDFontName != nil {
+			v := strings.TrimSpace(*patch.HUDFontName)
+			if v == "" {
+				v = e.cfg.DanmakuFontName
+			}
+			e.cfg.HUDFontName = v
+			hudFontChanged = true
 		}
 		if patch.DanmakuFontSize != nil {
 			v := math.Max(12, math.Min(96, *patch.DanmakuFontSize))
@@ -493,23 +508,33 @@ func (e *Engine) ApplyLiveDanmakuTune(ctx context.Context, patch DanmakuTunePatc
 		if patch.DanmakuChConvert != nil {
 			v := *patch.DanmakuChConvert
 			if v >= 0 && v <= 2 {
+				if e.cfg.DanmakuChConvert != v {
+					chConvertChanged = true
+				}
 				e.cfg.DanmakuChConvert = v
+				if svc := e.svc(); svc != nil && svc.dandan != nil {
+					svc.dandan.SetChConvert(v)
+				}
 				needRefresh = true
 			}
 		}
 		if patch.DanmakuOffsetSec != nil {
-			e.sessionOffsetSec = config.ClampOffsetSec(*patch.DanmakuOffsetSec)
-			e.cfg.DanmakuOffsetSec = e.sessionOffsetSec
+			baseOffset := config.ClampOffsetSec(*patch.DanmakuOffsetSec)
+			e.cfg.DanmakuOffsetSec = baseOffset
+			e.sessionOffsetSec = config.ClampOffsetSec(baseOffset + e.officialShiftSec)
 			needRefresh = true
 		}
 		if patch.CommentsAutoPause != nil {
 			e.cfg.CommentsAutoPause = *patch.CommentsAutoPause
 		}
 
+		if hudFontChanged && e.hudMode != osd.HUDNone {
+			e.renderHUD(runCtx)
+		}
 		if needRefresh {
 			e.prepared = nil
 			e.assDirty = true
-			if toggledEnable {
+			if toggledEnable || chConvertChanged {
 				e.refreshRenderMode(runCtx)
 			} else if e.renderMode == RenderModeOSDPos {
 				e.renderDanmakuOSDFrame(runCtx)
@@ -537,26 +562,24 @@ func (e *Engine) ReloadConfigFromFile(ctx context.Context, configPath string) (L
 		if e.cfg.CacheDir != "" && newCfg.CacheDir == "" {
 			newCfg.CacheDir = e.cfg.CacheDir
 		}
-		netChanged := newCfg.NetworkProxyURL != e.cfg.NetworkProxyURL ||
-			newCfg.DandanplayUseProxy != e.cfg.DandanplayUseProxy ||
-			newCfg.DandanplayProxyURL != e.cfg.DandanplayProxyURL ||
-			newCfg.DandanplayProxyAPIKey != e.cfg.DandanplayProxyAPIKey ||
-			newCfg.DandanplayAppID != e.cfg.DandanplayAppID ||
-			newCfg.DandanplayAppSecret != e.cfg.DandanplayAppSecret ||
-			newCfg.BangumiSourcePreset != e.cfg.BangumiSourcePreset ||
-			newCfg.BangumiGatewayURL != e.cfg.BangumiGatewayURL ||
-			newCfg.BangumiGatewayAPIKey != e.cfg.BangumiGatewayAPIKey
-		e.cfg = newCfg
-		if netChanged {
-			e.dandan = dandan.NewClient(newCfg)
-			e.catalog = bangumi.NewHTTPCatalog(newCfg)
-			e.comments = bangumi.NewHTTPCommentClient(newCfg)
-			e.resolver = bangumi.NewStandaloneResolver(e.catalog, e.comments, e.cache)
+		// Compare against e.servicesCfg (the config last used to build e.services), NOT e.cfg,
+		// so prior Live Tune mutations to e.cfg can never mask a required client rebuild.
+		if serviceConfigChanged(e.servicesCfg, newCfg) {
+			var reuseCache *bangumi.LocalCache
+			if prev := e.svc(); prev != nil && newCfg.CacheDir == e.servicesCfg.CacheDir {
+				reuseCache = prev.cache
+			}
+			e.services.Store(newServiceBundle(newCfg, reuseCache))
+			e.servicesCfg = newCfg
 		}
-		e.sessionOffsetSec = config.ClampOffsetSec(newCfg.DanmakuOffsetSec)
+		e.cfg = newCfg
+		e.sessionOffsetSec = config.ClampOffsetSec(newCfg.DanmakuOffsetSec + e.officialShiftSec)
 		e.prepared = nil
 		e.assDirty = true
 		e.refreshRenderMode(runCtx)
+		if e.hudMode != osd.HUDNone {
+			e.renderHUD(runCtx)
+		}
 		e.syncDebugState(runCtx, true)
 		e.notifyObserver("anime.state")
 		snap = e.buildLiveStateLocked()
@@ -644,8 +667,8 @@ func ValidateAndRenderConfig(req AdminValidateRequest) AdminValidateResult {
 		errs = append(errs, msg)
 	}
 
-	if base.DanmakuOpacity < 0 || base.DanmakuOpacity > 1 {
-		addErr("danmakuOpacity", "不透明度必须在 0.0 到 1.0 之间")
+	if base.DanmakuOpacity <= 0 || base.DanmakuOpacity > 1 {
+		addErr("danmakuOpacity", "不透明度必须在 0.05 到 1.0 之间（必须大于 0）")
 	}
 	if base.DanmakuFontSize < 12 || base.DanmakuFontSize > 96 {
 		addErr("danmakuFontSize", "字号必须在 12 到 96 之间")
@@ -673,6 +696,24 @@ func ValidateAndRenderConfig(req AdminValidateRequest) AdminValidateResult {
 			addErr("networkProxyUrl", "代理地址必须为 http://host:port 或 socks5://host:port（禁止携带账号密码）")
 		} else {
 			base.NetworkProxyURL = norm
+		}
+	}
+	base.DandanplayProxyURL = strings.TrimSpace(base.DandanplayProxyURL)
+	if base.DandanplayProxyURL != "" {
+		if err := dandan.ValidateEndpointURL(base.DandanplayProxyURL, base.DanmakuAllowInsecureHTTP); err != nil {
+			addErr("dandanplayProxyUrl", fmt.Sprintf("弹弹play 代理地址不合法：%v", err))
+		}
+	}
+	base.BangumiGatewayURL = strings.TrimSpace(base.BangumiGatewayURL)
+	if base.BangumiGatewayURL != "" {
+		if err := dandan.ValidateEndpointURL(base.BangumiGatewayURL, base.DanmakuAllowInsecureHTTP); err != nil {
+			addErr("bangumiGatewayUrl", fmt.Sprintf("Bangumi 网关地址不合法：%v", err))
+		}
+	}
+	base.DandanplayBaseURL = strings.TrimSpace(base.DandanplayBaseURL)
+	if base.DandanplayBaseURL != "" {
+		if err := dandan.ValidateEndpointURL(base.DandanplayBaseURL, base.DanmakuAllowInsecureHTTP); err != nil {
+			addErr("dandanplayBaseUrl", fmt.Sprintf("弹弹play 接口地址不合法：%v", err))
 		}
 	}
 	switch strings.ToUpper(strings.TrimSpace(base.BangumiSourcePreset)) {
@@ -753,24 +794,33 @@ func (e *Engine) ExecuteExtensionAction(ctx context.Context, act ExtensionAction
 func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest) AdminActionResult {
 	switch req.ActionID {
 	case "clear_cache":
-		if e.cache != nil {
-			e.cache.Clear()
+		if svc := e.svc(); svc != nil {
+			if svc.cache != nil {
+				svc.cache.Clear()
+			}
+			if svc.dandan != nil {
+				svc.dandan.ClearCache()
+			}
+			if clearer, ok := svc.catalog.(interface{ ClearCache() }); ok {
+				clearer.ClearCache()
+			}
+			if clearer, ok := svc.comments.(interface{ ClearCache() }); ok {
+				clearer.ClearCache()
+			}
 		}
 		_ = e.runSync(ctx, func() {
-			e.commentsState.SubjectID = nil
-			e.commentsState.EpisodeID = nil
-			e.commentsState.SubjectTitle = ""
-			e.commentsState.EpisodeTitle = ""
-			e.commentsState.EpisodeSort = nil
-			e.commentsState.Conflict = false
-			e.commentsState.ErrorText = ""
-			e.commentsState.Threads = nil
-			e.commentsState.Reviews = nil
-			e.rawThreads = nil
+			runCtx := e.runCtx
+			if runCtx == nil {
+				runCtx = ctx
+			}
+			e.resetCommentsStateForAutoClearLocked()
+			if e.currentPath != "" && e.cfg.BangumiCommentsEnabled {
+				e.reloadCommentsAttribution(runCtx)
+			}
 		})
 		return AdminActionResult{
 			OK:            true,
-			Message:       "已清空本地弹幕与 Bangumi 条目匹配缓存",
+			Message:       "已清空本地弹幕与 Bangumi 缓存并重新触发归属",
 			RefreshSchema: true,
 		}
 
@@ -779,8 +829,7 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 		if err != nil {
 			return AdminActionResult{OK: false, Message: err.Error()}
 		}
-		proxyURL := snap.Config.NetworkProxyURL
-		targetURL := snap.Config.BangumiOfficialBaseURL
+		draftCfg := snap.Config
 		if req.DraftValues != nil {
 			if rawProxy, ok := req.DraftValues["networkProxyUrl"].(string); ok {
 				if strings.TrimSpace(rawProxy) != "" {
@@ -794,28 +843,106 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 							},
 						}
 					}
-					proxyURL = norm
+					draftCfg.NetworkProxyURL = norm
 				} else {
-					proxyURL = ""
+					draftCfg.NetworkProxyURL = ""
 				}
 			}
-			if preset, ok := req.DraftValues["bangumiSourcePreset"].(string); ok && strings.EqualFold(strings.TrimSpace(preset), "GATEWAY") {
-				if gw, ok2 := req.DraftValues["bangumiGatewayUrl"].(string); ok2 && strings.TrimSpace(gw) != "" {
-					targetURL = strings.TrimSpace(gw)
+			if preset, ok := req.DraftValues["bangumiSourcePreset"].(string); ok && strings.TrimSpace(preset) != "" {
+				draftCfg.BangumiSourcePreset = strings.ToUpper(strings.TrimSpace(preset))
+			}
+			if gw, ok := req.DraftValues["bangumiGatewayUrl"].(string); ok {
+				draftCfg.BangumiGatewayURL = strings.TrimSpace(gw)
+			}
+			if gwKey, ok := req.DraftValues["bangumiGatewayApiKey"].(string); ok && strings.TrimSpace(gwKey) != "" {
+				draftCfg.BangumiGatewayAPIKey = strings.TrimSpace(gwKey)
+			}
+			if offBase, ok := req.DraftValues["bangumiOfficialBaseUrl"].(string); ok && strings.TrimSpace(offBase) != "" {
+				draftCfg.BangumiOfficialBaseURL = strings.TrimSpace(offBase)
+			}
+			if useProxy, ok := req.DraftValues["dandanplayUseProxy"].(bool); ok {
+				draftCfg.DandanplayUseProxy = useProxy
+			}
+			if dProxy, ok := req.DraftValues["dandanplayProxyUrl"].(string); ok {
+				draftCfg.DandanplayProxyURL = strings.TrimSpace(dProxy)
+			}
+			if allowInsec, ok := req.DraftValues["danmakuAllowInsecureHttpFallback"].(bool); ok {
+				draftCfg.DanmakuAllowInsecureHTTP = allowInsec
+			}
+		}
+
+		if draftCfg.DandanplayUseProxy && draftCfg.DandanplayProxyURL != "" {
+			if verr := dandan.ValidateEndpointURL(draftCfg.DandanplayProxyURL, draftCfg.DanmakuAllowInsecureHTTP); verr != nil {
+				return AdminActionResult{
+					OK:      false,
+					Message: fmt.Sprintf("弹弹play 代理地址不合法：%v", verr),
+					FieldErrors: map[string]string{
+						"dandanplayProxyUrl": fmt.Sprintf("弹弹play 代理地址不合法：%v", verr),
+					},
 				}
 			}
 		}
-		if strings.TrimSpace(targetURL) == "" {
-			targetURL = config.DefaultBangumiOfficialBase
+
+		var targetURL string
+		var targetField string
+		var useBuiltInGateway bool
+		var gatewayAPIKey string
+		preset := strings.ToUpper(strings.TrimSpace(draftCfg.BangumiSourcePreset))
+		if preset == "" || preset == "GATEWAY" {
+			builtInBase := security.BangumiGatewayAPIBaseURL()
+			gw := strings.TrimRight(strings.TrimSpace(draftCfg.BangumiGatewayURL), "/")
+			if gw != "" {
+				targetURL = gw
+				targetField = "bangumiGatewayUrl"
+				if strings.EqualFold(gw, builtInBase) {
+					useBuiltInGateway = true
+				}
+				gatewayAPIKey = strings.TrimSpace(draftCfg.BangumiGatewayAPIKey)
+				if useBuiltInGateway && gatewayAPIKey == "" {
+					gatewayAPIKey = security.GatewayAPIKey()
+				}
+			} else {
+				targetURL = builtInBase
+				useBuiltInGateway = true
+				gatewayAPIKey = strings.TrimSpace(draftCfg.BangumiGatewayAPIKey)
+				if gatewayAPIKey == "" {
+					gatewayAPIKey = security.GatewayAPIKey()
+				}
+			}
+		} else {
+			targetURL = strings.TrimRight(strings.TrimSpace(draftCfg.BangumiOfficialBaseURL), "/")
+			if targetURL == "" {
+				targetURL = config.DefaultBangumiOfficialBase
+			}
+			targetField = "bangumiOfficialBaseUrl"
 		}
-		client := config.BuildHTTPClient(4*time.Second, proxyURL)
+
+		if verr := dandan.ValidateEndpointURL(targetURL, draftCfg.DanmakuAllowInsecureHTTP); verr != nil {
+			res := AdminActionResult{
+				OK:      false,
+				Message: fmt.Sprintf("目标地址不合法：%v", verr),
+			}
+			if targetField != "" {
+				res.FieldErrors = map[string]string{targetField: fmt.Sprintf("地址不合法：%v", verr)}
+			}
+			return res
+		}
+
+		client := config.BuildHTTPClient(4*time.Second, draftCfg.NetworkProxyURL)
 		tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
 		httpReq, rerr := http.NewRequestWithContext(tctx, http.MethodHead, targetURL, nil)
 		if rerr != nil {
 			return AdminActionResult{OK: false, Message: fmt.Sprintf("无效目标地址：%v", rerr)}
 		}
-		httpReq.Header.Set("User-Agent", config.DefaultUserAgent)
+		if useBuiltInGateway {
+			httpReq.Header.Set("User-Agent", security.GatewayUserAgent())
+		} else {
+			httpReq.Header.Set("User-Agent", config.DefaultUserAgent)
+		}
+		if gatewayAPIKey != "" {
+			httpReq.Header.Set("X-API-Key", gatewayAPIKey)
+		}
 		start := time.Now()
 		resp, derr := client.Do(httpReq)
 		if derr != nil {
@@ -823,6 +950,12 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 		}
 		_ = resp.Body.Close()
 		ms := time.Since(start).Milliseconds()
+		if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+			return AdminActionResult{
+				OK:      false,
+				Message: fmt.Sprintf("连接失败：%s（HTTP %d，%dms）", targetURL, resp.StatusCode, ms),
+			}
+		}
 		return AdminActionResult{
 			OK:      true,
 			Message: fmt.Sprintf("连接成功：%s（HTTP %d，%dms）", targetURL, resp.StatusCode, ms),
@@ -1004,7 +1137,8 @@ func (e *Engine) GetReviewsPage(ctx context.Context, cursor string) (ReviewsSnap
 	pageItems := cachedPage
 	total := cachedTotal
 	if len(pageItems) == 0 {
-		fetched, fetchedTotal, ferr := e.comments.GetSubjectReviews(ctx, sid, pageSize, offset)
+		svc := e.svc()
+		fetched, fetchedTotal, ferr := svc.comments.GetSubjectReviews(ctx, sid, pageSize, offset)
 		if ferr != nil {
 			return ReviewsSnapshot{
 				Status:       "error",
@@ -1052,7 +1186,8 @@ func (e *Engine) GetReviewDetailByID(ctx context.Context, blogID int64) (*Review
 	if blogID <= 0 {
 		return nil, errors.New("invalid blogId")
 	}
-	detail, err := e.comments.GetReviewDetail(ctx, blogID)
+	svc := e.svc()
+	detail, err := svc.comments.GetReviewDetail(ctx, blogID)
 	if err != nil {
 		return nil, err
 	}
@@ -1074,19 +1209,20 @@ func (e *Engine) SearchMatch(ctx context.Context, target, keyword string) ([]Mat
 	if kw == "" {
 		return nil, errors.New("empty search keyword")
 	}
+	svc := e.svc()
 	if target == "bangumi" {
 		var res []bangumi.Candidate
 		var err error
 		if sid, perr := strconv.ParseInt(kw, 10, 64); perr == nil && sid > 0 {
 			var subj *bangumi.Candidate
-			subj, err = e.catalog.GetSubject(ctx, sid)
+			subj, err = svc.catalog.GetSubject(ctx, sid)
 			if err == nil && subj != nil {
 				res = []bangumi.Candidate{*subj}
 			}
-		} else if extCat, ok := e.catalog.(bangumi.ExtendedCatalog); ok {
+		} else if extCat, ok := svc.catalog.(bangumi.ExtendedCatalog); ok {
 			res, err = extCat.SearchWithTypes(ctx, kw, 20, []int{2, 6})
 		} else {
-			res, err = e.catalog.Search(ctx, kw, 20)
+			res, err = svc.catalog.Search(ctx, kw, 20)
 		}
 		if err != nil {
 			return nil, err
@@ -1101,7 +1237,7 @@ func (e *Engine) SearchMatch(ctx context.Context, target, keyword string) ([]Mat
 		}
 		return out, nil
 	}
-	res, err := e.dandan.SearchAnime(ctx, kw)
+	res, err := svc.dandan.SearchAnime(ctx, kw)
 	if err != nil {
 		return nil, err
 	}
@@ -1117,7 +1253,8 @@ func (e *Engine) ListMatchEpisodes(ctx context.Context, animeID int64) (string, 
 	if animeID <= 0 {
 		return "", nil, errors.New("invalid animeId")
 	}
-	bgmAnime, err := e.dandan.Bangumi(ctx, animeID)
+	svc := e.svc()
+	bgmAnime, err := svc.dandan.Bangumi(ctx, animeID)
 	if err != nil {
 		return "", nil, err
 	}
@@ -1150,6 +1287,7 @@ func (e *Engine) SelectMatch(ctx context.Context, req MatchSelectRequest) (LiveS
 		return LiveStateSnapshot{}, err
 	}
 
+	svc := e.svc()
 	safeMediaPath := SanitizeURLForStorage(mediaPath)
 	if ck == safeMediaPath && mediaPath != "" {
 		ck, _, _ = stableCacheKeyForPath(ctx, mediaPath, hashTimeout)
@@ -1162,7 +1300,7 @@ func (e *Engine) SelectMatch(ctx context.Context, req MatchSelectRequest) (LiveS
 		}
 		subjID := req.SubjectID
 		sigCopy := mctx.signals
-		attrib := e.resolver.Resolve(ctx, bangumi.AttributionRequest{
+		attrib := svc.resolver.Resolve(ctx, bangumi.AttributionRequest{
 			CacheKey:        ck,
 			FileName:        mctx.fileName,
 			EpisodeHint:     mctx.epHint,
@@ -1174,7 +1312,7 @@ func (e *Engine) SelectMatch(ctx context.Context, req MatchSelectRequest) (LiveS
 		var th []bangumi.EpisodeCommentThread
 		var lerr string
 		if attrib.EpisodeID != nil && *attrib.EpisodeID > 0 {
-			loaded, err := e.comments.GetEpisodeComments(ctx, *attrib.EpisodeID)
+			loaded, err := svc.comments.GetEpisodeComments(ctx, *attrib.EpisodeID)
 			if err != nil {
 				lerr = err.Error()
 			} else {
@@ -1187,12 +1325,22 @@ func (e *Engine) SelectMatch(ctx context.Context, req MatchSelectRequest) (LiveS
 				snap = e.buildLiveStateLocked()
 				return
 			}
+			runCtx := e.runCtx
+			if runCtx == nil {
+				runCtx = ctx
+			}
 			e.manualAttrEpoch++
 			if e.cacheKey == safeMediaPath && ck != "" {
 				e.cacheKey = ck
 			}
 			noConflict := false
 			e.applyAttributionState(attrib, th, lerr, true, &noConflict)
+			// Bidirectional linkage (Bangumi -> Dandanplay): rescue danmaku identically to OSD
+			rescueTitle := strings.TrimSpace(attrib.SubjectTitle)
+			if rescueTitle == "" {
+				rescueTitle = strings.TrimSpace(req.EpisodeTitle)
+			}
+			e.rescueDanmakuFromBangumiAsync(runCtx, e.activeFileCtx(runCtx), gen, mctx, subjID, rescueTitle)
 			e.notifyObserver("anime.comments")
 			e.notifyObserver("anime.state")
 			snap = e.buildLiveStateLocked()
@@ -1202,6 +1350,7 @@ func (e *Engine) SelectMatch(ctx context.Context, req MatchSelectRequest) (LiveS
 
 	if req.Target == "danmaku" {
 		epID := req.EpisodeID
+		epNum := req.EpisodeNum
 		epTitle := req.EpisodeTitle
 		animeTitle := req.AnimeTitle
 		animeID := req.AnimeID
@@ -1210,7 +1359,7 @@ func (e *Engine) SelectMatch(ctx context.Context, req MatchSelectRequest) (LiveS
 			if animeID <= 0 {
 				return LiveStateSnapshot{}, errors.New("missing animeId or episodeId")
 			}
-			bgmAnime, err := e.dandan.Bangumi(ctx, animeID)
+			bgmAnime, err := svc.dandan.Bangumi(ctx, animeID)
 			if err != nil || bgmAnime == nil {
 				return LiveStateSnapshot{}, fmt.Errorf("failed to resolve anime episodes: %w", err)
 			}
@@ -1226,21 +1375,14 @@ func (e *Engine) SelectMatch(ctx context.Context, req MatchSelectRequest) (LiveS
 				return LiveStateSnapshot{}, errors.New("episode_pick_required")
 			}
 			epID = loc.EpisodeID
+			if loc.EpisodeNumber != nil {
+				epNum = *loc.EpisodeNumber
+			}
 			epTitle = loc.EpisodeTitle
 		}
-		comments, err := e.dandan.Comments(ctx, epID, true)
+		bindRes, err := e.bindManualDanmakuEpisode(ctx, svc, ck, mctx, animeID, animeTitle, epID, epNum, epTitle, linkedURL)
 		if err != nil {
 			return LiveStateSnapshot{}, err
-		}
-		if e.cache != nil && ck != "" {
-			e.cache.SaveManualDanmaku(ck, bangumi.ManualDanmakuEntry{
-				EpisodeID:    epID,
-				AnimeID:      animeID,
-				AnimeTitle:   animeTitle,
-				EpisodeTitle: epTitle,
-				MatchMethod:  "MANUAL",
-				Manual:       true,
-			})
 		}
 		var snap LiveStateSnapshot
 		rerr := e.runSync(ctx, func() {
@@ -1253,17 +1395,10 @@ func (e *Engine) SelectMatch(ctx context.Context, req MatchSelectRequest) (LiveS
 				runCtx = ctx
 			}
 			e.manualDanmakuEpoch++
-			e.entries = comments
-			e.prepared = nil
-			e.assDirty = true
-			e.matchTitle = strings.TrimSpace(animeTitle + " - " + epTitle)
-			e.matchMethod = "MANUAL"
-			e.dandanAnimeTitle = animeTitle
-			e.dandanAnimeID = animeID
-			if linkedURL != "" {
-				e.dandanBangumiURL = linkedURL
+			e.applyManualDanmakuBindLocked(runCtx, bindRes, safeMediaPath, ck)
+			if bindRes.autoBangumiCleared {
+				e.notifyObserver("anime.comments")
 			}
-			e.refreshRenderMode(runCtx)
 			e.notifyObserver("anime.state")
 			snap = e.buildLiveStateLocked()
 		})

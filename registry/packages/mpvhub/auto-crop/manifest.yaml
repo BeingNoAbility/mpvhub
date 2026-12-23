@@ -9,7 +9,7 @@ l10n:
     name: 超宽屏自动去黑边
     summary: 一键识别并裁掉影片自带的上下或左右黑边，适配带鱼屏与超宽屏，再按一次无损还原
 category: script
-version: 1.0.0
+version: 1.0.1
 minMpvVersion: 0.37.0
 minMpvhubVersion: 0.2.0
 homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/auto-crop
@@ -21,9 +21,15 @@ inputBindings:
 - key: Alt+c
   command: script-message mpvhub-auto-crop-toggle
   comment: '! Video > Auto Crop Black Bars'
+  l10n:
+    zh-CN:
+      comment: 自动检测并去除画面黑边
 - key: Alt+Shift+c
   command: script-message mpvhub-auto-crop-reset
   comment: '! Video > Reset Video Crop'
+  l10n:
+    zh-CN:
+      comment: 还原原始无损画面
 optionsSchema:
 - key: auto_detect
   label: Auto Detect on Playback Start
@@ -79,13 +85,25 @@ optionsSchema:
   default: '2'
   options:
   - value: '2'
-    label: 2 px (Standard / 标准对齐)
+    label: 2 px (Standard)
+    l10n:
+      zh-CN:
+        label: 2 px（标准对齐）
   - value: '4'
     label: 4 px
+    l10n:
+      zh-CN:
+        label: 4 px
   - value: '8'
     label: 8 px
+    l10n:
+      zh-CN:
+        label: 8 px
   - value: '16'
-    label: 16 px (Macroblock / 宏块对齐)
+    label: 16 px (Macroblock)
+    l10n:
+      zh-CN:
+        label: 16 px（宏块对齐）
   l10n:
     zh-CN:
       label: 裁切像素对齐
@@ -127,16 +145,29 @@ optionsSchema:
       description: 播放下一部影片时自动清除上一部的裁切设置
 - key: osd_language
   label: On-Screen Message Language
+  description: Follow mpvhub Studio interface language automatically, or force Simplified Chinese / English
   type: select
-  default: zh-CN
+  default: auto
   options:
+  - value: auto
+    label: Follow mpvhub
+    l10n:
+      zh-CN:
+        label: 跟随 mpvhub
   - value: zh-CN
-    label: 简体中文 (zh-CN)
+    label: Simplified Chinese (zh-CN)
+    l10n:
+      zh-CN:
+        label: 简体中文 (zh-CN)
   - value: en
     label: English (en)
+    l10n:
+      zh-CN:
+        label: English (en)
   l10n:
     zh-CN:
       label: 屏幕提示语言
+      description: 自动跟随 mpvhub 界面语言，或固定使用简体中文 / English
 - key: osd_color
   label: OSD Accent Color
   type: color

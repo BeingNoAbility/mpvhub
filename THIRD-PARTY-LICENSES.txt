@@ -18,3 +18,7 @@ UvU Desktop mpv Plugin — 第三方组件与许可证 (THIRD-PARTY LICENSES)
 
 3. 弹弹play / Bangumi API
    - 用途：在线弹幕与条目/评论数据来源（第三方在线 API 服务，非开源软件库）。
+
+4. OpenCC 繁简转换词表（https://github.com/BYVoid/OpenCC）
+   - 用途：`plugins/uvu-anime/internal/danmaku/zhconv_table.go` 内嵌的零外部依赖本地繁简转换字表与词组表衍生自 OpenCC 公开词典数据。
+   - 许可证：Apache-2.0 License。

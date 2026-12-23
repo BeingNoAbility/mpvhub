@@ -231,6 +231,10 @@ func writeRPCJSON(w http.ResponseWriter, status int, payload any) {
 }
 
 func (s *RPCServer) handlePing(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "method_not_allowed"})
+		return
+	}
 	writeRPCJSON(w, http.StatusOK, map[string]any{
 		"protocolVersion": runtimehub.ProtocolVersionV1,
 		"instanceId":      s.instanceID,
@@ -266,6 +270,7 @@ func (s *RPCServer) handleAdminSchema(w http.ResponseWriter, r *http.Request) {
 			{"label": "渲染模式", "value": snap.RenderMode},
 			{"label": "已载入弹幕", "value": fmt.Sprintf("%d 条", snap.DanmakuCount)},
 			{"label": "当前匹配", "value": matchText},
+			{"label": "当前生效偏移", "value": fmt.Sprintf("%+.1fs", snap.OffsetSec)},
 		},
 		"actions": []map[string]any{
 			{"id": "test_connection", "label": "测试接口连通性", "description": "校验当前表单代理与数据源连通性", "passDraftValues": true},
@@ -306,7 +311,7 @@ func (s *RPCServer) handleAdminSchema(w http.ResponseWriter, r *http.Request) {
 						{"value": 2, "label": "转为繁体"},
 					}},
 					{"key": "danmakuBlockedKeywords", "label": "屏蔽关键词", "description": "逗号或换行分隔，支持 re: 前缀正则", "placeholder": "剧透, re:^刷屏", "type": "tags", "live": true},
-					{"key": "danmakuBlockedSources", "label": "屏蔽弹幕来源", "description": "逗号或换行分隔，如 Bilibili, AcFun", "placeholder": "Bilibili, AcFun", "type": "tags", "live": true},
+					{"key": "danmakuBlockedSources", "label": "屏蔽弹幕来源", "description": "逗号或换行分隔，如 BiliBili, AcFun", "placeholder": "BiliBili, AcFun", "type": "tags", "live": true},
 					{"key": "commentsAutoPause", "label": "打开评论 HUD 时自动暂停", "type": "bool", "default": false, "live": true},
 				},
 			},
@@ -560,6 +565,10 @@ func (s *RPCServer) handleCompanionAction(w http.ResponseWriter, r *http.Request
 }
 
 func (s *RPCServer) handleComments(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "method_not_allowed"})
+		return
+	}
 	sortMode := r.URL.Query().Get("sort")
 	refresh := r.URL.Query().Get("refresh") == "1"
 	snap, err := s.engine.GetCommentsOrTriggerLazyLoad(r.Context(), sortMode, refresh)
@@ -588,6 +597,10 @@ func (s *RPCServer) handleComments(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *RPCServer) handleReviews(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "method_not_allowed"})
+		return
+	}
 	cursor := r.URL.Query().Get("cursor")
 	snap, err := s.engine.GetReviewsPage(r.Context(), cursor)
 	if err != nil {
@@ -608,6 +621,10 @@ func (s *RPCServer) handleReviews(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *RPCServer) handleReviewDetail(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "method_not_allowed"})
+		return
+	}
 	rawID := strings.TrimSpace(r.URL.Query().Get("id"))
 	blogID, err := strconv.ParseInt(rawID, 10, 64)
 	if err != nil || blogID <= 0 {

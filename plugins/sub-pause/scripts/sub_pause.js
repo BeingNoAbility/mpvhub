@@ -9,6 +9,8 @@ var opts = {
     "pause-mode": "end",
     // Minimum subtitle duration in seconds before auto-pause triggers
     "min-duration": 0.25,
+    // OSD message language: "auto" (follows mpvhub), "zh-CN", or "en"
+    "osd-language": "auto",
     // Highlight OSD color for status feedback
     "osd-color": "#5FA8FF",
     // Start in blind-listening mode (hide subtitle rendering while keeping subtitle tracking active)
@@ -26,10 +28,10 @@ var opts = {
     // Optional direct subtitle-peek key override
     "peek-key": "",
 };
-mp.options.read_options(opts, "sub_pause");
 
-var enabled = !!opts["auto-pause"];
-var blindMode = !!opts["blind-mode"];
+var mpvhubLocale = "";
+var enabled = false;
+var blindMode = false;
 var isPeeking = false;
 var peekTimer = null;
 
@@ -39,6 +41,76 @@ var currentLinePos = null;
 var prevLinePos = null;
 var prevLineText = "";
 var suppressedUntil = 0;
+
+var boundKeys = {
+    toggle: "",
+    resume: "",
+    replay: "",
+    peek: "",
+};
+
+function normalizeLang(raw) {
+    if (typeof raw !== "string") return null;
+    var low = raw.replace(/^\s+|\s+$/g, "").toLowerCase();
+    if (!low) return null;
+    if (low.indexOf("zh") === 0) return "zh-CN";
+    if (low.indexOf("en") === 0) return "en";
+    return null;
+}
+
+function resolveLang() {
+    var pref = String(opts["osd-language"] || "auto").replace(/^\s+|\s+$/g, "");
+    var low = pref.toLowerCase();
+    if (low !== "" && low !== "auto") {
+        return normalizeLang(pref) || "en";
+    }
+    var live = mpvhubLocale;
+    if (typeof live !== "string" || live === "") {
+        live = mp.get_property_native("user-data/mpvhub-locale");
+    }
+    return normalizeLang(live) || "en";
+}
+
+function trToggleOn(mode) {
+    if (resolveLang() === "zh-CN") {
+        var m = (mode === "start") ? "句首暂停" : "句末暂停";
+        return "字幕自动暂停：开（" + m + "）";
+    }
+    return "Sub-Pause: ON (" + mode + ")";
+}
+
+function trToggleOff() {
+    return resolveLang() === "zh-CN" ? "字幕自动暂停：关" : "Sub-Pause: OFF";
+}
+
+function trReplayAt(secText) {
+    return resolveLang() === "zh-CN"
+        ? "复读台词（" + secText + "s）"
+        : "Replay line (" + secText + "s)";
+}
+
+function trReplayFallback() {
+    return resolveLang() === "zh-CN" ? "复读当前字幕句" : "Replay subtitle line";
+}
+
+function trBlindState(isOn) {
+    if (resolveLang() === "zh-CN") {
+        return isOn ? "盲听模式：开（已隐藏字幕）" : "盲听模式：关（恢复显示字幕）";
+    }
+    return "Blind Mode: " + (isOn ? "ON (Subtitles Hidden)" : "OFF");
+}
+
+function trSubAlreadyVisible() {
+    return resolveLang() === "zh-CN"
+        ? "当前字幕已显示（按 Alt+h 切换盲听模式）"
+        : "Subtitles visible (Alt+h for Blind Mode)";
+}
+
+function trPeek(secText) {
+    return resolveLang() === "zh-CN"
+        ? "临时偷看字幕（" + secText + "s）"
+        : "Peek (" + secText + "s)";
+}
 
 function publishState() {
     mp.set_property("user-data/mpvhub-sub-pause-enabled", enabled ? "yes" : "no");
@@ -149,7 +221,7 @@ function applyBlindVisibility() {
 function toggleEnabled() {
     enabled = !enabled;
     publishState();
-    showColoredOSD("Sub-Pause: " + (enabled ? "ON (" + opts["pause-mode"] + ")" : "OFF"), 1.5);
+    showColoredOSD(enabled ? trToggleOn(String(opts["pause-mode"] || "end")) : trToggleOff(), 1.5);
 }
 
 function resumeLine() {
@@ -178,12 +250,12 @@ function replayLine() {
         mp.set_property_number("time-pos", seekTo);
         mp.set_property_bool("pause", false);
         mp.set_property("user-data/mpvhub-sub-pause-last-replay", seekTo.toFixed(2));
-        showColoredOSD("Replay line (" + seekTo.toFixed(1) + "s)", 1.2);
+        showColoredOSD(trReplayAt(seekTo.toFixed(1)), 1.2);
     } else {
         mp.commandv("sub-seek", "0");
         mp.set_property_bool("pause", false);
         mp.set_property("user-data/mpvhub-sub-pause-last-replay", "sub-seek");
-        showColoredOSD("Replay subtitle line", 1.2);
+        showColoredOSD(trReplayFallback(), 1.2);
     }
 }
 
@@ -193,13 +265,13 @@ function toggleBlindMode() {
     blindMode = !blindMode;
     mp.set_property_bool("sub-visibility", !blindMode);
     publishState();
-    showColoredOSD("Blind Mode: " + (blindMode ? "ON (Subtitles Hidden)" : "OFF"), 1.5);
+    showColoredOSD(trBlindState(blindMode), 1.5);
 }
 
 function peekSubtitle() {
     var subVis = mp.get_property_bool("sub-visibility");
     if (!blindMode && subVis && !isPeeking) {
-        showColoredOSD("Subtitles visible (Alt+h for Blind Mode)", 1.5);
+        showColoredOSD(trSubAlreadyVisible(), 1.5);
         return;
     }
     var durSec = Number(opts["peek-duration"]);
@@ -210,7 +282,7 @@ function peekSubtitle() {
     isPeeking = true;
     mp.set_property_bool("sub-visibility", true);
     publishState();
-    showColoredOSD("Peek (" + durSec.toFixed(1) + "s)", 1.0);
+    showColoredOSD(trPeek(durSec.toFixed(1)), 1.0);
 
     peekTimer = setTimeout(function () {
         peekTimer = null;
@@ -225,6 +297,100 @@ function peekSubtitle() {
     }, Math.round(durSec * 1000));
 }
 
+function syncSingleKey(slot, optKey, bindingName, handler) {
+    var desired = String(opts[optKey] || "").replace(/^\s+|\s+$/g, "");
+    if (desired === boundKeys[slot]) {
+        return;
+    }
+    if (boundKeys[slot] !== "") {
+        mp.remove_key_binding(bindingName);
+        boundKeys[slot] = "";
+    }
+    if (desired !== "") {
+        mp.add_key_binding(desired, bindingName, handler);
+        boundKeys[slot] = desired;
+    }
+}
+
+function syncKeyBindings() {
+    syncSingleKey("toggle", "toggle-key", "mpvhub-sub-pause-toggle", toggleEnabled);
+    syncSingleKey("resume", "resume-key", "mpvhub-sub-pause-resume", resumeLine);
+    syncSingleKey("replay", "replay-key", "mpvhub-sub-pause-replay", replayLine);
+    syncSingleKey("peek", "peek-key", "mpvhub-sub-pause-peek", peekSubtitle);
+}
+
+function onOptsUpdate(changed) {
+    if (!changed || changed["auto-pause"]) {
+        enabled = !!opts["auto-pause"];
+    }
+    if (!changed || changed["blind-mode"]) {
+        var nextBlind = !!opts["blind-mode"];
+        if (nextBlind !== blindMode) {
+            clearPeekTimer();
+            isPeeking = false;
+            blindMode = nextBlind;
+            mp.set_property_bool("sub-visibility", !blindMode);
+        }
+    }
+    if (!changed || changed["toggle-key"] || changed["resume-key"] || changed["replay-key"] || changed["peek-key"]) {
+        syncKeyBindings();
+    }
+    publishState();
+}
+
+function syncFromScriptOpts() {
+    var raw = mp.get_property_native("script-opts");
+    if (!raw || typeof raw !== "object") {
+        publishState();
+        return;
+    }
+    var prefix = "sub_pause-";
+    var changed = {};
+    var anyChanged = false;
+    var k;
+    for (k in opts) {
+        if (!opts.hasOwnProperty(k)) continue;
+        var fullKey = prefix + k;
+        if (!raw.hasOwnProperty(fullKey)) continue;
+        var v = raw[fullKey];
+        var cur = opts[k];
+        var nextVal = cur;
+        if (typeof cur === "boolean") {
+            var low = String(v).toLowerCase();
+            if (low === "yes" || low === "true" || low === "1") nextVal = true;
+            else if (low === "no" || low === "false" || low === "0") nextVal = false;
+        } else if (typeof cur === "number") {
+            var num = Number(v);
+            if (isFinite(num)) nextVal = num;
+        } else {
+            nextVal = String(v);
+        }
+        if (nextVal !== cur) {
+            opts[k] = nextVal;
+            changed[k] = true;
+            anyChanged = true;
+        }
+    }
+    if (anyChanged) {
+        onOptsUpdate(changed);
+    } else {
+        publishState();
+    }
+}
+
+var initLocale = mp.get_property_native("user-data/mpvhub-locale");
+if (typeof initLocale === "string") {
+    mpvhubLocale = initLocale;
+}
+mp.observe_property("user-data/mpvhub-locale", "native", function (_, val) {
+    mpvhubLocale = (typeof val === "string") ? val : "";
+});
+
+mp.options.read_options(opts, "sub_pause", onOptsUpdate);
+enabled = !!opts["auto-pause"];
+blindMode = !!opts["blind-mode"];
+syncKeyBindings();
+
 mp.observe_property("sub-text", "string", onSubTextChange);
 mp.register_event("file-loaded", function () {
     clearPeekTimer();
@@ -238,18 +404,11 @@ mp.register_event("file-loaded", function () {
     publishState();
 });
 
-if (opts["toggle-key"] && opts["toggle-key"] !== "") {
-    mp.add_key_binding(opts["toggle-key"], "mpvhub-sub-pause-toggle", toggleEnabled);
-}
-if (opts["resume-key"] && opts["resume-key"] !== "") {
-    mp.add_key_binding(opts["resume-key"], "mpvhub-sub-pause-resume", resumeLine);
-}
-if (opts["replay-key"] && opts["replay-key"] !== "") {
-    mp.add_key_binding(opts["replay-key"], "mpvhub-sub-pause-replay", replayLine);
-}
-if (opts["peek-key"] && opts["peek-key"] !== "") {
-    mp.add_key_binding(opts["peek-key"], "mpvhub-sub-pause-peek", peekSubtitle);
-}
+mp.register_script_message("mpvhub-script-opts-updated", function (name) {
+    if (!name || name === "sub_pause") {
+        syncFromScriptOpts();
+    }
+});
 
 mp.register_script_message("mpvhub-sub-pause-toggle", toggleEnabled);
 mp.register_script_message("mpvhub-sub-pause-resume", resumeLine);

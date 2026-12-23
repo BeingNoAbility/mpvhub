@@ -12,14 +12,55 @@ local opts = {
     video_only = true,
     resume_delay_ms = 150,
     show_osd = true,
+    osd_language = "auto", -- auto | zh-CN | en
     osd_color = "#60A5FA",
 }
 
+local mpvhub_locale = ""
 local is_minimized = false
 local is_focused = true
+local focused_observed = false
 local auto_paused = false
 local internal_pause_op = false
 local resume_timer = nil
+
+local MESSAGES = {
+    ["zh-CN"] = {
+        toggle_on = "智能自动暂停：已开启",
+        toggle_off = "智能自动暂停：已关闭",
+    },
+    ["en"] = {
+        toggle_on = "Smart Pause: ON",
+        toggle_off = "Smart Pause: OFF",
+    },
+}
+
+local function normalize_lang(raw)
+    if type(raw) ~= "string" then return nil end
+    local low = raw:gsub("^%s+", ""):gsub("%s+$", ""):lower()
+    if low == "" then return nil end
+    if low:sub(1, 2) == "zh" then return "zh-CN" end
+    if low:sub(1, 2) == "en" then return "en" end
+    return nil
+end
+
+local function resolve_lang()
+    local pref = tostring(opts.osd_language or "auto"):gsub("^%s+", ""):gsub("%s+$", "")
+    local low = pref:lower()
+    if low ~= "" and low ~= "auto" then
+        return normalize_lang(pref) or "en"
+    end
+    local live = mpvhub_locale
+    if type(live) ~= "string" or live == "" then
+        live = mp.get_property_native("user-data/mpvhub-locale")
+    end
+    return normalize_lang(live) or "en"
+end
+
+local function tr(key)
+    local lang = resolve_lang()
+    return (MESSAGES[lang] and MESSAGES[lang][key]) or MESSAGES["en"][key] or key
+end
 
 local function osd_colored(msg, dur)
     if not opts.show_osd then return end
@@ -119,24 +160,57 @@ local function evaluate()
     end
 end
 
+local function on_focused_change(_, val)
+    if val == nil then return end
+    is_focused = (val == true)
+    evaluate()
+end
+
+local function sync_focus_observer()
+    if opts.pause_on_unfocus and not focused_observed then
+        focused_observed = true
+        local cur = mp.get_property_bool("focused")
+        if cur ~= nil then
+            is_focused = cur
+        else
+            is_focused = true
+        end
+        mp.observe_property("focused", "bool", on_focused_change)
+    elseif not opts.pause_on_unfocus and focused_observed then
+        mp.unobserve_property(on_focused_change)
+        focused_observed = false
+        is_focused = true
+    end
+end
+
 local function on_opts_update()
+    opts.resume_delay_ms = math.max(0, math.min(2000, tonumber(opts.resume_delay_ms) or 150))
+    sync_focus_observer()
     if not opts.enabled then
         cancel_resume_timer()
         auto_paused = false
+    else
+        evaluate()
     end
     publish_state()
 end
 
+do
+    local init_loc = mp.get_property_native("user-data/mpvhub-locale")
+    if type(init_loc) == "string" then
+        mpvhub_locale = init_loc
+    end
+end
+
+mp.observe_property("user-data/mpvhub-locale", "native", function(_, val)
+    mpvhub_locale = (type(val) == "string") and val or ""
+end)
+
 options.read_options(opts, "smart_pause", on_opts_update)
+sync_focus_observer()
 
 mp.observe_property("window-minimized", "bool", function(_, val)
     is_minimized = (val == true)
-    evaluate()
-end)
-
-mp.observe_property("focused", "bool", function(_, val)
-    if val == nil then return end
-    is_focused = (val == true)
     evaluate()
 end)
 
@@ -169,7 +243,7 @@ mp.register_script_message("mpvhub-smart-pause-toggle", function()
         auto_paused = false
     end
     publish_state()
-    osd_colored("Smart Pause: " .. (opts.enabled and "ON" or "OFF"), 1.5)
+    osd_colored(tr(opts.enabled and "toggle_on" or "toggle_off"), 1.5)
 end)
 
 publish_state()

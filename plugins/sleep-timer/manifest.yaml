@@ -9,7 +9,7 @@ l10n:
     name: 睡前定时与渐弱暂停
     summary: 支持 15/30/45/60 分钟睡前倒计时与播完当前集自动停止，到期前渐弱音量再暂停，取消或续播自动恢复原音量
 category: script
-version: 1.0.0
+version: 1.0.1
 minMpvVersion: 0.37.0
 minMpvhubVersion: 0.2.0
 homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/sleep-timer
@@ -21,12 +21,21 @@ inputBindings:
 - key: Alt+t
   command: script-message mpvhub-sleep-timer-cycle
   comment: '! Playback > Sleep Timer (Cycle Presets)'
+  l10n:
+    zh-CN:
+      comment: 循环切换睡前定时档位
 - key: Alt+Shift+t
   command: script-message mpvhub-sleep-timer-end-of-file
   comment: '! Playback > Sleep After Current Episode'
+  l10n:
+    zh-CN:
+      comment: 播完当前集后自动停止
 - key: Ctrl+Alt+t
   command: script-message mpvhub-sleep-timer-cancel
   comment: '! Playback > Cancel Sleep Timer'
+  l10n:
+    zh-CN:
+      comment: 取消睡前定时
 optionsSchema:
 - key: default_minutes
   label: Default Countdown
@@ -44,12 +53,14 @@ optionsSchema:
 - key: presets_minutes
   label: Quick Cycle Presets (Minutes)
   description: Comma-separated minute steps cycled when pressing the sleep timer shortcut
+  placeholder: e.g. 15,30,45,60
   type: string
   default: 15,30,45,60
   l10n:
     zh-CN:
       label: 快捷循环档位（分钟）
       description: 按快捷键依次切换的倒计时分钟列表，用英文逗号分隔
+      placeholder: 例如 15,30,45,60
 - key: fade_seconds
   label: Volume Fade-Out Duration
   description: Gently lower volume over the final seconds before pausing (set 0 to disable fading)
@@ -70,9 +81,15 @@ optionsSchema:
   default: pause
   options:
   - value: pause
-    label: Pause Playback (暂停播放)
+    label: Pause Playback
+    l10n:
+      zh-CN:
+        label: 暂停播放
   - value: quit
-    label: Close Player (退出 mpv)
+    label: Close Player
+    l10n:
+      zh-CN:
+        label: 退出 mpv
   l10n:
     zh-CN:
       label: 到期执行动作
@@ -88,16 +105,29 @@ optionsSchema:
       description: 剩余最后 1 分钟与进入音量渐弱时在屏幕轻柔提示
 - key: osd_language
   label: On-Screen Message Language
+  description: Follow mpvhub Studio interface language automatically, or force Simplified Chinese / English
   type: select
-  default: zh-CN
+  default: auto
   options:
+  - value: auto
+    label: Follow mpvhub
+    l10n:
+      zh-CN:
+        label: 跟随 mpvhub
   - value: zh-CN
-    label: 简体中文 (zh-CN)
+    label: Simplified Chinese (zh-CN)
+    l10n:
+      zh-CN:
+        label: 简体中文 (zh-CN)
   - value: en
     label: English (en)
+    l10n:
+      zh-CN:
+        label: English (en)
   l10n:
     zh-CN:
       label: 屏幕提示语言
+      description: 自动跟随 mpvhub 界面语言，或固定使用简体中文 / English
 - key: osd_color
   label: OSD Accent Color
   type: color

@@ -10,6 +10,7 @@ import (
 
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/bangumi"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/config"
+	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/dandan"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/extract"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/match"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/osd"
@@ -295,6 +296,7 @@ func (e *Engine) runManualSearch(ctx context.Context) {
 	epoch := e.searchEpoch
 	target := e.searchState.Target
 	fctx := e.activeFileCtx(ctx)
+	svc := e.svc()
 	go func() {
 		var cands []osd.SearchCandidate
 		var serr string
@@ -303,14 +305,14 @@ func (e *Engine) runManualSearch(ctx context.Context) {
 			var err error
 			if sid, parseErr := strconv.ParseInt(kw, 10, 64); parseErr == nil && sid > 0 {
 				var subj *bangumi.Candidate
-				subj, err = e.catalog.GetSubject(fctx, sid)
+				subj, err = svc.catalog.GetSubject(fctx, sid)
 				if err == nil && subj != nil {
 					res = []bangumi.Candidate{*subj}
 				}
-			} else if extCat, ok := e.catalog.(bangumi.ExtendedCatalog); ok {
+			} else if extCat, ok := svc.catalog.(bangumi.ExtendedCatalog); ok {
 				res, err = extCat.SearchWithTypes(fctx, kw, 20, []int{2, 6})
 			} else {
-				res, err = e.catalog.Search(fctx, kw, 20)
+				res, err = svc.catalog.Search(fctx, kw, 20)
 			}
 			if err != nil {
 				serr = err.Error()
@@ -324,7 +326,7 @@ func (e *Engine) runManualSearch(ctx context.Context) {
 				}
 			}
 		} else {
-			res, err := e.dandan.SearchAnime(fctx, kw)
+			res, err := svc.dandan.SearchAnime(fctx, kw)
 			if err != nil {
 				serr = err.Error()
 			} else {
@@ -504,8 +506,9 @@ func (e *Engine) routeHUDAction(ctx context.Context, cmd, arg string) {
 				e.commentsState.Loading = true
 				gen := e.fileGen
 				fctx := e.activeFileCtx(ctx)
+				svc := e.svc()
 				go func() {
-					detail, err := e.comments.GetReviewDetail(fctx, blogID)
+					detail, err := svc.comments.GetReviewDetail(fctx, blogID)
 					if fctx.Err() != nil {
 						return
 					}
@@ -638,6 +641,228 @@ func (e *Engine) launchCustomPrompt(ctx context.Context) {
 	}()
 }
 
+type manualDanmakuBindResult struct {
+	entries            []dandan.CommentEntry
+	episodeID          int64
+	animeID            int64
+	animeTitle         string
+	episodeTitle       string
+	linkedURL          string
+	autoBangumiCleared bool
+}
+
+func (e *Engine) resetCommentsStateForAutoClearLocked() {
+	e.commentsState.SubjectID = nil
+	e.commentsState.SubjectTitle = ""
+	e.commentsState.EpisodeID = nil
+	e.commentsState.EpisodeTitle = ""
+	e.commentsState.EpisodeSort = nil
+	e.commentsState.Conflict = false
+	e.commentsState.ErrorText = ""
+	e.rawThreads = nil
+	e.commentsState.Threads = nil
+	e.commentsState.SelectedThread = nil
+	e.commentsState.Reviews = nil
+	e.commentsState.ReviewTotal = 0
+}
+
+// bindManualDanmakuEpisode is the shared manual danmaku binding pipeline used by both
+// OSD manual selection and Companion SelectMatch: fetches comments, persists per-episode
+// and folder-level danmaku bindings, resolves BangumiURL metadata, and clears stale auto Bangumi attribution.
+func (e *Engine) bindManualDanmakuEpisode(
+	ctx context.Context,
+	svc *serviceBundle,
+	ck string,
+	mctx mediaPipelineContext,
+	animeID int64,
+	animeTitle string,
+	epID int64,
+	epNum string,
+	epTitle string,
+	knownBangumiURL string,
+) (manualDanmakuBindResult, error) {
+	comments, err := svc.dandan.Comments(ctx, epID, true)
+	if err != nil {
+		return manualDanmakuBindResult{}, err
+	}
+
+	linkedURL := strings.TrimSpace(knownBangumiURL)
+	cleanEpNum := strings.TrimPrefix(strings.TrimSpace(epNum), "#")
+	if animeID > 0 && (linkedURL == "" || cleanEpNum == "" || strings.TrimSpace(animeTitle) == "") {
+		if bgm, berr := svc.dandan.Bangumi(ctx, animeID); berr == nil && bgm != nil {
+			if linkedURL == "" {
+				linkedURL = strings.TrimSpace(bgm.BangumiURL)
+			}
+			if strings.TrimSpace(animeTitle) == "" {
+				animeTitle = bgm.AnimeTitle
+			}
+			if cleanEpNum == "" {
+				for _, candidateEp := range bgm.Episodes {
+					if candidateEp.EpisodeID == epID {
+						cleanEpNum = strings.TrimSpace(candidateEp.EpisodeNumber)
+						if strings.TrimSpace(epTitle) == "" {
+							epTitle = candidateEp.EpisodeTitle
+						}
+						break
+					}
+				}
+			}
+		}
+	}
+
+	autoBangumiCleared := false
+	if svc.cache != nil {
+		if ck != "" {
+			svc.cache.SaveManualDanmaku(ck, bangumi.ManualDanmakuEntry{
+				EpisodeID:    epID,
+				AnimeID:      animeID,
+				AnimeTitle:   animeTitle,
+				EpisodeTitle: epTitle,
+				MatchMethod:  "MANUAL",
+				Manual:       true,
+			})
+		}
+		pickedNum, _ := strconv.Atoi(cleanEpNum)
+		localNum := 0
+		if mctx.epHint != nil {
+			localNum = *mctx.epHint
+		}
+		if bangumi.CanWriteFolderDanmakuBinding(mctx.folderCacheKey, &mctx.signals, pickedNum, localNum) {
+			svc.cache.SaveFolderDanmaku(mctx.folderCacheKey, bangumi.FolderDanmakuBinding{
+				AnimeID:         animeID,
+				AnimeTitle:      animeTitle,
+				EpisodeOffset:   localNum - pickedNum,
+				MediaForm:       string(mctx.signals.MediaFormHint),
+				SampleFileTitle: extract.ParseMediaIdentitySignals(mctx.signals.FileName, "", nil).SeriesRoot,
+				Manual:          true,
+			}, 0)
+		}
+		epAuto := svc.cache.ClearAttributionIfAuto(ck)
+		folderAuto := svc.cache.ClearFolderConsensusIfAuto(mctx.folderCacheKey)
+		autoBangumiCleared = epAuto && folderAuto
+	}
+
+	return manualDanmakuBindResult{
+		entries:            comments,
+		episodeID:          epID,
+		animeID:            animeID,
+		animeTitle:         animeTitle,
+		episodeTitle:       epTitle,
+		linkedURL:          linkedURL,
+		autoBangumiCleared: autoBangumiCleared,
+	}, nil
+}
+
+func (e *Engine) applyManualDanmakuBindLocked(runCtx context.Context, res manualDanmakuBindResult, safeMediaPath, ck string) {
+	if e.cacheKey == safeMediaPath && ck != "" {
+		e.cacheKey = ck
+	}
+	e.entries = res.entries
+	e.prepared = nil
+	e.assDirty = true
+	e.officialShiftSec = 0
+	e.sessionOffsetSec = config.ClampOffsetSec(e.cfg.DanmakuOffsetSec)
+	e.matchTitle = strings.TrimSpace(res.animeTitle + " - " + res.episodeTitle)
+	e.matchMethod = "MANUAL"
+	e.dandanAnimeTitle = res.animeTitle
+	e.dandanAnimeID = res.animeID
+	e.dandanEpisodeID = res.episodeID
+	if res.linkedURL != "" {
+		e.dandanBangumiURL = res.linkedURL
+	}
+	if res.autoBangumiCleared {
+		e.resetCommentsStateForAutoClearLocked()
+		if e.hudMode == osd.HUDComments {
+			e.reloadCommentsAttribution(runCtx)
+		}
+	}
+	e.refreshRenderMode(runCtx)
+}
+
+// rescueDanmakuFromBangumiAsync performs bidirectional Bangumi -> Dandanplay danmaku rescue
+// whenever danmaku is not locked by MANUAL, BILI_XML, or HASH. Shared by OSD and Companion.
+func (e *Engine) rescueDanmakuFromBangumiAsync(runCtx, fctx context.Context, gen int64, mctx mediaPipelineContext, targetSubjID int64, targetTitle string) {
+	if e.matchMethod == "MANUAL" || e.matchMethod == "BILI_XML" || e.matchMethod == "HASH" {
+		return
+	}
+	if targetSubjID <= 0 || strings.TrimSpace(targetTitle) == "" {
+		return
+	}
+	e.manualDanmakuEpoch++
+	dmEpoch := e.manualDanmakuEpoch
+	svc := e.svc()
+	go func() {
+		animes, aerr := svc.dandan.SearchAnime(fctx, targetTitle)
+		if aerr != nil || len(animes) == 0 || fctx.Err() != nil {
+			return
+		}
+		var pickedAnimeID int64
+		for _, a := range animes {
+			if bid, perr := strconv.ParseInt(strings.TrimSpace(a.BangumiID), 10, 64); perr == nil && bid == targetSubjID {
+				if pickedAnimeID == 0 {
+					pickedAnimeID = a.AnimeID
+				} else {
+					pickedAnimeID = -1
+					break
+				}
+			}
+		}
+		if pickedAnimeID <= 0 {
+			conv := make([]match.Anime, len(animes))
+			for i, a := range animes {
+				conv[i] = match.Anime{AnimeID: a.AnimeID, AnimeTitle: a.AnimeTitle, Type: a.Type}
+			}
+			if sel := match.SelectAnimeForFileNameSearchDetailed(conv, mctx.seasonHint, mctx.signals.ArcSubtitle, mctx.signals.MediaFormHint, targetTitle, mctx.signals.PartHint); sel != nil {
+				pickedAnimeID = sel.Anime.AnimeID
+			}
+		}
+		if pickedAnimeID <= 0 {
+			return
+		}
+		bgmAnime, berr := svc.dandan.Bangumi(fctx, pickedAnimeID)
+		if berr != nil || bgmAnime == nil || fctx.Err() != nil {
+			return
+		}
+		eps := make([]match.Episode, len(bgmAnime.Episodes))
+		for i, ep := range bgmAnime.Episodes {
+			num := ep.EpisodeNumber
+			eps[i] = match.Episode{EpisodeID: ep.EpisodeID, EpisodeNumber: &num, EpisodeTitle: ep.EpisodeTitle}
+		}
+		loc := match.LocateEpisodeWithHints(eps, mctx.fileName, mctx.epHint, nil, 0, false, true, mctx.signals.SiblingMinEpisode, mctx.signals.IsSpecial, mctx.signals.SpecialIndex, mctx.signals.EpisodeDecimalHint)
+		if loc == nil {
+			return
+		}
+		dmEntries, cerr := svc.dandan.Comments(fctx, loc.EpisodeID, true)
+		if cerr != nil || len(dmEntries) == 0 || fctx.Err() != nil {
+			return
+		}
+		e.sendAsync(fctx, asyncMsg{
+			gen: gen,
+			fn: func() {
+				if e.manualDanmakuEpoch != dmEpoch {
+					return
+				}
+				e.entries = dmEntries
+				e.prepared = nil
+				e.assDirty = true
+				e.officialShiftSec = 0
+				e.sessionOffsetSec = config.ClampOffsetSec(e.cfg.DanmakuOffsetSec)
+				e.matchTitle = bgmAnime.AnimeTitle + " - " + loc.EpisodeTitle
+				e.matchMethod = "BANGUMI_DATABASE"
+				e.dandanAnimeTitle = bgmAnime.AnimeTitle
+				e.dandanAnimeID = bgmAnime.AnimeID
+				e.dandanEpisodeID = loc.EpisodeID
+				if bgmAnime.BangumiURL != "" {
+					e.dandanBangumiURL = bgmAnime.BangumiURL
+				}
+				e.refreshRenderMode(runCtx)
+				e.showToast(runCtx, fmt.Sprintf("已联动更新弹幕 (%d 条)", len(dmEntries)))
+				e.notifyObserver("anime.state")
+			},
+		})
+	}()
+}
+
 func (e *Engine) confirmManualSelection(ctx context.Context) {
 	if e.searchState.SelectedIdx < 0 || e.searchState.SelectedIdx >= len(e.searchState.Candidates) {
 		return
@@ -650,6 +875,7 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 	ck := e.cacheKey
 	hashTimeout := e.cfg.HashTimeoutMillis
 	fctx := e.activeFileCtx(ctx)
+	svc := e.svc()
 	e.searchEpoch++
 
 	if e.searchState.Target == osd.SearchTargetBangumi {
@@ -664,7 +890,7 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 			}
 			mctx := buildMediaPipelineContext(mediaPath, mediaTitle)
 			sigCopy := mctx.signals
-			attrib := e.resolver.Resolve(fctx, bangumi.AttributionRequest{
+			attrib := svc.resolver.Resolve(fctx, bangumi.AttributionRequest{
 				CacheKey:        ck,
 				FileName:        mctx.fileName,
 				EpisodeHint:     mctx.epHint,
@@ -677,7 +903,7 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 			var lerr string
 			if attrib.EpisodeID != nil && *attrib.EpisodeID > 0 {
 				var err error
-				th, err = e.comments.GetEpisodeComments(fctx, *attrib.EpisodeID)
+				th, err = svc.comments.GetEpisodeComments(fctx, *attrib.EpisodeID)
 				if err != nil {
 					lerr = err.Error()
 				}
@@ -699,74 +925,8 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 					e.openCommentsHUD(ctx)
 					e.showToast(ctx, "已绑定 Bangumi: "+picked.Title)
 
-					// Bidirectional linkage (Bangumi -> Dandanplay): rescue danmaku if not locked by MANUAL/BILI_XML/HASH
-					if e.matchMethod != "MANUAL" && e.matchMethod != "BILI_XML" && e.matchMethod != "HASH" {
-						e.manualDanmakuEpoch++
-						dmEpoch := e.manualDanmakuEpoch
-						go func(targetSubjID int64, targetTitle string) {
-							animes, aerr := e.dandan.SearchAnime(fctx, targetTitle)
-							if aerr != nil || len(animes) == 0 || fctx.Err() != nil {
-								return
-							}
-							var pickedAnimeID int64
-							for _, a := range animes {
-								if bid, perr := strconv.ParseInt(strings.TrimSpace(a.BangumiID), 10, 64); perr == nil && bid == targetSubjID {
-									if pickedAnimeID == 0 {
-										pickedAnimeID = a.AnimeID
-									} else {
-										pickedAnimeID = -1
-										break
-									}
-								}
-							}
-							if pickedAnimeID <= 0 {
-								conv := make([]match.Anime, len(animes))
-								for i, a := range animes {
-									conv[i] = match.Anime{AnimeID: a.AnimeID, AnimeTitle: a.AnimeTitle, Type: a.Type}
-								}
-								if sel := match.SelectAnimeForFileNameSearchDetailed(conv, mctx.seasonHint, mctx.signals.ArcSubtitle, mctx.signals.MediaFormHint, targetTitle, mctx.signals.PartHint); sel != nil {
-									pickedAnimeID = sel.Anime.AnimeID
-								}
-							}
-							if pickedAnimeID <= 0 {
-								return
-							}
-							bgmAnime, berr := e.dandan.Bangumi(fctx, pickedAnimeID)
-							if berr != nil || bgmAnime == nil || fctx.Err() != nil {
-								return
-							}
-							eps := make([]match.Episode, len(bgmAnime.Episodes))
-							for i, ep := range bgmAnime.Episodes {
-								num := ep.EpisodeNumber
-								eps[i] = match.Episode{EpisodeID: ep.EpisodeID, EpisodeNumber: &num, EpisodeTitle: ep.EpisodeTitle}
-							}
-							loc := match.LocateEpisodeWithHints(eps, mctx.fileName, mctx.epHint, nil, 0, false, true, mctx.signals.SiblingMinEpisode, mctx.signals.IsSpecial, mctx.signals.SpecialIndex, mctx.signals.EpisodeDecimalHint)
-							if loc == nil {
-								return
-							}
-							dmEntries, cerr := e.dandan.Comments(fctx, loc.EpisodeID, true)
-							if cerr != nil || len(dmEntries) == 0 || fctx.Err() != nil {
-								return
-							}
-							e.sendAsync(fctx, asyncMsg{
-								gen: gen,
-								fn: func() {
-									if e.manualDanmakuEpoch != dmEpoch {
-										return
-									}
-									e.entries = dmEntries
-									e.prepared = nil
-									e.assDirty = true
-									e.matchTitle = bgmAnime.AnimeTitle + " - " + loc.EpisodeTitle
-									e.matchMethod = "BANGUMI_DATABASE"
-									e.dandanAnimeTitle = bgmAnime.AnimeTitle
-									e.dandanAnimeID = bgmAnime.AnimeID
-									e.refreshRenderMode(ctx)
-									e.showToast(ctx, fmt.Sprintf("已联动更新弹幕 (%d 条)", len(dmEntries)))
-								},
-							})
-						}(subjectID, picked.Title)
-					}
+					// Bidirectional linkage (Bangumi -> Dandanplay)
+					e.rescueDanmakuFromBangumiAsync(ctx, fctx, gen, mctx, subjectID, picked.Title)
 				},
 			})
 		}()
@@ -785,55 +945,14 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 			if ck == safeMediaPath && mediaPath != "" {
 				ck, _, _ = stableCacheKeyForPath(fctx, mediaPath, hashTimeout)
 			}
-			c, err := e.dandan.Comments(fctx, ep.EpisodeID, true)
+			mctx := buildMediaPipelineContext(mediaPath, mediaTitle)
+			bindRes, err := e.bindManualDanmakuEpisode(fctx, svc, ck, mctx, animeID, animeTitle, ep.EpisodeID, ep.EpisodeNumber, ep.EpisodeTitle, "")
 			if fctx.Err() != nil {
 				return
-			}
-			if err == nil && e.cache != nil {
-				e.cache.SaveManualDanmaku(ck, bangumi.ManualDanmakuEntry{
-					EpisodeID:    ep.EpisodeID,
-					AnimeID:      animeID,
-					AnimeTitle:   animeTitle,
-					EpisodeTitle: ep.EpisodeTitle,
-					MatchMethod:  "MANUAL",
-					Manual:       true,
-				})
-				mctx := buildMediaPipelineContext(mediaPath, mediaTitle)
-				pickedNum, _ := strconv.Atoi(strings.TrimSpace(ep.EpisodeNumber))
-				localNum := 0
-				if mctx.epHint != nil {
-					localNum = *mctx.epHint
-				}
-				if bangumi.CanWriteFolderDanmakuBinding(mctx.folderCacheKey, &mctx.signals, pickedNum, localNum) {
-					e.cache.SaveFolderDanmaku(mctx.folderCacheKey, bangumi.FolderDanmakuBinding{
-						AnimeID:         animeID,
-						AnimeTitle:      animeTitle,
-						EpisodeOffset:   localNum - pickedNum,
-						MediaForm:       string(mctx.signals.MediaFormHint),
-						SampleFileTitle: extract.ParseMediaIdentitySignals(mctx.signals.FileName, "", nil).SeriesRoot,
-						Manual:          true,
-					}, 0)
-				}
-			}
-			var linkedURL string
-			autoBangumiCleared := false
-			if err == nil {
-				if bgm, berr := e.dandan.Bangumi(fctx, animeID); berr == nil && bgm != nil {
-					linkedURL = bgm.BangumiURL
-				}
-				if e.cache != nil {
-					mctx := buildMediaPipelineContext(mediaPath, mediaTitle)
-					epAuto := e.cache.ClearAttributionIfAuto(ck)
-					folderAuto := e.cache.ClearFolderConsensusIfAuto(mctx.folderCacheKey)
-					autoBangumiCleared = epAuto && folderAuto
-				}
 			}
 			e.sendAsync(fctx, asyncMsg{
 				gen: gen,
 				fn: func() {
-					if e.cacheKey == safeMediaPath {
-						e.cacheKey = ck
-					}
 					if e.manualDanmakuEpoch != dmEpoch {
 						return
 					}
@@ -841,33 +960,8 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 						e.showToast(ctx, "弹幕拉取失败: "+err.Error())
 						return
 					}
-					e.entries = c
-					e.prepared = nil
-					e.assDirty = true
-					e.matchTitle = animeTitle + " - " + ep.EpisodeTitle
-					e.matchMethod = "MANUAL"
-					e.dandanAnimeTitle = animeTitle
-					e.dandanAnimeID = animeID
-					if linkedURL != "" {
-						e.dandanBangumiURL = linkedURL
-					}
-					if autoBangumiCleared {
-						e.commentsState.SubjectID = nil
-						e.commentsState.SubjectTitle = ""
-						e.commentsState.EpisodeID = nil
-						e.commentsState.EpisodeTitle = ""
-						e.commentsState.EpisodeSort = nil
-						e.rawThreads = nil
-						e.commentsState.Threads = nil
-						e.commentsState.SelectedThread = nil
-						e.commentsState.Reviews = nil
-						e.commentsState.ReviewTotal = 0
-						if e.hudMode == osd.HUDComments {
-							e.reloadCommentsAttribution(ctx)
-						}
-					}
-					e.refreshRenderMode(ctx)
-					e.showToast(ctx, fmt.Sprintf("手动切换弹幕成功 (%d 条)", len(c)))
+					e.applyManualDanmakuBindLocked(ctx, bindRes, safeMediaPath, ck)
+					e.showToast(ctx, fmt.Sprintf("手动切换弹幕成功 (%d 条)", len(bindRes.entries)))
 				},
 			})
 		}()
@@ -884,7 +978,7 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 		if ck == safeMediaPath && mediaPath != "" {
 			ck, _, _ = stableCacheKeyForPath(fctx, mediaPath, hashTimeout)
 		}
-		bgmAnime, err := e.dandan.Bangumi(fctx, picked.ID)
+		bgmAnime, err := svc.dandan.Bangumi(fctx, picked.ID)
 		if fctx.Err() != nil {
 			return
 		}
@@ -910,48 +1004,17 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 		mctx := buildMediaPipelineContext(mediaPath, mediaTitle)
 		located := match.LocateEpisodeWithHints(eps, mctx.fileName, mctx.epHint, nil, 0, false, true, mctx.signals.SiblingMinEpisode, mctx.signals.IsSpecial, mctx.signals.SpecialIndex, mctx.signals.EpisodeDecimalHint)
 		if located != nil {
-			c, cerr := e.dandan.Comments(fctx, located.EpisodeID, true)
+			epNum := ""
+			if located.EpisodeNumber != nil {
+				epNum = *located.EpisodeNumber
+			}
+			bindRes, cerr := e.bindManualDanmakuEpisode(fctx, svc, ck, mctx, bgmAnime.AnimeID, bgmAnime.AnimeTitle, located.EpisodeID, epNum, located.EpisodeTitle, bgmAnime.BangumiURL)
 			if fctx.Err() != nil {
 				return
-			}
-			autoBangumiCleared := false
-			if cerr == nil && e.cache != nil {
-				e.cache.SaveManualDanmaku(ck, bangumi.ManualDanmakuEntry{
-					EpisodeID:    located.EpisodeID,
-					AnimeID:      bgmAnime.AnimeID,
-					AnimeTitle:   bgmAnime.AnimeTitle,
-					EpisodeTitle: located.EpisodeTitle,
-					MatchMethod:  "MANUAL",
-					Manual:       true,
-				})
-				pickedNum := 0
-				if located.EpisodeNumber != nil {
-					pickedNum, _ = strconv.Atoi(strings.TrimSpace(*located.EpisodeNumber))
-				}
-				localNum := 0
-				if mctx.epHint != nil {
-					localNum = *mctx.epHint
-				}
-				if bangumi.CanWriteFolderDanmakuBinding(mctx.folderCacheKey, &mctx.signals, pickedNum, localNum) {
-					e.cache.SaveFolderDanmaku(mctx.folderCacheKey, bangumi.FolderDanmakuBinding{
-						AnimeID:         bgmAnime.AnimeID,
-						AnimeTitle:      bgmAnime.AnimeTitle,
-						EpisodeOffset:   localNum - pickedNum,
-						MediaForm:       string(mctx.signals.MediaFormHint),
-						SampleFileTitle: extract.ParseMediaIdentitySignals(mctx.signals.FileName, "", nil).SeriesRoot,
-						Manual:          true,
-					}, 0)
-				}
-				epAuto := e.cache.ClearAttributionIfAuto(ck)
-				folderAuto := e.cache.ClearFolderConsensusIfAuto(mctx.folderCacheKey)
-				autoBangumiCleared = epAuto && folderAuto
 			}
 			e.sendAsync(fctx, asyncMsg{
 				gen: gen,
 				fn: func() {
-					if e.cacheKey == safeMediaPath {
-						e.cacheKey = ck
-					}
 					if e.manualDanmakuEpoch != dmEpoch {
 						return
 					}
@@ -961,30 +1024,8 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 						return
 					}
 					e.closeHUD(ctx)
-					e.entries = c
-					e.prepared = nil
-					e.assDirty = true
-					e.matchTitle = bgmAnime.AnimeTitle + " - " + located.EpisodeTitle
-					e.matchMethod = "MANUAL"
-					e.dandanAnimeTitle = bgmAnime.AnimeTitle
-					e.dandanAnimeID = bgmAnime.AnimeID
-					if bgmAnime.BangumiURL != "" {
-						e.dandanBangumiURL = bgmAnime.BangumiURL
-					}
-					if autoBangumiCleared {
-						e.commentsState.SubjectID = nil
-						e.commentsState.SubjectTitle = ""
-						e.commentsState.EpisodeID = nil
-						e.commentsState.EpisodeTitle = ""
-						e.commentsState.EpisodeSort = nil
-						e.rawThreads = nil
-						e.commentsState.Threads = nil
-						e.commentsState.SelectedThread = nil
-						e.commentsState.Reviews = nil
-						e.commentsState.ReviewTotal = 0
-					}
-					e.refreshRenderMode(ctx)
-					e.showToast(ctx, fmt.Sprintf("手动匹配成功 (%d 条弹幕)", len(c)))
+					e.applyManualDanmakuBindLocked(ctx, bindRes, safeMediaPath, ck)
+					e.showToast(ctx, fmt.Sprintf("手动匹配成功 (%d 条弹幕)", len(bindRes.entries)))
 				},
 			})
 			return

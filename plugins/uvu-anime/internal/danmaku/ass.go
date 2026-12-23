@@ -282,6 +282,7 @@ func BuildASSFileWithCanvas(entries []dandan.CommentEntry, cfg config.Config, pl
 		outline = 0
 	}
 	fontName := EffectiveFontName(cfg)
+	styleFontSize := math.Max(16.0, cfg.DanmakuFontSize*(float64(playResY)/float64(CanonicalPlayResY)))
 
 	var b strings.Builder
 	b.Grow(len(prepared)*128 + 512)
@@ -295,7 +296,7 @@ func BuildASSFileWithCanvas(entries []dandan.CommentEntry, cfg config.Config, pl
 	b.WriteString("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n")
 	b.WriteString(fmt.Sprintf(
 		"Style: UvUDanmaku,%s,%.0f,&H%sFFFFFF,&H%sFFFFFF,&H%s000000,&H00000000,%d,0,0,0,100,100,0,0,1,%.1f,0.8,7,0,0,0,1\n\n",
-		fontName, cfg.DanmakuFontSize, alphaHex, alphaHex, alphaHex, boldFlag, outline,
+		fontName, styleFontSize, alphaHex, alphaHex, alphaHex, boldFlag, outline,
 	))
 	b.WriteString("[Events]\n")
 	b.WriteString("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")

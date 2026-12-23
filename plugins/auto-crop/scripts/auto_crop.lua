@@ -18,9 +18,11 @@ local opts = {
     min_crop_percent = 2,
     max_crop_percent = 40,
     reset_on_file_change = true,
-    osd_language = "zh-CN",
+    osd_language = "auto", -- auto | zh-CN | en
     osd_color = "#64B5F6",
 }
+
+local mpvhub_locale = ""
 
 local state = {
     status = "idle",      -- idle | scanning | cropped
@@ -65,8 +67,30 @@ local MESSAGES = {
     },
 }
 
+local function normalize_lang(raw)
+    if type(raw) ~= "string" then return nil end
+    local low = raw:gsub("^%s+", ""):gsub("%s+$", ""):lower()
+    if low == "" then return nil end
+    if low:sub(1, 2) == "zh" then return "zh-CN" end
+    if low:sub(1, 2) == "en" then return "en" end
+    return nil
+end
+
+local function resolve_lang()
+    local pref = tostring(opts.osd_language or "auto"):gsub("^%s+", ""):gsub("%s+$", "")
+    local low = pref:lower()
+    if low ~= "" and low ~= "auto" then
+        return normalize_lang(pref) or "en"
+    end
+    local live = mpvhub_locale
+    if type(live) ~= "string" or live == "" then
+        live = mp.get_property_native("user-data/mpvhub-locale")
+    end
+    return normalize_lang(live) or "en"
+end
+
 local function tr(key, ...)
-    local lang = opts.osd_language == "en" and "en" or "zh-CN"
+    local lang = resolve_lang()
     local tpl = (MESSAGES[lang] and MESSAGES[lang][key]) or MESSAGES["en"][key] or key
     if select("#", ...) > 0 then
         return string.format(tpl, ...)
@@ -359,9 +383,39 @@ local function toggle_crop()
     start_scan(false)
 end
 
-options.read_options(opts, "auto_crop", function()
-    -- Options updated at runtime via script-opts; new values take effect on next scan.
+local function on_opts_update(changed)
+    opts.detect_seconds = clamp(tonumber(opts.detect_seconds) or 1.5, 0.3, 10.0)
+    opts.detect_delay_sec = clamp(tonumber(opts.detect_delay_sec) or 1.0, 0, 15.0)
+    opts.black_limit = clamp(math.floor(tonumber(opts.black_limit) or 24), 1, 128)
+    opts.round_pixels = clamp(math.floor(tonumber(opts.round_pixels) or 2), 2, 16)
+    opts.min_crop_percent = clamp(tonumber(opts.min_crop_percent) or 2, 0.5, 30)
+    opts.max_crop_percent = clamp(tonumber(opts.max_crop_percent) or 40, 10, 75)
+
+    if not opts.auto_detect and state.delay_timer then
+        state.delay_timer:kill()
+        state.delay_timer = nil
+    end
+
+    if state.status == "scanning" and changed and (changed.black_limit or changed.round_pixels or changed.detect_seconds) then
+        start_scan(state.silent_scan)
+        return
+    end
+    publish_state()
+end
+
+do
+    local init_loc = mp.get_property_native("user-data/mpvhub-locale")
+    if type(init_loc) == "string" then
+        mpvhub_locale = init_loc
+    end
+end
+
+mp.observe_property("user-data/mpvhub-locale", "native", function(_, val)
+    mpvhub_locale = (type(val) == "string") and val or ""
 end)
+
+options.read_options(opts, "auto_crop", on_opts_update)
+on_opts_update()
 
 mp.register_event("start-file", function()
     stop_timers()
@@ -391,7 +445,7 @@ mp.register_event("file-loaded", function()
     else
         state.delay_timer = mp.add_timeout(delay, function()
             state.delay_timer = nil
-            if has_real_video() and state.status == "idle" then
+            if opts.auto_detect and has_real_video() and state.status == "idle" then
                 start_scan(true)
             end
         end)

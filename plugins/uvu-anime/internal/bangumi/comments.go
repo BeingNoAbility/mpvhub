@@ -218,6 +218,17 @@ type CommentProvider interface {
 	GetReviewDetail(ctx context.Context, blogID int64) (*ReviewDetail, error)
 }
 
+type reviewPageKey struct {
+	subjectID int64
+	limit     int
+	offset    int
+}
+
+type reviewPageResult struct {
+	items []SubjectReviewSummary
+	total int
+}
+
 type HTTPCommentClient struct {
 	officialBase         string
 	nextBase             string
@@ -226,11 +237,14 @@ type HTTPCommentClient struct {
 	fallbackNextBase     string
 	fallbackImageBase    string
 	gatewayMode          bool
+	useBuiltInGateway    bool
 	gatewayAPIKey        string
 	allowInsecure        bool
 	httpClient                *http.Client
 	episodeCache              *CommentMemoryCache[int64, []EpisodeRef]
 	commentsCache             *CommentMemoryCache[int64, []EpisodeCommentThread]
+	reviewsCache              *CommentMemoryCache[reviewPageKey, reviewPageResult]
+	reviewDetailCache         *CommentMemoryCache[int64, *ReviewDetail]
 	epNextMu                  sync.Mutex
 	episodesNextFallbackUntil time.Time
 }
@@ -245,20 +259,30 @@ func NewHTTPCommentClient(cfg config.Config) *HTTPCommentClient {
 	imageBase := strings.TrimRight(cfg.BangumiImageBaseURL, "/")
 	isGateway := strings.EqualFold(strings.TrimSpace(cfg.BangumiSourcePreset), "GATEWAY") &&
 		(officialBase == "" || officialBase == config.DefaultBangumiOfficialBase)
+	useBuiltInGateway := false
 	apiKey := ""
 	if isGateway {
+		builtInBase := security.BangumiGatewayAPIBaseURL()
 		customGwURL := strings.TrimRight(strings.TrimSpace(cfg.BangumiGatewayURL), "/")
 		if customGwURL != "" {
 			officialBase = customGwURL
 			nextBase = customGwURL
-			imageBase = customGwURL + "/i"
+			if strings.EqualFold(customGwURL, builtInBase) {
+				useBuiltInGateway = true
+				imageBase = security.BangumiGatewayImageBaseURL()
+			} else {
+				imageBase = customGwURL + "/i"
+			}
 		} else {
-			officialBase = security.BangumiGatewayAPIBaseURL()
+			officialBase = builtInBase
 			nextBase = officialBase
 			imageBase = security.BangumiGatewayImageBaseURL()
+			useBuiltInGateway = true
 		}
 		apiKey = strings.TrimSpace(cfg.BangumiGatewayAPIKey)
-		if apiKey == "" {
+		// Security: ONLY inject built-in GatewayAPIKey for the built-in gateway;
+		// NEVER send built-in credentials to a user-configured third-party gateway URL!
+		if useBuiltInGateway && apiKey == "" {
 			apiKey = security.GatewayAPIKey()
 		}
 	}
@@ -270,11 +294,29 @@ func NewHTTPCommentClient(cfg config.Config) *HTTPCommentClient {
 		fallbackNextBase:     config.DefaultBangumiNextBase,
 		fallbackImageBase:    config.DefaultBangumiImageBase,
 		gatewayMode:          isGateway,
+		useBuiltInGateway:    useBuiltInGateway,
 		gatewayAPIKey:        apiKey,
 		allowInsecure:        cfg.DanmakuAllowInsecureHTTP,
 		httpClient:           config.BuildHTTPClient(timeout, cfg.NetworkProxyURL),
 		episodeCache:         NewCommentMemoryCache[int64, []EpisodeRef](commentCacheTTL, episodeCacheMaxEntries),
 		commentsCache:        NewCommentMemoryCache[int64, []EpisodeCommentThread](commentCacheTTL, commentsCacheMaxEntries),
+		reviewsCache:         NewCommentMemoryCache[reviewPageKey, reviewPageResult](commentCacheTTL, episodeCacheMaxEntries),
+		reviewDetailCache:    NewCommentMemoryCache[int64, *ReviewDetail](commentCacheTTL, commentsCacheMaxEntries),
+	}
+}
+
+func (c *HTTPCommentClient) ClearCache() {
+	if c.episodeCache != nil {
+		c.episodeCache.Clear()
+	}
+	if c.commentsCache != nil {
+		c.commentsCache.Clear()
+	}
+	if c.reviewsCache != nil {
+		c.reviewsCache.Clear()
+	}
+	if c.reviewDetailCache != nil {
+		c.reviewDetailCache.Clear()
 	}
 }
 
@@ -327,7 +369,7 @@ func (c *HTTPCommentClient) getJSON(ctx context.Context, useGatewayAuth bool, fu
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	if useGatewayAuth {
+	if useGatewayAuth && c.useBuiltInGateway {
 		req.Header.Set("User-Agent", security.GatewayUserAgent())
 	} else {
 		req.Header.Set("User-Agent", config.DefaultUserAgent)
@@ -520,8 +562,14 @@ func (c *HTTPCommentClient) ResolveEpisodes(ctx context.Context, subjectID int64
 					nameCN = ep.NameCNCC
 				}
 				epVal := ep.Ep
-				if usedNext && epVal == nil && ep.Type == 0 && ep.Sort >= 1 && ep.Sort == math.Floor(ep.Sort) {
+				isRegularInt := ep.Type == 0 && ep.Sort >= 1 && ep.Sort == math.Floor(ep.Sort)
+				if isRegularInt {
 					regularSeq++
+					if epVal != nil && int(math.Floor(*epVal)) > regularSeq {
+						regularSeq = int(math.Floor(*epVal))
+					}
+				}
+				if usedNext && epVal == nil && isRegularInt {
 					v := float64(regularSeq)
 					epVal = &v
 				}
@@ -638,112 +686,121 @@ func (c *HTTPCommentClient) GetSubjectReviews(ctx context.Context, subjectID int
 	if offset < 0 {
 		offset = 0
 	}
-	offURL := fmt.Sprintf("%s/subjects/%d/reviews?limit=%d&offset=%d", c.fallbackNextBase, subjectID, limit, offset)
-	if !c.gatewayMode {
-		offURL = fmt.Sprintf("%s/subjects/%d/reviews?limit=%d&offset=%d", c.nextBase, subjectID, limit, offset)
-	}
-	gwURL := fmt.Sprintf("%s/rv/%d?limit=%d&offset=%d", c.officialBase, subjectID, limit, offset)
-	raw, _, err := c.getWithFallback(ctx, gwURL, offURL, 2*1024*1024)
+	res, err := c.reviewsCache.GetOrLoad(ctx, reviewPageKey{subjectID: subjectID, limit: limit, offset: offset}, func(loadCtx context.Context) (reviewPageResult, error) {
+		offURL := fmt.Sprintf("%s/subjects/%d/reviews?limit=%d&offset=%d", c.fallbackNextBase, subjectID, limit, offset)
+		if !c.gatewayMode {
+			offURL = fmt.Sprintf("%s/subjects/%d/reviews?limit=%d&offset=%d", c.nextBase, subjectID, limit, offset)
+		}
+		gwURL := fmt.Sprintf("%s/rv/%d?limit=%d&offset=%d", c.officialBase, subjectID, limit, offset)
+		raw, _, err := c.getWithFallback(loadCtx, gwURL, offURL, 2*1024*1024)
+		if err != nil {
+			return reviewPageResult{}, err
+		}
+		var dto struct {
+			Data []struct {
+				ID    int64    `json:"id"`
+				User  *userDTO `json:"user"`
+				Entry *struct {
+					ID        int64  `json:"id"`
+					UID       int64  `json:"uid"`
+					Title     string `json:"title"`
+					Summary   string `json:"summary"`
+					Replies   int    `json:"replies"`
+					UpdatedAt int64  `json:"updatedAt"`
+				} `json:"entry"`
+			} `json:"data"`
+			Total int `json:"total"`
+		}
+		if err := json.Unmarshal(raw, &dto); err != nil {
+			return reviewPageResult{}, err
+		}
+		var out []SubjectReviewSummary
+		for _, r := range dto.Data {
+			if r.Entry == nil || r.Entry.ID <= 0 {
+				continue
+			}
+			out = append(out, SubjectReviewSummary{
+				ID:        r.ID,
+				BlogID:    r.Entry.ID,
+				Author:    resolveAuthorName(r.User, nil, r.Entry.UID),
+				Title:     r.Entry.Title,
+				Summary:   r.Entry.Summary,
+				Replies:   r.Entry.Replies,
+				UpdatedAt: r.Entry.UpdatedAt,
+			})
+		}
+		return reviewPageResult{items: out, total: dto.Total}, nil
+	})
 	if err != nil {
 		return nil, 0, err
 	}
-	var dto struct {
-		Data []struct {
-			ID    int64    `json:"id"`
-			User  *userDTO `json:"user"`
-			Entry *struct {
-				ID        int64  `json:"id"`
-				UID       int64  `json:"uid"`
-				Title     string `json:"title"`
-				Summary   string `json:"summary"`
-				Replies   int    `json:"replies"`
-				UpdatedAt int64  `json:"updatedAt"`
-			} `json:"entry"`
-		} `json:"data"`
-		Total int `json:"total"`
-	}
-	if err := json.Unmarshal(raw, &dto); err != nil {
-		return nil, 0, err
-	}
-	var out []SubjectReviewSummary
-	for _, r := range dto.Data {
-		if r.Entry == nil || r.Entry.ID <= 0 {
-			continue
-		}
-		out = append(out, SubjectReviewSummary{
-			ID:        r.ID,
-			BlogID:    r.Entry.ID,
-			Author:    resolveAuthorName(r.User, nil, r.Entry.UID),
-			Title:     r.Entry.Title,
-			Summary:   r.Entry.Summary,
-			Replies:   r.Entry.Replies,
-			UpdatedAt: r.Entry.UpdatedAt,
-		})
-	}
-	return out, dto.Total, nil
+	itemsCopy := append([]SubjectReviewSummary(nil), res.items...)
+	return itemsCopy, res.total, nil
 }
 
 func (c *HTTPCommentClient) GetReviewDetail(ctx context.Context, blogID int64) (*ReviewDetail, error) {
 	if blogID <= 0 {
 		return nil, nil
 	}
-	offURL := fmt.Sprintf("%s/blogs/%d", c.fallbackNextBase, blogID)
-	if !c.gatewayMode {
-		offURL = fmt.Sprintf("%s/blogs/%d", c.nextBase, blogID)
-	}
-	gwURL := fmt.Sprintf("%s/rd/%d", c.officialBase, blogID)
-	raw, usedFallback, err := c.getWithFallback(ctx, gwURL, offURL, 2*1024*1024)
-	if err != nil {
-		return nil, err
-	}
-	imgBase := c.imageBase
-	if usedFallback {
-		imgBase = c.fallbackImageBase
-	}
-	var dto struct {
-		ID      int64    `json:"id"`
-		UID     int64    `json:"uid"`
-		User    *userDTO `json:"user"`
-		Title   string   `json:"title"`
-		Content string   `json:"content"`
-	}
-	if err := json.Unmarshal(raw, &dto); err != nil {
-		return nil, err
-	}
-	var replies []EpisodeReply
-	offCommentsURL := fmt.Sprintf("%s/blogs/%d/comments", c.fallbackNextBase, blogID)
-	if !c.gatewayMode {
-		offCommentsURL = fmt.Sprintf("%s/blogs/%d/comments", c.nextBase, blogID)
-	}
-	gwCommentsURL := fmt.Sprintf("%s/rdc/%d", c.officialBase, blogID)
-	commentsRaw, _, cerr := c.getWithFallback(ctx, gwCommentsURL, offCommentsURL, 2*1024*1024)
-	if cerr == nil {
-		var cdtos []struct {
-			ID        int64    `json:"id"`
-			CreatorID int64    `json:"creatorID"`
-			CreatedAt int64    `json:"createdAt"`
-			Content   string   `json:"content"`
-			User      *userDTO `json:"user"`
-			Creator   *userDTO `json:"creator"`
+	return c.reviewDetailCache.GetOrLoad(ctx, blogID, func(loadCtx context.Context) (*ReviewDetail, error) {
+		offURL := fmt.Sprintf("%s/blogs/%d", c.fallbackNextBase, blogID)
+		if !c.gatewayMode {
+			offURL = fmt.Sprintf("%s/blogs/%d", c.nextBase, blogID)
 		}
-		if json.Unmarshal(commentsRaw, &cdtos) == nil {
-			for _, cd := range cdtos {
-				if cd.ID > 0 {
-					replies = append(replies, EpisodeReply{
-						ID:        cd.ID,
-						Author:    resolveAuthorName(cd.User, cd.Creator, cd.CreatorID),
-						CreatedAt: cd.CreatedAt,
-						Content:   ParseBBCode(cd.Content, imgBase),
-					})
+		gwURL := fmt.Sprintf("%s/rd/%d", c.officialBase, blogID)
+		raw, usedFallback, err := c.getWithFallback(loadCtx, gwURL, offURL, 2*1024*1024)
+		if err != nil {
+			return nil, err
+		}
+		imgBase := c.imageBase
+		if usedFallback {
+			imgBase = c.fallbackImageBase
+		}
+		var dto struct {
+			ID      int64    `json:"id"`
+			UID     int64    `json:"uid"`
+			User    *userDTO `json:"user"`
+			Title   string   `json:"title"`
+			Content string   `json:"content"`
+		}
+		if err := json.Unmarshal(raw, &dto); err != nil {
+			return nil, err
+		}
+		var replies []EpisodeReply
+		offCommentsURL := fmt.Sprintf("%s/blogs/%d/comments", c.fallbackNextBase, blogID)
+		if !c.gatewayMode {
+			offCommentsURL = fmt.Sprintf("%s/blogs/%d/comments", c.nextBase, blogID)
+		}
+		gwCommentsURL := fmt.Sprintf("%s/rdc/%d", c.officialBase, blogID)
+		commentsRaw, _, cerr := c.getWithFallback(loadCtx, gwCommentsURL, offCommentsURL, 2*1024*1024)
+		if cerr == nil {
+			var cdtos []struct {
+				ID        int64    `json:"id"`
+				CreatorID int64    `json:"creatorID"`
+				CreatedAt int64    `json:"createdAt"`
+				Content   string   `json:"content"`
+				User      *userDTO `json:"user"`
+				Creator   *userDTO `json:"creator"`
+			}
+			if json.Unmarshal(commentsRaw, &cdtos) == nil {
+				for _, cd := range cdtos {
+					if cd.ID > 0 {
+						replies = append(replies, EpisodeReply{
+							ID:        cd.ID,
+							Author:    resolveAuthorName(cd.User, cd.Creator, cd.CreatorID),
+							CreatedAt: cd.CreatedAt,
+							Content:   ParseBBCode(cd.Content, imgBase),
+						})
+					}
 				}
 			}
 		}
-	}
-	return &ReviewDetail{
-		BlogID:   dto.ID,
-		Title:    dto.Title,
-		Author:   resolveAuthorName(dto.User, nil, dto.UID),
-		Content:  ParseBBCode(dto.Content, imgBase),
-		Comments: replies,
-	}, nil
+		return &ReviewDetail{
+			BlogID:   dto.ID,
+			Title:    dto.Title,
+			Author:   resolveAuthorName(dto.User, nil, dto.UID),
+			Content:  ParseBBCode(dto.Content, imgBase),
+			Comments: replies,
+		}, nil
+	})
 }

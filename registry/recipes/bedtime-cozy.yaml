@@ -28,3 +28,6 @@ osOptions:
   windows:
     gpu-api: d3d11
     sub-font: Microsoft YaHei UI
+scriptOptsDefaults:
+  mpvhub/night-audio:
+    default_mode: night

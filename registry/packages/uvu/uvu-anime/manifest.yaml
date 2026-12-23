@@ -7,9 +7,11 @@ summary: Cross-platform Danmaku (Dandanplay) + Bangumi Comments HUD & Phone Comp
 l10n:
   zh-CN:
     name: UvU 弹幕与 Bangumi 评论
-    summary: 三档无损弹幕渲染 + Bangumi 单集评论/长评 + 手机副屏联动扩展
+    summary: 三档无损弹幕渲染 + 本地繁简实时转换 + Bangumi 单集评论/长评 + 手机副屏联动扩展
 category: extension
-version: 0.2.0
+version: 0.2.1
+minMpvVersion: 0.37.0
+minMpvhubVersion: 0.2.0
 homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/uvu-anime
 license: GPL-3.0
 provides:
@@ -20,41 +22,132 @@ extension:
   configFile: script-opts/uvu_plugin.json
   configMode: '0600'
 optionsSchema:
+- key: osd_language
+  label: Lua OSD Language
+  description: Language for Lua bridge OSD messages (follows mpvhub Studio locale when set to Auto)
+  type: select
+  default: auto
+  options:
+  - value: auto
+    label: Follow mpvhub Studio (Auto)
+    l10n:
+      zh-CN:
+        label: 跟随 mpvhub 界面语言（自动）
+  - value: zh-CN
+    label: Simplified Chinese
+    l10n:
+      zh-CN:
+        label: 简体中文
+  - value: en
+    label: English
+    l10n:
+      zh-CN:
+        label: English
+  l10n:
+    zh-CN:
+      label: Lua 提示语言
+      description: 控制 Lua 桥接脚本的 OSD 提示语言，设为自动时实时跟随 mpvhub 控制中心语言
 - key: prefer_external_prompt
   label: Prefer Native OS Search Dialog
+  description: Use native OS dialog (zenity/kdialog/PowerShell/osascript) instead of mp.input for manual search
   type: bool
   default: 'no'
   l10n:
     zh-CN:
       label: 使用系统原生搜索框（Linux 中文输入法）
+      description: 手动搜番按 K 时优先弹出系统原生输入框（适合 Linux 外部中文输入法环境）
 - key: key_comments
   label: Comments HUD Key
+  description: Keybinding to toggle the Bangumi comments & reviews OSD drawer
   type: string
   default: C
   l10n:
     zh-CN:
       label: 评论抽屉快捷键
+      description: 打开或关闭 Bangumi 单集评论与条目长评抽屉（留空禁用）
 - key: key_manual
   label: Manual Match Key
+  description: Keybinding to open the manual Danmaku / Bangumi match selector
   type: string
   default: M
   l10n:
     zh-CN:
       label: 手动匹配快捷键
+      description: 打开免输入法分页手动匹配选择器（留空禁用）
 - key: key_danmaku
   label: Toggle Danmaku Key
+  description: Keybinding to toggle danmaku visibility (default D overrides mpv built-in cycle deband)
   type: string
   default: D
   l10n:
     zh-CN:
       label: 弹幕开关快捷键
+      description: 开关弹幕显示（默认 D 会覆盖 mpv 原生 cycle deband，可按需修改或留空）
 - key: key_studio
   label: Open Studio Key
+  description: Optional standalone keybinding to launch mpvhub Studio (empty by default because mpvhub.lua binds Ctrl+,)
   type: string
   default: ''
+  placeholder: Ctrl+,
   l10n:
     zh-CN:
       label: 打开控制中心快捷键
+      description: 独立安装时可选绑定唤起 mpvhub Studio 的热键（默认留空，由 mpvhub.lua 统一管理 Ctrl+,）
+      placeholder: Ctrl+,
+- key: key_offset_minus
+  label: Danmaku Offset -0.5s Key
+  description: Shift danmaku timing earlier by 0.5 seconds
+  type: string
+  default: Alt+[
+  l10n:
+    zh-CN:
+      label: 弹幕时间偏移 -0.5s 快捷键
+      description: 将弹幕时间轴提前 0.5 秒（留空禁用）
+- key: key_offset_plus
+  label: Danmaku Offset +0.5s Key
+  description: Shift danmaku timing later by 0.5 seconds
+  type: string
+  default: Alt+]
+  l10n:
+    zh-CN:
+      label: 弹幕时间偏移 +0.5s 快捷键
+      description: 将弹幕时间轴延后 0.5 秒（留空禁用）
+- key: key_sub_next
+  label: Next Primary Subtitle Key
+  description: Cycle to next primary subtitle track while skipping the injected UvU danmaku track
+  type: string
+  default: j
+  l10n:
+    zh-CN:
+      label: 下一主字幕轨快捷键
+      description: 切换下一个主字幕轨并自动跳过 UvU 注入弹幕轨
+- key: key_sub_prev
+  label: Previous Primary Subtitle Key
+  description: Cycle to previous primary subtitle track while skipping the injected UvU danmaku track
+  type: string
+  default: J
+  l10n:
+    zh-CN:
+      label: 上一主字幕轨快捷键
+      description: 切换上一个主字幕轨并自动跳过 UvU 注入弹幕轨
+- key: key_sec_sub_next
+  label: Next Secondary Subtitle Key
+  description: Cycle to next secondary subtitle track (mpv >= 0.39) while skipping the UvU danmaku track
+  type: string
+  default: Alt+j
+  l10n:
+    zh-CN:
+      label: 下一副字幕轨快捷键
+      description: 切换下一个副字幕轨（mpv >= 0.39）并自动跳过 UvU 弹幕轨
+- key: key_sec_sub_prev
+  label: Previous Secondary Subtitle Key
+  description: Cycle to previous secondary subtitle track (mpv >= 0.39) while skipping the UvU danmaku track
+  type: string
+  default: Alt+J
+  l10n:
+    zh-CN:
+      label: 上一副字幕轨快捷键
+      description: 切换上一个副字幕轨（mpv >= 0.39）并自动跳过 UvU 弹幕轨
 artifacts: []
 riskBadges:
 - native-binary

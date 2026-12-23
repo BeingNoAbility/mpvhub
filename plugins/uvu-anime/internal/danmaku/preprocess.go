@@ -19,6 +19,7 @@ type PreprocessOptions struct {
 	HideBottom      bool
 	HideColored     bool
 	MergeDuplicates bool
+	ChConvert       int
 	BlockedKeywords []string
 	BlockedSources  []string
 }
@@ -30,6 +31,7 @@ func PreprocessOptionsFromConfig(cfg config.Config) PreprocessOptions {
 		HideBottom:      !cfg.DanmakuShowBottom,
 		HideColored:     !cfg.DanmakuShowColored,
 		MergeDuplicates: cfg.DanmakuMergeDuplicates,
+		ChConvert:       cfg.DanmakuChConvert,
 		BlockedKeywords: cfg.DanmakuBlockedKeywords,
 		BlockedSources:  cfg.DanmakuBlockedSources,
 	}
@@ -175,6 +177,11 @@ func PreprocessEntries(entries []dandan.CommentEntry, opts PreprocessOptions) []
 		}
 		if opts.HideColored && (e.Color&0xFFFFFF) != 0xFFFFFF {
 			continue
+		}
+		if opts.ChConvert == ChConvertSimplified || opts.ChConvert == ChConvertTraditional {
+			// Value copy e.Text is replaced without mutating caller's entries slice,
+			// preserving lossless 0<->1<->2 live switching and improving cross-script dedup merging.
+			e.Text = ConvertChinese(e.Text, opts.ChConvert)
 		}
 		if len(keywords) > 0 || len(regexes) > 0 {
 			lower := strings.ToLower(e.Text)

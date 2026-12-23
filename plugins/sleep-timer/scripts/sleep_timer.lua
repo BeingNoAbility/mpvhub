@@ -13,9 +13,12 @@ local opts = {
     fade_seconds = 15,
     finish_action = "pause", -- pause | quit
     show_countdown_osd = true,
-    osd_language = "zh-CN",
+    osd_language = "auto",   -- auto | zh-CN | en
     osd_color = "#B39DDB",
 }
+
+local mpvhub_locale = ""
+local cached_presets = { 15, 30, 45, 60 }
 
 local state = {
     mode = "off",                -- off | countdown | eof | faded_paused
@@ -70,8 +73,30 @@ local MESSAGES = {
     },
 }
 
+local function normalize_lang(raw)
+    if type(raw) ~= "string" then return nil end
+    local low = raw:gsub("^%s+", ""):gsub("%s+$", ""):lower()
+    if low == "" then return nil end
+    if low:sub(1, 2) == "zh" then return "zh-CN" end
+    if low:sub(1, 2) == "en" then return "en" end
+    return nil
+end
+
+local function resolve_lang()
+    local pref = tostring(opts.osd_language or "auto"):gsub("^%s+", ""):gsub("%s+$", "")
+    local low = pref:lower()
+    if low ~= "" and low ~= "auto" then
+        return normalize_lang(pref) or "en"
+    end
+    local live = mpvhub_locale
+    if type(live) ~= "string" or live == "" then
+        live = mp.get_property_native("user-data/mpvhub-locale")
+    end
+    return normalize_lang(live) or "en"
+end
+
 local function tr(key, ...)
-    local lang = opts.osd_language == "en" and "en" or "zh-CN"
+    local lang = resolve_lang()
     local tpl = (MESSAGES[lang] and MESSAGES[lang][key]) or MESSAGES["en"][key] or key
     if select("#", ...) > 0 then
         return string.format(tpl, ...)
@@ -97,6 +122,14 @@ local function clamp(val, lo, hi)
     if val < lo then return lo end
     if val > hi then return hi end
     return val
+end
+
+local function normalize_finish_action(v)
+    local low = tostring(v or "pause"):gsub("^%s+", ""):gsub("%s+$", ""):lower()
+    if low == "quit" then
+        return "quit"
+    end
+    return "pause"
 end
 
 local function parse_presets()
@@ -194,7 +227,7 @@ end
 
 local function execute_finish()
     stop_tick_timer()
-    local action = tostring(opts.finish_action or "pause"):lower()
+    local action = normalize_finish_action(opts.finish_action)
     if action == "quit" then
         -- Pause first to prevent any audio pop, restore saved volume cleanly, then quit mpv.
         pcall(mp.set_property_bool, "pause", true)
@@ -242,6 +275,9 @@ local function on_tick()
         local eff_fade = math.min(fade_sec, math.max(0, state.total_sec))
         if eff_fade > 0 and rem <= eff_fade then
             apply_fade_step(rem, eff_fade)
+        elseif state.fading and (eff_fade <= 0 or rem > eff_fade + 1.0) then
+            restore_volume_if_needed(true)
+            state.notified_fade = false
         end
         publish_state()
     elseif state.mode == "eof" then
@@ -255,8 +291,8 @@ local function on_tick()
             local fade_sec = clamp(tonumber(opts.fade_seconds) or 15, 0, 60)
             if not paused and fade_sec > 0 and rem <= fade_sec then
                 apply_fade_step(rem, fade_sec)
-            elseif state.fading and rem > fade_sec + 1.5 then
-                -- User seeked backward out of the fade window: restore original volume cleanly!
+            elseif state.fading and (fade_sec <= 0 or rem > fade_sec + 1.5) then
+                -- User seeked backward out of the fade window (or disabled fade): restore original volume cleanly!
                 restore_volume_if_needed(true)
                 state.notified_fade = false
             end
@@ -311,9 +347,9 @@ local function start_countdown_minutes(minutes, preset_idx)
 
     state.tick_timer = mp.add_periodic_timer(TICK_SEC, on_tick)
 
-    local act_label = (tostring(opts.finish_action or "pause"):lower() == "quit")
+    local act_label = (normalize_finish_action(opts.finish_action) == "quit")
         and tr("action_quit") or tr("action_pause")
-    if opts.osd_language == "en" then
+    if resolve_lang() == "en" then
         if sec >= 60 and math.abs(mins - math.floor(mins + 0.5)) < 0.01 then
             osd_colored(tr("started_min", act_label, math.floor(mins + 0.5)), 2.2)
         else
@@ -329,7 +365,7 @@ local function start_countdown_minutes(minutes, preset_idx)
 end
 
 local function cycle_presets()
-    local presets = parse_presets()
+    local presets = (#cached_presets > 0) and cached_presets or parse_presets()
     local next_idx = state.preset_index + 1
     if state.mode == "eof" or state.mode == "faded_paused" then
         next_idx = 1
@@ -382,9 +418,34 @@ local function show_status()
     end
 end
 
-options.read_options(opts, "sleep_timer", function()
-    -- Updated runtime options apply immediately on subsequent ticks/cycles.
+local function on_opts_update()
+    opts.default_minutes = clamp(tonumber(opts.default_minutes) or 30, 1, 720)
+    opts.fade_seconds = clamp(tonumber(opts.fade_seconds) or 15, 0, 60)
+    opts.finish_action = normalize_finish_action(opts.finish_action)
+    cached_presets = parse_presets()
+    if state.preset_index > #cached_presets then
+        state.preset_index = 0
+    end
+    if state.fading and opts.fade_seconds <= 0 then
+        restore_volume_if_needed(true)
+        state.notified_fade = false
+    end
+    publish_state()
+end
+
+do
+    local init_loc = mp.get_property_native("user-data/mpvhub-locale")
+    if type(init_loc) == "string" then
+        mpvhub_locale = init_loc
+    end
+end
+
+mp.observe_property("user-data/mpvhub-locale", "native", function(_, val)
+    mpvhub_locale = (type(val) == "string") and val or ""
 end)
+
+options.read_options(opts, "sleep_timer", on_opts_update)
+on_opts_update()
 
 mp.observe_property("pause", "bool", function(_, paused)
     if paused == false and state.triggered_pause then

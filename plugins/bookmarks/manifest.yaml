@@ -9,7 +9,7 @@ l10n:
     name: 时间书签与片段循环
     summary: 一键收藏精彩画面时间点、随时回跳，并支持手机与快捷键设置 A-B 片段循环
 category: extension
-version: 1.0.0
+version: 1.0.1
 minMpvVersion: 0.37.0
 minMpvhubVersion: 0.2.0
 homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/bookmarks
@@ -21,9 +21,15 @@ inputBindings:
 - key: Alt+b
   command: script-message mpvhub-bookmarks-add
   comment: '! Bookmarks > Add Bookmark'
+  l10n:
+    zh-CN:
+      comment: 添加当前时间点书签
 - key: Alt+Shift+b
   command: script-message mpvhub-bookmarks-prev
   comment: '! Bookmarks > Jump Previous Bookmark'
+  l10n:
+    zh-CN:
+      comment: 跳转到上一个书签
 extension:
   protocol: ext-v1
   configFile: script-opts/mpvhub_bookmarks.json

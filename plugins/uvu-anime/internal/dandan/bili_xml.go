@@ -1,6 +1,7 @@
 package dandan
 
 import (
+	"html"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,19 +13,23 @@ import (
 type Mode int
 
 const (
-	ModeScroll Mode = 1
-	ModeBottom Mode = 4
-	ModeTop    Mode = 5
+	ModeUnsupported Mode = 0
+	ModeScroll      Mode = 1
+	ModeBottom      Mode = 4
+	ModeTop         Mode = 5
 )
 
 func ModeFromCode(code int) Mode {
 	switch code {
+	case 1, 2, 3, 6:
+		return ModeScroll
 	case 4:
 		return ModeBottom
 	case 5:
 		return ModeTop
 	default:
-		return ModeScroll
+		// Drop advanced positioned / scripted danmaku (mode 7/8/9, etc.) so raw JSON/code never scrolls on screen.
+		return ModeUnsupported
 	}
 }
 
@@ -55,17 +60,21 @@ func ParseBiliXML(xml string) []CommentEntry {
 		if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
 			continue
 		}
-		text := unescapeXML(m[2])
+		mode := ModeFromCode(modeCode)
+		if mode == ModeUnsupported {
+			continue
+		}
+		text := html.UnescapeString(m[2])
 		if strings.TrimSpace(text) == "" {
 			continue
 		}
 		out = append(out, CommentEntry{
 			TimeSec:  t,
-			Mode:     ModeFromCode(modeCode),
+			Mode:     mode,
 			Color:    color,
 			Text:     text,
 			FontSize: fontSize,
-			Source:   "BILI",
+			Source:   "BiliBili",
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -86,13 +95,3 @@ func FindSidecarXML(videoPath string) string {
 	return ""
 }
 
-func unescapeXML(s string) string {
-	r := strings.NewReplacer(
-		"&lt;", "<",
-		"&gt;", ">",
-		"&quot;", `"`,
-		"&apos;", "'",
-		"&amp;", "&",
-	)
-	return r.Replace(s)
-}

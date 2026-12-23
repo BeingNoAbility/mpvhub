@@ -12,6 +12,7 @@ local opts = {
     cache_dir = "",
     debug_state = false,
     prefer_external_prompt = false,
+    osd_language = "auto",
     key_studio = "",
     key_comments = "C",
     key_manual = "M",
@@ -32,6 +33,58 @@ local hud_bindings_active = false
 local predicted_hud = "none"
 local daemon_started = false
 local mp_input_active = false
+local shutting_down = false
+local reconnect_attempts = 0
+local reconnect_timer = nil
+local max_reconnect_attempts = 5
+local effective_locale = ""
+
+local function detect_env_locale()
+    local loc = os.getenv("MPVHUB_LOCALE") or os.getenv("LC_ALL") or os.getenv("LANG") or ""
+    return tostring(loc)
+end
+
+local function refresh_locale(raw_val)
+    local pref = tostring(opts.osd_language or "auto")
+    if pref ~= "" and pref ~= "auto" then
+        effective_locale = pref
+        return
+    end
+    local val = raw_val
+    if val == nil then
+        val = mp.get_property_native("user-data/mpvhub-locale")
+    end
+    if type(val) == "string" and val ~= "" then
+        effective_locale = val
+        return
+    end
+    local env_loc = detect_env_locale()
+    if env_loc ~= "" then
+        effective_locale = env_loc
+    else
+        effective_locale = "zh-CN"
+    end
+end
+
+local function is_zh_locale()
+    local low = tostring(effective_locale or ""):lower()
+    if low == "" then
+        return true
+    end
+    return low:sub(1, 2) == "zh"
+end
+
+local function tr(zh, en)
+    if is_zh_locale() then
+        return zh
+    end
+    return en
+end
+
+refresh_locale(nil)
+mp.observe_property("user-data/mpvhub-locale", "native", function(_, val)
+    refresh_locale(val)
+end)
 
 local function file_exists(path)
     if not path or path == "" then return false end
@@ -167,10 +220,28 @@ local function expand_path(p)
     return p
 end
 
+local function normalize_ipc_socket(p)
+    if not p or p == "" then return "" end
+    if is_windows then
+        local trimmed = p:gsub("^%s+", ""):gsub("%s+$", "")
+        if trimmed == "" then return "" end
+        local low = trimmed:lower()
+        if low:sub(1, 9) == "\\\\.\\pipe\\" or low:sub(1, 9) == "\\\\?\\pipe\\" or trimmed:find("://", 1, true) then
+            return trimmed
+        end
+        local name = trimmed:gsub("^[\\/]+", ""):gsub("/", "\\")
+        if name == "" then
+            return trimmed
+        end
+        return "\\\\.\\pipe\\" .. name
+    end
+    return expand_path(p)
+end
+
 local function ensure_ipc_socket(bin)
     local existing = mp.get_property("input-ipc-server")
     if existing and existing ~= "" then
-        return expand_path(existing)
+        return normalize_ipc_socket(existing)
     end
     local pid = utils.getpid and utils.getpid() or math.random(10000, 99999)
     local sock
@@ -272,7 +343,7 @@ local function set_hud_bindings(enable)
                     set_hud_bindings(false)
                     local default_kw = mp.get_property("user-data/uvu-search-kw") or ""
                     local ok_input, input_err = pcall(mp_input.get, {
-                        prompt = "UvU 搜番关键词: ",
+                        prompt = tr("UvU 搜番关键词: ", "UvU search keyword: "),
                         default_text = default_kw,
                         submit = function(text)
                             if mp_input.terminate then
@@ -327,7 +398,7 @@ local function cycle_sub_skip_danmaku(dir)
         end
     end
     if dm_sid > 0 and sub_count == 0 then
-        mp.osd_message("无内挂/外挂字幕轨道（按 D 开关弹幕）", 1.5)
+        mp.osd_message(tr("无内挂/外挂字幕轨道（按 D 开关弹幕）", "No subtitle tracks available (press D to toggle danmaku)"), 1.5)
         return
     end
     local was_on_dm = dm_sid > 0 and mp.get_property_number("sid") == dm_sid
@@ -351,7 +422,7 @@ local function cycle_secondary_sub_skip_danmaku(dir)
         end
     end
     if dm_sid > 0 and sub_count == 0 then
-        mp.osd_message("无可选副字幕轨道（按 D 开关弹幕）", 1.5)
+        mp.osd_message(tr("无可选副字幕轨道（按 D 开关弹幕）", "No secondary subtitle tracks available (press D to toggle danmaku)"), 1.5)
         return
     end
     local was_on_dm = dm_sid > 0 and mp.get_property_number("secondary-sid") == dm_sid
@@ -371,7 +442,7 @@ end
 
 bind_if_set(opts.key_comments, "uvu-toggle-comments", function()
     if not daemon_started then
-        mp.osd_message("UvU 插件未运行", 1.5)
+        mp.osd_message(tr("UvU 插件未运行", "UvU daemon is not running"), 1.5)
         return
     end
     if predicted_hud == "comments" then
@@ -386,7 +457,7 @@ end)
 
 bind_if_set(opts.key_manual, "uvu-toggle-manual", function()
     if not daemon_started then
-        mp.osd_message("UvU 插件未运行", 1.5)
+        mp.osd_message(tr("UvU 插件未运行", "UvU daemon is not running"), 1.5)
         return
     end
     if predicted_hud == "manual_match" then
@@ -401,7 +472,7 @@ end)
 
 bind_if_set(opts.key_danmaku, "uvu-toggle-danmaku", function()
     if not daemon_started then
-        mp.osd_message("UvU 插件未运行", 1.5)
+        mp.osd_message(tr("UvU 插件未运行", "UvU daemon is not running"), 1.5)
         return
     end
     send_cmd("toggle_danmaku", "")
@@ -409,7 +480,7 @@ end)
 
 bind_if_set(opts.key_offset_minus, "uvu-offset-minus", function()
     if not daemon_started then
-        mp.osd_message("UvU 插件未运行", 1.5)
+        mp.osd_message(tr("UvU 插件未运行", "UvU daemon is not running"), 1.5)
         return
     end
     send_cmd("offset_minus", "")
@@ -417,7 +488,7 @@ end)
 
 bind_if_set(opts.key_offset_plus, "uvu-offset-plus", function()
     if not daemon_started then
-        mp.osd_message("UvU 插件未运行", 1.5)
+        mp.osd_message(tr("UvU 插件未运行", "UvU daemon is not running"), 1.5)
         return
     end
     send_cmd("offset_plus", "")
@@ -451,7 +522,7 @@ local function open_studio()
         table.insert(args, "--mpv-config-dir")
         table.insert(args, cfg_dir)
     end
-    local sock = expand_path(mp.get_property("input-ipc-server"))
+    local sock = normalize_ipc_socket(mp.get_property("input-ipc-server"))
     local pid = utils.getpid and utils.getpid() or 0
     if sock ~= "" and pid > 0 then
         table.insert(args, "--attach-socket")
@@ -468,7 +539,7 @@ local function open_studio()
         detach = true,
     }, function(success, result)
         if (not success) or (result and result.status and result.status ~= 0) then
-            mp.osd_message("未找到 mpvhub：请先安装 mpvhub 控制中心", 3.0)
+            mp.osd_message(tr("未找到 mpvhub：请先安装 mpvhub 控制中心", "mpvhub not found: please install mpvhub first"), 3.0)
         end
     end)
 end
@@ -476,8 +547,33 @@ end
 bind_if_set(opts.key_studio, "uvu-open-studio", open_studio)
 mp.register_script_message("uvu-open-studio", open_studio)
 
-local function start_daemon()
-    if daemon_started then return end
+local start_daemon
+
+local function schedule_reconnect()
+    if shutting_down or reconnect_timer ~= nil then
+        return
+    end
+    if reconnect_attempts >= max_reconnect_attempts then
+        mp.msg.warn("uvu_plugin: max daemon reconnect attempts reached; giving up")
+        return
+    end
+    reconnect_attempts = reconnect_attempts + 1
+    local delay = math.min(30, 2 ^ (reconnect_attempts - 1))
+    mp.msg.warn(string.format("uvu_plugin: scheduling daemon restart #%d in %ds", reconnect_attempts, delay))
+    reconnect_timer = mp.add_timeout(delay, function()
+        reconnect_timer = nil
+        if not shutting_down then
+            start_daemon()
+        end
+    end)
+end
+
+start_daemon = function()
+    if daemon_started or shutting_down then return end
+    if reconnect_timer ~= nil then
+        reconnect_timer:kill()
+        reconnect_timer = nil
+    end
     local bin = find_daemon_binary()
     local sock = ensure_ipc_socket(bin)
     if not sock then return end
@@ -514,19 +610,38 @@ local function start_daemon()
     }, function(success, result, error)
         daemon_started = false
         set_hud_bindings(false)
-        local bad_exit = (not success) or (result and result.status and result.status ~= 0 and not result.killed_by_us)
+        if shutting_down or (result and result.killed_by_us) then
+            return
+        end
+        local uptime = mp.get_time() - launched_at
+        if uptime >= 10.0 then
+            reconnect_attempts = 0
+        end
+        local init_failed = result and result.error_string == "init"
+        local bad_exit = (not success) or (result and result.status and result.status ~= 0)
         if bad_exit then
             local detail = tostring(error or (result and result.error_string) or (result and result.status) or "unknown")
             mp.msg.warn("uvu_plugin: uvu-anime exited (" .. detail .. ") [bin=" .. tostring(bin) .. "]")
-            if mp.get_time() - launched_at < 3.0 then
+            if uptime < 3.0 and reconnect_attempts == 0 then
                 if is_macos then
-                    mp.osd_message("UvU 插件启动失败：请检查权限或执行 xattr -dr com.apple.quarantine", 4.0)
+                    mp.osd_message(tr("UvU 插件启动失败：请检查权限或执行 xattr -dr com.apple.quarantine", "UvU failed to start: check permissions or run xattr -dr com.apple.quarantine"), 4.0)
                 else
-                    mp.osd_message("UvU 插件启动失败：无法启动 uvu-anime（详见终端日志）", 3.5)
+                    mp.osd_message(tr("UvU 插件启动失败：无法启动 uvu-anime（详见终端日志）", "UvU failed to start uvu-anime (see terminal log)"), 3.5)
                 end
+            end
+            if not init_failed then
+                schedule_reconnect()
             end
         end
     end)
 end
+
+mp.register_event("shutdown", function()
+    shutting_down = true
+    if reconnect_timer ~= nil then
+        reconnect_timer:kill()
+        reconnect_timer = nil
+    end
+end)
 
 start_daemon()

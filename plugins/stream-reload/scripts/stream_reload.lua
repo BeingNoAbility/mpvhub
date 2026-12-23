@@ -11,6 +11,7 @@ local opts = {
     max_retries = 5,
     retry_delay_sec = 2,
     show_osd = true,
+    osd_language = "auto", -- auto | zh-CN | en
     osd_color = "#34D399",
 }
 
@@ -34,6 +35,7 @@ local NETWORK_SCHEMES = {
     "^tcp://",
 }
 
+local mpvhub_locale = ""
 local current_path = ""
 local current_is_network = false
 local last_pos = 0
@@ -48,6 +50,64 @@ local status = "idle" -- idle | stalled | reconnecting | exhausted
 
 local stall_timer = nil
 local retry_timer = nil
+
+local MESSAGES = {
+    ["zh-CN"] = {
+        reloading = "正在重新加载当前媒体流...",
+        exhausted = "断流重连已停止（已达最大重试 %d/%d 次）",
+        reconnecting = "媒体流%s — %.1f 秒后重连（%d/%d）",
+        reason_stalled = "缓冲卡顿",
+        reason_dropped = "异常中断",
+        reason_disconnected = "连接断开",
+        reason_error = "读取出错",
+        no_media = "当前没有可重连的媒体",
+        toggle_on = "断流自动重连：已开启",
+        toggle_off = "断流自动重连：已关闭",
+    },
+    ["en"] = {
+        reloading = "Reloading stream...",
+        exhausted = "Stream reconnect stopped (%d/%d retries)",
+        reconnecting = "Stream %s — reconnecting in %.1fs (%d/%d)",
+        reason_stalled = "stalled",
+        reason_dropped = "dropped",
+        reason_disconnected = "disconnected",
+        reason_error = "error",
+        no_media = "No active media to reload",
+        toggle_on = "Stream Auto-Reconnect: ON",
+        toggle_off = "Stream Auto-Reconnect: OFF",
+    },
+}
+
+local function normalize_lang(raw)
+    if type(raw) ~= "string" then return nil end
+    local low = raw:gsub("^%s+", ""):gsub("%s+$", ""):lower()
+    if low == "" then return nil end
+    if low:sub(1, 2) == "zh" then return "zh-CN" end
+    if low:sub(1, 2) == "en" then return "en" end
+    return nil
+end
+
+local function resolve_lang()
+    local pref = tostring(opts.osd_language or "auto"):gsub("^%s+", ""):gsub("%s+$", "")
+    local low = pref:lower()
+    if low ~= "" and low ~= "auto" then
+        return normalize_lang(pref) or "en"
+    end
+    local live = mpvhub_locale
+    if type(live) ~= "string" or live == "" then
+        live = mp.get_property_native("user-data/mpvhub-locale")
+    end
+    return normalize_lang(live) or "en"
+end
+
+local function tr(key, ...)
+    local lang = resolve_lang()
+    local tpl = (MESSAGES[lang] and MESSAGES[lang][key]) or MESSAGES["en"][key] or key
+    if select("#", ...) > 0 then
+        return string.format(tpl, ...)
+    end
+    return tpl
+end
 
 local function osd_colored(msg, dur)
     if not opts.show_osd then return end
@@ -118,7 +178,7 @@ local function execute_reload(target_path, resume_pos, is_manual, unpause_on_loa
     -- Use 2-arg `loadfile <path> replace` + seek on `file-loaded` for 100% mpv 0.37 & 0.38+ compatibility.
     mp.commandv("loadfile", target_path, "replace")
     if is_manual then
-        osd_colored("Reloading stream...", 2.0)
+        osd_colored(tr("reloading"), 2.0)
     end
 end
 
@@ -131,7 +191,7 @@ local function schedule_reconnect(reason)
     if retry_count >= max_r then
         status = "exhausted"
         publish_state()
-        osd_colored(string.format("Stream reconnect stopped (%d/%d retries)", retry_count, max_r), 3.0)
+        osd_colored(tr("exhausted", retry_count, max_r), 3.0)
         return
     end
 
@@ -143,8 +203,9 @@ local function schedule_reconnect(reason)
 
     status = "reconnecting"
     publish_state()
+    local reason_label = tr("reason_" .. tostring(reason or "error"))
     osd_colored(
-        string.format("Stream %s — reconnecting in %.1fs (%d/%d)", reason, delay, retry_count, max_r),
+        tr("reconnecting", reason_label, delay, retry_count, max_r),
         math.max(2.0, delay)
     )
 
@@ -201,6 +262,17 @@ local function on_eof_reached(_, eof)
         schedule_reconnect("disconnected")
     end
 end
+
+do
+    local init_loc = mp.get_property_native("user-data/mpvhub-locale")
+    if type(init_loc) == "string" then
+        mpvhub_locale = init_loc
+    end
+end
+
+mp.observe_property("user-data/mpvhub-locale", "native", function(_, val)
+    mpvhub_locale = (type(val) == "string") and val or ""
+end)
 
 mp.observe_property("time-pos", "number", function(_, pos)
     if type(pos) ~= "number" or pos < 0 then return end
@@ -290,21 +362,34 @@ mp.register_event("end-file", function(ev)
     end
 end)
 
-local function on_opts_update()
+local function on_opts_update(changed)
+    opts.stall_timeout_sec = math.max(3, math.min(60, tonumber(opts.stall_timeout_sec) or 10))
+    opts.max_retries = math.max(1, math.min(20, math.floor(tonumber(opts.max_retries) or 5)))
+    opts.retry_delay_sec = math.max(1, math.min(15, tonumber(opts.retry_delay_sec) or 2))
     if not opts.enabled then
         cancel_stall_timer()
         cancel_retry_timer()
         status = "idle"
+    else
+        if status == "exhausted" and retry_count < opts.max_retries then
+            status = "idle"
+        end
+        if current_is_network and mp.get_property_bool("paused-for-cache", false) and not mp.get_property_bool("pause", false) then
+            if not stall_timer or (changed and (changed.stall_timeout_sec or changed.enabled)) then
+                on_paused_for_cache("paused-for-cache", true)
+            end
+        end
     end
     publish_state()
 end
 
 options.read_options(opts, "stream_reload", on_opts_update)
+on_opts_update()
 
 mp.register_script_message("mpvhub-stream-reload-now", function()
     local path = mp.get_property("path") or current_path
     if not path or path == "" then
-        osd_colored("No active media to reload", 1.5)
+        osd_colored(tr("no_media"), 1.5)
         return
     end
     cancel_stall_timer()
@@ -326,7 +411,7 @@ mp.register_script_message("mpvhub-stream-reload-toggle", function()
         status = "idle"
     end
     publish_state()
-    osd_colored("Stream Auto-Reconnect: " .. (opts.enabled and "ON" or "OFF"), 1.5)
+    osd_colored(tr(opts.enabled and "toggle_on" or "toggle_off"), 1.5)
 end)
 
 publish_state()

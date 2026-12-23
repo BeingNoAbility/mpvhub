@@ -6,14 +6,18 @@ local options = require 'mp.options'
 
 local opts = {
     hold_speed = 2.0,
+    cycle_speeds = "1.5,2.0,2.5,3.0",
     hold_threshold_ms = 180,
     short_press_action = "none", -- none | seek_forward | toggle_pause
     show_osd = true,
+    osd_language = "auto", -- auto | zh-CN | en
     osd_color = "#F59E0B",
     hold_key = "",
 }
 
-local SPEED_PRESETS = { 1.5, 2.0, 2.5, 3.0 }
+local DEFAULT_SPEED_PRESETS = { 1.5, 2.0, 2.5, 3.0 }
+local speed_presets = { 1.5, 2.0, 2.5, 3.0 }
+local mpvhub_locale = ""
 
 local is_holding = false
 local is_latched = false
@@ -21,6 +25,50 @@ local orig_speed = 1.0
 local hold_timer = nil
 local osd_timer = nil
 local custom_bound_key = ""
+
+local MESSAGES = {
+    ["zh-CN"] = {
+        boost = "» 长按倍速 %s",
+        restore = "▶ 恢复 %s",
+        cycle = "长按倍速倍率：%s",
+    },
+    ["en"] = {
+        boost = "» %s",
+        restore = "▶ %s",
+        cycle = "Hold Speed: %s",
+    },
+}
+
+local function normalize_lang(raw)
+    if type(raw) ~= "string" then return nil end
+    local low = raw:gsub("^%s+", ""):gsub("%s+$", ""):lower()
+    if low == "" then return nil end
+    if low:sub(1, 2) == "zh" then return "zh-CN" end
+    if low:sub(1, 2) == "en" then return "en" end
+    return nil
+end
+
+local function resolve_lang()
+    local pref = tostring(opts.osd_language or "auto"):gsub("^%s+", ""):gsub("%s+$", "")
+    local low = pref:lower()
+    if low ~= "" and low ~= "auto" then
+        return normalize_lang(pref) or "en"
+    end
+    local live = mpvhub_locale
+    if type(live) ~= "string" or live == "" then
+        live = mp.get_property_native("user-data/mpvhub-locale")
+    end
+    return normalize_lang(live) or "en"
+end
+
+local function tr(key, ...)
+    local lang = resolve_lang()
+    local tpl = (MESSAGES[lang] and MESSAGES[lang][key]) or MESSAGES["en"][key] or key
+    if select("#", ...) > 0 then
+        return string.format(tpl, ...)
+    end
+    return tpl
+end
 
 local function clamp_speed(v)
     local n = tonumber(v) or 2.0
@@ -34,6 +82,27 @@ local function clamp_threshold_ms(v)
     if n < 0 then return 0 end
     if n > 2000 then return 2000 end
     return n
+end
+
+local function parse_cycle_speeds(raw)
+    local list = {}
+    local seen = {}
+    for tok in string.gmatch(tostring(raw or ""), "[^,;]+") do
+        local n = tonumber((tok:gsub("^%s+", ""):gsub("%s+$", "")))
+        if n then
+            n = math.floor(clamp_speed(n) * 100 + 0.5) / 100
+            local k = string.format("%.2f", n)
+            if not seen[k] then
+                seen[k] = true
+                table.insert(list, n)
+            end
+        end
+    end
+    if #list == 0 then
+        return { DEFAULT_SPEED_PRESETS[1], DEFAULT_SPEED_PRESETS[2], DEFAULT_SPEED_PRESETS[3], DEFAULT_SPEED_PRESETS[4] }
+    end
+    table.sort(list)
+    return list
 end
 
 local function format_speed(v)
@@ -88,13 +157,13 @@ local function activate_boost(latched)
     end
     mp.set_property_number("speed", target)
     publish_state()
-    osd_colored("» " .. format_speed(target), 2.0)
+    osd_colored(tr("boost", format_speed(target)), 2.0)
 
     if not latched and opts.show_osd then
         if osd_timer then osd_timer:kill() end
         osd_timer = mp.add_periodic_timer(1.2, function()
             if is_holding then
-                osd_colored("» " .. format_speed(clamp_speed(opts.hold_speed)), 1.6)
+                osd_colored(tr("boost", format_speed(clamp_speed(opts.hold_speed))), 1.6)
             elseif osd_timer then
                 osd_timer:kill()
                 osd_timer = nil
@@ -113,7 +182,7 @@ local function deactivate_boost(show_restore)
     mp.set_property_number("speed", orig_speed)
     publish_state()
     if show_restore then
-        osd_colored("▶ " .. format_speed(orig_speed), 1.0)
+        osd_colored(tr("restore", format_speed(orig_speed)), 1.0)
     end
 end
 
@@ -178,12 +247,24 @@ end
 local function on_opts_update()
     opts.hold_speed = clamp_speed(opts.hold_speed)
     opts.hold_threshold_ms = clamp_threshold_ms(opts.hold_threshold_ms)
+    speed_presets = parse_cycle_speeds(opts.cycle_speeds)
     if is_holding or is_latched then
         mp.set_property_number("speed", opts.hold_speed)
     end
     sync_custom_key()
     publish_state()
 end
+
+do
+    local init_loc = mp.get_property_native("user-data/mpvhub-locale")
+    if type(init_loc) == "string" then
+        mpvhub_locale = init_loc
+    end
+end
+
+mp.observe_property("user-data/mpvhub-locale", "native", function(_, val)
+    mpvhub_locale = (type(val) == "string") and val or ""
+end)
 
 options.read_options(opts, "hold_speed", on_opts_update)
 on_opts_update()
@@ -193,14 +274,15 @@ mp.add_key_binding(nil, "hold", on_hold_key, { complex = true })
 
 mp.register_script_message("mpvhub-hold-speed-cycle", function()
     local cur = clamp_speed(opts.hold_speed)
-    local next_rate = SPEED_PRESETS[1]
-    for i, preset in ipairs(SPEED_PRESETS) do
+    local presets = (#speed_presets > 0) and speed_presets or DEFAULT_SPEED_PRESETS
+    local next_rate = presets[1]
+    for i, preset in ipairs(presets) do
         if cur < preset - 0.01 then
             next_rate = preset
             break
         end
-        if i == #SPEED_PRESETS then
-            next_rate = SPEED_PRESETS[1]
+        if i == #presets then
+            next_rate = presets[1]
         end
     end
     opts.hold_speed = next_rate
@@ -208,7 +290,7 @@ mp.register_script_message("mpvhub-hold-speed-cycle", function()
         mp.set_property_number("speed", next_rate)
     end
     publish_state()
-    osd_colored("» " .. format_speed(next_rate), 1.5)
+    osd_colored(tr("cycle", format_speed(next_rate)), 1.5)
 end)
 
 mp.register_script_message("mpvhub-hold-speed-toggle", function()

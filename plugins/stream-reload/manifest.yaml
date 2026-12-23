@@ -9,7 +9,7 @@ l10n:
     name: 断流自动重连
     summary: 看 NAS、WebDAV 或网络流媒体卡顿断流时自动记进度并退避重连续播，不影响本地文件正常播完
 category: script
-version: 1.0.0
+version: 1.0.1
 minMpvVersion: 0.37.0
 minMpvhubVersion: 0.2.0
 homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/stream-reload
@@ -19,9 +19,15 @@ inputBindings:
 - key: Alt+r
   command: script-message mpvhub-stream-reload-now
   comment: Reload current stream at current position
+  l10n:
+    zh-CN:
+      comment: 在当前进度立即重连媒体流
 - key: Alt+Shift+r
   command: script-message mpvhub-stream-reload-toggle
   comment: Toggle automatic stream reconnect
+  l10n:
+    zh-CN:
+      comment: 开启或关闭断流自动重连
 optionsSchema:
 - key: enabled
   label: Enable Auto-Reconnect
@@ -86,6 +92,31 @@ optionsSchema:
   l10n:
     zh-CN:
       label: 显示 OSD 重连提示
+- key: osd_language
+  label: On-Screen Message Language
+  description: Follow mpvhub Studio interface language automatically, or force Simplified Chinese / English
+  type: select
+  default: auto
+  options:
+  - value: auto
+    label: Follow mpvhub
+    l10n:
+      zh-CN:
+        label: 跟随 mpvhub
+  - value: zh-CN
+    label: Simplified Chinese (zh-CN)
+    l10n:
+      zh-CN:
+        label: 简体中文 (zh-CN)
+  - value: en
+    label: English (en)
+    l10n:
+      zh-CN:
+        label: English (en)
+  l10n:
+    zh-CN:
+      label: 屏幕提示语言
+      description: 自动跟随 mpvhub 界面语言，或固定使用简体中文 / English
 - key: osd_color
   label: OSD Accent Color
   type: color

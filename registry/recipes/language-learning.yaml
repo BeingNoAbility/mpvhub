@@ -27,3 +27,6 @@ osOptions:
   windows:
     gpu-api: d3d11
     sub-font: Microsoft YaHei UI
+scriptOptsDefaults:
+  mpvhub/sub-pause:
+    auto-pause: 'yes'

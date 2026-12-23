@@ -51,6 +51,7 @@ type HTTPCatalog struct {
 	baseURL             string
 	officialFallbackURL string
 	gatewayMode         bool
+	useBuiltInGateway   bool
 	gatewayAPIKey       string
 	allowInsecure       bool
 	httpClient          *http.Client
@@ -78,14 +79,21 @@ func NewHTTPCatalog(cfg config.Config) *HTTPCatalog {
 	baseURL := strings.TrimRight(cfg.BangumiOfficialBaseURL, "/")
 	isGateway := strings.EqualFold(strings.TrimSpace(cfg.BangumiSourcePreset), "GATEWAY") &&
 		(baseURL == "" || baseURL == config.DefaultBangumiOfficialBase)
+	useBuiltInGateway := false
 	apiKey := ""
 	if isGateway {
+		builtInBase := security.BangumiGatewayAPIBaseURL()
 		baseURL = strings.TrimRight(strings.TrimSpace(cfg.BangumiGatewayURL), "/")
 		if baseURL == "" {
-			baseURL = security.BangumiGatewayAPIBaseURL()
+			baseURL = builtInBase
+			useBuiltInGateway = true
+		} else if strings.EqualFold(baseURL, builtInBase) {
+			useBuiltInGateway = true
 		}
 		apiKey = strings.TrimSpace(cfg.BangumiGatewayAPIKey)
-		if apiKey == "" {
+		// Security: ONLY inject built-in GatewayAPIKey for the built-in gateway;
+		// NEVER leak built-in credentials to a custom third-party gateway URL!
+		if useBuiltInGateway && apiKey == "" {
 			apiKey = security.GatewayAPIKey()
 		}
 	}
@@ -93,12 +101,20 @@ func NewHTTPCatalog(cfg config.Config) *HTTPCatalog {
 		baseURL:             baseURL,
 		officialFallbackURL: config.DefaultBangumiOfficialBase,
 		gatewayMode:         isGateway,
+		useBuiltInGateway:   useBuiltInGateway,
 		gatewayAPIKey:       apiKey,
 		allowInsecure:       cfg.DanmakuAllowInsecureHTTP,
 		httpClient:          config.BuildHTTPClient(timeout, cfg.NetworkProxyURL),
 		officialBridgeHTTP:  buildShortBridgeHTTPClient(cfg.NetworkProxyURL),
 		relCache:            make(map[int64][]RelatedSubject),
 	}
+}
+
+func (c *HTTPCatalog) ClearCache() {
+	c.relMu.Lock()
+	c.relCache = make(map[int64][]RelatedSubject)
+	c.relOrder = nil
+	c.relMu.Unlock()
 }
 
 func (c *HTTPCatalog) SetOfficialFallbackURLForTest(url string) {
@@ -207,7 +223,7 @@ func (c *HTTPCatalog) doJSON(ctx context.Context, client *http.Client, useGatewa
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	if useGatewayAuth {
+	if useGatewayAuth && c.useBuiltInGateway {
 		req.Header.Set("User-Agent", security.GatewayUserAgent())
 	} else {
 		req.Header.Set("User-Agent", config.DefaultUserAgent)

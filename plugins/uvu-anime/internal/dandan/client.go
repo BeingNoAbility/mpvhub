@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/config"
@@ -36,10 +37,11 @@ type Client struct {
 	appID             string
 	appSecret         string
 	useProxy          bool
+	useBuiltInGateway bool
 	proxyURL          string
 	proxyAPIKey       string
 	allowInsecureHTTP bool
-	chConvert         int
+	chConvert         atomic.Int32
 	diskCacheDir      string
 	diskCacheEnabled  bool
 	httpClient        *http.Client
@@ -116,19 +118,26 @@ func NewClient(cfg config.Config) *Client {
 	if timeout <= 0 {
 		timeout = 12 * time.Second
 	}
-	baseURL := strings.TrimRight(cfg.DandanplayBaseURL, "/")
-	proxyURL := strings.TrimRight(cfg.DandanplayProxyURL, "/")
-	proxyKey := cfg.DandanplayProxyAPIKey
+	baseURL := strings.TrimRight(strings.TrimSpace(cfg.DandanplayBaseURL), "/")
+	proxyURL := strings.TrimRight(strings.TrimSpace(cfg.DandanplayProxyURL), "/")
+	proxyKey := strings.TrimSpace(cfg.DandanplayProxyAPIKey)
 	useProxy := cfg.DandanplayUseProxy
 	// If caller explicitly overrode DandanplayBaseURL to a custom endpoint without setting ProxyURL, respect it.
 	if useProxy && proxyURL == "" && baseURL != "" && baseURL != config.DefaultDandanplayBaseURL {
 		useProxy = false
 	}
+	useBuiltInGateway := false
 	if useProxy {
+		builtInProxy := security.DandanplayProxyURL()
 		if proxyURL == "" {
-			proxyURL = security.DandanplayProxyURL()
+			proxyURL = builtInProxy
+			useBuiltInGateway = true
+		} else if strings.EqualFold(proxyURL, builtInProxy) {
+			useBuiltInGateway = true
 		}
-		if proxyKey == "" {
+		// Security: ONLY inject built-in GatewayAPIKey when targeting the built-in gateway;
+		// NEVER send built-in credentials to a user-configured third-party proxy URL!
+		if useBuiltInGateway && proxyKey == "" {
 			proxyKey = security.GatewayAPIKey()
 		}
 	}
@@ -140,19 +149,59 @@ func NewClient(cfg config.Config) *Client {
 	if cfg.DanmakuDiskCacheEnabled && strings.TrimSpace(cfg.CacheDir) != "" {
 		diskDir = filepath.Join(cfg.CacheDir, "danmaku_cache")
 	}
-	return &Client{
+	cli := &Client{
 		baseURL:           baseURL,
 		appID:             cfg.DandanplayAppID,
 		appSecret:         cfg.DandanplayAppSecret,
 		useProxy:          useProxy,
+		useBuiltInGateway: useBuiltInGateway,
 		proxyURL:          proxyURL,
 		proxyAPIKey:       proxyKey,
 		allowInsecureHTTP: cfg.DanmakuAllowInsecureHTTP,
-		chConvert:         chConvert,
 		diskCacheDir:      diskDir,
 		diskCacheEnabled:  cfg.DanmakuDiskCacheEnabled && diskDir != "",
 		httpClient:        config.BuildHTTPClient(timeout, cfg.NetworkProxyURL),
 		bgmCache:          make(map[int64]cachedBangumiAnime),
+	}
+	cli.chConvert.Store(int32(chConvert))
+	return cli
+}
+
+func (c *Client) ChConvert() int {
+	return int(c.chConvert.Load())
+}
+
+func (c *Client) SetChConvert(mode int) {
+	if mode < 0 || mode > 2 {
+		mode = 1
+	}
+	c.chConvert.Store(int32(mode))
+}
+
+// ClearCache removes all cached danmaku disk JSON files and clears in-memory anime metadata cache.
+func (c *Client) ClearCache() {
+	c.bgmMu.Lock()
+	c.bgmCache = make(map[int64]cachedBangumiAnime)
+	c.bgmOrder = nil
+	c.bgmMu.Unlock()
+
+	if c.diskCacheDir == "" {
+		return
+	}
+	c.diskMu.Lock()
+	defer c.diskMu.Unlock()
+	entries, err := os.ReadDir(c.diskCacheDir)
+	if err != nil {
+		return
+	}
+	for _, de := range entries {
+		if de.IsDir() {
+			continue
+		}
+		name := de.Name()
+		if strings.HasSuffix(name, ".json") || strings.HasSuffix(name, ".tmp") {
+			_ = os.Remove(filepath.Join(c.diskCacheDir, name))
+		}
 	}
 }
 
@@ -210,7 +259,7 @@ func (c *Client) doRequest(ctx context.Context, method, path, query string, body
 			return nil, err
 		}
 		req.Header.Set("Accept", "application/json")
-		if c.useProxy && strings.EqualFold(strings.TrimRight(c.proxyURL, "/"), security.DandanplayProxyURL()) {
+		if c.useBuiltInGateway {
 			req.Header.Set("User-Agent", security.GatewayUserAgent())
 		} else {
 			req.Header.Set("User-Agent", config.DefaultUserAgent)
@@ -323,7 +372,7 @@ func (c *Client) diskCachePath(episodeID int64, withRelated bool) string {
 	if withRelated {
 		rel = 1
 	}
-	return filepath.Join(c.diskCacheDir, fmt.Sprintf("ep_%d_ch%d_rel%d.json", episodeID, c.chConvert, rel))
+	return filepath.Join(c.diskCacheDir, fmt.Sprintf("ep_%d_ch%d_rel%d.json", episodeID, c.ChConvert(), rel))
 }
 
 func (c *Client) loadDiskCache(episodeID int64, withRelated bool) ([]CommentEntry, bool) {
@@ -417,7 +466,7 @@ func (c *Client) Comments(ctx context.Context, episodeID int64, withRelated bool
 }
 
 func (c *Client) CommentsFresh(ctx context.Context, episodeID int64, withRelated bool) ([]CommentEntry, error) {
-	q := fmt.Sprintf("withRelated=%t&chConvert=%d", withRelated, c.chConvert)
+	q := fmt.Sprintf("withRelated=%t&chConvert=%d", withRelated, c.ChConvert())
 	raw, err := c.doRequest(ctx, http.MethodGet, fmt.Sprintf("/api/v2/comment/%d", episodeID), q, nil)
 	if err != nil {
 		return nil, err
@@ -438,12 +487,16 @@ func (c *Client) CommentsFresh(ctx context.Context, episodeID int64, withRelated
 		if err1 != nil || err2 != nil || err3 != nil {
 			continue
 		}
+		mode := ModeFromCode(modeCode)
+		if mode == ModeUnsupported {
+			continue
+		}
 		if strings.TrimSpace(rc.M) == "" {
 			continue
 		}
 		out = append(out, CommentEntry{
 			TimeSec:  t,
-			Mode:     ModeFromCode(modeCode),
+			Mode:     mode,
 			Color:    color,
 			Text:     rc.M,
 			FontSize: 25,

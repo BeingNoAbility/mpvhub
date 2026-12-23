@@ -13,10 +13,11 @@ local opts = {
     night_strength = "medium",   -- gentle | medium | strong
     voice_boost_db = 4,          -- 1..9 dB
     remember_across_files = true,
-    osd_language = "zh-CN",
+    osd_language = "auto",       -- auto | zh-CN | en
     osd_color = "#81C784",
 }
 
+local mpvhub_locale = ""
 local current_mode = "off"
 
 local MESSAGES = {
@@ -38,8 +39,30 @@ local MESSAGES = {
     },
 }
 
+local function normalize_lang(raw)
+    if type(raw) ~= "string" then return nil end
+    local low = raw:gsub("^%s+", ""):gsub("%s+$", ""):lower()
+    if low == "" then return nil end
+    if low:sub(1, 2) == "zh" then return "zh-CN" end
+    if low:sub(1, 2) == "en" then return "en" end
+    return nil
+end
+
+local function resolve_lang()
+    local pref = tostring(opts.osd_language or "auto"):gsub("^%s+", ""):gsub("%s+$", "")
+    local low = pref:lower()
+    if low ~= "" and low ~= "auto" then
+        return normalize_lang(pref) or "en"
+    end
+    local live = mpvhub_locale
+    if type(live) ~= "string" or live == "" then
+        live = mp.get_property_native("user-data/mpvhub-locale")
+    end
+    return normalize_lang(live) or "en"
+end
+
 local function tr(key, ...)
-    local lang = opts.osd_language == "en" and "en" or "zh-CN"
+    local lang = resolve_lang()
     local tpl = (MESSAGES[lang] and MESSAGES[lang][key]) or MESSAGES["en"][key] or key
     if select("#", ...) > 0 then
         return string.format(tpl, ...)
@@ -182,12 +205,35 @@ local function cycle_mode()
     apply_mode(next_mode, true)
 end
 
-options.read_options(opts, "night_audio", function(changed)
+local function on_opts_update(changed)
+    opts.default_mode = normalize_mode(opts.default_mode)
+    opts.night_strength = normalize_strength(opts.night_strength)
+    opts.voice_boost_db = math.floor(clamp(tonumber(opts.voice_boost_db) or 4, 1, 9) + 0.5)
     if not changed then return end
-    if current_mode ~= "off" and (changed.night_strength or changed.voice_boost_db) then
+    if (current_mode == "night" and changed.night_strength)
+        or (current_mode == "voice" and changed.voice_boost_db)
+    then
         apply_mode(current_mode, false)
+    else
+        publish_state()
     end
+end
+
+do
+    local init_loc = mp.get_property_native("user-data/mpvhub-locale")
+    if type(init_loc) == "string" then
+        mpvhub_locale = init_loc
+    end
+end
+
+mp.observe_property("user-data/mpvhub-locale", "native", function(_, val)
+    mpvhub_locale = (type(val) == "string") and val or ""
 end)
+
+options.read_options(opts, "night_audio", on_opts_update)
+opts.default_mode = normalize_mode(opts.default_mode)
+opts.night_strength = normalize_strength(opts.night_strength)
+opts.voice_boost_db = math.floor(clamp(tonumber(opts.voice_boost_db) or 4, 1, 9) + 0.5)
 
 mp.register_event("start-file", function()
     if not opts.remember_across_files then

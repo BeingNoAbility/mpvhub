@@ -501,6 +501,7 @@ func (e *Engine) onFileTransitionStart(ctx context.Context) {
 	_ = e.ipc.SetProperty(ctx, "user-data/uvu-danmaku-sid", 0)
 	e.entries = nil
 	e.prepared = nil
+	e.dandanEpisodeID = 0
 	e.renderMode = RenderModeDisabled
 	e.cleanupTempAss()
 	if e.lastOsdSentData != "" {

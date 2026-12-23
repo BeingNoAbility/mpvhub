@@ -114,15 +114,59 @@ type asyncMsg struct {
 	fn  func()
 }
 
+type serviceBundle struct {
+	dandan   *dandan.Client
+	catalog  bangumi.Catalog
+	comments bangumi.CommentProvider
+	cache    *bangumi.LocalCache
+	resolver *bangumi.StandaloneResolver
+}
+
+func newServiceBundle(cfg config.Config, reuseCache *bangumi.LocalCache) *serviceBundle {
+	dandanClient := dandan.NewClient(cfg)
+	catalog := bangumi.NewHTTPCatalog(cfg)
+	comments := bangumi.NewHTTPCommentClient(cfg)
+	cache := reuseCache
+	if cache == nil {
+		cache = bangumi.NewLocalCache(cfg.CacheDir)
+	}
+	resolver := bangumi.NewStandaloneResolver(catalog, comments, cache)
+	return &serviceBundle{
+		dandan:   dandanClient,
+		catalog:  catalog,
+		comments: comments,
+		cache:    cache,
+		resolver: resolver,
+	}
+}
+
+func serviceConfigChanged(a, b config.Config) bool {
+	return a.NetworkProxyURL != b.NetworkProxyURL ||
+		a.RequestTimeoutMillis != b.RequestTimeoutMillis ||
+		a.DanmakuAllowInsecureHTTP != b.DanmakuAllowInsecureHTTP ||
+		a.DandanplayUseProxy != b.DandanplayUseProxy ||
+		a.DandanplayBaseURL != b.DandanplayBaseURL ||
+		a.DandanplayProxyURL != b.DandanplayProxyURL ||
+		a.DandanplayProxyAPIKey != b.DandanplayProxyAPIKey ||
+		a.DandanplayAppID != b.DandanplayAppID ||
+		a.DandanplayAppSecret != b.DandanplayAppSecret ||
+		a.DanmakuChConvert != b.DanmakuChConvert ||
+		a.DanmakuDiskCacheEnabled != b.DanmakuDiskCacheEnabled ||
+		a.CacheDir != b.CacheDir ||
+		a.BangumiSourcePreset != b.BangumiSourcePreset ||
+		a.BangumiGatewayURL != b.BangumiGatewayURL ||
+		a.BangumiGatewayAPIKey != b.BangumiGatewayAPIKey ||
+		a.BangumiOfficialBaseURL != b.BangumiOfficialBaseURL ||
+		a.BangumiNextBaseURL != b.BangumiNextBaseURL ||
+		a.BangumiImageBaseURL != b.BangumiImageBaseURL
+}
+
 type Engine struct {
-	cfg       config.Config
-	ipc       *mpvipc.Client
-	propGuard *mpvguard.PropertyGuard
-	dandan    *dandan.Client
-	catalog   bangumi.Catalog
-	comments  bangumi.CommentProvider
-	cache     *bangumi.LocalCache
-	resolver  *bangumi.StandaloneResolver
+	cfg         config.Config
+	ipc         *mpvipc.Client
+	propGuard   *mpvguard.PropertyGuard
+	services    atomic.Pointer[serviceBundle]
+	servicesCfg config.Config
 
 	asyncCh            chan asyncMsg
 	runCtx             context.Context
@@ -178,6 +222,7 @@ type Engine struct {
 	matchMethod      string
 	dandanAnimeTitle string
 	dandanAnimeID    int64
+	dandanEpisodeID  int64
 	dandanBangumiURL string
 	visibleDmCount   int
 	lastOsdSentData  string
@@ -198,21 +243,11 @@ type Engine struct {
 }
 
 func NewEngine(cfg config.Config, client *mpvipc.Client) *Engine {
-	dandanClient := dandan.NewClient(cfg)
-	catalog := bangumi.NewHTTPCatalog(cfg)
-	comments := bangumi.NewHTTPCommentClient(cfg)
-	cache := bangumi.NewLocalCache(cfg.CacheDir)
-	resolver := bangumi.NewStandaloneResolver(catalog, comments, cache)
-
-	return &Engine{
+	eng := &Engine{
 		cfg:                    cfg,
+		servicesCfg:            cfg,
 		ipc:                    client,
 		propGuard:              mpvguard.NewPropertyGuard(),
-		dandan:                 dandanClient,
-		catalog:                catalog,
-		comments:               comments,
-		cache:                  cache,
-		resolver:               resolver,
 		asyncCh:                make(chan asyncMsg, 64),
 		stoppedCh:              make(chan struct{}),
 		rawSecondarySid:        "no",
@@ -229,6 +264,12 @@ func NewEngine(cfg config.Config, client *mpvipc.Client) *Engine {
 		commentsState:          osd.CommentsState{Tab: osd.TabEpisodeComments, SortMode: osd.SortDefault, FontName: cfg.HUDFontName},
 		searchState:            osd.ManualSearchState{Target: osd.SearchTargetDanmaku, FontName: cfg.HUDFontName},
 	}
+	eng.services.Store(newServiceBundle(cfg, nil))
+	return eng
+}
+
+func (e *Engine) svc() *serviceBundle {
+	return e.services.Load()
 }
 
 func (e *Engine) SetStateObserver(fn func(event string)) {

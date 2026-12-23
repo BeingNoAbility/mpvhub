@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -60,8 +59,12 @@ func PromptCustomKeyword(ctx context.Context, initial string, customCmd string) 
 		return "", errors.New("未找到 zenity 或 kdialog 输入框")
 
 	case "darwin":
-		script := fmt.Sprintf(`text returned of (display dialog "请输入动画关键词（支持中文）：" default answer %q with title "UvU 手动搜番")`, initial)
-		cmd := exec.CommandContext(ctx, "osascript", "-e", script)
+		script := "on run argv\n" +
+			"set defVal to \"\"\n" +
+			"if (count of argv) > 0 then set defVal to item 1 of argv\n" +
+			"text returned of (display dialog \"请输入动画关键词（支持中文）：\" default answer defVal with title \"UvU 手动搜番\")\n" +
+			"end run"
+		cmd := exec.CommandContext(ctx, "osascript", "-e", script, "--", initial)
 		var out bytes.Buffer
 		cmd.Stdout = &out
 		if err := cmd.Run(); err != nil {
@@ -70,12 +73,9 @@ func PromptCustomKeyword(ctx context.Context, initial string, customCmd string) 
 		return strings.TrimSpace(out.String()), nil
 
 	case "windows":
-		escaped := strings.ReplaceAll(initial, `'`, `''`)
-		psScript := fmt.Sprintf(
-			`Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.Interaction]::InputBox('请输入动画关键词（支持中文）：', 'UvU 手动搜番', '%s')`,
-			escaped,
-		)
+		psScript := `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.Interaction]::InputBox('请输入动画关键词（支持中文）：', 'UvU 手动搜番', $env:UVU_PROMPT_INITIAL)`
 		cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript)
+		cmd.Env = append(cmd.Environ(), "UVU_PROMPT_INITIAL="+initial)
 		var out bytes.Buffer
 		cmd.Stdout = &out
 		if err := cmd.Run(); err != nil {

@@ -9,7 +9,7 @@ l10n:
     name: 外语精听学习助手
     summary: 支持每句字幕自动暂停、一键复读当前或上一句台词，以及盲听隐藏字幕与临时偷看字幕
 category: script
-version: 1.1.0
+version: 1.1.1
 minMpvVersion: 0.37.0
 minMpvhubVersion: 0.2.0
 homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/sub-pause
@@ -19,18 +19,33 @@ inputBindings:
 - key: Alt+n
   command: script-message mpvhub-sub-pause-toggle
   comment: Toggle subtitle boundary auto-pause
+  l10n:
+    zh-CN:
+      comment: 开启或关闭每句字幕自动暂停
 - key: Alt+Shift+n
   command: script-message mpvhub-sub-pause-resume
   comment: Resume to next subtitle line
+  l10n:
+    zh-CN:
+      comment: 继续播放到下一句字幕
 - key: Alt+p
   command: script-message mpvhub-sub-pause-replay
   comment: Replay current or previous subtitle line
+  l10n:
+    zh-CN:
+      comment: 复读当前或上一句台词
 - key: Alt+h
   command: script-message mpvhub-sub-pause-blind-toggle
   comment: Toggle blind-listening mode (hide subtitles)
+  l10n:
+    zh-CN:
+      comment: 开启或关闭盲听模式（隐藏字幕）
 - key: Alt+Shift+h
   command: script-message mpvhub-sub-pause-peek
   comment: Temporarily peek hidden subtitle
+  l10n:
+    zh-CN:
+      comment: 盲听时临时偷看字幕
 artifacts: []
 riskBadges:
 - pure-script
