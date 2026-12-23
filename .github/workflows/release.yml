@@ -246,11 +246,46 @@ jobs:
           name: mpvhub-and-plugins-release-${{ env.RELEASE_TAG }}
           path: dist/archives/
 
+      - name: Render release notes with platform download links
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          set -euo pipefail
+          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
+          for f in \
+            "mpvhub-${RELEASE_TAG}-windows-amd64.zip" \
+            "mpvhub-${RELEASE_TAG}-windows-arm64.zip" \
+            "mpvhub-${RELEASE_TAG}-darwin-arm64.tar.gz" \
+            "mpvhub-${RELEASE_TAG}-darwin-amd64.tar.gz" \
+            "mpvhub-${RELEASE_TAG}-linux-amd64.tar.gz" \
+            "mpvhub-${RELEASE_TAG}-linux-arm64.tar.gz" \
+            "SHA256SUMS.txt"; do
+            [[ -f "dist/archives/${f}" ]] || { echo "ERROR: missing release asset dist/archives/${f}"; exit 1; }
+          done
+          cat > dist/release-notes.md <<EOF
+          ### Download / 快捷下载
+
+          | Platform / 平台 | Architecture / 架构 | Download / 下载直链 |
+          | :--- | :--- | :--- |
+          | **Windows** | \`x64\` (amd64 · 绝大多数 PC) | [\`mpvhub-${RELEASE_TAG}-windows-amd64.zip\`](${BASE}/mpvhub-${RELEASE_TAG}-windows-amd64.zip) |
+          | **Windows** | \`ARM64\` | [\`mpvhub-${RELEASE_TAG}-windows-arm64.zip\`](${BASE}/mpvhub-${RELEASE_TAG}-windows-arm64.zip) |
+          | **macOS** | \`Apple Silicon\` (arm64 · M1/M2/M3/M4) | [\`mpvhub-${RELEASE_TAG}-darwin-arm64.tar.gz\`](${BASE}/mpvhub-${RELEASE_TAG}-darwin-arm64.tar.gz) |
+          | **macOS** | \`Intel\` (amd64) | [\`mpvhub-${RELEASE_TAG}-darwin-amd64.tar.gz\`](${BASE}/mpvhub-${RELEASE_TAG}-darwin-amd64.tar.gz) |
+          | **Linux** | \`x64\` (amd64) | [\`mpvhub-${RELEASE_TAG}-linux-amd64.tar.gz\`](${BASE}/mpvhub-${RELEASE_TAG}-linux-amd64.tar.gz) |
+          | **Linux** | \`ARM64\` | [\`mpvhub-${RELEASE_TAG}-linux-arm64.tar.gz\`](${BASE}/mpvhub-${RELEASE_TAG}-linux-arm64.tar.gz) |
+
+          > **Note / 提示：** Other plugin archives in Assets (\`mpvhub-*-registry-*.tar.gz\`, \`uvu-anime-*\`, etc.) are automatically downloaded and verified by \`mpvhub\`—**no manual download needed** · Checksums: [\`SHA256SUMS.txt\`](${BASE}/SHA256SUMS.txt)
+          > Assets 中的其余插件压缩包（\`mpvhub-*-registry-*.tar.gz\`、\`uvu-anime-*\` 等）会由 \`mpvhub\` 插件市场自动下载与校验，**普通用户无需手动下载** · 校验文件：[\`SHA256SUMS.txt\`](${BASE}/SHA256SUMS.txt)
+
+          ---
+          EOF
+          echo "OK: rendered dist/release-notes.md"
+
       - name: Create GitHub Release
         if: ${{ startsWith(github.ref, 'refs/tags/v') }}
         uses: softprops/action-gh-release@v2
         with:
           files: dist/archives/*
+          body_path: dist/release-notes.md
           generate_release_notes: true
 
       - name: Notify BeingNoAbility/mpvhub-registry of new first-party release
