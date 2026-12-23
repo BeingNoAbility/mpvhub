@@ -12,6 +12,10 @@ category: shader
 version: 1.0.0
 homepage: https://github.com/bjin/mpv-prescalers
 license: GPL-3.0
+shaders:
+- path: ~~/shaders/ravu/ravu-lite-ar-r4.hook
+  stage: luma-upscale
+  order: 20
 artifacts: []
 riskBadges:
 - pure-script

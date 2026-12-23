@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inject real release artifact metadata (.meta.json from mpvhub-regtool pack) for all 6
+"""Inject real release artifact metadata (.meta.json from mpvhub-regtool pack) for all 12
 first-party plugins into a compiled raw-index.json ready for `mpvhub-regtool build-index`.
 
 Usage:
@@ -47,6 +47,12 @@ def main():
         f"mpvhub-chapter-skip-registry-{args.tag}-": "mpvhub/chapter-skip",
         f"mpvhub-sharpen-lite-registry-{args.tag}-": "mpvhub/sharpen-lite",
         f"mpvhub-file-remote-registry-{args.tag}-": "mpvhub/file-remote",
+        f"mpvhub-hold-speed-registry-{args.tag}-": "mpvhub/hold-speed",
+        f"mpvhub-smart-pause-registry-{args.tag}-": "mpvhub/smart-pause",
+        f"mpvhub-stream-reload-registry-{args.tag}-": "mpvhub/stream-reload",
+        f"mpvhub-auto-crop-registry-{args.tag}-": "mpvhub/auto-crop",
+        f"mpvhub-night-audio-registry-{args.tag}-": "mpvhub/night-audio",
+        f"mpvhub-sleep-timer-registry-{args.tag}-": "mpvhub/sleep-timer",
     }
 
     injected = {pid: [] for pid in prefix_map.values()}

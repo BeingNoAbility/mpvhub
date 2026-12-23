@@ -67,6 +67,36 @@ def main():
                 raise ValueError(f"{path}: recipe references unknown package {dep!r}")
         recipes.append(obj)
 
+    # Cross-package default inputBindings conflict gate:
+    # 1) All first-party `mpvhub/*` packages must never collide with each other.
+    # 2) Every package inside the same Starter Recipe must never collide with each other.
+    def norm_key(k: str) -> str:
+        parts = [seg.strip().lower() for seg in k.split("+") if seg.strip()]
+        if len(parts) <= 1:
+            return k.strip().lower()
+        return "+".join(sorted(parts[:-1]) + [parts[-1]])
+
+    pkg_by_id = {pkg["id"]: pkg for pkg in packages}
+    fp_keys = {}
+    for pkg in packages:
+        if pkg.get("namespace") != "mpvhub":
+            continue
+        for b in pkg.get("inputBindings", []) or []:
+            nk = norm_key(b["key"])
+            if nk in fp_keys and fp_keys[nk] != pkg["id"]:
+                raise ValueError(f"Default inputBindings key conflict between first-party packages: {b['key']!r} used by {fp_keys[nk]} and {pkg['id']}")
+            fp_keys[nk] = pkg["id"]
+
+    for rec in recipes:
+        rec_keys = {}
+        for dep in rec.get("packages", []):
+            pkg = pkg_by_id.get(dep) or {}
+            for b in pkg.get("inputBindings", []) or []:
+                nk = norm_key(b["key"])
+                if nk in rec_keys and rec_keys[nk] != dep:
+                    raise ValueError(f"Recipe {rec['id']!r} key conflict: {b['key']!r} used by {rec_keys[nk]} and {dep}")
+                rec_keys[nk] = dep
+
     out_obj = {
         "formatVersion": 1,
         "serial": 1,

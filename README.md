@@ -24,13 +24,19 @@
 | --- | --- | --- |
 | **插件目录总览** | [plugins/README.md](plugins/README.md) | 全部第一方插件索引与 `ext-v1` 扩展协议接入说明 |
 | **`uvu-anime`** | [plugins/uvu-anime/README.md](plugins/uvu-anime/README.md) | L3 (Go+Lua)：弹幕三档无损渲染 + Bangumi 评论/长评 OSD 与手机副屏 4 原语扩展 |
-| **`sub-pause`** | [plugins/sub-pause/README.md](plugins/sub-pause/README.md) | L1 (MuJS `.js`)：逐句字幕自动暂停，零 Schema 自动生成配置表单 |
-| **`chapter-skip`** | [plugins/chapter-skip/README.md](plugins/chapter-skip/README.md) | L2 (Lua)：MKV 章节正则自动跳过，完整 `optionsSchema`（含 `0600` 密钥）与 `slot:mpvhub.chapter-skip` |
-| **`sharpen-lite`** | [plugins/sharpen-lite/README.md](plugins/sharpen-lite/README.md) | Shader (GLSL)：轻量对比度锐化着色器，v1 五阶段着色器管线 `sharpen` 排序示范 |
-| **`file-remote`** | [plugins/file-remote/README.md](plugins/file-remote/README.md) | L3 (Python 3+Lua)：跨语言零依赖远程选片浏览器，非 JSON `.conf` 保注释落盘与 N 级目录浏览 |
-| **`bookmarks`** | [plugins/bookmarks/README.md](plugins/bookmarks/README.md) | L3 (Go+Lua)：零依赖时间戳书签与 A-B 循环，写只 `0600` 密钥与副屏 `controls` 全控件 |
+| **`hold-speed`** | [plugins/hold-speed/README.md](plugins/hold-speed/README.md) | L2 (Lua)：长按倍速 2x/3x 快进、松手瞬回原倍速 |
+| **`smart-pause`** | [plugins/smart-pause/README.md](plugins/smart-pause/README.md) | L2 (Lua)：窗口最小化/失焦自动暂停与还原续播（纯音频不打断） |
+| **`stream-reload`** | [plugins/stream-reload/README.md](plugins/stream-reload/README.md) | L2 (Lua)：NAS / WebDAV / 网络流断流自动退避重连续播 |
+| **`auto-crop`** | [plugins/auto-crop/README.md](plugins/auto-crop/README.md) | L2 (Lua)：超宽屏一键自动检测去黑边与无损还原 |
+| **`night-audio`** | [plugins/night-audio/README.md](plugins/night-audio/README.md) | L2 (Lua)：深夜护耳与清晰人声增强（命名滤镜无损挂卸载） |
+| **`sleep-timer`** | [plugins/sleep-timer/README.md](plugins/sleep-timer/README.md) | L2 (Lua)：睡前倒计时与播完本集停播，平滑渐弱音量并自动恢复 |
+| **`sub-pause`** | [plugins/sub-pause/README.md](plugins/sub-pause/README.md) | L1 (MuJS `.js`)：外语精听学习助手（逐句暂停 + 复读 + 盲听偷看），零 Schema 自动表单 |
+| **`chapter-skip`** | [plugins/chapter-skip/README.md](plugins/chapter-skip/README.md) | L2 (Lua)：MKV 章节自动跳过与一键撤销，完整 `optionsSchema`（含 `0600` 密钥） |
+| **`sharpen-lite`** | [plugins/sharpen-lite/README.md](plugins/sharpen-lite/README.md) | Shader (GLSL)：轻度画面锐化滤镜，v1 五阶段着色器管线 `sharpen` 排序 |
+| **`file-remote`** | [plugins/file-remote/README.md](plugins/file-remote/README.md) | L3 (Python 3+Lua)：手机远程选片浏览器，非 JSON `.conf` 保注释落盘与 N 级目录浏览 |
+| **`bookmarks`** | [plugins/bookmarks/README.md](plugins/bookmarks/README.md) | L3 (Go+Lua)：时间书签与片段循环，写只 `0600` 密钥与副屏 `controls` 全控件 |
 
-> 社区精选插件、GLSL 画质着色器与开箱配方索引清单位于 [`registry/`](registry/) 目录（涵盖 6 款第一方插件与 `uosc`、`ModernZ`、`thumbfast`、`Anime4K`、`FSRCNNX`、`SSimSuperRes`、`KrigBilateral` 等 31 款资产与 5 套跨平台配方）。
+> 社区精选插件、GLSL 画质着色器、OFL-1.1 字幕字体包与 7 套开箱配方由官方注册表仓库 [BeingNoAbility/mpvhub-registry](https://github.com/BeingNoAbility/mpvhub-registry) 统一验签分发（32 款 100% 即装即用资产 + 7 套跨平台精选套装）。
 
 ---
 
@@ -83,9 +89,15 @@
 ├── docs/                   # 冻结 v1 插件开发指南、ext-v1 协议规范、mpv-pkg 规范与 JSON Schema
 ├── examples/               # 零依赖极简 ext-v1 扩展参考示例
 ├── scripts/                # 原版 mpv 端到端集成测试
-└── plugins/                # 第一方独立插件目录（各自含独立 README、源码与测试）
+└── plugins/                # 第一方独立插件目录（12 款官方插件，各自含独立 README 与源码）
     ├── README.md
     ├── uvu-anime/
+    ├── hold-speed/
+    ├── smart-pause/
+    ├── stream-reload/
+    ├── auto-crop/
+    ├── night-audio/
+    ├── sleep-timer/
     ├── sub-pause/
     ├── chapter-skip/
     ├── sharpen-lite/

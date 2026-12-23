@@ -1,14 +1,16 @@
 schemaVersion: 1
 id: mpvhub-essentials
 name: mpvhub Official Essentials
-description: "Ready-to-watch official starter pack: subtitle line pause, chapter auto-skip, light sharpening, phone file browser, and timestamp bookmarks"
+description: "Ready-to-watch official starter pack: hold-to-speed, night audio, chapter auto-skip, light sharpening, language listening, phone file browser, and bookmarks"
 l10n:
   zh-CN:
     name: mpvhub 官方精选开箱套装
-    description: 官方精选即装即用：外语逐句暂停 + 片头片尾跳过 + 轻度画面锐化 + 手机远程选片 + 时间书签与片段循环。
+    description: 官方精选即装即用：长按倍速 + 深夜护耳人声 + 片头片尾跳过 + 轻度锐化 + 外语精听 + 手机远程选片 + 时间书签。
 packages:
-- mpvhub/sub-pause
+- mpvhub/hold-speed
+- mpvhub/night-audio
 - mpvhub/chapter-skip
+- mpvhub/sub-pause
 - mpvhub/sharpen-lite
 - mpvhub/file-remote
 - mpvhub/bookmarks

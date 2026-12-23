@@ -398,11 +398,21 @@ func (s *Server) handleStoreScriptOpts(w http.ResponseWriter, r *http.Request) {
 			lookupTap = lockedPtr.SourceID
 		}
 		var pkgPtr *registry.PackageManifest
-		eff := registry.FetchEffectiveIndex(r.Context(), env.ConfigDir, lookupTap)
-		for i := range eff.Index.Packages {
-			if eff.Index.Packages[i].ID == pkgID {
-				pkgPtr = &eff.Index.Packages[i]
-				break
+		if lockedPtr == nil {
+			eff := registry.FetchEffectiveIndex(r.Context(), env.ConfigDir, lookupTap)
+			for i := range eff.Index.Packages {
+				if eff.Index.Packages[i].ID == pkgID {
+					pkgPtr = &eff.Index.Packages[i]
+					break
+				}
+			}
+		} else if lockedPtr.SourceID != "local-dev" {
+			eff := registry.FetchEffectiveIndexWithOptions(r.Context(), env.ConfigDir, lookupTap, registry.FetchOptions{CacheOnly: true})
+			for i := range eff.Index.Packages {
+				if eff.Index.Packages[i].ID == pkgID {
+					pkgPtr = &eff.Index.Packages[i]
+					break
+				}
 			}
 		}
 		if lockedPtr == nil && pkgPtr == nil {
@@ -447,11 +457,21 @@ func (s *Server) handleStoreScriptOpts(w http.ResponseWriter, r *http.Request) {
 				lookupTap = lockedPtr.SourceID
 			}
 			var pkgPtr *registry.PackageManifest
-			eff := registry.FetchEffectiveIndex(r.Context(), env.ConfigDir, lookupTap)
-			for i := range eff.Index.Packages {
-				if eff.Index.Packages[i].ID == req.PackageID {
-					pkgPtr = &eff.Index.Packages[i]
-					break
+			if lockedPtr == nil {
+				eff := registry.FetchEffectiveIndex(r.Context(), env.ConfigDir, lookupTap)
+				for i := range eff.Index.Packages {
+					if eff.Index.Packages[i].ID == req.PackageID {
+						pkgPtr = &eff.Index.Packages[i]
+						break
+					}
+				}
+			} else if lockedPtr.SourceID != "local-dev" {
+				eff := registry.FetchEffectiveIndexWithOptions(r.Context(), env.ConfigDir, lookupTap, registry.FetchOptions{CacheOnly: true})
+				for i := range eff.Index.Packages {
+					if eff.Index.Packages[i].ID == req.PackageID {
+						pkgPtr = &eff.Index.Packages[i]
+						break
+					}
 				}
 			}
 			secretKeys := registry.SecretOptionKeys(pkgPtr, lockedPtr)

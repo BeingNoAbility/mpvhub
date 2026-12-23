@@ -1,0 +1,96 @@
+schemaVersion: 1
+id: mpvhub/hold-speed
+namespace: mpvhub
+slug: hold-speed
+name: Hold to Fast-Forward
+summary: Press and hold a key for instant 2x–3x playback speed, and release to snap right back
+l10n:
+  zh-CN:
+    name: 长按倍速播放
+    summary: 长按快捷键临时开启 2x/3x 倍速快进，松手瞬间恢复原倍速，追剧刷片更顺手
+category: script
+version: 1.0.0
+minMpvVersion: 0.37.0
+minMpvhubVersion: 0.2.0
+homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/hold-speed
+license: MIT
+scriptOptsName: hold_speed
+inputBindings:
+- key: Alt+RIGHT
+  command: script-binding hold_speed/hold
+  comment: Hold for temporary fast-forward
+- key: Alt+Shift+RIGHT
+  command: script-message mpvhub-hold-speed-cycle
+  comment: Cycle hold-speed multiplier
+optionsSchema:
+- key: hold_speed
+  label: Hold Playback Speed
+  description: Temporary playback speed while holding the trigger key
+  type: range
+  default: '2.0'
+  min: 1.25
+  max: 4.0
+  step: 0.25
+  unit: x
+  l10n:
+    zh-CN:
+      label: 长按倍速倍率
+      description: 按住快捷键时临时切换到的播放倍速
+- key: hold_threshold_ms
+  label: Long-Press Threshold
+  description: Hold duration before fast-forward activates; set to 0 for immediate activation
+  type: range
+  default: '180'
+  min: 0
+  max: 600
+  step: 20
+  unit: ms
+  l10n:
+    zh-CN:
+      label: 长按判定阈值
+      description: 按住超过该毫秒数后触发倍速，设为 0 则按下立即生效
+- key: short_press_action
+  label: Short-Press Action
+  description: Action to run when the key is tapped and released before the hold threshold
+  type: select
+  default: none
+  options:
+  - value: none
+    label: Do Nothing (无动作)
+  - value: seek_forward
+    label: Seek Forward 5s (快进 5 秒)
+  - value: toggle_pause
+    label: Play / Pause (播放 / 暂停)
+  l10n:
+    zh-CN:
+      label: 短按回退动作
+      description: 按下并快速松开（未达长按阈值）时执行的动作
+- key: show_osd
+  label: Show OSD Indicator
+  description: Display a colored speed badge while fast-forwarding
+  type: bool
+  default: 'yes'
+  l10n:
+    zh-CN:
+      label: 显示 OSD 倍速提示
+      description: 长按快进与切换倍率时在画面显示柔彩提示
+- key: osd_color
+  label: OSD Accent Color
+  type: color
+  default: '#F59E0B'
+  l10n:
+    zh-CN:
+      label: OSD 提示高亮色
+- key: hold_key
+  label: Optional Custom Hold Key
+  description: Leave empty to use managed Alt+RIGHT; optionally set e.g. RIGHT or MBTN_LEFT
+  placeholder: e.g. RIGHT
+  type: string
+  default: ''
+  l10n:
+    zh-CN:
+      label: 可选自定义长按热键
+      description: 留空则使用默认托管键 Alt+RIGHT；如需覆盖单键（如 RIGHT），可在此填写
+artifacts: []
+riskBadges:
+- pure-script

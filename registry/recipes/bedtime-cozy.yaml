@@ -1,0 +1,30 @@
+schemaVersion: 1
+id: bedtime-cozy
+name: Late-Night Cozy Bedside
+description: Perfect for dorms or bedtime viewing with gentle night audio, smooth volume-fade sleep timer, phone remote folder browsing, and smart pause
+l10n:
+  zh-CN:
+    name: 深夜寝室 / 躺床伴侣
+    description: 寝室与睡前观影专属：轻巧 ModernZ 底栏 + 深夜护耳不炸耳 + 渐弱休眠定时 + 躺床手机远程选片 + 最小化暂停。
+packages:
+- samillion/modernz
+- po5/thumbfast
+- mpvhub/night-audio
+- mpvhub/sleep-timer
+- mpvhub/file-remote
+- mpvhub/smart-pause
+options:
+  hwdec: auto-safe
+  keep-open: 'yes'
+  profile: high-quality
+  save-position-on-quit: 'yes'
+  vo: gpu-next
+osOptions:
+  darwin:
+    gpu-api: vulkan
+    sub-font: PingFang SC
+  linux:
+    gpu-api: vulkan
+  windows:
+    gpu-api: d3d11
+    sub-font: Microsoft YaHei UI

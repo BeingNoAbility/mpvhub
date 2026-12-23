@@ -1,0 +1,97 @@
+schemaVersion: 1
+id: mpvhub/smart-pause
+namespace: mpvhub
+slug: smart-pause
+name: Smart Pause on Minimize
+summary: Automatically pause video playback when minimized and resume when restored, without interrupting audio-only listening
+l10n:
+  zh-CN:
+    name: 最小化自动暂停
+    summary: 窗口最小化或失焦时自动暂停视频、还原后无缝续播；纯音频听歌不打断，也不误恢复手动暂停的画面
+category: script
+version: 1.0.0
+minMpvVersion: 0.37.0
+minMpvhubVersion: 0.2.0
+homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/smart-pause
+license: MIT
+scriptOptsName: smart_pause
+inputBindings:
+- key: Alt+m
+  command: script-message mpvhub-smart-pause-toggle
+  comment: Toggle smart auto-pause
+optionsSchema:
+- key: enabled
+  label: Enable Smart Pause
+  description: Master switch for automatic pause and resume
+  type: bool
+  default: 'yes'
+  l10n:
+    zh-CN:
+      label: 启用智能自动暂停
+      description: 自动暂停与还原续播总开关
+- key: pause_on_minimize
+  label: Pause When Minimized
+  description: Automatically pause playback when the mpv window is minimized
+  type: bool
+  default: 'yes'
+  l10n:
+    zh-CN:
+      label: 窗口最小化时暂停
+      description: 将播放器窗口最小化到任务栏或程序坞时自动暂停
+- key: pause_on_unfocus
+  label: Pause When Window Loses Focus
+  description: Also pause when switching to another application window
+  type: bool
+  default: 'no'
+  l10n:
+    zh-CN:
+      label: 切到其他窗口时暂停
+      description: 窗口失去焦点时自动暂停（多屏看剧建议保持关闭）
+- key: auto_resume
+  label: Auto-Resume on Restore
+  description: Resume playback automatically when restoring a window paused by this plugin
+  type: bool
+  default: 'yes'
+  l10n:
+    zh-CN:
+      label: 恢复窗口后自动续播
+      description: 仅自动恢复由本插件暂停的画面，绝不误恢复你手动暂停的内容
+- key: video_only
+  label: Video Tracks Only
+  description: Never interrupt audio-only music or podcast playback (ignores album cover art)
+  type: bool
+  default: 'yes'
+  l10n:
+    zh-CN:
+      label: 仅对视频生效（听歌不停）
+      description: 仅存在真实视频轨时触发，播放音乐或带封面音频文件时保持连续播放
+- key: resume_delay_ms
+  label: Resume Delay
+  description: Brief grace delay before resuming after restoring the window
+  type: range
+  default: '150'
+  min: 0
+  max: 1000
+  step: 50
+  unit: ms
+  l10n:
+    zh-CN:
+      label: 续播缓冲延迟
+      description: 还原窗口后稍等片刻再继续播放，避免窗口动画期间漏看画面
+- key: show_osd
+  label: Show OSD Status
+  type: bool
+  default: 'yes'
+  l10n:
+    zh-CN:
+      label: 显示 OSD 状态提示
+- key: osd_color
+  label: OSD Accent Color
+  type: color
+  default: '#60A5FA'
+  l10n:
+    zh-CN:
+      label: OSD 提示高亮色
+artifacts: []
+riskBadges:
+- pure-script

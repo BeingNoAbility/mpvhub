@@ -1,0 +1,98 @@
+schemaVersion: 1
+id: mpvhub/stream-reload
+namespace: mpvhub
+slug: stream-reload
+name: Auto Stream Reconnect
+summary: Automatically reconnect and resume playback when NAS, WebDAV, or HTTP streams stall or drop
+l10n:
+  zh-CN:
+    name: 断流自动重连
+    summary: 看 NAS、WebDAV 或网络流媒体卡顿断流时自动记进度并退避重连续播，不影响本地文件正常播完
+category: script
+version: 1.0.0
+minMpvVersion: 0.37.0
+minMpvhubVersion: 0.2.0
+homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/stream-reload
+license: MIT
+scriptOptsName: stream_reload
+inputBindings:
+- key: Alt+r
+  command: script-message mpvhub-stream-reload-now
+  comment: Reload current stream at current position
+- key: Alt+Shift+r
+  command: script-message mpvhub-stream-reload-toggle
+  comment: Toggle automatic stream reconnect
+optionsSchema:
+- key: enabled
+  label: Enable Auto-Reconnect
+  description: Automatically reload network streams after a cache stall or unexpected disconnect
+  type: bool
+  default: 'yes'
+  l10n:
+    zh-CN:
+      label: 启用断流自动重连
+      description: 网络流卡顿超时或异常中断时自动重连并恢复播放进度
+- key: stall_timeout_sec
+  label: Cache Stall Timeout
+  description: Seconds spent waiting for network cache before triggering a reconnect
+  type: range
+  default: '10'
+  min: 3
+  max: 60
+  step: 1
+  unit: s
+  l10n:
+    zh-CN:
+      label: 缓冲卡顿超时时间
+      description: 流媒体持续缓冲超过该秒数后自动触发重连
+- key: reload_on_premature_eof
+  label: Reconnect on Unexpected EOF
+  description: Reload network streams that stop well before the actual video end
+  type: bool
+  default: 'yes'
+  l10n:
+    zh-CN:
+      label: 异常断流自动续播
+      description: 网络流未播完就提前断开时自动重连，不会误触本地文件或正常播完的视频
+- key: max_retries
+  label: Maximum Consecutive Retries
+  description: Stop retrying after this many consecutive failures to avoid endless loops
+  type: range
+  default: '5'
+  min: 1
+  max: 20
+  step: 1
+  l10n:
+    zh-CN:
+      label: 最大连续重试次数
+      description: 达到上限后停止重试，防止源失效时无限循环
+- key: retry_delay_sec
+  label: Initial Retry Delay
+  description: Base wait time before reconnecting (increases gradually with exponential backoff)
+  type: range
+  default: '2'
+  min: 1
+  max: 15
+  step: 1
+  unit: s
+  l10n:
+    zh-CN:
+      label: 初始退避重连间隔
+      description: 首次重连前等待的秒数，后续重试会按指数退避逐步拉长间隔
+- key: show_osd
+  label: Show OSD Notifications
+  type: bool
+  default: 'yes'
+  l10n:
+    zh-CN:
+      label: 显示 OSD 重连提示
+- key: osd_color
+  label: OSD Accent Color
+  type: color
+  default: '#34D399'
+  l10n:
+    zh-CN:
+      label: OSD 提示高亮色
+artifacts: []
+riskBadges:
+- pure-script

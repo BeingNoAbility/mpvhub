@@ -26,6 +26,8 @@ function recipeMoodClass(id: string): string {
   if (id.includes('cinema') || id.includes('hdr')) return 'mood-cinema';
   if (id.includes('laptop') || id.includes('eco')) return 'mood-laptop';
   if (id.includes('minimal') || id.includes('modern')) return 'mood-minimal';
+  if (id.includes('language')) return 'mood-language';
+  if (id.includes('bedtime') || id.includes('cozy')) return 'mood-bedtime';
   return 'mood-essentials';
 }
 
@@ -753,7 +755,7 @@ export default function StorePanel({
                 ['script', isPro ? t('store.catScript') : t('store.simpleCatScript')],
                 ['shader', isPro ? t('store.catShader') : t('store.simpleCatShader')],
                 ['font', t('store.catFont')],
-              ].map(([k, label]) => (
+              ].filter(([k]) => k === 'all' || packages.some((p) => p.category === k)).map(([k, label]) => (
                 <button
                   key={k}
                   type="button"

@@ -1,0 +1,149 @@
+schemaVersion: 1
+id: mpvhub/auto-crop
+namespace: mpvhub
+slug: auto-crop
+name: Auto Black-Bar Crop
+summary: One-key black bar detection and cropping for ultrawide screens, with instant lossless restore
+l10n:
+  zh-CN:
+    name: 超宽屏自动去黑边
+    summary: 一键识别并裁掉影片自带的上下或左右黑边，适配带鱼屏与超宽屏，再按一次无损还原
+category: script
+version: 1.0.0
+minMpvVersion: 0.37.0
+minMpvhubVersion: 0.2.0
+homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/auto-crop
+license: MIT
+provides:
+- slot:mpvhub.auto-crop
+scriptOptsName: auto_crop
+inputBindings:
+- key: Alt+c
+  command: script-message mpvhub-auto-crop-toggle
+  comment: '! Video > Auto Crop Black Bars'
+- key: Alt+Shift+c
+  command: script-message mpvhub-auto-crop-reset
+  comment: '! Video > Reset Video Crop'
+optionsSchema:
+- key: auto_detect
+  label: Auto Detect on Playback Start
+  description: Automatically scan for black bars shortly after opening a new video
+  type: bool
+  default: 'no'
+  l10n:
+    zh-CN:
+      label: 开播自动检测黑边
+      description: 打开新影片后自动短时扫描并去除画面四周黑边
+- key: detect_seconds
+  label: Scan Duration
+  description: How long to sample frames before locking the crop area (filter is removed immediately after)
+  type: range
+  default: '1.5'
+  min: 0.5
+  max: 5
+  step: 0.5
+  unit: s
+  l10n:
+    zh-CN:
+      label: 黑边扫描时长
+      description: 采样几秒画面以确认黑边边界，扫描结束会自动清理滤镜不占性能
+- key: detect_delay_sec
+  label: Auto-Detect Start Delay
+  description: Wait briefly after playback starts so dark title cards do not confuse detection
+  type: range
+  default: '1.0'
+  min: 0
+  max: 10
+  step: 0.5
+  unit: s
+  l10n:
+    zh-CN:
+      label: 开播延迟扫描时间
+      description: 开播后稍等片刻再检测，避免片头黑屏干扰判断
+- key: black_limit
+  label: Black Threshold
+  description: Brightness ceiling treated as black bars (higher values catch gray letterbox bars, lower values protect dark scenes)
+  type: range
+  default: '24'
+  min: 8
+  max: 48
+  step: 2
+  l10n:
+    zh-CN:
+      label: 黑边判定阈值
+      description: 低于该亮度的区域视为黑边；调高可识别偏灰黑边，调低可防止误裁暗场画面
+- key: round_pixels
+  label: Pixel Alignment
+  description: Round cropped width and height to multiples of this pixel step
+  type: select
+  default: '2'
+  options:
+  - value: '2'
+    label: 2 px (Standard / 标准对齐)
+  - value: '4'
+    label: 4 px
+  - value: '8'
+    label: 8 px
+  - value: '16'
+    label: 16 px (Macroblock / 宏块对齐)
+  l10n:
+    zh-CN:
+      label: 裁切像素对齐
+      description: 裁切后的宽高按所选像素倍数取整，保证画面比例稳定
+- key: min_crop_percent
+  label: Minimum Bar Size
+  description: Ignore tiny borders smaller than this percentage of frame width or height
+  type: range
+  default: '2'
+  min: 1
+  max: 15
+  step: 1
+  unit: '%'
+  l10n:
+    zh-CN:
+      label: 最小黑边触发比例
+      description: 黑边占比小于该百分比时忽略，避免微弱噪边触发裁切
+- key: max_crop_percent
+  label: Maximum Safe Crop
+  description: Refuse crops removing more than this percentage of the picture to protect dark scenes
+  type: range
+  default: '40'
+  min: 15
+  max: 55
+  step: 5
+  unit: '%'
+  l10n:
+    zh-CN:
+      label: 最大安全裁切比例
+      description: 超过该比例时自动放弃裁切，防止全黑或极暗镜头被误裁
+- key: reset_on_file_change
+  label: Reset When Switching Videos
+  description: Automatically restore uncropped framing when loading the next file
+  type: bool
+  default: 'yes'
+  l10n:
+    zh-CN:
+      label: 切换片源自动还原
+      description: 播放下一部影片时自动清除上一部的裁切设置
+- key: osd_language
+  label: On-Screen Message Language
+  type: select
+  default: zh-CN
+  options:
+  - value: zh-CN
+    label: 简体中文 (zh-CN)
+  - value: en
+    label: English (en)
+  l10n:
+    zh-CN:
+      label: 屏幕提示语言
+- key: osd_color
+  label: OSD Accent Color
+  type: color
+  default: '#64B5F6'
+  l10n:
+    zh-CN:
+      label: 屏幕提示高亮色
+artifacts: []
+riskBadges:
+- pure-script

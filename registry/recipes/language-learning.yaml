@@ -1,0 +1,29 @@
+schemaVersion: 1
+id: language-learning
+name: Language Listening & Shadowing
+description: Designed for foreign-language listening practice with subtitle-line auto-pause, sentence replay, blind peek, clip bookmarks, and hold-to-speed
+l10n:
+  zh-CN:
+    name: 外语精听与影子跟读
+    description: 为美剧/日剧/外语学习打造：逐句暂停 + 一键复读 + 盲听偷看字幕 + 金句时间书签 + 长按倍速，精听跟读效率翻倍。
+packages:
+- tomasklaen/uosc
+- mpvhub/sub-pause
+- mpvhub/bookmarks
+- mpvhub/hold-speed
+options:
+  hwdec: auto-safe
+  keep-open: 'yes'
+  profile: high-quality
+  save-position-on-quit: 'yes'
+  sub-auto: fuzzy
+  vo: gpu-next
+osOptions:
+  darwin:
+    gpu-api: vulkan
+    sub-font: PingFang SC
+  linux:
+    gpu-api: vulkan
+  windows:
+    gpu-api: d3d11
+    sub-font: Microsoft YaHei UI

@@ -1,0 +1,103 @@
+schemaVersion: 1
+id: mpvhub/night-audio
+namespace: mpvhub
+slug: night-audio
+name: Night Audio & Clear Voice
+summary: Tame sudden loud explosions for late-night viewing or boost dialogue clarity without touching your other audio filters
+l10n:
+  zh-CN:
+    name: 深夜护耳与人声增强
+    summary: 一键切换深夜护耳（柔和压缩防爆炸震耳）与清晰人声（提升对白），采用独立命名滤镜不覆盖你原有的音频滤镜
+category: script
+version: 1.0.0
+minMpvVersion: 0.37.0
+minMpvhubVersion: 0.2.0
+homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/night-audio
+license: MIT
+provides:
+- slot:mpvhub.night-audio
+scriptOptsName: night_audio
+inputBindings:
+- key: Alt+a
+  command: script-message mpvhub-night-audio-cycle
+  comment: '! Audio > Cycle Night Audio / Clear Voice'
+- key: Alt+Shift+a
+  command: script-message mpvhub-night-audio-off
+  comment: '! Audio > Disable Night Audio'
+optionsSchema:
+- key: default_mode
+  label: Default Startup Mode
+  description: Sound profile enabled automatically when playback starts
+  type: select
+  default: 'off'
+  options:
+  - value: 'off'
+    label: Off (关闭 / 原声)
+  - value: night
+    label: Night Mode (深夜护耳 · 防爆炸震耳)
+  - value: voice
+    label: Clear Voice (清晰人声 · 提升对白)
+  l10n:
+    zh-CN:
+      label: 默认启动音效档位
+      description: 启动播放器时默认应用的音效模式
+- key: night_strength
+  label: Night Compression Strength
+  description: How strongly sudden loud sound effects are softened in Night Mode
+  type: select
+  default: medium
+  options:
+  - value: gentle
+    label: Gentle (轻度柔化)
+  - value: medium
+    label: Balanced (均衡护耳)
+  - value: strong
+    label: Strong (强力压限)
+  l10n:
+    zh-CN:
+      label: 深夜护耳压缩强度
+      description: 控制爆炸、打斗等突发巨响的压低幅度，避免半夜吓人
+- key: voice_boost_db
+  label: Voice Clarity Boost
+  description: Mid-range vocal presence lift applied in Clear Voice mode
+  type: range
+  default: '4'
+  min: 1
+  max: 9
+  step: 1
+  unit: dB
+  l10n:
+    zh-CN:
+      label: 人声清晰度增益
+      description: 清晰人声模式下对对白核心频段的提升幅度
+- key: remember_across_files
+  label: Keep Mode Across Videos
+  description: Preserve your chosen sound mode when switching to the next episode or movie
+  type: bool
+  default: 'yes'
+  l10n:
+    zh-CN:
+      label: 切换影片保持当前档位
+      description: 播放下一集或新影片时保留手动切换好的护耳/人声档位
+- key: osd_language
+  label: On-Screen Message Language
+  type: select
+  default: zh-CN
+  options:
+  - value: zh-CN
+    label: 简体中文 (zh-CN)
+  - value: en
+    label: English (en)
+  l10n:
+    zh-CN:
+      label: 屏幕提示语言
+- key: osd_color
+  label: OSD Accent Color
+  type: color
+  default: '#81C784'
+  l10n:
+    zh-CN:
+      label: 屏幕提示高亮色
+artifacts: []
+riskBadges:
+- pure-script

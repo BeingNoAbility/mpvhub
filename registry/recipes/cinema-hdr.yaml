@@ -1,16 +1,19 @@
 schemaVersion: 1
 id: cinema-hdr
 name: Cinema HDR
-description: Tuned for 4K HDR movies with natural HDR tone mapping, high-fidelity upscaling, and large NAS buffer
+description: Tuned for 4K HDR movies with natural tone mapping, high-fidelity upscaling, auto black-bar crop, night audio, and NAS reconnect
 l10n:
   zh-CN:
     name: 电影原盘 HDR 影院
-    description: 为 4K HDR 电影调校：自然细腻的 HDR 色调映射 + 电影级画质增强 + 512 MiB 大缓冲，局域网看原盘更稳。
+    description: 为 4K HDR 电影调校：自然色调映射 + 电影级画质增强 + 超宽屏去黑边 + 深夜护耳人声 + NAS 断流重连与大缓冲。
 packages:
 - tomasklaen/uosc
 - po5/thumbfast
 - igv/ssimsuperres
 - igv/krigbilateral
+- mpvhub/auto-crop
+- mpvhub/night-audio
+- mpvhub/stream-reload
 options:
   demuxer-max-bytes: 512MiB
   dither-depth: auto

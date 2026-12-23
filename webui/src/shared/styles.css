@@ -408,6 +408,8 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .recipe-ribbon.mood-cinema { background: linear-gradient(90deg, #d98e32, #e5b85c); }
 .recipe-ribbon.mood-laptop { background: linear-gradient(90deg, #329b72, #6bc2a0); }
 .recipe-ribbon.mood-minimal { background: linear-gradient(90deg, #5288c4, #87b4e0); }
+.recipe-ribbon.mood-language { background: linear-gradient(90deg, #4b9c8e, #78c4b8); }
+.recipe-ribbon.mood-bedtime { background: linear-gradient(90deg, #6e63b8, #b088d4); }
 .recipe-ribbon.mood-essentials { background: linear-gradient(90deg, #d96b43, #f0a46f); }
 
 /* Empty-state Hero Block */

@@ -208,3 +208,12 @@ mpvhub-regtool verify --dir ./dist/v1 --min-serial 1 --pubkey ./keys/tap-2026.pu
 ```
 
 > 关于静态风险扫描：可执行文件（ELF / Mach-O / 完整 PE 头 `e_lfanew` + `PE\0\0`）须列入 `artifacts[].executables` 才会赋予 `+x`；动态库（`.so` / `.dylib` / `.dll`）归入 `artifacts[].nativeLibs` 且不加 `+x`；未在清单声明的二进制文件会在安装期被硬拦截。
+
+
+---
+
+## 补充约定（v1.0.x 实战补强）
+
+- **`inputBindings[].command` 复合键写法**：除 `script-message <action>` 外，需要 `complex=true` 按下/松手事件的插件须声明 `script-binding <script_name>/<binding>`，并在脚本内以 `mp.add_key_binding(nil, "<binding>", fn, {complex=true})` 注册。
+- **跨包默认热键零冲突门禁**：`build-index.py` 在编译索引时强制校验所有 `mpvhub/*` 官方包之间、以及同一 `recipe` 内所有包含包之间声明的默认 `inputBindings[].key`（大小写与修饰键顺序归一化后）不得冲突。
+- **YAML 1.1 字符串引号**：`optionsSchema[].default` 与 `options[].value` 中涉及 `yes` / `no` / `on` / `off` 时必须使用引号（如 `'off'`），避免被 YAML 1.1 解析器误转为布尔值。

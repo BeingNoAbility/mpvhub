@@ -1,12 +1,24 @@
-# `mpvhub/sub-pause`（L1 纯 MuJS `.js` 插件）
+# Language Listening Assistant (`mpvhub/sub-pause`)
 
-受 `benjamin-v/sub-pause` 启发、按 `mpvhub` v1 规范洁净重写的 **L1 纯 JavaScript (MuJS)** 逐句字幕暂停插件，适用于外语精听与影子跟读练习。
+Clean-room MuJS (`.js`) language-learning helper for `mpv >= 0.37`, featuring automatic subtitle-boundary pausing, one-key sentence replay, and blind-listening mode with quick subtitle peek.
 
-## 验证的 v1 规范能力
-- **零 `optionsSchema` 自动可视化表单**：`mpvhub` 通过非执行静态扫描 `scripts/sub_pause.js`（含 `"kebab-key"` 与 `#5FA8FF` 颜色推断）+ `script-opts/sub_pause.conf` 默认模板自动生成 L1 表单。
-- **已有配置 `Preexisting` 保护 + `.mpvhub/templates/` 4 层合并**。
-- **`pure-script` 零子进程绿标** 与 `LICENSE` / `README.md` 自动归档至 `~~/.mpvhub/docs/`。
+面向外语精听与影子跟读的纯脚本学习助手：支持每句字幕结束自动暂停、一键单句复读重播当前或上一句台词，以及盲听隐藏字幕与临时偷看字幕。
 
-## 快捷键与用法
-- `n`：开关逐句字幕暂停（`script-message mpvhub-sub-pause-toggle`）
-- `Alt+n`：恢复播放并跳过当前暂停边界（`script-message mpvhub-sub-pause-resume`）
+## Shortcuts / 快捷键
+
+- `Alt+n`: Toggle subtitle-line auto-pause (`script-message mpvhub-sub-pause-toggle`)
+- `Alt+Shift+n`: Resume playback to the next line (`script-message mpvhub-sub-pause-resume`)
+- `Alt+p`: Replay the current or previous subtitle sentence (`script-message mpvhub-sub-pause-replay`)
+- `Alt+h`: Toggle blind-listening mode (hide/show subtitles while keeping line detection active) (`script-message mpvhub-sub-pause-blind-toggle`)
+- `Alt+Shift+h`: Temporarily peek hidden subtitles for a few seconds (`script-message mpvhub-sub-pause-peek`)
+
+## Configuration / 配置项 (`script-opts/sub_pause.conf`)
+
+- `auto-pause`: Enable automatic pause at subtitle boundaries (default `no`)
+- `pause-mode`: `end` (pause when a line finishes) or `start` (pause when a new line appears)
+- `min-duration`: Minimum subtitle duration in seconds before auto-pause triggers (default `0.25`)
+- `osd-color`: OSD highlight color (default `#5FA8FF`)
+- `blind-mode`: Start with subtitles hidden for blind listening (default `no`)
+- `peek-duration`: Seconds to temporarily show subtitles on peek (default `2.5`)
+- `replay-padding`: Lead-in seconds before subtitle start when replaying (default `0.05`)
+- `toggle-key` / `resume-key` / `replay-key` / `peek-key`: Optional direct key overrides (leave empty to use managed `inputBindings`)

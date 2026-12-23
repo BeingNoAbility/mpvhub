@@ -176,3 +176,25 @@ mpvhub ext-check --json your-ns/your-slug
 - [`docs/mpv-pkg-spec.md`](mpv-pkg-spec.md) — `mpv-pkg` 清单、SemVer、虚拟槽位、5 阶段着色器管线与打包规范
 - [`docs/schemas/ext-v1.schema.json`](schemas/ext-v1.schema.json) — 语言无关 `ext-v1` JSON Schema（Draft 2020-12）
 - [`registry/schema/mpv-pkg.schema.json`](../registry/schema/mpv-pkg.schema.json) — `mpv-pkg` 清单 JSON Schema
+
+
+---
+
+## 实战规范与避坑指南（第一方插件实战沉淀）
+
+1. **点按动作 vs 长按/松手复合键**：
+   - 普通触发动作一律使用 `script-message <plugin-action>`；
+   - 需要监听按下/松手事件的复合键（如长按倍速）必须通过 `mp.add_key_binding(nil, "<binding>", fn, {complex=true})` 注册，并在 `manifest.yaml` 的 `inputBindings` 中声明 `command: script-binding <script_name>/<binding>`（`script_name` 对应脚本文件名去掉 `.lua` 扩展名）。
+2. **动态 `vf` / `af` 命名滤镜铁律**：
+   - 脚本挂载视频/音频滤镜时，必须使用命名标签 `@<ns>_<slug>[_<role>]`（如 `@mpvhub_night_audio`、`@mpvhub_auto_crop_detect`），并仅通过 `vf add`/`vf remove` 或 `af add`/`af remove` 增删自身标签；**严禁** `mp.set_property("vf", ...)` / `mp.set_property("af", ...)` 全量覆盖用户已有滤镜链。
+3. **只读运行态属性命名惯例**：
+   - 纯脚本对外暴露只读状态供 E2E 校验或跨脚本联动时，统一使用 `user-data/<ns>-<slug>-<state>`（如 `user-data/mpvhub-sleep-timer-active`）。
+4. **`mpv 0.37` vs `0.38+` 跨版本避坑**：
+   - `loadfile` 命令在 `0.37` 为 3 参（`url flags options`），在 `0.38+` 插入 `index` 变为 4 参；重连类脚本请改用 2 参 `mp.commandv("loadfile", path, "replace")` + `file-loaded` 回调中恢复 `time-pos`。
+   - 开启 `keep-open=yes` 时，流媒体异常 `eof-reached` 会自动置 `pause=yes`，重连后须按先前播放状态显式恢复 `pause=no`。
+5. **YAML 1.1 引号陷阱与草稿校验**：
+   - PyYAML 遵循 YAML 1.1，未加引号的 `yes`、`no`、`on`、`off` 会被解析为布尔值触发 Schema 字符串校验失败，在 `manifest.yaml` 中须一律写作 `'yes'` / `'no'` / `'off'`。
+   - 发布 Schema（`mpv-pkg.schema.json`）强制 `artifacts` 至少包含 1 项制品；本地开发草稿请使用 `mpvhub-regtool lint --draft` 或 `build-index.py --validate-schema --draft`。
+6. **L1 vs L2 选型边界**：
+   - **L1（零 `optionsSchema`）**：适合零改动快速适配社区上游脚本（自动扫描 `read_options` 与 `.conf`）；
+   - **L2（完整双语 `optionsSchema`）**：第一方与精品消费级插件首选，自动在 Studio 渲染滑动开关、分段胶囊、范围滑块与中英文说明；并推荐在脚本中传入 `options.read_options(opts, name, on_update)` 回调为热重载做好准备。

@@ -53,9 +53,10 @@ type VerifyResult struct {
 	CachedAt      int64             `json:"cachedAt,omitempty"`
 }
 
-// FetchOptions controls optional registry index fetch behavior (such as bypassing soft disk cache).
+// FetchOptions controls optional registry index fetch behavior (such as bypassing soft disk cache or staying offline).
 type FetchOptions struct {
 	ForceRefresh bool
+	CacheOnly    bool
 }
 
 // SignIndex creates a detached SignatureEnvelope covering canonical uncompressed index.v1.json.
@@ -571,6 +572,13 @@ func FetchSignedIndexWithOptions(ctx context.Context, source TapConfig, state *R
 	cachedVR, _, cacheFresh, hasCache := ReadCachedSignedIndex(source, lastMax, now)
 	if hasCache && cacheFresh && !opts.ForceRefresh {
 		return cachedVR, nil
+	}
+	if opts.CacheOnly {
+		if hasCache {
+			cachedVR.StaleCache = !cacheFresh
+			return cachedVR, nil
+		}
+		return VerifyResult{}, errors.New("signed registry index not cached locally")
 	}
 
 	// Expand bases with optional GitHub mirror prefix. When the user explicitly configured a

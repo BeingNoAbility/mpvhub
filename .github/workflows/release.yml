@@ -195,13 +195,13 @@ jobs:
           build_target windows arm64 windows-arm64
 
           # 4) Platform-independent first-party plugins (any/any)
-          for slug in sub-pause chapter-skip sharpen-lite file-remote; do
+          for slug in sub-pause chapter-skip sharpen-lite file-remote hold-speed smart-pause stream-reload auto-crop night-audio sleep-timer; do
             ./dist/mpvhub-regtool pack --src "plugins/$slug" --os any --arch any \
               --out "dist/archives/mpvhub-${slug}-registry-${RELEASE_TAG}-any.tar.gz" \
               > "dist/meta/mpvhub-${slug}-registry-${RELEASE_TAG}-any.meta.json"
           done
 
-          # 5) Compile raw-index.json with all 6 first-party plugin artifacts; sign (90d TTL) & verify
+          # 5) Compile raw-index.json with all 12 first-party plugin artifacts; sign (90d TTL) & verify
           python3 registry/scripts/publish-first-party-index.py \
             --registry-dir registry \
             --archives-dir dist/meta \

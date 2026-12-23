@@ -9,10 +9,12 @@ l10n:
     name: 在线流画质切换菜单
     summary: 播放网络流时一键切换清晰度与音轨
 category: script
-version: 4.1.0
+version: 4.2.1
 homepage: https://github.com/christoph-heinrich/mpv-quality-menu
 license: MIT
-scriptOptsName: quality_menu
+systemDeps:
+- yt-dlp
+scriptOptsName: quality-menu
 artifacts: []
 riskBadges:
 - subprocess-network

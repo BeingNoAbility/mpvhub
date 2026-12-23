@@ -1,15 +1,18 @@
 schemaVersion: 1
 id: laptop-eco
 name: Low-Power Laptop
-description: Battery-first setup with lightweight ModernZ controls, low-power hardware decoding, and slim memory buffer
+description: Battery-first setup with lightweight ModernZ controls, smart pause on minimize, sleep timer, and gentle night audio
 l10n:
   zh-CN:
     name: 轻薄本低功耗省电
-    description: 笔记本续航优先：轻巧 ModernZ 控制栏 + 省电硬件解码 + 低内存占用，风扇安静、看剧更持久。
+    description: 笔记本续航优先：轻巧 ModernZ 控制栏 + 省电硬解 + 最小化自动暂停 + 睡前定时 + 深夜护耳，安静更持久。
 packages:
 - samillion/modernz
 - po5/thumbfast
 - mpv-org/autoload
+- mpvhub/smart-pause
+- mpvhub/sleep-timer
+- mpvhub/night-audio
 options:
   deband: 'no'
   demuxer-max-bytes: 64MiB
