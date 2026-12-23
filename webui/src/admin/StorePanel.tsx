@@ -21,6 +21,16 @@ const CATEGORY_ORDER: Record<string, number> = {
   font: 4,
 };
 
+const RECIPE_ORDER: Record<string, number> = {
+  'mpvhub-essentials': 0,
+  'minimal-modern': 1,
+  'anime-danmaku': 2,
+  'cinema-hdr': 3,
+  'laptop-eco': 4,
+  'language-learning': 5,
+  'bedtime-cozy': 6,
+};
+
 function recipeMoodClass(id: string): string {
   if (id.includes('anime')) return 'mood-anime';
   if (id.includes('cinema') || id.includes('hdr')) return 'mood-cinema';
@@ -161,6 +171,7 @@ interface RecipeSpec {
   packages: string[];
   options?: Record<string, string>;
   osOptions?: Record<string, Record<string, string>>;
+  scriptOptsDefaults?: Record<string, Record<string, string>>;
 }
 
 interface OwnedFile {
@@ -513,7 +524,15 @@ export default function StorePanel({
   }, [tapId, storeVersion]);
 
   const packages = data?.index?.packages || [];
-  const recipes = data?.index?.recipes || [];
+  const recipes = useMemo(() => {
+    const raw = data?.index?.recipes || [];
+    return [...raw].sort((a, b) => {
+      const oA = Object.prototype.hasOwnProperty.call(RECIPE_ORDER, a.id) ? RECIPE_ORDER[a.id] : 99;
+      const oB = Object.prototype.hasOwnProperty.call(RECIPE_ORDER, b.id) ? RECIPE_ORDER[b.id] : 99;
+      if (oA !== oB) return oA - oB;
+      return a.id.localeCompare(b.id);
+    });
+  }, [data?.index?.recipes]);
   const lockedMap = data?.lockfile?.packages || {};
   const installedList = useMemo(
     () => Object.values(lockedMap).sort((a, b) => a.id.localeCompare(b.id)),
@@ -1139,60 +1158,85 @@ export default function StorePanel({
             </div>
           )}
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 340px), 1fr))', gap: '12px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 340px), 1fr))', gap: '12px', alignItems: 'start' }}>
             {recipes.map((rec) => {
               const loc = pickRecipeText(rec, locale);
               const osOpts = rec.osOptions?.[data?.os || 'linux'] || {};
               const mergedOpts = { ...(rec.options || {}), ...osOpts };
               const optEntries = Object.entries(mergedOpts);
+              const scriptOptEntries: Array<{ pkgId: string; pkgLabel: string; key: string; val: string }> = [];
+              for (const [pid, kv] of Object.entries(rec.scriptOptsDefaults || {})) {
+                const p = pkgById[pid];
+                const pkgLabel = (!isPro && p) ? pickPkgText(p, locale).name : pid;
+                for (const [k, v] of Object.entries(kv || {})) {
+                  scriptOptEntries.push({ pkgId: pid, pkgLabel, key: k, val: v });
+                }
+              }
+              const totalOptCount = optEntries.length + scriptOptEntries.length;
               const recipeReady = !data?.previewOnly && rec.packages.every((pid) => {
                 const p = pkgById[pid];
                 return Boolean(p && hasInstallableArtifact(p, data?.os, data?.arch));
               });
+              const detailsLabel = totalOptCount > 0
+                ? (isPro
+                  ? t('store.recipeToggleDetailsPro', { pkgs: rec.packages.length, opts: totalOptCount })
+                  : t('store.simpleRecipeToggleDetails', { pkgs: rec.packages.length, opts: totalOptCount }))
+                : t('store.recipeTogglePkgsOnly', { pkgs: rec.packages.length });
               return (
-                <div key={rec.id} class="card recipe-card stack" style={{ justifyContent: 'space-between' }}>
+                <div key={rec.id} class="card recipe-card stack" style={{ justifyContent: 'space-between', gap: '12px' }}>
                   <div class={`recipe-ribbon ${recipeMoodClass(rec.id)}`} aria-hidden="true" />
-                  <div class="stack" style={{ gap: '10px' }}>
-                    <div class="row between">
+                  <div class="stack" style={{ gap: '8px' }}>
+                    <div class="row between" style={{ gap: '8px' }}>
                       <h3 style={{ margin: 0 }}>{loc.name}</h3>
-                      {isPro && <span class="badge">{rec.id}</span>}
+                      <div class="row" style={{ gap: '6px' }}>
+                        {isPro && <span class="badge">{rec.id}</span>}
+                        <span class="badge">{t('store.recipePkgCount', { count: rec.packages.length })}</span>
+                      </div>
                     </div>
                     <div class="small muted">{loc.description}</div>
-                    <div>
-                      <div class="small muted" style={{ marginBottom: '5px' }}>
-                        {isPro ? t('store.recipeIncludes') : t('store.simpleRecipeIncludes')}
-                      </div>
-                      <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-                        {rec.packages.map((pid) => {
-                          const p = pkgById[pid];
-                          const label = (!isPro && p) ? pickPkgText(p, locale).name : pid;
-                          return <span key={pid} class="badge">{label}</span>;
-                        })}
-                      </div>
-                    </div>
-                    {optEntries.length > 0 && (
-                      isPro ? (
+                    <details class="disclosure recipe-details">
+                      <summary>{detailsLabel}</summary>
+                      <div class="stack" style={{ gap: '10px', marginTop: '8px' }}>
                         <div>
-                          <div class="small muted" style={{ marginBottom: '4px' }}>
-                            {t('store.recipeOpts', { os: data?.os || 'linux' })}
+                          <div class="small muted" style={{ marginBottom: '5px' }}>
+                            {isPro ? t('store.recipeIncludes') : t('store.simpleRecipeIncludes')}
                           </div>
-                          <div class="small" style={{ background: 'var(--panel-inset)', borderRadius: '8px', padding: '8px 10px', fontFamily: 'monospace' }}>
-                            {optEntries.map(([k, v]) => (
-                              <div key={k}>{k}={v}</div>
-                            ))}
+                          <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                            {rec.packages.map((pid) => {
+                              const p = pkgById[pid];
+                              const label = (!isPro && p) ? pickPkgText(p, locale).name : pid;
+                              return <span key={pid} class="badge">{label}</span>;
+                            })}
                           </div>
                         </div>
-                      ) : (
-                        <details class="disclosure">
-                          <summary>▸ {t('store.simpleRecipeToggleOpts', { count: optEntries.length })}</summary>
-                          <div class="small" style={{ background: 'var(--panel-inset)', borderRadius: '8px', padding: '8px 10px', fontFamily: 'monospace', marginTop: '6px' }}>
-                            {optEntries.map(([k, v]) => (
-                              <div key={k}>{k}={v}</div>
-                            ))}
+                        {optEntries.length > 0 && (
+                          <div>
+                            <div class="small muted" style={{ marginBottom: '4px' }}>
+                              {isPro
+                                ? t('store.recipeOpts', { os: data?.os || 'linux' })
+                                : t('store.simpleRecipeOptsHeading')}
+                            </div>
+                            <div class="small" style={{ background: 'var(--panel-inset)', borderRadius: '8px', padding: '8px 10px', fontFamily: 'monospace' }}>
+                              {optEntries.map(([k, v]) => (
+                                <div key={k}>{k}={v}</div>
+                              ))}
+                            </div>
                           </div>
-                        </details>
-                      )
-                    )}
+                        )}
+                        {scriptOptEntries.length > 0 && (
+                          <div>
+                            <div class="small muted" style={{ marginBottom: '4px' }}>
+                              {t('store.recipeScriptOpts')}
+                            </div>
+                            <div class="small" style={{ background: 'var(--panel-inset)', borderRadius: '8px', padding: '8px 10px', fontFamily: 'monospace' }}>
+                              {scriptOptEntries.map((entry) => (
+                                <div key={`${entry.pkgId}:${entry.key}`}>{entry.pkgLabel}: {entry.key}={entry.val}</div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </details>
                   </div>
                   <div class="row between" style={{ paddingTop: '8px', borderTop: '1px solid var(--border)' }}>
                     <span class="small muted">{isPro ? t('store.recipeSafety') : t('store.simpleRecipeSafety')}</span>

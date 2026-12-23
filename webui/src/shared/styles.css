@@ -394,14 +394,14 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .recipe-card {
   position: relative;
   overflow: hidden;
-  padding-top: 22px;
+  padding-top: 18px;
 }
 .recipe-ribbon {
   position: absolute;
   top: 0;
   left: 0;
   right: 0;
-  height: 5px;
+  height: 4px;
   background: linear-gradient(90deg, var(--accent), #f0ad78);
 }
 .recipe-ribbon.mood-anime { background: linear-gradient(90deg, #9b6ee6, #e582a2); }
@@ -513,7 +513,10 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   list-style: none;
 }
 .disclosure summary::-webkit-details-marker { display: none; }
-.disclosure summary:hover { color: var(--text); }
+.recipe-details > summary::before { content: '▸ '; }
+.recipe-details[open] > summary::before { content: '▾ '; }
+.disclosure summary:hover,
+.recipe-details[open] > summary { color: var(--text); }
 
 .spoiler {
   background: var(--border-strong);
