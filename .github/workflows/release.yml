@@ -253,10 +253,14 @@ jobs:
           generate_release_notes: true
 
       - name: Notify BeingNoAbility/mpvhub-registry of new first-party release
-        if: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.MPVHUB_REGISTRY_DISPATCH_TOKEN != '' }}
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
         env:
           GH_TOKEN: ${{ secrets.MPVHUB_REGISTRY_DISPATCH_TOKEN }}
         run: |
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "MPVHUB_REGISTRY_DISPATCH_TOKEN not set; skipping automatic dispatch to BeingNoAbility/mpvhub-registry."
+            exit 0
+          fi
           gh api repos/BeingNoAbility/mpvhub-registry/dispatches \
             -f event_type=first-party-release \
             -f "client_payload[tag]=${RELEASE_TAG}"
