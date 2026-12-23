@@ -101,6 +101,16 @@ def mpv_ipc_cmd(sock_path: str, cmd: list) -> dict:
     raise RuntimeError("mpv IPC returned EOF before response")
 
 
+def default_media_root() -> str:
+    """Prefer dedicated OS video library (~/Videos or ~/Movies) instead of exposing all of ~."""
+    home = os.path.expanduser("~")
+    for name in ("Videos", "Movies"):
+        cand = os.path.join(home, name)
+        if os.path.isdir(cand):
+            return cand
+    return ""
+
+
 class FileRemoteApp:
     def __init__(self, mpv_socket: str, config_path: str, cli_root: str):
         self.lock = threading.Lock()
@@ -109,7 +119,7 @@ class FileRemoteApp:
         self.revision = 1
         self.last_seq = 0
         self.cfg = {
-            "rootDir": cli_root or os.path.expanduser("~"),
+            "rootDir": cli_root or default_media_root(),
             "mediaExts": list(DEFAULT_EXTS),
             "showHidden": False,
             "sortBy": "name",
@@ -149,7 +159,10 @@ class FileRemoteApp:
             self.revision += 1
 
     def _safe_dir(self, rel_parent: str) -> tuple[str, str]:
-        root = os.path.realpath(os.path.expanduser(self.cfg["rootDir"]))
+        raw_root = str(self.cfg.get("rootDir") or "").strip()
+        if not raw_root:
+            raise ValueError("root directory is not configured")
+        root = os.path.realpath(os.path.expanduser(raw_root))
         if not os.path.isdir(root):
             raise ValueError(f"root directory does not exist: {root}")
         target = os.path.realpath(os.path.join(root, rel_parent)) if rel_parent else root
@@ -160,6 +173,17 @@ class FileRemoteApp:
     def browse(self, parent_id: str, query: str, locale: str) -> dict:
         zh = is_zh(locale)
         with self.lock:
+            raw_root = str(self.cfg.get("rootDir") or "").strip()
+            if not raw_root:
+                return {
+                    "status": "empty",
+                    "header": "未配置目录" if zh else "Folder Not Configured",
+                    "items": [],
+                    "emptyState": {
+                        "kind": "unconfigured",
+                        "message": "尚未设置影视目录：请在电脑端 mpvhub 控制中心 → 手机远程选片设置中指定媒体文件夹。" if zh else "Media folder not configured: set Root Folder in mpvhub Studio -> Remote Media Browser settings.",
+                    },
+                }
             exts = set(e.lower() for e in self.cfg["mediaExts"])
             show_hidden = bool(self.cfg["showHidden"])
             sort_by = self.cfg["sortBy"]
@@ -243,10 +267,16 @@ class FileRemoteApp:
             "state": st,
         }
 
+    def _root_label(self) -> str:
+        raw = str(self.cfg.get("rootDir") or "").strip()
+        if not raw:
+            return "-"
+        return os.path.basename(os.path.normpath(raw)) or raw
+
     def state_envelope(self) -> tuple[int, dict]:
         with self.lock:
             return self.revision, {
-                "rootLabel": os.path.basename(os.path.normpath(self.cfg["rootDir"])) or self.cfg["rootDir"],
+                "rootLabel": self._root_label(),
                 "currentFile": os.path.basename(self.current_file) if self.current_file else "-",
                 "loopFile": self.cfg["loopFile"],
                 "speed": self.cfg["speed"],
@@ -259,7 +289,7 @@ class FileRemoteApp:
         with self.lock:
             if seq > 0 and seq <= self.last_seq:
                 rev, st = self.revision, {
-                    "rootLabel": os.path.basename(os.path.normpath(self.cfg["rootDir"])) or self.cfg["rootDir"],
+                    "rootLabel": self._root_label(),
                     "currentFile": os.path.basename(self.current_file) if self.current_file else "-",
                     "loopFile": self.cfg["loopFile"],
                     "speed": self.cfg["speed"],
@@ -404,7 +434,7 @@ def make_handler(app: FileRemoteApp):
                     "displayName": "手机远程选片" if zh else "Phone File Remote",
                     "configFile": CONFIG_REL, "configMode": "0644",
                     "statusItems": [
-                        {"label": "浏览根目录" if zh else "Root Folder", "value": vals["rootDir"]},
+                        {"label": "浏览根目录" if zh else "Root Folder", "value": vals["rootDir"] or ("未配置" if zh else "Not configured")},
                         {"label": "已支持扩展名" if zh else "Extensions", "value": f"{len(vals['mediaExts'])}" + (" 种" if zh else " types")},
                     ],
                     "actions": [{"id": "validate_root", "label": "检测根目录" if zh else "Check Root Folder", "passDraftValues": True}],

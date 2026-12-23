@@ -7,7 +7,7 @@ l10n:
     name: 手机远程选片
     summary: 躺在沙发上用手机浏览电脑里的本地影视文件夹，一键切集或加入播放列表
 category: extension
-version: 1.0.0
+version: 1.0.1
 minMpvVersion: 0.37.0
 minMpvhubVersion: 0.2.0
 homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/file-remote

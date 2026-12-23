@@ -25,12 +25,14 @@ func strOpts(vals ...string) []OptionChoice {
 	return out
 }
 
-// OfficialPublicKeyID and OfficialPublicKeyHex can be injected at release build time via -ldflags:
-//   -X github.com/BeingNoAbility/mpvhub/pkg/registry.OfficialPublicKeyID=official-2026
+// OfficialPublicKeyID and OfficialPublicKeyHex default to the official mpvhub registry Ed25519
+// public key so local `go build` binaries verify the official signed index out of the box,
+// while still remaining overridable at release build time via -ldflags:
+//   -X github.com/BeingNoAbility/mpvhub/pkg/registry.OfficialPublicKeyID=<key-id>
 //   -X github.com/BeingNoAbility/mpvhub/pkg/registry.OfficialPublicKeyHex=<64-hex-ed25519-pub>
 var (
-	OfficialPublicKeyID  = ""
-	OfficialPublicKeyHex = ""
+	OfficialPublicKeyID  = "official-2026"
+	OfficialPublicKeyHex = "e1c317b33ff30c798dc297b29a6094e222f73bdab5fa7648749305308a2a5c11"
 )
 
 // DefaultOfficialTap returns the official mpvhub signed registry source configuration
