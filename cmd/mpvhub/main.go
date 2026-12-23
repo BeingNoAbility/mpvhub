@@ -22,9 +22,29 @@ import (
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
 	"github.com/BeingNoAbility/mpvhub/pkg/registry"
 	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
+	"github.com/BeingNoAbility/mpvhub/pkg/settings"
 	"github.com/BeingNoAbility/mpvhub/pkg/watchdog"
 	"github.com/BeingNoAbility/mpvhub/webui"
 )
+
+func discoverWithSettings(cfgDirFlag, mpvBinFlag string) mpvenv.EnvInfo {
+	st := settings.Load()
+	cfgDir := strings.TrimSpace(cfgDirFlag)
+	fromSettings := false
+	if cfgDir == "" && strings.TrimSpace(st.MpvConfigDir) != "" {
+		cfgDir = strings.TrimSpace(st.MpvConfigDir)
+		fromSettings = true
+	}
+	mpvBin := strings.TrimSpace(mpvBinFlag)
+	if mpvBin == "" {
+		mpvBin = strings.TrimSpace(st.MpvBin)
+	}
+	env := mpvenv.Discover(cfgDir, mpvBin)
+	if fromSettings && env.ConfigSource == "online" {
+		env.ConfigSource = "settings"
+	}
+	return env
+}
 
 type multiStrFlag []string
 
@@ -37,6 +57,14 @@ func (m *multiStrFlag) Set(v string) error {
 }
 
 func main() {
+	// Sync machine-level proxy/mirror preferences for all CLI & Studio commands.
+	loadedSettings := settings.Load()
+	registry.SetNetworkConfig(registry.NetworkConfig{
+		ProxyMode:    loadedSettings.ProxyMode,
+		ProxyURL:     loadedSettings.ProxyURL,
+		GithubMirror: loadedSettings.GithubMirror,
+	})
+
 	sub := "studio"
 	args := os.Args[1:]
 	if len(args) > 0 && args[0] != "" && args[0][0] != '-' {
@@ -65,12 +93,12 @@ func main() {
 		noKey := fs.Bool("no-key", false, "install mpvhub.lua without binding any hotkey")
 		_ = fs.Parse(args)
 
-		env := mpvenv.Discover(*mpvConfigDir, "")
+		env := discoverWithSettings(*mpvConfigDir, "")
 		key := strings.TrimSpace(*bindKey)
 		if *noKey {
 			key = ""
 		}
-		exe, _ := os.Executable()
+		exe := resolveBridgeBinaryPath()
 		st, err := mpvconf.InitBridge(env.ConfigDir, exe, key, luabridge.MpvhubLua)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "mpvhub init failed: %v\n", err)
@@ -90,7 +118,7 @@ func main() {
 
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		env := mpvenv.Discover(*mpvConfigDir, *mpvBin)
+		env := discoverWithSettings(*mpvConfigDir, *mpvBin)
 		eff := registry.FetchEffectiveIndex(ctx, env.ConfigDir, *tapID)
 		if eff.SecurityError != "" {
 			fmt.Fprintf(os.Stderr, "mpvhub upgrade security block: %s\n", eff.SecurityError)
@@ -146,7 +174,7 @@ func main() {
 			mpvConfigDir := fs.String("mpv-config-dir", "", "mpv config root (expanded ~~/)")
 			name := fs.String("name", "", "optional recipe label")
 			_ = fs.Parse(args[1:])
-			env := mpvenv.Discover(*mpvConfigDir, "")
+			env := discoverWithSettings(*mpvConfigDir, "")
 			code, _, err := registry.ExportShareCode(env.ConfigDir, *name)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "mpvhub share export failed: %v\n", err)
@@ -182,7 +210,7 @@ func main() {
 
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		env := mpvenv.Discover(*mpvConfigDir, *mpvBin)
+		env := discoverWithSettings(*mpvConfigDir, *mpvBin)
 		var caps *mpvenv.Capabilities
 		if env.MpvFound {
 			caps, _ = mpvenv.Introspect(ctx, env.MpvBin)
@@ -218,7 +246,7 @@ func main() {
 		asJSON := fs.Bool("json", false, "output JSON lockfile")
 		_ = fs.Parse(args)
 
-		env := mpvenv.Discover(*mpvConfigDir, "")
+		env := discoverWithSettings(*mpvConfigDir, "")
 		lf := registry.LoadLockfile(env.ConfigDir)
 		if *asJSON {
 			enc := json.NewEncoder(os.Stdout)
@@ -261,7 +289,7 @@ func main() {
 
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		env := mpvenv.Discover(*mpvConfigDir, *mpvBin)
+		env := discoverWithSettings(*mpvConfigDir, *mpvBin)
 		if *local {
 			if fs.NArg() != 2 {
 				fmt.Fprintf(os.Stderr, "usage: mpvhub install --local [--mpv-config-dir=...] [--artifact-meta=pack.json] [--executable=...] <manifest.yaml|json> <archive.tar.gz|zip>\n")
@@ -401,7 +429,7 @@ func main() {
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		env := mpvenv.Discover(*mpvConfigDir, *mpvBin)
+		env := discoverWithSettings(*mpvConfigDir, *mpvBin)
 		lf := registry.LoadLockfile(env.ConfigDir)
 		plan, err := registry.PlanRemove(lf, fs.Arg(0))
 		if err != nil {
@@ -430,7 +458,7 @@ func main() {
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		env := mpvenv.Discover(*mpvConfigDir, *mpvBin)
+		env := discoverWithSettings(*mpvConfigDir, *mpvBin)
 		if _, err := registry.SetPackageEnabled(ctx, env.ConfigDir, env.MpvBin, fs.Arg(0), sub == "enable"); err != nil {
 			fmt.Fprintf(os.Stderr, "mpvhub %s failed: %v\n", sub, err)
 			os.Exit(1)
@@ -477,9 +505,35 @@ func main() {
 		runExtCheck(args)
 		return
 
+	case "stop":
+		fs := flag.NewFlagSet("stop", flag.ExitOnError)
+		runtimeDir := fs.String("runtime-dir", "", "optional override runtime directory")
+		_ = fs.Parse(args)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		pid, err := studio.StopRunning(ctx, *runtimeDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "mpvhub stop failed: %v\n", err)
+			os.Exit(1)
+		}
+		if pid == 0 {
+			fmt.Println("mpvhub studio is not running.")
+			return
+		}
+		fmt.Printf("OK: stopped mpvhub studio (pid=%d)\n", pid)
+		return
+
 	case "studio":
+		if handled, derr := maybeDelegateStudioToGUI(args); handled {
+			if derr != nil {
+				fmt.Fprintf(os.Stderr, "mpvhub studio: %v\n", derr)
+				os.Exit(1)
+			}
+			return
+		}
 		fs := flag.NewFlagSet("studio", flag.ExitOnError)
 		mpvConfigDir := fs.String("mpv-config-dir", "", "mpv config root (expanded ~~/)")
+		mpvBin := fs.String("mpv-bin", "", "optional explicit mpv executable path")
 		runtimeDir := fs.String("runtime-dir", "", "optional override runtime directory")
 		attachSocket := fs.String("attach-socket", "", "optional mpv IPC socket to register as kind=mpv")
 		attachPID := fs.Int("attach-pid", 0, "optional mpv PID for --attach-socket")
@@ -494,6 +548,7 @@ func main() {
 		if err := studio.Run(ctx, studio.Options{
 			RuntimeDir:   *runtimeDir,
 			MpvConfigDir: *mpvConfigDir,
+			MpvBin:       *mpvBin,
 			AttachSocket: *attachSocket,
 			AttachMpvPID: *attachPID,
 			AttachTitle:  *attachTitle,
@@ -536,7 +591,7 @@ func main() {
 		return
 
 	default:
-		fmt.Fprintf(os.Stderr, "mpvhub: unknown subcommand %q (usage: mpvhub [studio|companion|doctor|list|install|remove|enable|disable|ext-check|print-runtime-dir|version])\n", sub)
+		fmt.Fprintf(os.Stderr, "mpvhub: unknown subcommand %q (usage: mpvhub [studio|stop|companion|init|doctor|list|install|upgrade|remove|enable|disable|share|ext-check|print-runtime-dir|version])\n", sub)
 		os.Exit(2)
 	}
 }

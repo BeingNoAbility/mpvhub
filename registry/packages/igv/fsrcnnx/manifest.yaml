@@ -12,6 +12,10 @@ category: shader
 version: 1.1.0
 homepage: https://github.com/igv/FSRCNN-TensorFlow
 license: MIT
+shaders:
+- path: ~~/shaders/FSRCNNX_x2_8-0-4-1.glsl
+  stage: luma-upscale
+  order: 10
 artifacts: []
 riskBadges:
 - pure-script

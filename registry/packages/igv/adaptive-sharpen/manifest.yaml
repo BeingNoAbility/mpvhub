@@ -12,6 +12,10 @@ category: shader
 version: 1.0.0
 homepage: https://gist.github.com/igv
 license: MIT
+shaders:
+- path: ~~/shaders/adaptive-sharpen.glsl
+  stage: sharpen
+  order: 20
 artifacts: []
 riskBadges:
 - pure-script

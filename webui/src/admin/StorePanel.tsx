@@ -133,6 +133,9 @@ interface StoreIndexResponse {
   expired: boolean;
   freezeWarning?: string;
   mirrorUsed?: string;
+  fromCache?: boolean;
+  staleCache?: boolean;
+  cachedAt?: number;
   previewOnly: boolean;
   securityError?: string;
   fetchError?: string;
@@ -289,12 +292,26 @@ function actionLabel(kind: ChangeAction['kind']): { text: string; cls: string } 
   }
 }
 
+function formatCacheAge(cachedAtSec?: number): string {
+  if (!cachedAtSec) return '';
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - cachedAtSec);
+  if (diff < 60) return translate('store.ageSec', { n: diff });
+  const mins = Math.floor(diff / 60);
+  if (mins < 60) return translate('store.ageMin', { n: mins });
+  const hrs = Math.floor(mins / 60);
+  return translate('store.ageHr', { n: hrs });
+}
+
 export default function StorePanel({
   storeProgress,
   storeVersion,
+  onOpenSettings,
+  onApplyOptions,
 }: {
   storeProgress?: StoreProgress | null;
   storeVersion?: number;
+  onOpenSettings?: () => void;
+  onApplyOptions?: (opts: Record<string, string>, reason: string) => void;
 }) {
   const { locale, t } = useI18n();
   const { isSimple, isPro } = useUiMode();
@@ -345,11 +362,12 @@ export default function StorePanel({
     allowUnsigned: false,
   });
 
-  const loadIndex = async (targetTap = tapId) => {
+  const loadIndex = async (targetTap = tapId, forceRefresh = false) => {
     setLoading(true);
     setErrMsg('');
     try {
-      const res = await adminGet<StoreIndexResponse>(`/api/admin/store/index?tap=${encodeURIComponent(targetTap)}`);
+      const qs = `tap=${encodeURIComponent(targetTap)}${forceRefresh ? '&refresh=1' : ''}`;
+      const res = await adminGet<StoreIndexResponse>(`/api/admin/store/index?${qs}`);
       setData(res);
     } catch (e) {
       setErrMsg((e as Error).message || t('store.loadErr'));
@@ -624,7 +642,7 @@ export default function StorePanel({
                 ))}
               </select>
             )}
-            <button disabled={loading || busy} onClick={() => void loadIndex(tapId)}>{t('common.refresh')}</button>
+            <button disabled={loading || busy} onClick={() => void loadIndex(tapId, true)}>{t('common.refresh')}</button>
           </div>
         </div>
 
@@ -633,9 +651,28 @@ export default function StorePanel({
             {data?.verifiedKeyId && (
               <span class="badge ok">Ed25519 ({data.verifiedKeyId} · #{data.index.serial})</span>
             )}
+            {data?.fromCache && (
+              <span class={data.staleCache ? 'badge warn' : 'badge'}>
+                {data.staleCache
+                  ? t('store.staleCacheBadge')
+                  : data.cachedAt
+                    ? t('store.cacheBadgeAge', { age: formatCacheAge(data.cachedAt) })
+                    : t('store.cacheBadge')}
+              </span>
+            )}
+            {!data?.fromCache && !data?.previewOnly && isPro && (
+              <span class="badge">{t('store.liveBadge')}</span>
+            )}
             {data?.unsigned && <span class="badge warn">Unsigned Tap</span>}
             {data?.previewOnly && !data.securityError && (
-              <span class="badge warn">{t('store.previewBanner')}</span>
+              <>
+                <span class="badge warn">{t('store.previewBanner')}</span>
+                {onOpenSettings && (
+                  <button type="button" class="small" onClick={onOpenSettings}>
+                    {t('store.openNetSettings')}
+                  </button>
+                )}
+              </>
             )}
             {isPro && data?.os && <span class="badge">{data.os}/{data.arch}</span>}
           </div>
@@ -920,11 +957,23 @@ export default function StorePanel({
                         {t('store.recipeApply')}
                       </button>
                     ) : (
-                      <span class="badge">
-                        {data?.previewOnly
-                          ? t('store.recipeOffline')
-                          : t('store.recipeUnavailable', { os: data?.os || 'os', arch: data?.arch || 'arch' })}
-                      </span>
+                      <div class="row" style={{ gap: '6px' }}>
+                        {onApplyOptions && optEntries.length > 0 && (
+                          <button
+                            type="button"
+                            class="small"
+                            disabled={busy}
+                            onClick={() => onApplyOptions(mergedOpts, `recipe-opts:${rec.id}`)}
+                          >
+                            {t('store.recipeApplyOptsOnly')}
+                          </button>
+                        )}
+                        <span class="badge">
+                          {data?.previewOnly
+                            ? t('store.recipeOffline')
+                            : t('store.recipeUnavailable', { os: data?.os || 'os', arch: data?.arch || 'arch' })}
+                        </span>
+                      </div>
                     )}
                   </div>
                 </div>

@@ -20,6 +20,9 @@ type EffectiveIndexResult struct {
 	FreezeWarning string            `json:"freezeWarning,omitempty"`
 	MirrorUsed    string            `json:"mirrorUsed,omitempty"`
 	PreviewOnly   bool              `json:"previewOnly"`
+	FromCache     bool              `json:"fromCache,omitempty"`
+	StaleCache    bool              `json:"staleCache,omitempty"`
+	CachedAt      int64             `json:"cachedAt,omitempty"`
 	SecurityError string            `json:"securityError,omitempty"`
 	FetchError    string            `json:"fetchError,omitempty"`
 	StateWarning  string            `json:"stateWarning,omitempty"`
@@ -79,6 +82,11 @@ func IsSecurityError(err error) bool {
 // maxSerial state on success. On transient network errors for the official tap, falls back to the
 // built-in read-only preview catalog so users can browse offline while still blocking unverified installs.
 func FetchEffectiveIndex(ctx context.Context, mpvConfigDir, tapID string) EffectiveIndexResult {
+	return FetchEffectiveIndexWithOptions(ctx, mpvConfigDir, tapID, FetchOptions{})
+}
+
+// FetchEffectiveIndexWithOptions fetches and verifies the selected tap's signed index with cache control.
+func FetchEffectiveIndexWithOptions(ctx context.Context, mpvConfigDir, tapID string, opts FetchOptions) EffectiveIndexResult {
 	state := LoadRegistryState(mpvConfigDir)
 	taps := ResolveTaps(state)
 
@@ -97,12 +105,10 @@ func FetchEffectiveIndex(ctx context.Context, mpvConfigDir, tapID string) Effect
 		Taps: taps,
 	}
 
-	vr, err := FetchSignedIndex(ctx, selected, &state, time.Now())
+	vr, err := FetchSignedIndexWithOptions(ctx, selected, &state, time.Now(), opts)
 	if err == nil {
-		if mpvConfigDir != "" {
-			if serr := BumpMaxSerial(mpvConfigDir, selected.ID, vr.Envelope.Serial); serr != nil {
-				res.StateWarning = "无法持久化防回滚 maxSerial 状态：" + serr.Error()
-			}
+		if serr := BumpMaxSerial(mpvConfigDir, selected.ID, vr.Envelope.Serial); serr != nil {
+			res.StateWarning = "Failed to persist anti-rollback maxSerial state: " + serr.Error()
 		}
 		res.Index = vr.Index
 		res.Envelope = vr.Envelope
@@ -111,6 +117,9 @@ func FetchEffectiveIndex(ctx context.Context, mpvConfigDir, tapID string) Effect
 		res.Expired = vr.Expired
 		res.FreezeWarning = vr.FreezeWarning
 		res.MirrorUsed = vr.MirrorUsed
+		res.FromCache = vr.FromCache
+		res.StaleCache = vr.StaleCache
+		res.CachedAt = vr.CachedAt
 		res.PreviewOnly = false
 		return res
 	}

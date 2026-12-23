@@ -124,6 +124,10 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 		})
 	}
 	if env.IINADetected && env.IINAWarning != "" {
+		detailEN := env.IINAWarningEN
+		if detailEN == "" {
+			detailEN = "IINA uses its own sandboxed mpv config directory and libmpv runtime; mpvhub manages upstream mpv (~/.config/mpv)."
+		}
 		add(DoctorFinding{
 			ID:       "macos-iina-hint",
 			RuleCode: "macos-iina-hint",
@@ -131,7 +135,18 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 			Title:    "检测到 macOS IINA",
 			TitleEN:  "macOS IINA detected",
 			Detail:   env.IINAWarning,
-			DetailEN: "IINA uses its own sandboxed mpv config directory and libmpv runtime; mpvhub manages upstream mpv (~/.config/mpv).",
+			DetailEN: detailEN,
+		})
+	}
+	if env.MpvKind == "flatpak" {
+		add(DoctorFinding{
+			ID:       "linux-flatpak-mpv-hint",
+			RuleCode: "linux-flatpak-mpv-hint",
+			Severity: "info",
+			Title:    "正在使用 Flatpak 版 mpv（io.mpv.Mpv）",
+			TitleEN:  "Using Flatpak mpv (io.mpv.Mpv)",
+			Detail:   "mpvhub 已自动通过 flatpak run 桥接自省与 Dry-run；若需要脚本/扩展访问宿主 mpvhub 或外部目录，可执行：flatpak override --user --filesystem=xdg-run/mh io.mpv.Mpv",
+			DetailEN: "mpvhub automatically bridges introspection and Dry-run via flatpak run. If scripts/extensions need access to the host mpvhub runtime dir, run: flatpak override --user --filesystem=xdg-run/mh io.mpv.Mpv",
 		})
 	}
 

@@ -149,7 +149,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // IdleController implements dual-threshold graceful auto-exit:
 // 1) InitialTimeout (default 2m) if no Admin SSE client ever connects;
-// 2) IdleTimeout (default 5m) once activeAdminSSE == 0 && !companionRunning &&
+// 2) IdleTimeout (default 30s) once activeAdminSSE == 0 && !companionRunning &&
 //    activeInFlightJobs == 0 && !sandboxPreviewActive.
 type IdleController struct {
 	mu                   sync.Mutex
@@ -171,7 +171,7 @@ func NewIdleController(initialTimeout, idleTimeout time.Duration, disabled bool,
 		initialTimeout = 2 * time.Minute
 	}
 	if idleTimeout <= 0 {
-		idleTimeout = 5 * time.Minute
+		idleTimeout = 30 * time.Second
 	}
 	c := &IdleController{
 		disabled:       disabled,
@@ -216,6 +216,21 @@ func (c *IdleController) SetSandboxPreviewActive(active bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sandboxPreviewActive = active
+	c.reconcileLocked()
+}
+
+// UpdateConfig updates the idle shutdown duration and disabled flag dynamically at runtime.
+func (c *IdleController) UpdateConfig(idleTimeout time.Duration, disabled bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if idleTimeout > 0 {
+		c.idleTimeout = idleTimeout
+	}
+	c.disabled = disabled
+	if c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
 	c.reconcileLocked()
 }
 

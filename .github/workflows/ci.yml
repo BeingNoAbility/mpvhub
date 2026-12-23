@@ -123,7 +123,7 @@ jobs:
           assert comp_gz <= 40 * 1024, f"Companion WebUI gzip {comp_gz} exceeds 40 KiB"
           PY
 
-      - name: Run cross-platform Go vet & test compile checks (windows/amd64, windows/arm64, darwin/arm64)
+      - name: Run cross-platform Go vet & test compile checks (windows/amd64, windows/arm64, darwin/arm64, windows cui_shim)
         run: |
           for pair in "windows amd64" "windows arm64" "darwin arm64"; do
             read -r goos goarch <<< "$pair"
@@ -132,6 +132,8 @@ jobs:
             GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -o /dev/null ./cmd/mpvhub-regtool
             GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -o /dev/null ./plugins/uvu-anime/cmd/uvu-anime
           done
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags cui_shim -o /dev/null ./cmd/mpvhub
+          GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build -tags cui_shim -o /dev/null ./cmd/mpvhub
 
       - name: Run portable vanilla mpv IPC & dual-plane integration tests (embedded production WebUI)
         run: |

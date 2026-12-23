@@ -210,13 +210,13 @@ func ParseHwdecHelp(raw string) []string {
 }
 
 func runQuickCmd(ctx context.Context, bin string, args ...string) string {
-	cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, _ := exec.CommandContext(cctx, bin, args...).CombinedOutput()
+	out, _ := BuildMpvCommand(cctx, bin, nil, args...).CombinedOutput()
 	return string(out)
 }
 
-// Introspect queries the local mpv binary and caches results by (bin, mtime, size).
+// Introspect queries the local mpv binary (native or Flatpak) and caches results by binary identity.
 func Introspect(ctx context.Context, mpvBin string) (*Capabilities, error) {
 	if strings.TrimSpace(mpvBin) == "" {
 		var ok bool
@@ -225,11 +225,16 @@ func Introspect(ctx context.Context, mpvBin string) (*Capabilities, error) {
 			return nil, fmt.Errorf("mpv executable not found")
 		}
 	}
-	st, err := os.Stat(mpvBin)
-	if err != nil {
-		return nil, err
+	var key capCacheKey
+	if IsFlatpakBinary(mpvBin) {
+		key = capCacheKey{bin: mpvBin + "@" + FlatpakCommit(ctx, FlatpakAppID(mpvBin))}
+	} else {
+		st, err := os.Stat(mpvBin)
+		if err != nil {
+			return nil, err
+		}
+		key = capCacheKey{bin: mpvBin, mtime: st.ModTime().UnixNano(), size: st.Size()}
 	}
-	key := capCacheKey{bin: mpvBin, mtime: st.ModTime().UnixNano(), size: st.Size()}
 
 	capCacheMu.Lock()
 	if cached, ok := capCache[key]; ok {
@@ -398,11 +403,12 @@ func DryRunConfig(ctx context.Context, mpvBin, realConfigDir, mpvConfContent, ma
 	}
 	logPath := filepath.Join(tmpDir, "dryrun.log")
 
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(
+	cmd := BuildMpvCommand(
 		cctx,
 		mpvBin,
+		[]string{tmpDir, realConfigDir},
 		"--config-dir="+tmpDir,
 		"--load-scripts=no",
 		"--load-stats-overlay=no",

@@ -39,15 +39,23 @@ type SignerKey struct {
 	PrivateKey ed25519.PrivateKey
 }
 
-// VerifyResult contains the verified RegistryIndex plus freeze/expiry metadata.
+// VerifyResult contains the verified RegistryIndex plus freeze/expiry and cache metadata.
 type VerifyResult struct {
-	Index          RegistryIndex     `json:"index"`
-	Envelope       SignatureEnvelope `json:"envelope"`
-	VerifiedKeyID  string            `json:"verifiedKeyId,omitempty"`
-	Unsigned       bool              `json:"unsigned,omitempty"`
-	Expired        bool              `json:"expired"` // anti-freeze alert when now > expiresAt
-	MirrorUsed     string            `json:"mirrorUsed,omitempty"`
-	FreezeWarning  string            `json:"freezeWarning,omitempty"`
+	Index         RegistryIndex     `json:"index"`
+	Envelope      SignatureEnvelope `json:"envelope"`
+	VerifiedKeyID string            `json:"verifiedKeyId,omitempty"`
+	Unsigned      bool              `json:"unsigned,omitempty"`
+	Expired       bool              `json:"expired"` // anti-freeze alert when now > expiresAt
+	MirrorUsed    string            `json:"mirrorUsed,omitempty"`
+	FreezeWarning string            `json:"freezeWarning,omitempty"`
+	FromCache     bool              `json:"fromCache,omitempty"`
+	StaleCache    bool              `json:"staleCache,omitempty"`
+	CachedAt      int64             `json:"cachedAt,omitempty"`
+}
+
+// FetchOptions controls optional registry index fetch behavior (such as bypassing soft disk cache).
+type FetchOptions struct {
+	ForceRefresh bool
 }
 
 // SignIndex creates a detached SignatureEnvelope covering canonical uncompressed index.v1.json.
@@ -183,12 +191,29 @@ func RegistryStatePath(mpvConfigDir string) string {
 	return filepath.Join(mpvConfigDir, ".mpvhub", "registry-state.json")
 }
 
-func loadRegistryStateUnlocked(mpvConfigDir string) RegistryState {
+// globalRegistryStatePath returns the machine-level anti-rollback state file next to settings.json
+// so switching between portable and standard mpv config directories never resets maxSerial.
+func globalRegistryStatePath() string {
+	if override := strings.TrimSpace(os.Getenv("MPVHUB_SETTINGS_PATH")); override != "" {
+		return filepath.Join(filepath.Dir(filepath.Clean(override)), "registry-state.json")
+	}
+	if strings.TrimSpace(os.Getenv("MPVHUB_REGISTRY_ALLOW_LOOPBACK")) == "1" {
+		// Isolate loopback test runs from the host's real UserConfigDir unless MPVHUB_SETTINGS_PATH is set.
+		return ""
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil || strings.TrimSpace(dir) == "" {
+		return ""
+	}
+	return filepath.Join(dir, "mpvhub", "registry-state.json")
+}
+
+func loadStateFromFileUnlocked(p string) RegistryState {
 	st := RegistryState{MaxSerialBySource: make(map[string]int64)}
-	if mpvConfigDir == "" {
+	if p == "" {
 		return st
 	}
-	raw, err := os.ReadFile(RegistryStatePath(mpvConfigDir))
+	raw, err := os.ReadFile(p)
 	if err != nil {
 		return st
 	}
@@ -199,9 +224,9 @@ func loadRegistryStateUnlocked(mpvConfigDir string) RegistryState {
 	return st
 }
 
-func saveRegistryStateUnlocked(mpvConfigDir string, st RegistryState) error {
-	if mpvConfigDir == "" {
-		return errors.New("empty mpvConfigDir")
+func saveStateToFileUnlocked(p string, st RegistryState) error {
+	if p == "" {
+		return nil
 	}
 	if st.MaxSerialBySource == nil {
 		st.MaxSerialBySource = make(map[string]int64)
@@ -210,8 +235,50 @@ func saveRegistryStateUnlocked(mpvConfigDir string, st RegistryState) error {
 	if err != nil {
 		return err
 	}
-	_, err = mpvconf.AtomicWriteFile(RegistryStatePath(mpvConfigDir), append(raw, '\n'))
+	_, err = mpvconf.AtomicWriteFile(p, append(raw, '\n'))
 	return err
+}
+
+func loadRegistryStateUnlocked(mpvConfigDir string) RegistryState {
+	globalSt := loadStateFromFileUnlocked(globalRegistryStatePath())
+	localSt := RegistryState{MaxSerialBySource: make(map[string]int64)}
+	if mpvConfigDir != "" {
+		localSt = loadStateFromFileUnlocked(RegistryStatePath(mpvConfigDir))
+	}
+	merged := RegistryState{
+		MaxSerialBySource: make(map[string]int64),
+		Taps:              append([]TapConfig(nil), localSt.Taps...),
+	}
+	for k, v := range globalSt.MaxSerialBySource {
+		merged.MaxSerialBySource[k] = v
+	}
+	for k, v := range localSt.MaxSerialBySource {
+		if v > merged.MaxSerialBySource[k] {
+			merged.MaxSerialBySource[k] = v
+		}
+	}
+	if len(merged.Taps) == 0 && len(globalSt.Taps) > 0 {
+		merged.Taps = append([]TapConfig(nil), globalSt.Taps...)
+	}
+	return merged
+}
+
+func saveRegistryStateUnlocked(mpvConfigDir string, st RegistryState) error {
+	var firstErr error
+	if mpvConfigDir != "" {
+		if err := saveStateToFileUnlocked(RegistryStatePath(mpvConfigDir), st); err != nil {
+			firstErr = err
+		}
+	}
+	if gp := globalRegistryStatePath(); gp != "" {
+		if err := saveStateToFileUnlocked(gp, st); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if mpvConfigDir == "" && globalRegistryStatePath() == "" {
+		return errors.New("empty mpvConfigDir")
+	}
+	return firstErr
 }
 
 func LoadRegistryState(mpvConfigDir string) RegistryState {
@@ -226,10 +293,13 @@ func SaveRegistryState(mpvConfigDir string, st RegistryState) error {
 	return saveRegistryStateUnlocked(mpvConfigDir, st)
 }
 
-// BumpMaxSerial atomically advances MaxSerialBySource[sourceID] under stateMu by reloading
-// the latest state from disk first, preventing slow index fetches from clobbering concurrent Tap edits.
+// BumpMaxSerial atomically advances MaxSerialBySource[sourceID] under stateMu across both
+// the active mpvConfigDir and global UserConfigDir so switching config dirs never allows rollback.
 func BumpMaxSerial(mpvConfigDir, sourceID string, serial int64) error {
-	if mpvConfigDir == "" || sourceID == "" || serial <= 0 {
+	if sourceID == "" || serial <= 0 {
+		return nil
+	}
+	if mpvConfigDir == "" && globalRegistryStatePath() == "" {
 		return nil
 	}
 	stateMu.Lock()
@@ -317,39 +387,69 @@ func ValidateRegistryURL(rawURL string) (*url.URL, error) {
 }
 
 func newSafeHTTPClient(initialURL *url.URL, timeout time.Duration) *http.Client {
+	return newSafeHTTPClientWithConfig(initialURL, timeout, GetNetworkConfig())
+}
+
+func newSafeHTTPClientWithConfig(initialURL *url.URL, timeout time.Duration, cfg NetworkConfig) *http.Client {
 	allowLoopback := strings.TrimSpace(os.Getenv("MPVHUB_REGISTRY_ALLOW_LOOPBACK")) == "1"
 	initialIsLoopback := initialURL != nil && isLoopbackHostname(initialURL.Hostname())
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+
+	safeDirectDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", normalizeRegistryHost(host))
+		if err != nil {
+			return nil, err
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("no IP addresses resolved for %s", host)
+		}
+		for _, ip := range ips {
+			if isDisallowedAddr(ip, allowLoopback, initialIsLoopback) {
+				return nil, fmt.Errorf("refusing connection to disallowed resolved IP %s for host %s", ip.String(), host)
+			}
+		}
+		var lastErr error
+		for _, ip := range ips {
+			conn, derr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+			if derr == nil {
+				return conn, nil
+			}
+			lastErr = derr
+		}
+		return nil, lastErr
+	}
+
+	proxyURL, _, proxyErr := ResolveEffectiveProxy(initialURL, cfg)
 	tr := &http.Transport{
 		DisableKeepAlives: true,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", normalizeRegistryHost(host))
-			if err != nil {
-				return nil, err
-			}
-			if len(ips) == 0 {
-				return nil, fmt.Errorf("no IP addresses resolved for %s", host)
-			}
-			for _, ip := range ips {
-				if isDisallowedAddr(ip, allowLoopback, initialIsLoopback) {
-					return nil, fmt.Errorf("refusing connection to disallowed resolved IP %s for host %s", ip.String(), host)
-				}
-			}
-			var lastErr error
-			for _, ip := range ips {
-				conn, derr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
-				if derr == nil {
-					return conn, nil
-				}
-				lastErr = derr
-			}
-			return nil, lastErr
-		},
 	}
+	if proxyErr != nil {
+		errCopy := proxyErr
+		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return nil, errCopy
+		}
+	} else if proxyURL != nil {
+		scheme := strings.ToLower(proxyURL.Scheme)
+		if scheme == "socks5" || scheme == "socks5h" {
+			pCopy := *proxyURL
+			tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return dialSOCKS5(ctx, &pCopy, addr)
+			}
+		} else {
+			// HTTP / HTTPS proxy (often 127.0.0.1:7890 for Clash/v2rayN): allow dialing the proxy host itself
+			// while CheckRedirect + ValidateRegistryURL continue enforcing strict public HTTPS target URLs.
+			pCopy := *proxyURL
+			tr.Proxy = http.ProxyURL(&pCopy)
+			tr.DialContext = dialer.DialContext
+		}
+	} else {
+		tr.DialContext = safeDirectDial
+	}
+
 	return &http.Client{
 		Timeout:   timeout,
 		Transport: tr,
@@ -441,26 +541,59 @@ func downloadToFileStream(ctx context.Context, rawURL, dstFile string, maxBytes 
 	return nil
 }
 
-// FetchSignedIndex fetches index.v1.sig.json + index.v1.json.gz with mirror fallback,
-// verifies Ed25519 signature & anti-rollback serial, keeps searching if an earlier mirror is expired,
-// and advances state.MaxSerialBySource.
+// FetchSignedIndex fetches index.v1.sig.json + index.v1.json.gz with signed disk cache (15m soft TTL),
+// mirror & GitHub-mirror fallback, Ed25519 verification, and anti-rollback serial advancement.
 func FetchSignedIndex(ctx context.Context, source TapConfig, state *RegistryState, now time.Time) (VerifyResult, error) {
-	var bases []string
+	return FetchSignedIndexWithOptions(ctx, source, state, now, FetchOptions{})
+}
+
+// FetchSignedIndexWithOptions performs a signed index fetch with explicit cache control.
+func FetchSignedIndexWithOptions(ctx context.Context, source TapConfig, state *RegistryState, now time.Time, opts FetchOptions) (VerifyResult, error) {
+	var rawBases []string
 	if strings.TrimSpace(source.IndexURL) != "" {
-		bases = append(bases, strings.TrimRight(strings.TrimSpace(source.IndexURL), "/"))
+		rawBases = append(rawBases, strings.TrimRight(strings.TrimSpace(source.IndexURL), "/"))
 	}
 	for _, m := range source.Mirrors {
 		if t := strings.TrimRight(strings.TrimSpace(m), "/"); t != "" {
-			bases = append(bases, t)
+			rawBases = append(rawBases, t)
 		}
 	}
-	if len(bases) == 0 {
+	if len(rawBases) == 0 {
 		return VerifyResult{}, errors.New("registry source has no URLs")
 	}
 
 	var lastMax int64
 	if state != nil && state.MaxSerialBySource != nil {
 		lastMax = state.MaxSerialBySource[source.ID]
+	}
+
+	// Zero-trust signed disk cache lookup (ALWAYS re-runs full VerifyIndexBytes!).
+	cachedVR, _, cacheFresh, hasCache := ReadCachedSignedIndex(source, lastMax, now)
+	if hasCache && cacheFresh && !opts.ForceRefresh {
+		return cachedVR, nil
+	}
+
+	// Expand bases with optional GitHub mirror prefix. When the user explicitly configured a
+	// githubMirror, prioritize mirrored GitHub bases FIRST so slow/blocked direct origins don't stall.
+	mirrorPrefix := GetNetworkConfig().GithubMirror
+	var bases []string
+	seenBase := make(map[string]bool, len(rawBases)*2)
+	addBase := func(u string) {
+		u = strings.TrimRight(strings.TrimSpace(u), "/")
+		if u != "" && !seenBase[u] {
+			seenBase[u] = true
+			bases = append(bases, u)
+		}
+	}
+	if mirrorPrefix != "" {
+		for _, b := range rawBases {
+			if mirrored := RewriteWithGithubMirror(b, mirrorPrefix); mirrored != "" {
+				addBase(mirrored)
+			}
+		}
+	}
+	for _, b := range rawBases {
+		addBase(b)
 	}
 
 	var lastErr error
@@ -506,6 +639,8 @@ func FetchSignedIndex(ctx context.Context, source TapConfig, state *RegistryStat
 				state.MaxSerialBySource[source.ID] = env.Serial
 			}
 		}
+		_ = WriteCachedSignedIndex(source, gzRaw, sigRaw, base, now)
+		vr.CachedAt = now.Unix()
 		return vr, nil
 	}
 	if expiredFallback != nil {
@@ -521,6 +656,11 @@ func FetchSignedIndex(ctx context.Context, source TapConfig, state *RegistryStat
 	}
 	if securityErr != nil {
 		return VerifyResult{}, securityErr
+	}
+	// Offline / transient network error resilience: serve verified non-expired stale cache rather than dropping to PreviewOnly!
+	if hasCache && !cachedVR.Expired {
+		cachedVR.StaleCache = true
+		return cachedVR, nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("failed to fetch signed registry index")

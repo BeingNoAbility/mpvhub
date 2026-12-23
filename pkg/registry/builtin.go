@@ -32,13 +32,18 @@ var (
 	OfficialPublicKeyHex = ""
 )
 
-// DefaultOfficialTap returns the official mpvhub signed registry source configuration.
-// Supports key rotation via multiple TrustedKeys and optional mirror fallback.
+// DefaultOfficialTap returns the official mpvhub signed registry source configuration
+// backed by BeingNoAbility/mpvhub-registry (GitHub Pages + jsDelivr global CDN + GitHub Releases fallback).
 func DefaultOfficialTap() TapConfig {
 	tap := TapConfig{
 		ID:       "official",
 		Name:     "mpvhub Official Registry",
-		IndexURL: "https://github.com/BeingNoAbility/mpvhub/releases/latest/download",
+		IndexURL: "https://beingnoability.github.io/mpvhub-registry/v1",
+		Mirrors: []string{
+			"https://cdn.jsdelivr.net/gh/BeingNoAbility/mpvhub-registry@gh-pages/v1",
+			"https://github.com/BeingNoAbility/mpvhub-registry/releases/download/registry-blobs-v1",
+			"https://github.com/BeingNoAbility/mpvhub/releases/latest/download",
+		},
 		Official: true,
 	}
 	if OfficialPublicKeyID != "" && OfficialPublicKeyHex != "" {
@@ -62,7 +67,7 @@ func BuiltinPreviewIndex() RegistryIndex {
 				SchemaVersion: 1, ID: "tomasklaen/uosc", Namespace: "tomasklaen", Slug: "uosc", Name: "uosc",
 				Summary: "Feature-rich minimalist proximity-based UI for mpv",
 				L10n:    zhPkg("uosc 现代界面", "极简高颜值贴边交互界面、菜单与文件浏览器（主流首选）"),
-				Category: "ui", Version: "5.8.0", Homepage: "https://github.com/tomasklaen/uosc", License: "LGPL-3.0",
+				Category: "ui", Version: "5.13.0", Homepage: "https://github.com/tomasklaen/uosc", License: "LGPL-3.0",
 				Provides: []string{"slot:osc"}, Recommends: []string{"po5/thumbfast"},
 				MpvConfPatches: map[string]string{"osc": "no", "osd-bar": "no", "border": "no"},
 				ScriptOptsName: "uosc", RiskBadges: []string{"native-binary", "subprocess-network"},
@@ -80,7 +85,7 @@ func BuiltinPreviewIndex() RegistryIndex {
 				SchemaVersion: 1, ID: "samillion/modernz", Namespace: "samillion", Slug: "modernz", Name: "ModernZ",
 				Summary: "Sleek modern OSC replacing deprecated ModernX with active maintenance",
 				L10n:    zhPkg("ModernZ 现代底栏", "活跃维护的现代化底栏 OSC（替代停更的 ModernX）"),
-				Category: "ui", Version: "0.2.5", Homepage: "https://github.com/Samillion/ModernZ", License: "MIT",
+				Category: "ui", Version: "0.3.3", Homepage: "https://github.com/Samillion/ModernZ", License: "MIT",
 				Provides: []string{"slot:osc"}, Recommends: []string{"po5/thumbfast"},
 				MpvConfPatches: map[string]string{"osc": "no"},
 				ScriptOptsName: "modernz", RiskBadges: []string{"pure-script"},

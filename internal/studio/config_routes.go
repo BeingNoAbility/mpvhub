@@ -14,7 +14,9 @@ import (
 )
 
 func (s *Server) resolveEnvAndCaps(ctx context.Context) (mpvenv.EnvInfo, *mpvenv.Capabilities) {
+	st := s.getSettings()
 	cfgDir := strings.TrimSpace(s.mpvConfigDir)
+	fromSettings := false
 	if cfgDir == "" {
 		if wins, err := runtimehub.ListWindows(ctx, s.runtimeDir); err == nil {
 			for _, win := range wins {
@@ -25,7 +27,20 @@ func (s *Server) resolveEnvAndCaps(ctx context.Context) (mpvenv.EnvInfo, *mpvenv
 			}
 		}
 	}
-	env := mpvenv.Discover(cfgDir, "")
+	if cfgDir == "" && strings.TrimSpace(st.MpvConfigDir) != "" {
+		cfgDir = strings.TrimSpace(st.MpvConfigDir)
+		fromSettings = true
+	}
+
+	mpvBin := strings.TrimSpace(s.mpvBin)
+	if mpvBin == "" {
+		mpvBin = strings.TrimSpace(st.MpvBin)
+	}
+
+	env := mpvenv.Discover(cfgDir, mpvBin)
+	if fromSettings && env.ConfigSource == "online" {
+		env.ConfigSource = "settings"
+	}
 	var caps *mpvenv.Capabilities
 	if env.MpvFound {
 		if c, err := mpvenv.Introspect(ctx, env.MpvBin); err == nil {

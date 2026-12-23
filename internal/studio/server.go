@@ -22,9 +22,10 @@ import (
 	"github.com/BeingNoAbility/mpvhub/lua"
 	"github.com/BeingNoAbility/mpvhub/pkg/browser"
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvconf"
-	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
 	"github.com/BeingNoAbility/mpvhub/pkg/qrcode"
+	"github.com/BeingNoAbility/mpvhub/pkg/registry"
 	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
+	"github.com/BeingNoAbility/mpvhub/pkg/settings"
 	"github.com/BeingNoAbility/mpvhub/pkg/singleinst"
 	"github.com/BeingNoAbility/mpvhub/pkg/ssehub"
 	"github.com/BeingNoAbility/mpvhub/pkg/websec"
@@ -34,6 +35,7 @@ import (
 type Options struct {
 	RuntimeDir     string
 	MpvConfigDir   string
+	MpvBin         string
 	AttachSocket   string // optional: register plain mpv instance (kind="mpv")
 	AttachMpvPID   int
 	AttachTitle    string
@@ -48,7 +50,11 @@ type Options struct {
 type Server struct {
 	runtimeDir   string
 	mpvConfigDir string
+	mpvBin       string
 	noIdleExit   bool
+
+	settingsMu  sync.RWMutex
+	appSettings settings.Settings
 
 	// writeMu serializes ALL config/extension/store file mutations and snapshot rollbacks across routes.
 	writeMu sync.Mutex
@@ -106,7 +112,9 @@ func Run(ctx context.Context, opts Options) error {
 				url := "http://" + desc.AdminAddr + "/#token=" + tok
 				fmt.Fprintf(os.Stdout, "mpvhub studio already running: %s\n", url)
 				if !opts.NoBrowser {
-					_ = browser.Open(url)
+					if berr := browser.Open(url); berr != nil {
+						fmt.Fprintf(os.Stdout, "Browser launch skipped (%v). Open this URL manually:\n  %s\n", berr, url)
+					}
 				}
 				return nil
 			}
@@ -132,7 +140,9 @@ func Run(ctx context.Context, opts Options) error {
 	url := srv.adminGuard.BootstrapURL(tok)
 	fmt.Fprintf(os.Stdout, "mpvhub studio listening: %s\n", url)
 	if !opts.NoBrowser {
-		_ = browser.Open(url)
+		if berr := browser.Open(url); berr != nil {
+			fmt.Fprintf(os.Stdout, "Browser launch skipped (%v). Open this URL manually:\n  %s\n", berr, url)
+		}
 	}
 
 	<-srv.runCtx.Done()
@@ -203,10 +213,13 @@ func startOwnedServer(parentCtx context.Context, rtDir string, lock *singleinst.
 		}
 	}
 
+	loadedSettings := settings.Load()
 	s := &Server{
 		runtimeDir:     rtDir,
 		mpvConfigDir:   opts.MpvConfigDir,
+		mpvBin:         opts.MpvBin,
 		noIdleExit:     opts.NoIdleExit,
+		appSettings:    loadedSettings,
 		lock:           lock,
 		adminListener:  adminLn,
 		adminAddr:      adminAddr,
@@ -220,8 +233,18 @@ func startOwnedServer(parentCtx context.Context, rtDir string, lock *singleinst.
 		runCtx:         runCtx,
 		cancelRun:      cancel,
 	}
+	registry.SetNetworkConfig(registry.NetworkConfig{
+		ProxyMode:    loadedSettings.ProxyMode,
+		ProxyURL:     loadedSettings.ProxyURL,
+		GithubMirror: loadedSettings.GithubMirror,
+	})
 
-	s.idleCtrl = ssehub.NewIdleController(opts.InitialTimeout, opts.IdleTimeout, opts.NoIdleExit, func(reason string) {
+	effIdleTimeout := opts.IdleTimeout
+	effDisabled := opts.NoIdleExit
+	if effIdleTimeout <= 0 && !effDisabled {
+		effIdleTimeout, effDisabled = loadedSettings.EffectiveIdleTimeout()
+	}
+	s.idleCtrl = ssehub.NewIdleController(opts.InitialTimeout, effIdleTimeout, effDisabled, func(reason string) {
 		fmt.Fprintf(os.Stderr, "mpvhub studio auto-exit (%s)\n", reason)
 		cancel()
 	})
@@ -235,9 +258,10 @@ func startOwnedServer(parentCtx context.Context, rtDir string, lock *singleinst.
 		s.idleCtrl.SetSandboxPreviewActive(active)
 	})
 
-	// Internal control server (mint-bootstrap only)
+	// Internal control server (mint-bootstrap & graceful stop)
 	ctrlMux := http.NewServeMux()
 	ctrlMux.HandleFunc("/_internal/mint-bootstrap", s.handleInternalMintBootstrap)
+	ctrlMux.HandleFunc("/_internal/shutdown", s.handleInternalShutdown)
 	s.ctrlServer = &http.Server{Handler: ctrlMux, ReadHeaderTimeout: 3 * time.Second}
 	go func() { _ = s.ctrlServer.Serve(ctrlLn) }()
 
@@ -323,6 +347,66 @@ func (s *Server) handleInternalMintBootstrap(w http.ResponseWriter, r *http.Requ
 	}
 	tok := s.adminGuard.MintBootstrapToken()
 	writeJSONResp(w, http.StatusOK, map[string]string{"token": tok})
+}
+
+func (s *Server) handleInternalShutdown(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if s.ctrlSecret != "" {
+		want := "Bearer " + s.ctrlSecret
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(want)) != 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+	}
+	s.triggerGracefulShutdown("cli_stop")
+	writeJSONResp(w, http.StatusOK, map[string]any{"ok": true, "pid": os.Getpid()})
+}
+
+// StopRunning requests graceful shutdown of a running Studio instance in runtimeDir.
+// Returns (pid, nil) if stopped, (0, nil) if no Studio instance is running.
+func StopRunning(ctx context.Context, runtimeDir string) (int, error) {
+	rtDir := runtimeDir
+	if rtDir == "" {
+		var err error
+		rtDir, err = runtimehub.EnsureRuntimeDir()
+		if err != nil {
+			return 0, err
+		}
+	}
+	desc, err := singleinst.ReadDescriptor(rtDir)
+	if err != nil {
+		return 0, nil
+	}
+	tr := &http.Transport{DisableKeepAlives: true}
+	baseURL := "http://" + desc.ControlAddr
+	if desc.ControlNetwork == "unix" {
+		baseURL = "http://unix"
+		sock := desc.ControlAddr
+		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", sock)
+		}
+	}
+	client := &http.Client{Timeout: 2 * time.Second, Transport: tr}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/_internal/shutdown", nil)
+	if err != nil {
+		return 0, err
+	}
+	if desc.ControlSecret != "" {
+		req.Header.Set("Authorization", "Bearer "+desc.ControlSecret)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("shutdown endpoint returned status %d", resp.StatusCode)
+	}
+	return desc.PID, nil
 }
 
 // RegisterPlainMpvInstance registers a lightweight role:"mpv" window record (no HTTP RPC needed)
@@ -467,6 +551,9 @@ func (s *Server) buildAdminMux() http.Handler {
 	// M2: Signed Marketplace, Recipes, L1/L2 script-opts & Taps
 	s.registerStoreRoutes(mux)
 
+	// Persistent Settings, Native Path Pickers, Network Diagnostics, Guided mpv Install & Shutdown
+	s.registerSettingsRoutes(mux)
+
 	// Opt-in LAN Companion Plane controls
 	mux.HandleFunc("/api/admin/companion/status", s.adminGuard.RequireAuth(s.handleCompanionStatus, false))
 	mux.HandleFunc("/api/admin/companion/start", s.adminGuard.RequireAuth(s.handleCompanionStart, true))
@@ -481,22 +568,24 @@ func (s *Server) buildAdminMux() http.Handler {
 }
 
 func (s *Server) adminSnapshot() map[string]any {
-	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
-	defer cancel()
-	wins, _ := runtimehub.ListWindows(ctx, s.runtimeDir)
+	winCtx, winCancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+	wins, _ := runtimehub.ListWindows(winCtx, s.runtimeDir)
+	winCancel()
+
 	pub := make([]runtimehub.PublicInstance, 0, len(wins))
 	for _, win := range wins {
 		pub = append(pub, win.ToAdminPublic())
 	}
-	cfgDir := s.mpvConfigDir
-	if cfgDir == "" {
-		env := mpvenv.Discover("", "")
-		cfgDir = env.ConfigDir
-	}
+	envCtx, envCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	env, caps := s.resolveEnvAndCaps(envCtx)
+	envCancel()
 	return map[string]any{
-		"mpvConfigDir":  cfgDir,
+		"mpvConfigDir":  env.ConfigDir,
+		"appVersion":    registry.AppVersion,
 		"embeddedWebUI": webui.IsEmbedded(),
-		"bridge":        mpvconf.InspectBridge(cfgDir, luabridge.MpvhubLua),
+		"env":           env,
+		"capabilities":  caps,
+		"bridge":        mpvconf.InspectBridge(env.ConfigDir, luabridge.MpvhubLua),
 		"instances":     pub,
 		"companion":     s.buildCompanionStatusPayload(""),
 	}

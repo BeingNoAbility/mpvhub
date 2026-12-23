@@ -12,6 +12,22 @@ category: shader
 version: 4.0.1
 homepage: https://github.com/bloc97/Anime4K
 license: MIT
+shaders:
+- path: ~~/shaders/anime4k/Anime4K_Clamp_Highlights.glsl
+  stage: pre-scale
+  order: 10
+- path: ~~/shaders/anime4k/Anime4K_Restore_CNN_M.glsl
+  stage: luma-upscale
+  order: 20
+- path: ~~/shaders/anime4k/Anime4K_Upscale_CNN_x2_M.glsl
+  stage: luma-upscale
+  order: 30
+- path: ~~/shaders/anime4k/Anime4K_AutoDownscalePre_x2.glsl
+  stage: post-scale
+  order: 40
+- path: ~~/shaders/anime4k/Anime4K_Upscale_CNN_x2_S.glsl
+  stage: post-scale
+  order: 50
 artifacts: []
 riskBadges:
 - pure-script

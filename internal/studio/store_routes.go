@@ -53,7 +53,10 @@ func (s *Server) handleStoreIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	env, _ := s.resolveEnvAndCaps(r.Context())
 	tapID := strings.TrimSpace(r.URL.Query().Get("tap"))
-	eff := registry.FetchEffectiveIndex(r.Context(), env.ConfigDir, tapID)
+	forceRefresh := r.URL.Query().Get("refresh") == "1" || strings.EqualFold(r.URL.Query().Get("refresh"), "true")
+	eff := registry.FetchEffectiveIndexWithOptions(r.Context(), env.ConfigDir, tapID, registry.FetchOptions{
+		ForceRefresh: forceRefresh,
+	})
 	lf := registry.LoadLockfile(env.ConfigDir)
 	writeJSONResp(w, http.StatusOK, map[string]any{
 		"tap":           eff.Tap,
@@ -65,6 +68,9 @@ func (s *Server) handleStoreIndex(w http.ResponseWriter, r *http.Request) {
 		"expired":       eff.Expired,
 		"freezeWarning": eff.FreezeWarning,
 		"mirrorUsed":    eff.MirrorUsed,
+		"fromCache":     eff.FromCache,
+		"staleCache":    eff.StaleCache,
+		"cachedAt":      eff.CachedAt,
 		"previewOnly":   eff.PreviewOnly,
 		"securityError": eff.SecurityError,
 		"fetchError":    eff.FetchError,

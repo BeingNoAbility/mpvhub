@@ -251,30 +251,42 @@ type ApplyOptions struct {
 
 func downloadArtifact(ctx context.Context, source TapConfig, art ArtifactSpec, dstFile string) error {
 	var urls []string
-	seen := make(map[string]bool, 4)
+	seen := make(map[string]bool, 6)
+	mirrorPrefix := GetNetworkConfig().GithubMirror
 	addURL := func(u string) {
 		u = strings.TrimSpace(u)
-		if u != "" && !seen[u] {
+		if u == "" {
+			return
+		}
+		if mirrored := RewriteWithGithubMirror(u, mirrorPrefix); mirrored != "" && !seen[mirrored] {
+			seen[mirrored] = true
+			urls = append(urls, mirrored)
+		}
+		if !seen[u] {
 			seen[u] = true
 			urls = append(urls, u)
 		}
 	}
 	mp := strings.TrimLeft(strings.TrimSpace(art.MirrorPath), "/")
-	// Order mirrors FetchSignedIndex: primary IndexURL first (respects MPVHUB_REGISTRY_URL override),
-	// then exact tag art.URL fallback, then secondary Mirrors.
+	// For lightweight mirror-hosted packages (e.g. blobs/<file> on GitHub Pages + jsDelivr),
+	// try IndexURL and non-release Mirrors FIRST so CDN users never stall on GitHub direct downloads.
 	if mp != "" {
 		if base := strings.TrimRight(strings.TrimSpace(source.IndexURL), "/"); base != "" {
 			addURL(base + "/" + mp)
 		}
-	}
-	addURL(art.URL)
-	if mp != "" {
 		for _, m := range source.Mirrors {
-			if base := strings.TrimRight(strings.TrimSpace(m), "/"); base != "" {
-				addURL(base + "/" + mp)
+			base := strings.TrimRight(strings.TrimSpace(m), "/")
+			if base == "" {
+				continue
 			}
+			// Flat GitHub Release download URLs cannot serve nested subdirectory paths like "blobs/<file>"
+			if strings.Contains(mp, "/") && strings.Contains(base, "/releases/") {
+				continue
+			}
+			addURL(base + "/" + mp)
 		}
 	}
+	addURL(art.URL)
 	if len(urls) == 0 {
 		return errors.New("artifact has no download URLs")
 	}

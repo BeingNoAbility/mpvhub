@@ -240,7 +240,14 @@ func (p *PreviewManager) StartSandbox(ctx context.Context, mpvBin, realConfigDir
 		args = append(args, "--", targetMedia)
 	}
 
-	cmd := exec.Command(mpvBin, args...)
+	extraRoots := []string{sbDir, realConfigDir}
+	if runtime.GOOS != "windows" && sockPath != "" {
+		extraRoots = append(extraRoots, filepath.Dir(sockPath))
+	}
+	if targetMedia != "" && !strings.Contains(targetMedia, "://") {
+		extraRoots = append(extraRoots, filepath.Dir(targetMedia))
+	}
+	cmd := mpvenv.BuildMpvCommand(nil, mpvBin, extraRoots, args...)
 	if err := cmd.Start(); err != nil {
 		_ = os.RemoveAll(sbDir)
 		return PreviewStatus{}, fmt.Errorf("launch sandbox mpv: %w", err)

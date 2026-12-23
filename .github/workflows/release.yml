@@ -138,11 +138,14 @@ jobs:
             fi
             local ldflags="${bin_ldflags} ${KEY_LDFLAGS}"
 
-            # 1) Pure neutral mpvhub archive (carries mpvhub's own README)
+            # 1) Pure neutral mpvhub archive (Windows includes mpvhub.exe GUI + lightweight mpvhub.com CUI entry)
             local hub_dir="dist/pkg-mpvhub-$label"
             rm -rf "$hub_dir"
             mkdir -p "$hub_dir"
             CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -tags embed_webui -ldflags="$ldflags" -o "$hub_dir/mpvhub${ext}" ./cmd/mpvhub
+            if [[ "$goos" == "windows" ]]; then
+              CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -tags cui_shim -ldflags="-s -w ${KEY_LDFLAGS}" -o "$hub_dir/mpvhub.com" ./cmd/mpvhub
+            fi
             cp lua/mpvhub.lua README.md LICENSE THIRD-PARTY-LICENSES.txt "$hub_dir/"
             if [[ "$goos" == "windows" ]]; then
               (cd "$hub_dir" && zip -r "../archives/mpvhub-${RELEASE_TAG}-${label}.zip" .)
@@ -216,6 +219,24 @@ jobs:
             echo "{\"keyId\":\"${KEY_ID}\",\"publicKeyHex\":\"${PUB_HEX}\"}" > dist/official.pub.json
             ./dist/mpvhub-regtool verify --dir dist/archives --min-serial "${SERIAL}" --pubkey dist/official.pub.json
           fi
+
+          # 6) Render release-specific Homebrew Formula (macOS & Linux zero-quarantine install)
+          python3 - "${APP_VER}" "${RELEASE_TAG}" <<'PY'
+          import hashlib, sys
+          ver, tag = sys.argv[1], sys.argv[2]
+          tmpl = open("packaging/homebrew/mpvhub.rb", encoding="utf-8").read()
+          tmpl = tmpl.replace("__VERSION__", ver)
+          for key, label in [
+              ("__SHA256_DARWIN_ARM64__", "darwin-arm64"),
+              ("__SHA256_DARWIN_AMD64__", "darwin-amd64"),
+              ("__SHA256_LINUX_ARM64__", "linux-arm64"),
+              ("__SHA256_LINUX_AMD64__", "linux-amd64"),
+          ]:
+              data = open(f"dist/archives/mpvhub-{tag}-{label}.tar.gz", "rb").read()
+              tmpl = tmpl.replace(key, hashlib.sha256(data).hexdigest())
+          open("dist/archives/mpvhub.rb", "w", encoding="utf-8").write(tmpl)
+          print("OK: rendered dist/archives/mpvhub.rb")
+          PY
           (cd dist/archives && sha256sum * > SHA256SUMS.txt)
 
       - name: Upload release archives as workflow artifact
@@ -230,3 +251,13 @@ jobs:
         with:
           files: dist/archives/*
           generate_release_notes: true
+
+      - name: Notify BeingNoAbility/mpvhub-registry of new first-party release
+        if: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.MPVHUB_REGISTRY_DISPATCH_TOKEN != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.MPVHUB_REGISTRY_DISPATCH_TOKEN }}
+        run: |
+          gh api repos/BeingNoAbility/mpvhub-registry/dispatches \
+            -f event_type=first-party-release \
+            -f "client_payload[tag]=${RELEASE_TAG}"
+          echo "OK: dispatched first-party-release (${RELEASE_TAG}) to BeingNoAbility/mpvhub-registry"

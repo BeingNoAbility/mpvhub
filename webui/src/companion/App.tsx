@@ -316,6 +316,10 @@ export function App() {
         handleInstances(d.payload?.instances || []);
       } catch { /* ignore */ }
     });
+    es.addEventListener('server.shutdown', () => {
+      closeSSE();
+      setSseErr(translate('comp.serverShutdown'));
+    });
     es.onerror = () => {
       sseFailCountRef.current += 1;
       if (sseFailCountRef.current >= 3) {

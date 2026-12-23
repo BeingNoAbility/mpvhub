@@ -3,16 +3,18 @@ import { adminGet, adminPost, bootstrapAdminSession, setAdminUnauthorizedHandler
 import { CompanionPanel, type CompanionStatus } from './CompanionPanel';
 import type { PreviewStatus } from './MpvConfPanel';
 import type { StoreProgress } from './StorePanel';
+import type { EnvInfo } from './SettingsPanel';
 import type { PublicInstance } from '../shared/types';
 import { LocaleSwitcher, translate, useI18n } from '../i18n';
 import { UiModeSwitcher, useUiMode } from './uiMode';
 import SetupWizard from './SetupWizard';
-import { IconDoctor, IconHome, IconPhone, IconPuzzle, IconSliders, IconSparkles, IconStore } from '../shared/Icons';
+import { IconDoctor, IconHome, IconPhone, IconPower, IconPuzzle, IconSettings, IconSliders, IconSparkles, IconStore } from '../shared/Icons';
 
 type ExtPanelModule = typeof import('./ExtPanel');
 type DoctorPanelModule = typeof import('./DoctorPanel');
 type MpvConfPanelModule = typeof import('./MpvConfPanel');
 type StorePanelModule = typeof import('./StorePanel');
+type SettingsPanelModule = typeof import('./SettingsPanel');
 
 interface BridgeStatus {
   installed: boolean;
@@ -25,13 +27,16 @@ interface BridgeStatus {
 
 interface AdminStatus {
   mpvConfigDir: string;
+  appVersion?: string;
   embeddedWebUI: boolean;
+  env?: EnvInfo;
+  capabilities?: { version?: string; optionCount?: number } | null;
   bridge?: BridgeStatus;
   instances: PublicInstance[];
   companion: CompanionStatus;
 }
 
-type NavKey = 'overview' | 'doctor' | 'mpvconf' | 'companion' | 'store' | `ext:${string}`;
+type NavKey = 'overview' | 'doctor' | 'mpvconf' | 'companion' | 'store' | 'settings' | `ext:${string}`;
 
 export function App() {
   const { t } = useI18n();
@@ -46,6 +51,8 @@ export function App() {
   const [bridgeMsg, setBridgeMsg] = useState('');
   const [bridgeErr, setBridgeErr] = useState('');
   const [manualWizardOpen, setManualWizardOpen] = useState(false);
+  const [shutdownDone, setShutdownDone] = useState(false);
+  const [quitting, setQuitting] = useState(false);
   const [telemetry, setTelemetry] = useState<PreviewStatus | null>(null);
   const [storeProgress, setStoreProgress] = useState<StoreProgress | null>(null);
   const [storeVersion, setStoreVersion] = useState<number>(0);
@@ -54,8 +61,10 @@ export function App() {
   const [DoctorPanelComp, setDoctorPanelComp] = useState<DoctorPanelModule['default'] | null>(null);
   const [MpvConfPanelComp, setMpvConfPanelComp] = useState<MpvConfPanelModule['default'] | null>(null);
   const [StorePanelComp, setStorePanelComp] = useState<StorePanelModule['default'] | null>(null);
+  const [SettingsPanelComp, setSettingsPanelComp] = useState<SettingsPanelModule['default'] | null>(null);
   const esRef = useRef<EventSource | null>(null);
   const failCountRef = useRef(0);
+  const shutdownRef = useRef(false);
 
   const connectSSE = () => {
     if (esRef.current) {
@@ -81,7 +90,7 @@ export function App() {
         setStatus((prev) => prev ? { ...prev, instances: parsed.payload?.instances || [] } : prev);
       } catch { /* ignore */ }
     });
-    es.addEventListener('companion.changed', (ev) => {
+    es.addEventListener('companion.status', (ev) => {
       try {
         const parsed = JSON.parse((ev as MessageEvent).data);
         if (parsed.payload) {
@@ -89,7 +98,7 @@ export function App() {
         }
       } catch { /* ignore */ }
     });
-    es.addEventListener('preview.telemetry', (ev) => {
+    es.addEventListener('telemetry', (ev) => {
       try {
         const parsed = JSON.parse((ev as MessageEvent).data);
         if (parsed.payload) setTelemetry(parsed.payload);
@@ -104,7 +113,29 @@ export function App() {
     es.addEventListener('store.changed', () => {
       setStoreVersion((v) => v + 1);
     });
+    es.addEventListener('settings.changed', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data);
+        if (parsed.payload) {
+          setStatus((prev) => prev ? {
+            ...prev,
+            env: parsed.payload.env ?? prev.env,
+            capabilities: parsed.payload.capabilities ?? prev.capabilities,
+            bridge: parsed.payload.bridge ?? prev.bridge,
+            mpvConfigDir: parsed.payload.mpvConfigDir ?? prev.mpvConfigDir,
+          } : prev);
+        }
+      } catch { /* ignore */ }
+    });
+    es.addEventListener('server.shutdown', () => {
+      shutdownRef.current = true;
+      es.close();
+      esRef.current = null;
+      setSseBanner('');
+      setShutdownDone(true);
+    });
     es.onerror = () => {
+      if (shutdownRef.current) return;
       failCountRef.current += 1;
       if (failCountRef.current >= 3) {
         es.close();
@@ -170,8 +201,24 @@ export function App() {
       void import('./MpvConfPanel').then((mod) => setMpvConfPanelComp(() => mod.default));
     } else if (activeNav === 'store' && !StorePanelComp) {
       void import('./StorePanel').then((mod) => setStorePanelComp(() => mod.default));
+    } else if (activeNav === 'settings' && !SettingsPanelComp) {
+      void import('./SettingsPanel').then((mod) => setSettingsPanelComp(() => mod.default));
     }
-  }, [activeNav, ExtPanelComp, DoctorPanelComp, MpvConfPanelComp, StorePanelComp]);
+  }, [activeNav, ExtPanelComp, DoctorPanelComp, MpvConfPanelComp, StorePanelComp, SettingsPanelComp]);
+
+  if (shutdownDone) {
+    return (
+      <div style={{ maxWidth: '520px', margin: '90px auto', padding: '0 16px' }}>
+        <div class="card stack">
+          <div class="row between">
+            <h2 style={{ margin: 0 }}>{t('admin.stoppedTitle')}</h2>
+            <LocaleSwitcher compact />
+          </div>
+          <p class="muted" style={{ margin: 0 }}>{t('admin.stoppedBody')}</p>
+        </div>
+      </div>
+    );
+  }
 
   if (authState === 'loading') {
     return <div style={{ padding: '40px', textAlign: 'center' }} class="muted">{t('admin.connecting')}</div>;
@@ -215,9 +262,26 @@ export function App() {
     }
   };
 
+  const quitStudio = async () => {
+    if (quitting) return;
+    const confirmMsg = status?.companion?.running ? t('admin.quitConfirmCompanion') : t('admin.quitConfirm');
+    if (!window.confirm(confirmMsg)) return;
+    setQuitting(true);
+    shutdownRef.current = true;
+    try {
+      await adminPost('/api/admin/shutdown', {});
+    } catch { /* server may close immediately */ }
+    if (esRef.current) {
+      esRef.current.close();
+      esRef.current = null;
+    }
+    setShutdownDone(true);
+  };
+
   const autoShowWizard = Boolean(status && !onboardingDone && !status.bridge?.installed && instances.length === 0);
   const showWizard = manualWizardOpen || autoShowWizard;
   const showBridgeCard = Boolean(!showWizard && status?.mpvConfigDir && status?.bridge && (!status.bridge.installed || !status.bridge.upToDate));
+  const showMpvMissingCard = Boolean(!showWizard && status?.env && !status.env.mpvFound);
 
   return (
     <div class="admin-shell">
@@ -265,6 +329,14 @@ export function App() {
               <span>{t('admin.nav.companion')}</span>
               {status?.companion?.running && <span class="badge ok" style={{ marginLeft: 'auto', padding: '1px 6px' }}>ON</span>}
             </button>
+            <button
+              class={`nav-item ${activeNav === 'settings' ? 'active' : ''}`}
+              onClick={() => setActiveNav('settings')}
+            >
+              <IconSettings />
+              <span>{t('admin.nav.settings')}</span>
+              {status?.env && !status.env.mpvFound && <span class="badge warn" style={{ marginLeft: 'auto', padding: '1px 6px' }}>!</span>}
+            </button>
           </nav>
 
           {activeExtensions.length > 0 && (
@@ -287,6 +359,16 @@ export function App() {
         <div class="aside-footer">
           <UiModeSwitcher />
           <LocaleSwitcher />
+          <button
+            type="button"
+            class="ghost small"
+            style={{ width: '100%', justifyContent: 'center', color: 'var(--muted)' }}
+            disabled={quitting}
+            onClick={() => void quitStudio()}
+          >
+            <IconPower size={13} />
+            <span>{t('admin.quitBtn')}</span>
+          </button>
         </div>
       </aside>
 
@@ -320,8 +402,17 @@ export function App() {
           <div class="stack">
             {showWizard && (
               <SetupWizard
+                env={status?.env}
+                mpvVersion={status?.capabilities?.version}
                 hasConfigDir={Boolean(status?.mpvConfigDir)}
                 bridgeInstalled={Boolean(status?.bridge?.installed)}
+                onEnvUpdated={(nextEnv, ver, nextBridge) => setStatus((prev) => prev ? {
+                  ...prev,
+                  env: nextEnv,
+                  mpvConfigDir: nextEnv.configDir || prev.mpvConfigDir,
+                  bridge: (nextBridge as BridgeStatus | undefined) ?? prev.bridge,
+                  capabilities: ver ? { ...(prev.capabilities || {}), version: ver } : prev.capabilities,
+                } : prev)}
                 onInstallBridge={(bk) => installBridge(bk)}
                 onApplyPreset={(opts, reason) => {
                   setPendingFix({ options: opts, reason });
@@ -329,6 +420,18 @@ export function App() {
                 }}
                 onClose={() => setManualWizardOpen(false)}
               />
+            )}
+
+            {showMpvMissingCard && (
+              <div class="banner row between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+                <div class="stack" style={{ gap: '2px' }}>
+                  <strong>{t('overview.mpvMissingTitle')}</strong>
+                  <span class="small">{t('overview.mpvMissingDesc')}</span>
+                </div>
+                <button type="button" class="primary small" onClick={() => setActiveNav('settings')}>
+                  {t('overview.mpvMissingBtn')}
+                </button>
+              </div>
             )}
 
             {showBridgeCard && (
@@ -489,8 +592,35 @@ export function App() {
 
         {activeNav === 'store' && (
           StorePanelComp
-            ? <StorePanelComp storeProgress={storeProgress} storeVersion={storeVersion} />
+            ? (
+              <StorePanelComp
+                storeProgress={storeProgress}
+                storeVersion={storeVersion}
+                onOpenSettings={() => setActiveNav('settings')}
+                onApplyOptions={(opts, reason) => {
+                  setPendingFix({ options: opts, reason });
+                  setActiveNav('mpvconf');
+                }}
+              />
+            )
             : <div class="card muted">{t('admin.loadingStore')}</div>
+        )}
+
+        {activeNav === 'settings' && (
+          SettingsPanelComp
+            ? (
+              <SettingsPanelComp
+                onQuitStudio={() => void quitStudio()}
+                onSettingsSaved={(nextEnv, ver, nextBridge) => setStatus((prev) => prev ? {
+                  ...prev,
+                  env: nextEnv,
+                  mpvConfigDir: nextEnv.configDir || prev.mpvConfigDir,
+                  bridge: (nextBridge as BridgeStatus | undefined) ?? prev.bridge,
+                  capabilities: ver ? { ...(prev.capabilities || {}), version: ver } : prev.capabilities,
+                } : prev)}
+              />
+            )
+            : <div class="card muted">{t('admin.loadingSettings')}</div>
         )}
 
         {activeNav.startsWith('ext:') && (
