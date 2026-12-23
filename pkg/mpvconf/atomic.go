@@ -28,11 +28,24 @@ type FileFormat struct {
 }
 
 // FileRevision uniquely identifies a file's state for CAS optimistic locking.
+// MtimeUnixMilli uses 13-digit Unix milliseconds (strictly within JS Number.MAX_SAFE_INTEGER)
+// and CAS equality compares exact file existence + SHA-256 content hash.
 type FileRevision struct {
-	Path          string `json:"path"`
-	Exists        bool   `json:"exists"`
-	MtimeUnixNano int64  `json:"mtimeUnixNano"`
-	SHA256        string `json:"sha256"`
+	Path           string `json:"path"`
+	Exists         bool   `json:"exists"`
+	MtimeUnixMilli int64  `json:"mtimeUnixMilli"`
+	SHA256         string `json:"sha256"`
+}
+
+// Matches returns true iff actual has the same existence and byte-for-byte SHA-256 content as expected.
+func (expected FileRevision) Matches(actual FileRevision) bool {
+	if expected.Exists != actual.Exists {
+		return false
+	}
+	if !actual.Exists {
+		return true
+	}
+	return expected.SHA256 == actual.SHA256
 }
 
 // CASConflictError is returned with HTTP 409 when a file changed externally since last read.
@@ -128,10 +141,10 @@ func ReadFileWithRevision(path string) ([]byte, FileRevision, error) {
 	}
 	sum := sha256.Sum256(raw)
 	return raw, FileRevision{
-		Path:          path,
-		Exists:        true,
-		MtimeUnixNano: st.ModTime().UnixNano(),
-		SHA256:        hex.EncodeToString(sum[:]),
+		Path:           path,
+		Exists:         true,
+		MtimeUnixMilli: st.ModTime().UnixMilli(),
+		SHA256:         hex.EncodeToString(sum[:]),
 	}, nil
 }
 
@@ -209,21 +222,18 @@ func AtomicWriteWithCASMode(mpvConfigDir, targetPath, snapshotRoot, reason strin
 	if err != nil {
 		return FileRevision{}, nil, err
 	}
-	if expected != nil {
-		if expected.Exists != curRev.Exists ||
-			(curRev.Exists && (expected.SHA256 != curRev.SHA256 || (expected.MtimeUnixNano != 0 && expected.MtimeUnixNano != curRev.MtimeUnixNano))) {
-			conflict := &CASConflictError{
-				ExpectedRevision: *expected,
-				ActualRevision:   curRev,
-			}
-			if redactSecretsOnConflict {
-				conflict.SecretsRedacted = true
-			} else {
-				conflict.DiskDiffFromExpected = ComputeUnifiedDiff(string(curBytes), string(content), filepath.Base(targetPath))
-				conflict.CurrentDiskText = string(curBytes)
-			}
-			return FileRevision{}, conflict, nil
+	if expected != nil && !expected.Matches(curRev) {
+		conflict := &CASConflictError{
+			ExpectedRevision: *expected,
+			ActualRevision:   curRev,
 		}
+		if redactSecretsOnConflict {
+			conflict.SecretsRedacted = true
+		} else {
+			conflict.DiskDiffFromExpected = ComputeUnifiedDiff(string(curBytes), string(content), filepath.Base(targetPath))
+			conflict.CurrentDiskText = string(curBytes)
+		}
+		return FileRevision{}, conflict, nil
 	}
 
 	if snapshotRoot != "" {

@@ -474,9 +474,10 @@ export default function MpvConfPanel({
             </pre>
           )}
           <div class="row">
-            <button onClick={() => void loadConf()}>{t('mpvconf.casReload')}</button>
+            <button disabled={busy} onClick={() => void loadConf()}>{t('mpvconf.casReload')}</button>
             <button
               class="primary"
+              disabled={busy}
               onClick={() => void runCommit({
                 mpvConf: conflict.actualMpvConfRevision ?? (conflict.conflictFile === 'mpv.conf' ? conflict.actualRevision : data.mpvConfRevision),
                 managed: conflict.actualManagedRevision ?? (conflict.conflictFile !== 'mpv.conf' ? conflict.actualRevision : data.managedRevision),

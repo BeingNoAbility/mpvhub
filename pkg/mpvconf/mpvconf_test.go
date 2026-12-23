@@ -3,12 +3,14 @@ package mpvconf_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvconf"
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
@@ -522,5 +524,58 @@ func TestMpvConfGoldenCorpusRegression(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestFileRevisionCASJavaScriptSafeIntegerAndForceOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "mpv.conf")
+	if err := os.WriteFile(cfgPath, []byte("vo=gpu-next\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate Windows NTFS 100ns timestamp that loses precision if serialized as 19-digit UnixNano in JS float64.
+	ntfsTime := time.Unix(1766484320, 123456700)
+	_ = os.Chtimes(cfgPath, ntfsTime, ntfsTime)
+
+	_, rev, err := mpvconf.ReadFileWithRevision(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const jsMaxSafeInt = int64(9007199254740991)
+	if rev.MtimeUnixMilli <= 0 || rev.MtimeUnixMilli > jsMaxSafeInt {
+		t.Fatalf("MtimeUnixMilli=%d must be strictly within JS Number.MAX_SAFE_INTEGER", rev.MtimeUnixMilli)
+	}
+
+	// Simulate exact browser JSON.parse -> float64 -> JSON.stringify round-trip.
+	wire, _ := json.Marshal(rev)
+	var jsObj map[string]any
+	if err := json.Unmarshal(wire, &jsObj); err != nil {
+		t.Fatal(err)
+	}
+	roundTripBytes, _ := json.Marshal(jsObj)
+	var fromJS mpvconf.FileRevision
+	if err := json.Unmarshal(roundTripBytes, &fromJS); err != nil {
+		t.Fatal(err)
+	}
+
+	// Touch mtime without changing content bytes: CAS MUST succeed (no spurious Windows 409 loop).
+	touched := ntfsTime.Add(3 * time.Second)
+	_ = os.Chtimes(cfgPath, touched, touched)
+	newRev, conflict, err := mpvconf.AtomicWriteWithCAS(dir, cfgPath, mpvconf.SnapshotsDir(dir), "js-roundtrip", []byte("vo=gpu-next\r\nhwdec=auto-safe\r\n"), &fromJS)
+	if err != nil || conflict != nil {
+		t.Fatalf("expected CAS write to succeed after JS float64 roundtrip & mtime touch, conflict=%+v err=%v", conflict, err)
+	}
+
+	// External byte modification MUST trigger 409 conflict, and retrying with conflict.ActualRevision MUST succeed!
+	if err := os.WriteFile(cfgPath, []byte("vo=gpu\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, conflict2, err := mpvconf.AtomicWriteWithCAS(dir, cfgPath, mpvconf.SnapshotsDir(dir), "stale-write", []byte("vo=gpu-next\r\n"), &newRev)
+	if err != nil || conflict2 == nil {
+		t.Fatalf("expected CASConflictError after external byte edit, got conflict=%+v err=%v", conflict2, err)
+	}
+	actual := conflict2.ActualRevision
+	if _, conflict3, err := mpvconf.AtomicWriteWithCAS(dir, cfgPath, mpvconf.SnapshotsDir(dir), "force-overwrite", []byte("vo=gpu-next\r\n"), &actual); err != nil || conflict3 != nil {
+		t.Fatalf("expected force overwrite with conflict.ActualRevision to succeed, conflict=%+v err=%v", conflict3, err)
 	}
 }

@@ -295,19 +295,7 @@ func (s *Server) handleAdminMpvConfCommit(w http.ResponseWriter, r *http.Request
 		if exp == nil {
 			return true
 		}
-		if exp.Exists != cur.Exists {
-			return false
-		}
-		if !cur.Exists {
-			return true
-		}
-		if exp.SHA256 != cur.SHA256 {
-			return false
-		}
-		if exp.MtimeUnixNano != 0 && exp.MtimeUnixNano != cur.MtimeUnixNano {
-			return false
-		}
-		return true
+		return exp.Matches(cur)
 	}
 	if !revMatches(req.ExpectedMpvConfRevision, userRev) {
 		writeJSONResp(w, http.StatusConflict, map[string]any{

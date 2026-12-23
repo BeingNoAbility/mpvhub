@@ -54,7 +54,7 @@ export interface CompanionPublicInstance {
 export interface FileRevision {
   path: string;
   exists: boolean;
-  mtimeUnixNano: number;
+  mtimeUnixMilli: number;
   sha256: string;
 }
 
