@@ -208,6 +208,15 @@ python3 scripts/test-v1-plugins-e2e.py
 
 ---
 
+## 赞助支持
+
+如果 `mpvhub` 让你的观影体验更省心愉快，欢迎请作者喝杯咖啡，支持项目持续维护与迭代：
+
+- **爱发电（Afdian）**：[afdian.com/a/BeingNoAbility](https://afdian.com/a/BeingNoAbility)
+- **Ko-fi**：[ko-fi.com/beingnoability](https://ko-fi.com/beingnoability)
+
+---
+
 ## 开源许可
 
 见 [LICENSE](LICENSE) 与 [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt)。

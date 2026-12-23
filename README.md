@@ -208,6 +208,15 @@ python3 scripts/test-v1-plugins-e2e.py
 
 ---
 
+## Support
+
+If `mpvhub` makes watching with `mpv` more enjoyable, consider buying me a coffee or supporting ongoing maintenance:
+
+- **Ko-fi**: [ko-fi.com/beingnoability](https://ko-fi.com/beingnoability)
+- **爱发电 (Afdian)**: [afdian.com/a/BeingNoAbility](https://afdian.com/a/BeingNoAbility)
+
+---
+
 ## License
 
 See [LICENSE](LICENSE) and [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).
