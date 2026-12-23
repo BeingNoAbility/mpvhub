@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: mpvhub/sharpen-lite
-namespace: mpvhub
-slug: sharpen-lite
 name: Sharpen Lite
 summary: Ultra-lightweight contrast sharpening filter that crisps up soft videos with minimal GPU load
 l10n:
@@ -19,5 +17,3 @@ shaders:
   stage: sharpen
   order: 10
 artifacts: []
-riskBadges:
-- pure-script

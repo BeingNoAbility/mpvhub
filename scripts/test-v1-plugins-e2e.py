@@ -287,11 +287,11 @@ def main():
             stub_manifest = os.path.join(pkgs_out, "stub-upscale.manifest.json")
             with open(stub_manifest, "w", encoding="utf-8") as fh:
                 json.dump({
-                    "schemaVersion": 1, "id": "demo/stub-upscale", "namespace": "demo", "slug": "stub-upscale",
+                    "schemaVersion": 1, "id": "demo/stub-upscale",
                     "name": "Stub Luma Upscale", "summary": "Test luma-upscale stage ordering",
                     "category": "shader", "version": "1.0.0",
                     "shaders": [{"path": "~~/shaders/stub_upscale.glsl", "stage": "luma-upscale", "order": 10}],
-                    "artifacts": [], "riskBadges": ["pure-script"],
+                    "artifacts": [],
                 }, fh)
             subprocess.run([mpvhub_bin, "install", "--local", f"--mpv-config-dir={cfg_dir}", f"--mpv-bin={mpv_bin}", stub_manifest, stub_tgz], check=True, stdout=subprocess.PIPE)
 
@@ -333,7 +333,7 @@ def main():
             )
             bm_pack = json.loads(bm_pack_raw)
             assert "scripts/mpvhub_bookmarks/mpvhub-bookmarks" in bm_pack["artifact"].get("executables", []), f"pack did not detect executable: {bm_pack}"
-            assert "native-binary" in bm_pack["riskReport"]["badges"], f"pack did not detect native-binary: {bm_pack}"
+            assert "native-binary" in bm_pack["riskReport"]["capabilities"], f"pack did not detect native-binary: {bm_pack}"
             bm_pack_meta = os.path.join(pkgs_out, "bookmarks.pack.json")
             with open(bm_pack_meta, "w", encoding="utf-8") as fh:
                 fh.write(bm_pack_raw)
@@ -712,8 +712,8 @@ def main():
                 validate_def(schema_doc, "companionMutationResponse", json.loads(raw), "file-remote/enqueue_file")
                 ipc2.wait_prop("playlist-count", lambda v: v is not None and int(v) >= 2, "mpv playlist-count >= 2 after enqueue_file")
 
-                # Tune speed & toggle_loop via file-remote Companion
-                st, raw, _ = http_req(comp_host, "POST", f"/api/companion/instances/{win_id}/ext/mpvhub/file-remote/ext/v1/companion/tune", {"speed": 1.5, "clientSeq": 1}, headers=comp_h)
+                # Tune speed & toggle_loop via file-remote Companion (clientSeq > ext-check's 1)
+                st, raw, _ = http_req(comp_host, "POST", f"/api/companion/instances/{win_id}/ext/mpvhub/file-remote/ext/v1/companion/tune", {"speed": 1.5, "clientSeq": 100}, headers=comp_h)
                 assert st == 200
                 ipc2.wait_prop("speed", lambda v: v is not None and abs(float(v) - 1.5) < 0.05, "mpv speed=1.5")
                 st, raw, _ = http_req(comp_host, "POST", f"/api/companion/instances/{win_id}/ext/mpvhub/file-remote/ext/v1/companion/action", {"actionId": "toggle_loop"}, headers=comp_h)

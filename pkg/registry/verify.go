@@ -167,6 +167,9 @@ func VerifyIndexBytes(
 	if err := json.Unmarshal(rawJSON, &idx); err != nil {
 		return VerifyResult{}, fmt.Errorf("decode index.v1.json: %w", err)
 	}
+	if idx.FormatVersion != 1 {
+		return VerifyResult{}, fmt.Errorf("unsupported registry index formatVersion %d (please upgrade mpvhub)", idx.FormatVersion)
+	}
 	if idx.Serial != env.Serial {
 		return VerifyResult{}, fmt.Errorf("index serial %d mismatches envelope serial %d", idx.Serial, env.Serial)
 	}

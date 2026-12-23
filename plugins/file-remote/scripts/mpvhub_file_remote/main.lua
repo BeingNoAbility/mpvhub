@@ -1,5 +1,6 @@
--- mpvhub/file-remote — Thin Lua bridge for cross-language Python ext-v1 media browser.
--- Strictly adheres to frozen v1 conventions: reuses existing input-ipc-server, zero Ctrl+, hijacking.
+-- mpvhub/file-remote — Thin Lua bridge hosting Python ext-v1 media browser via `mpvhub ext-serve`.
+-- Strictly adheres to endgame conventions: reuses existing input-ipc-server, discovers mpvhub via
+-- MPVHUB_BIN -> ~~/.mpvhub/host.json -> ~~/.mpvhub/bin -> PATH, and degrades cleanly without crashing mpv.
 
 local mp = require 'mp'
 local utils = require 'mp.utils'
@@ -18,7 +19,7 @@ local opts = {
 options.read_options(opts, "mpvhub_file_remote")
 
 local is_windows = package.config:sub(1, 1) == '\\'
-local started = false
+local proc_handle = nil
 
 local function expand_path(p)
     if not p or p == "" then return "" end
@@ -35,16 +36,33 @@ local function file_exists(p)
     return info ~= nil and not info.is_dir
 end
 
+local function read_host_json_bin()
+    local p = expand_path("~~/.mpvhub/host.json")
+    if not file_exists(p) then return "" end
+    local f = io.open(p, "r")
+    if not f then return "" end
+    local raw = f:read("*a")
+    f:close()
+    if type(raw) ~= "string" or raw == "" then return "" end
+    local parsed = utils.parse_json(raw)
+    if type(parsed) == "table" and type(parsed.mpvhubBin) == "string" and parsed.mpvhubBin ~= "" then
+        return parsed.mpvhubBin
+    end
+    return ""
+end
+
 local function find_mpvhub_bin()
     local env_bin = os.getenv("MPVHUB_BIN")
     if env_bin and env_bin ~= "" then return env_bin end
+    local host_bin = read_host_json_bin()
+    if host_bin ~= "" and file_exists(host_bin) then return host_bin end
     local exe = is_windows and "mpvhub.exe" or "mpvhub"
     local local_bin = expand_path("~~/.mpvhub/bin/" .. exe)
     if file_exists(local_bin) then return local_bin end
     return exe
 end
 
-local function ensure_ipc_socket()
+local function ensure_ipc_socket(hub_bin)
     local existing = mp.get_property("input-ipc-server")
     if existing and existing ~= "" then
         return expand_path(existing)
@@ -58,7 +76,7 @@ local function ensure_ipc_socket()
         if not base or base == "" then
             local res = mp.command_native({
                 name = "subprocess",
-                args = { find_mpvhub_bin(), "print-runtime-dir" },
+                args = { hub_bin, "print-runtime-dir" },
                 capture_stdout = true,
                 capture_stderr = false,
                 playback_only = false,
@@ -88,10 +106,23 @@ local function resolve_script_dir()
     return ""
 end
 
+local function is_zh_locale()
+    local loc = tostring(mp.get_property_native("user-data/mpvhub-locale") or os.getenv("LANG") or "")
+    return loc:lower():sub(1, 2) == "zh"
+end
+
 local function start_server()
-    if started then return end
-    local sock = ensure_ipc_socket()
-    if not sock then return end
+    if proc_handle ~= nil then return end
+    local hub_bin = find_mpvhub_bin()
+    local sock = ensure_ipc_socket(hub_bin)
+    if not sock then
+        if is_zh_locale() then
+            mp.osd_message("手机远程选片需要 mpvhub 运行时（未找到 mpvhub）", 3.0)
+        else
+            mp.osd_message("File Remote requires mpvhub runtime (mpvhub not found)", 3.0)
+        end
+        return
+    end
 
     local py_bin = opts.python_bin
     if not py_bin or py_bin == "" then
@@ -113,10 +144,12 @@ local function start_server()
 
     local pid = utils.getpid and utils.getpid() or 0
     local args = {
-        py_bin, py_script,
+        hub_bin, "ext-serve",
         "--mpv-pid", tostring(pid),
         "--mpv-socket", sock,
         "--mpv-config-dir", cfg_dir,
+        "--",
+        py_bin, py_script,
         "--config", cfg_path,
     }
     if opts.root_dir and opts.root_dir ~= "" then
@@ -125,22 +158,27 @@ local function start_server()
     end
 
     local launched_at = mp.get_time()
-    started = true
-    mp.command_native_async({
+    -- detach = true lets mpv exit immediately on quit without SIGKILLing ext-serve,
+    -- allowing ext-serve's IPC EOF + parent PID watchdog to unregister cleanly and terminate Python with zero zombies.
+    proc_handle = mp.command_native_async({
         name = "subprocess",
         args = args,
         playback_only = false,
         capture_stdout = false,
         capture_stderr = false,
-        detach = false,
+        detach = true,
     }, function(success, result, err)
-        started = false
+        proc_handle = nil
         local bad = (not success) or (result and result.status and result.status ~= 0 and not result.killed_by_us)
         if bad then
             local detail = tostring(err or (result and result.error_string) or (result and result.status) or "unknown")
-            mp.msg.warn("mpvhub_file_remote: Python 扩展启动失败 (" .. detail .. ") [python=" .. tostring(py_bin) .. "]")
+            mp.msg.warn("mpvhub_file_remote: ext-serve failed (" .. detail .. ") [hub=" .. tostring(hub_bin) .. ", py=" .. tostring(py_bin) .. "]")
             if mp.get_time() - launched_at < 3.0 then
-                mp.osd_message("File Remote 启动失败：请确认已安装 python3 或配置 python_bin", 3.5)
+                if is_zh_locale() then
+                    mp.osd_message("手机远程选片启动失败：请确认已安装 mpvhub 与 Python 3", 3.5)
+                else
+                    mp.osd_message("File Remote failed to start: ensure mpvhub and Python 3 are installed", 3.5)
+                end
             end
         end
     end)

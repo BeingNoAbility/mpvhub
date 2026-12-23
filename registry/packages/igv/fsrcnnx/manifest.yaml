@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: igv/fsrcnnx
-namespace: igv
-slug: fsrcnnx
 name: FSRCNNX
 summary: Neural network luma upscaler shader
 l10n:
@@ -17,5 +15,3 @@ shaders:
   stage: luma-upscale
   order: 10
 artifacts: []
-riskBadges:
-- pure-script

@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: igv/ssimsuperres
-namespace: igv
-slug: ssimsuperres
 name: SSimSuperRes
 summary: Structure-preserving super resolution down/upscaler
 l10n:
@@ -17,5 +15,3 @@ shaders:
   stage: post-scale
   order: 20
 artifacts: []
-riskBadges:
-- pure-script

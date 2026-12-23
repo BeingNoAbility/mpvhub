@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: po5/memo
-namespace: po5
-slug: memo
 name: memo
 summary: Recent files menu for mpv
 l10n:
@@ -14,5 +12,3 @@ homepage: https://github.com/po5/memo
 license: MIT
 scriptOptsName: memo
 artifacts: []
-riskBadges:
-- pure-script

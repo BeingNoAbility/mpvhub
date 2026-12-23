@@ -1,4 +1,4 @@
-import { h, VNode } from 'preact';
+import { VNode } from 'preact';
 import { useState } from 'preact/hooks';
 import { useI18n } from '../i18n';
 import type { RichText, RichTextNode } from './types';
@@ -20,15 +20,18 @@ function safeCssColor(raw?: string): string | undefined {
   return undefined;
 }
 
-function SpoilerSpan({ children, globalReveal }: { children: VNode[]; globalReveal: boolean }) {
+function MaskedSpan({ children, globalReveal }: { children: VNode[]; globalReveal: boolean }) {
   const { t } = useI18n();
   const [localReveal, setLocalReveal] = useState(false);
   const revealed = globalReveal || localReveal;
   return (
     <span
       class={revealed ? 'spoiler revealed' : 'spoiler'}
-      title={revealed ? t('comp.spoilerHideTip') : t('comp.spoilerShowTip')}
-      onClick={() => setLocalReveal((v) => !v)}
+      title={revealed ? t('comp.maskedHideTip') : t('comp.maskedShowTip')}
+      onClick={(e) => {
+        e.stopPropagation();
+        setLocalReveal((v) => !v);
+      }}
     >
       {children}
     </span>
@@ -39,11 +42,9 @@ function renderNode(node: RichTextNode, idx: number, globalReveal: boolean, imgF
   switch (node.kind) {
     case 'text':
       return node.text || '';
-    case 'emoji':
-      return <span key={idx} class="muted">{node.emoji || ''}</span>;
     case 'link': {
       const children = (node.children || []).map((c, i) => renderNode(c, i, globalReveal, imgFallback));
-      if (node.hasUrl && isSafeHttpUrl(node.url)) {
+      if (isSafeHttpUrl(node.url)) {
         return (
           <a key={idx} class="rt-link" href={node.url} target="_blank" rel="noopener noreferrer">
             {children.length > 0 ? children : node.url}
@@ -59,34 +60,38 @@ function renderNode(node: RichTextNode, idx: number, globalReveal: boolean, imgF
             key={idx}
             class="rt-img"
             src={node.url}
-            alt="Embedded media"
+            alt={node.alt || imgFallback}
             loading="lazy"
             referrerPolicy="no-referrer"
           />
         );
       }
-      return <span key={idx} class="muted small">{imgFallback}</span>;
+      return <span key={idx} class="muted small">{node.alt || imgFallback}</span>;
     }
     case 'styled': {
       const children = (node.children || []).map((c, i) => renderNode(c, i, globalReveal, imgFallback)) as VNode[];
       switch (node.style) {
-        case 'BOLD':
+        case 'bold':
           return <strong key={idx}>{children}</strong>;
-        case 'ITALIC':
+        case 'italic':
           return <em key={idx}>{children}</em>;
-        case 'UNDERLINE':
+        case 'underline':
           return <u key={idx}>{children}</u>;
-        case 'STRIKE':
+        case 'strike':
           return <s key={idx}>{children}</s>;
-        case 'QUOTE':
+        case 'code':
+          return <code key={idx} style={{ background: 'var(--panel-inset)', padding: '1px 4px', borderRadius: '4px', fontSize: '0.92em' }}>{children}</code>;
+        case 'quote':
           return <blockquote key={idx} class="rt-quote">{children}</blockquote>;
-        case 'SPOILER':
-          return <SpoilerSpan key={idx} globalReveal={globalReveal}>{children}</SpoilerSpan>;
-        case 'COLOR': {
+        case 'masked':
+          return <MaskedSpan key={idx} globalReveal={globalReveal}>{children}</MaskedSpan>;
+        case 'muted':
+          return <span key={idx} class="muted">{children}</span>;
+        case 'color': {
           const safeCol = safeCssColor(node.value);
           return <span key={idx} style={safeCol ? { color: safeCol } : undefined}>{children}</span>;
         }
-        case 'SIZE': {
+        case 'size': {
           const px = Number(node.value);
           const safePx = Number.isFinite(px) && px >= 10 && px <= 32 ? px : undefined;
           return <span key={idx} style={safePx ? { fontSize: `${safePx}px` } : undefined}>{children}</span>;
@@ -100,7 +105,14 @@ function renderNode(node: RichTextNode, idx: number, globalReveal: boolean, imgF
   }
 }
 
-export function RichTextView({ value, revealSpoilers }: { value?: RichText; revealSpoilers: boolean }) {
+export function hasMaskedRichText(value?: RichText): boolean {
+  if (!value?.nodes) return false;
+  const walk = (nodes: RichTextNode[]): boolean =>
+    nodes.some((n) => (n.kind === 'styled' && n.style === 'masked') || (n.children ? walk(n.children) : false));
+  return walk(value.nodes);
+}
+
+export function RichTextView({ value, revealMasked }: { value?: RichText; revealMasked: boolean }) {
   const { t } = useI18n();
   if (!value || !value.nodes || value.nodes.length === 0) {
     return null;
@@ -108,7 +120,7 @@ export function RichTextView({ value, revealSpoilers }: { value?: RichText; reve
   const imgFallback = t('comp.imageFallback');
   return (
     <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-      {value.nodes.map((n, i) => renderNode(n, i, revealSpoilers, imgFallback))}
+      {value.nodes.map((n, i) => renderNode(n, i, revealMasked, imgFallback))}
     </div>
   );
 }

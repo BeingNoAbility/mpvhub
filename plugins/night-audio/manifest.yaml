@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: mpvhub/night-audio
-namespace: mpvhub
-slug: night-audio
 name: Night Audio & Clear Voice
 summary: Tame sudden loud explosions for late-night viewing or boost dialogue clarity without touching your other audio filters
 l10n:
@@ -136,5 +134,3 @@ optionsSchema:
     zh-CN:
       label: 屏幕提示高亮色
 artifacts: []
-riskBadges:
-- pure-script

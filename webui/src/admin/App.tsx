@@ -71,6 +71,15 @@ export function App() {
   const [telemetry, setTelemetry] = useState<PreviewStatus | null>(null);
   const [storeProgress, setStoreProgress] = useState<StoreProgress | null>(null);
   const [storeVersion, setStoreVersion] = useState<number>(0);
+  const [lastExtEvent, setLastExtEvent] = useState<{
+    kind: 'state' | 'schema';
+    windowId: string;
+    pluginId: string;
+    revision?: number;
+    patch?: Record<string, unknown>;
+    seq: number;
+  } | null>(null);
+  const extEvSeqRef = useRef(0);
   const [pendingFix, setPendingFix] = useState<{ options: Record<string, string>; reason: string } | null>(null);
   const [ExtPanelComp, setExtPanelComp] = useState<ExtPanelModule['default'] | null>(null);
   const [DoctorPanelComp, setDoctorPanelComp] = useState<DoctorPanelModule['default'] | null>(null);
@@ -127,6 +136,36 @@ export function App() {
     });
     es.addEventListener('store.changed', () => {
       setStoreVersion((v) => v + 1);
+    });
+    es.addEventListener('ext.state', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data);
+        const p = parsed.payload;
+        if (p?.windowId && p?.pluginId) {
+          setLastExtEvent({
+            kind: 'state',
+            windowId: p.windowId,
+            pluginId: p.pluginId,
+            revision: typeof p.revision === 'number' ? p.revision : undefined,
+            patch: p.patch && typeof p.patch === 'object' ? p.patch : undefined,
+            seq: ++extEvSeqRef.current,
+          });
+        }
+      } catch { /* ignore */ }
+    });
+    es.addEventListener('ext.schema', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data);
+        const p = parsed.payload;
+        if (p?.windowId && p?.pluginId) {
+          setLastExtEvent({
+            kind: 'schema',
+            windowId: p.windowId,
+            pluginId: p.pluginId,
+            seq: ++extEvSeqRef.current,
+          });
+        }
+      } catch { /* ignore */ }
     });
     es.addEventListener('settings.changed', (ev) => {
       try {
@@ -696,7 +735,7 @@ export function App() {
           activeInstance && selectedExt
             ? (
               ExtPanelComp
-                ? <ExtPanelComp instanceId={activeInstance.instanceId} ext={selectedExt} />
+                ? <ExtPanelComp instanceId={activeInstance.instanceId} ext={selectedExt} extEvent={lastExtEvent} />
                 : <div class="card muted">{t('admin.loadingExt')}</div>
             )
             : (

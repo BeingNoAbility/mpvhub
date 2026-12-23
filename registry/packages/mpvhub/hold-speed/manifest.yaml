@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: mpvhub/hold-speed
-namespace: mpvhub
-slug: hold-speed
 name: Hold to Fast-Forward
 summary: Press and hold a key for instant 2x–3x playback speed, and release to snap right back
 l10n:
@@ -133,17 +131,4 @@ optionsSchema:
   l10n:
     zh-CN:
       label: OSD 提示高亮色
-- key: hold_key
-  label: Optional Custom Hold Key
-  description: Leave empty to use managed Alt+RIGHT; optionally set e.g. RIGHT or MBTN_LEFT
-  placeholder: e.g. RIGHT
-  type: string
-  default: ''
-  l10n:
-    zh-CN:
-      label: 可选自定义长按热键
-      description: 留空则使用默认托管键 Alt+RIGHT；如需覆盖单键（如 RIGHT），可在此填写
-      placeholder: 例如 RIGHT
 artifacts: []
-riskBadges:
-- pure-script

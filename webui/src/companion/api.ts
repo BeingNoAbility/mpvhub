@@ -1,3 +1,5 @@
+import { getLocale } from '../i18n';
+
 let companionCsrf = '';
 let onCompanionUnauth: (() => void) | null = null;
 
@@ -57,7 +59,10 @@ export async function pairWithCode(code: string): Promise<{ ok: boolean; error?:
 }
 
 export async function compGet<T>(url: string): Promise<T> {
-  const resp = await fetch(url, { cache: 'no-store' });
+  const resp = await fetch(url, {
+    cache: 'no-store',
+    headers: { 'X-Mpvhub-Locale': getLocale() },
+  });
   const data = await resp.json().catch(() => ({ error: resp.statusText }));
   if (!resp.ok) {
     if (resp.status === 401 && onCompanionUnauth) {
@@ -75,6 +80,7 @@ export async function compPost<T>(url: string, body: unknown): Promise<T> {
     headers: {
       'Content-Type': 'application/json',
       'X-CSRF-Token': companionCsrf,
+      'X-Mpvhub-Locale': getLocale(),
     },
     body: JSON.stringify(body),
   });

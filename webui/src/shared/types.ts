@@ -7,6 +7,7 @@ export interface ExtensionCapabilities {
   companionState?: boolean;
   companionTune?: boolean;
   companionAction?: boolean;
+  events?: boolean;
 }
 
 export interface ExtensionDecl {
@@ -27,6 +28,7 @@ export interface CompanionExtensionDecl {
   companionState?: boolean;
   companionTune?: boolean;
   companionAction?: boolean;
+  events?: boolean;
   allowedCompanionRoutes?: string[];
 }
 
@@ -87,20 +89,163 @@ export function normalizeOptionChoice(opt: string | OptionChoice): OptionChoice 
   return { value: opt.value, label: opt.label || String(opt.value), l10n: opt.l10n };
 }
 
+export interface FieldL10n {
+  label?: string;
+  description?: string;
+  placeholder?: string;
+}
+
+export interface FieldGroupL10n {
+  label?: string;
+  description?: string;
+}
+
+export interface FieldGroupSpec {
+  id: string;
+  label: string;
+  description?: string;
+  collapsible?: boolean;
+  l10n?: Record<string, FieldGroupL10n>;
+}
+
+export interface UnifiedFieldSpec {
+  key: string;
+  group?: string;
+  label: string;
+  description?: string;
+  placeholder?: string;
+  type: string; // bool | number | range | string | secret | color | select | tags | keybinding
+  default?: unknown;
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+  live?: boolean;
+  readonly?: boolean;
+  options?: (string | OptionChoice)[];
+  l10n?: Record<string, FieldL10n>;
+  source?: string;
+  secretState?: SecretFieldState;
+}
+
+export interface ShaderWhen {
+  minHeight?: number;
+  maxHeight?: number;
+}
+
+export interface ShaderEntry {
+  path: string;
+  stage: string;
+  order?: number;
+  when?: ShaderWhen;
+}
+
+export interface ShaderPreset {
+  id: string;
+  label: string;
+  l10n?: Record<string, { label?: string }>;
+  default?: boolean;
+  when?: ShaderWhen;
+  shaders: ShaderEntry[];
+}
+
+export interface ShaderPackageSummary {
+  packageId: string;
+  activePreset: string;
+  hasPresets: boolean;
+  hasWhen?: boolean;
+  presets?: ShaderPreset[];
+}
+
+export interface EmptyStateAction {
+  label: string;
+  switchToTabId?: string;
+  targetId?: string;
+  actionId?: string;
+}
+
+export interface EmptyState {
+  kind?: 'empty' | 'unlinked' | 'ambiguous';
+  title?: string;
+  message: string;
+  action?: EmptyStateAction;
+}
+
+export type RichTextStyle =
+  | 'bold'
+  | 'italic'
+  | 'underline'
+  | 'strike'
+  | 'code'
+  | 'quote'
+  | 'masked'
+  | 'muted'
+  | 'color'
+  | 'size';
+
 export interface RichTextNode {
-  kind: 'text' | 'styled' | 'link' | 'image' | 'emoji';
+  kind: 'text' | 'link' | 'image' | 'styled';
   text?: string;
-  style?: string;
-  value?: string;
   url?: string;
-  hasUrl?: boolean;
-  emoji?: string;
+  alt?: string;
+  style?: RichTextStyle | string;
+  value?: string;
   children?: RichTextNode[];
 }
 
 export interface RichText {
   nodes: RichTextNode[];
-  hasSpoiler: boolean;
+}
+
+export function normalizeKeyToken(k: string): string {
+  const raw = k.trim();
+  if (!raw) return '';
+  const parts = raw.split('+').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (parts.length <= 1) return raw.toLowerCase();
+  const last = parts[parts.length - 1];
+  const mods = parts.slice(0, -1).sort();
+  return [...mods, last].join('+');
+}
+
+export function eventToMpvKey(ev: KeyboardEvent): string | null {
+  if (ev.key === 'Escape') return '__CANCEL__';
+  if (['Control', 'Alt', 'Shift', 'Meta', 'Dead', 'Unidentified'].includes(ev.key)) return null;
+  const mods: string[] = [];
+  if (ev.ctrlKey) mods.push('Ctrl');
+  if (ev.altKey) mods.push('Alt');
+  if (ev.shiftKey) mods.push('Shift');
+  if (ev.metaKey) mods.push('Meta');
+  const special: Record<string, string> = {
+    ' ': 'SPACE',
+    ArrowRight: 'RIGHT',
+    ArrowLeft: 'LEFT',
+    ArrowUp: 'UP',
+    ArrowDown: 'DOWN',
+    Enter: 'ENTER',
+    Tab: 'TAB',
+    Backspace: 'BS',
+    Delete: 'DEL',
+    Home: 'HOME',
+    End: 'END',
+    PageUp: 'PGUP',
+    PageDown: 'PGDWN',
+    Insert: 'INS',
+  };
+  let key = special[ev.key] || '';
+  if (!key) {
+    if (/^F([1-9]|1[0-2])$/.test(ev.key)) {
+      key = ev.key;
+    } else if (ev.code.startsWith('Key') && ev.code.length === 4) {
+      key = ev.code[3].toLowerCase();
+    } else if (ev.code.startsWith('Digit') && ev.code.length === 6) {
+      key = ev.code[5];
+    } else if (ev.key.length === 1 && !/[\s#;]/.test(ev.key)) {
+      key = ev.key;
+    } else {
+      return null;
+    }
+  }
+  return mods.length > 0 ? `${mods.join('+')}+${key}` : key;
 }
 
 export function formatTime(sec: number): string {

@@ -25,8 +25,6 @@ func TestV11OptionChoiceAndInputBindingL10nAndHoldValidation(t *testing.T) {
 	basePkg := PackageManifest{
 		SchemaVersion: 1,
 		ID:            "mpvhub/hold-demo",
-		Namespace:     "mpvhub",
-		Slug:          "hold-demo",
 		Name:          "Hold Demo",
 		Summary:       "Demo",
 		Category:      "script",
@@ -77,8 +75,8 @@ func TestV11ScannerDirectVfAfWarning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ScanDirectory: %v", err)
 	}
-	if len(rep.Badges) != 1 || rep.Badges[0] != "pure-script" {
-		t.Fatalf("direct-vf-af-set warning must stay non-blocking pure-script, got badges=%v", rep.Badges)
+	if len(rep.Capabilities) != 0 {
+		t.Fatalf("direct-vf-af-set warning must stay non-blocking with empty capabilities, got capabilities=%v", rep.Capabilities)
 	}
 	if len(rep.Warnings) != 1 || rep.Warnings[0].Rule != "direct-vf-af-set" {
 		t.Fatalf("expected direct-vf-af-set warning, got %+v", rep.Warnings)
@@ -158,7 +156,7 @@ func TestV11KeybindingsStoreAndRecompute(t *testing.T) {
 		},
 	}
 	userKeys := mpvconf.ParseUserInputKeys([]byte("RIGHT seek 5\n"))
-	resolved, _ := ResolvePackageBindings("mpvhub/hold-speed", lf, kbConflict, userKeys)
+	resolved, _ := ResolvePackageBindings("", "mpvhub/hold-speed", lf, kbConflict, userKeys)
 	if len(resolved) != 2 || len(resolved[0].Conflicts) != 1 || resolved[0].Conflicts[0].Source != "user-input-conf" {
 		t.Fatalf("expected user-input-conf conflict on RIGHT, got %+v", resolved)
 	}
@@ -168,8 +166,6 @@ func TestV11RecipeScriptOptsDefaults(t *testing.T) {
 	pkg := PackageManifest{
 		SchemaVersion:  1,
 		ID:             "mpvhub/demo-opt",
-		Namespace:      "mpvhub",
-		Slug:           "demo-opt",
 		Name:           "Demo Opt",
 		Summary:        "Demo",
 		Category:       "script",

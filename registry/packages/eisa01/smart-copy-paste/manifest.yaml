@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: eisa01/smart-copy-paste
-namespace: eisa01
-slug: smart-copy-paste
 name: SmartCopyPaste
 summary: Paste URLs/paths directly into mpv
 l10n:
@@ -13,5 +11,3 @@ version: 2.3.0
 homepage: https://github.com/Eisa01/mpv-scripts
 license: MIT
 artifacts: []
-riskBadges:
-- subprocess-network

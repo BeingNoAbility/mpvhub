@@ -18,20 +18,22 @@ type ChangeAction struct {
 	OldVersion       string   `json:"oldVersion,omitempty"`
 	Reason           string   `json:"reason"` // explicit | dependency | recipe | slot-conflict
 	Slot             string   `json:"slot,omitempty"`
-	RiskBadges       []string `json:"riskBadges,omitempty"`
+	Capabilities     []string `json:"capabilities,omitempty"`
 	GatekeeperNotice string   `json:"gatekeeperNotice,omitempty"`
 }
 
-// ChangePlan is produced by the dependency & virtual-slot solver for single-click user confirmation.
+// ChangePlan is produced by the dependency, conflict & virtual-slot solver for single-click user confirmation.
 type ChangePlan struct {
-	Actions            []ChangeAction               `json:"actions"`
-	RecipeID           string                       `json:"recipeId,omitempty"`
-	ManagedOptions     map[string]string            `json:"managedOptions,omitempty"`
-	ScriptOptsDefaults map[string]map[string]string `json:"scriptOptsDefaults,omitempty"`
-	Recommendations    []string                     `json:"recommendations,omitempty"`
-	Warnings           []string                     `json:"warnings,omitempty"`
-	RiskBadges         []string                     `json:"riskBadges,omitempty"`
-	HasNativeBinary    bool                         `json:"hasNativeBinary"`
+	Actions             []ChangeAction               `json:"actions"`
+	RecipeID            string                       `json:"recipeId,omitempty"`
+	ManagedOptions      map[string]string            `json:"managedOptions,omitempty"`
+	ShaderPresets       map[string]string            `json:"shaderPresets,omitempty"`
+	ScriptOptsDefaults  map[string]map[string]string `json:"scriptOptsDefaults,omitempty"`
+	Recommendations     []string                     `json:"recommendations,omitempty"`
+	Warnings            []string                     `json:"warnings,omitempty"`
+	Capabilities        []string                     `json:"capabilities,omitempty"`
+	HasNativeBinary     bool                         `json:"hasNativeBinary"`
+	UnverifiedLocalScan bool                         `json:"unverifiedLocalScan,omitempty"`
 }
 
 // PlanContext carries optional runtime/environment context for SemVer, Tap isolation, and keybinding conflict checks.
@@ -75,8 +77,23 @@ func SelectArtifact(pkg PackageManifest, goos, goarch string) (*ArtifactSpec, er
 	return best, nil
 }
 
-// PlanInstall resolves transitive dependencies, SemVer constraints, cross-Tap SourceID protection,
-// virtual slot conflicts, and multi-plugin mpv.conf/input.conf conflict warnings.
+func lookPathSystemDep(dep, goos string) bool {
+	if _, err := exec.LookPath(dep); err == nil {
+		return true
+	}
+	if goos == "windows" && strings.EqualFold(dep, "python3") {
+		if _, err := exec.LookPath("python"); err == nil {
+			return true
+		}
+		if _, err := exec.LookPath("py"); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// PlanInstall resolves transitive dependencies (SemVer ranges + slot:*), pairwise conflicts,
+// cross-Tap SourceID protection, virtual slot exclusivity, OS overrides, and multi-plugin warnings.
 func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *RecipeSpec, goos, goarch string, pctx ...PlanContext) (ChangePlan, error) {
 	var pc PlanContext
 	if len(pctx) > 0 {
@@ -84,8 +101,15 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 	}
 
 	byID := make(map[string]PackageManifest, len(index.Packages))
+	providersBySlot := make(map[string][]string)
 	for _, p := range index.Packages {
 		byID[p.ID] = p
+		for _, slot := range p.Provides {
+			providersBySlot[slot] = append(providersBySlot[slot], p.ID)
+		}
+	}
+	for slot := range providersBySlot {
+		sort.Strings(providersBySlot[slot])
 	}
 
 	plan := ChangePlan{}
@@ -110,6 +134,12 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 				plan.ManagedOptions[k] = v
 			}
 		}
+		if len(recipe.ShaderPresets) > 0 {
+			plan.ShaderPresets = make(map[string]string, len(recipe.ShaderPresets))
+			for pid, pr := range recipe.ShaderPresets {
+				plan.ShaderPresets[pid] = pr
+			}
+		}
 		if len(recipe.ScriptOptsDefaults) > 0 {
 			plan.ScriptOptsDefaults = make(map[string]map[string]string, len(recipe.ScriptOptsDefaults))
 			for pid, kv := range recipe.ScriptOptsDefaults {
@@ -125,7 +155,34 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 		return plan, errors.New("no packages or recipe specified")
 	}
 
-	// DFS dependency resolution with cycle guard and >=X.Y.Z minimum version check
+	// Precompute slots already explicitly requested in targetIDs so slot:* dependencies prefer them.
+	targetSlotProvider := make(map[string]string)
+	for _, tid := range targetIDs {
+		if c, err := ParseDepConstraint(tid, false); err == nil {
+			if p, ok := byID[c.PackageID]; ok {
+				for _, s := range p.Provides {
+					targetSlotProvider[s] = p.ID
+				}
+			}
+		}
+	}
+	enabledSlotProvider := make(map[string]string)
+	var lockKeysSorted []string
+	for id := range lock.Packages {
+		lockKeysSorted = append(lockKeysSorted, id)
+	}
+	sort.Strings(lockKeysSorted)
+	for _, id := range lockKeysSorted {
+		lp := lock.Packages[id]
+		if lp.Status != "enabled" {
+			continue
+		}
+		for _, s := range lp.Provides {
+			enabledSlotProvider[s] = id
+		}
+	}
+
+	// DFS dependency resolution with cycle guard, full SemVer range checks, and slot:* resolution
 	order := make([]string, 0, len(targetIDs))
 	reasonByID := make(map[string]string)
 	visiting := make(map[string]bool)
@@ -137,21 +194,42 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 		if depSpec == "" {
 			return nil
 		}
-		id, minVer, err := ParseDepSpec(depSpec)
+		dc, err := ParseDepConstraint(depSpec, true)
 		if err != nil {
 			return err
 		}
+		if dc.IsSlot {
+			// 1. Satisfied by a package already in the requested batch
+			if pid, ok := targetSlotProvider[dc.Slot]; ok {
+				return visit(pid, "dependency")
+			}
+			// 2. Already satisfied by an enabled installed package
+			if _, ok := enabledSlotProvider[dc.Slot]; ok {
+				return nil
+			}
+			// 3. Auto-select only when unambiguous (exactly 1 provider in index)
+			cands := providersBySlot[dc.Slot]
+			if len(cands) == 1 {
+				return visit(cands[0], "dependency")
+			}
+			if len(cands) > 1 {
+				return fmt.Errorf("virtual slot %s is required but has multiple providers (%s); install one explicitly first", dc.Slot, strings.Join(cands, ", "))
+			}
+			return fmt.Errorf("virtual slot %s is required but no provider was found in registry index", dc.Slot)
+		}
+
+		id := dc.PackageID
 		pkg, ok := byID[id]
 		if !ok {
 			return fmt.Errorf("package %q not found in registry index", id)
 		}
-		if minVer != "" {
-			cmp, cerr := CompareSemVer(pkg.Version, minVer)
+		if len(dc.Comparators) > 0 {
+			matched, cerr := dc.MatchesVersion(pkg.Version)
 			if cerr != nil {
 				return fmt.Errorf("package %s version check failed: %w", id, cerr)
 			}
-			if cmp < 0 {
-				return fmt.Errorf("package %s version %s does not satisfy required >=%s", id, pkg.Version, minVer)
+			if !matched {
+				return fmt.Errorf("package %s version %s does not satisfy required %s", id, pkg.Version, dc.RangeString())
 			}
 		}
 		if visiting[id] {
@@ -241,14 +319,9 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 		slotKeys = append(slotKeys, s)
 	}
 	sort.Strings(slotKeys)
-	var lockedIDs []string
-	for id := range lock.Packages {
-		lockedIDs = append(lockedIDs, id)
-	}
-	sort.Strings(lockedIDs)
 	for _, slot := range slotKeys {
 		incomingID := requestedSlots[slot]
-		for _, lockedID := range lockedIDs {
+		for _, lockedID := range lockKeysSorted {
 			lp := lock.Packages[lockedID]
 			if lockedID == incomingID || lp.Status != "enabled" || disabledSet[lockedID] {
 				continue
@@ -273,7 +346,41 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 		return plan, err
 	}
 
-	badgeSet := make(map[string]bool)
+	// Enforce explicit pairwise conflicts (incoming vs incoming AND incoming vs remaining enabled packages)
+	postVersions := make(map[string]string)
+	postConflicts := make(map[string][]string)
+	for _, id := range lockKeysSorted {
+		lp := lock.Packages[id]
+		if lp.Status == "enabled" && !disabledSet[id] {
+			postVersions[id] = lp.Version
+			postConflicts[id] = lp.Conflicts
+		}
+	}
+	for _, id := range order {
+		pkg := byID[id]
+		postVersions[id] = pkg.Version
+		postConflicts[id] = pkg.Conflicts
+	}
+	var postIDs []string
+	for id := range postVersions {
+		postIDs = append(postIDs, id)
+	}
+	sort.Strings(postIDs)
+	for _, id := range postIDs {
+		for _, rawConf := range postConflicts[id] {
+			dc, cerr := ParseDepConstraint(rawConf, false)
+			if cerr != nil {
+				continue
+			}
+			if otherVer, exists := postVersions[dc.PackageID]; exists && dc.PackageID != id {
+				if matched, merr := dc.MatchesVersion(otherVer); merr == nil && matched {
+					return plan, fmt.Errorf("package conflict: %s conflicts with %s (%s)", id, dc.PackageID, otherVer)
+				}
+			}
+		}
+	}
+
+	capSet := make(map[string]bool)
 	for _, id := range order {
 		pkg := byID[id]
 		art, err := SelectArtifact(pkg, goos, goarch)
@@ -284,7 +391,6 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 		kind := "install"
 		oldVer := ""
 		if existing, ok := lock.Packages[id]; ok {
-			// Cross-Tap SourceID hijack protection!
 			if pc.SourceID != "" && existing.SourceID != "" && existing.SourceID != pc.SourceID {
 				return plan, fmt.Errorf("cross-tap hijack blocked: %s is already installed from source %q (refusing silent replace from %q)", id, existing.SourceID, pc.SourceID)
 			}
@@ -306,28 +412,30 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 			}
 		}
 
-		badges := append([]string(nil), pkg.RiskBadges...)
-		if len(badges) == 0 {
-			badges = []string{"pure-script"}
-		}
+		caps := append([]string(nil), pkg.Capabilities...)
 		hasNative := len(art.Executables) > 0 || len(art.NativeLibs) > 0
-		for _, b := range badges {
-			badgeSet[b] = true
-			if b == "native-binary" {
+		for _, c := range caps {
+			capSet[c] = true
+			if c == "native-binary" {
 				hasNative = true
 			}
 		}
 		if hasNative {
 			plan.HasNativeBinary = true
-			badgeSet["native-binary"] = true
+			capSet["native-binary"] = true
+			if !containsStr(caps, "native-binary") {
+				caps = append(caps, "native-binary")
+				sort.Strings(caps)
+			}
 		}
 
 		gk := ""
 		if goos == "darwin" && hasNative {
 			gk = "macOS 提示：该包附带原生可执行文件/动态库，首次启动若遇 Gatekeeper 拦截，请在「系统设置 → 隐私与安全性」放行或执行 xattr -dr com.apple.quarantine。"
 		}
-		for _, sysDep := range pkg.SystemDeps {
-			if _, lerr := exec.LookPath(sysDep); lerr != nil {
+		effSysDeps, _, _ := ResolveEffectiveOSManifest(pkg, goos)
+		for _, sysDep := range effSysDeps {
+			if !lookPathSystemDep(sysDep, goos) {
 				plan.Warnings = append(plan.Warnings, fmt.Sprintf("插件 %s 声明外部命令依赖 %q，当前系统 PATH 未检测到（不阻断安装；请确认已安装或在插件配置中手动指定路径）", id, sysDep))
 			}
 		}
@@ -338,19 +446,19 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 			Version:          pkg.Version,
 			OldVersion:       oldVer,
 			Reason:           reasonByID[id],
-			RiskBadges:       badges,
+			Capabilities:     caps,
 			GatekeeperNotice: gk,
 		})
 	}
 
 	// Simulate post-plan enabled packages to surface multi-plugin mpv.conf & input.conf conflict warnings
-	simEnabled := simulateEnabledPackages(lock, byID, plan)
+	simEnabled := simulateEnabledPackages(lock, byID, plan, goos)
 	plan.Warnings = append(plan.Warnings, detectConfigAndBindingConflicts(simEnabled, pc.UserInputKeys, pc.Keybindings)...)
 
-	for b := range badgeSet {
-		plan.RiskBadges = append(plan.RiskBadges, b)
+	for c := range capSet {
+		plan.Capabilities = append(plan.Capabilities, c)
 	}
-	sort.Strings(plan.RiskBadges)
+	sort.Strings(plan.Capabilities)
 	return plan, nil
 }
 
@@ -429,10 +537,7 @@ func PlanRemove(lock Lockfile, pkgID string) (ChangePlan, error) {
 	}, nil
 }
 
-// PlanToggle computes a transactional ChangePlan for enabling or disabling an installed package:
-// - enable: recursively re-enables disabled dependencies, resolves provides:["slot:*"] conflicts,
-//           and enforces RequiredBy protection on any slot competitor being disabled;
-// - disable: enforces RequiredBy reference protection so active dependents are never broken.
+// PlanToggle computes a transactional ChangePlan for enabling or disabling an installed package.
 func PlanToggle(lock Lockfile, pkgID string, enable bool, pctx ...PlanContext) (ChangePlan, error) {
 	var pc PlanContext
 	if len(pctx) > 0 {
@@ -549,6 +654,28 @@ func PlanToggle(lock Lockfile, pkgID string, enable bool, pctx ...PlanContext) (
 		return ChangePlan{}, err
 	}
 
+	// Enforce pairwise conflicts when re-enabling
+	postActive := make(map[string]LockedPackage)
+	for _, id := range otherIDs {
+		cur := lock.Packages[id]
+		if (cur.Status == "enabled" && !disabledSet[id]) || enablingSet[id] {
+			postActive[id] = cur
+		}
+	}
+	for id, cur := range postActive {
+		for _, rawConf := range cur.Conflicts {
+			dc, cerr := ParseDepConstraint(rawConf, false)
+			if cerr != nil {
+				continue
+			}
+			if other, exists := postActive[dc.PackageID]; exists && dc.PackageID != id {
+				if matched, merr := dc.MatchesVersion(other.Version); merr == nil && matched {
+					return ChangePlan{}, fmt.Errorf("cannot enable %s: conflicts with enabled package %s (%s)", pkgID, dc.PackageID, other.Version)
+				}
+			}
+		}
+	}
+
 	for _, id := range toEnable {
 		cur := lock.Packages[id]
 		reason := "dependency"
@@ -563,7 +690,7 @@ func PlanToggle(lock Lockfile, pkgID string, enable bool, pctx ...PlanContext) (
 		})
 	}
 
-	simEnabled := simulateEnabledPackages(lock, nil, plan)
+	simEnabled := simulateEnabledPackages(lock, nil, plan, "")
 	plan.Warnings = append(plan.Warnings, detectConfigAndBindingConflicts(simEnabled, pc.UserInputKeys, pc.Keybindings)...)
 	return plan, nil
 }
@@ -594,16 +721,17 @@ func checkDisabledDependents(lock Lockfile, disabledSet map[string]bool) error {
 }
 
 type simPkgConfig struct {
-	id       string
-	patches  map[string]string
-	bindings []mpvconf.InputBinding
+	id            string
+	patches       map[string]string
+	bindings      []mpvconf.InputBinding
+	optionsSchema []OptionSchemaField
 }
 
-func simulateEnabledPackages(lock Lockfile, byID map[string]PackageManifest, plan ChangePlan) []simPkgConfig {
+func simulateEnabledPackages(lock Lockfile, byID map[string]PackageManifest, plan ChangePlan, goos string) []simPkgConfig {
 	state := make(map[string]simPkgConfig)
 	for id, lp := range lock.Packages {
 		if lp.Status == "enabled" {
-			state[id] = simPkgConfig{id: id, patches: lp.MpvConfPatches, bindings: lp.InputBindings}
+			state[id] = simPkgConfig{id: id, patches: lp.MpvConfPatches, bindings: lp.InputBindings, optionsSchema: lp.OptionsSchema}
 		}
 	}
 	for _, act := range plan.Actions {
@@ -612,12 +740,13 @@ func simulateEnabledPackages(lock Lockfile, byID map[string]PackageManifest, pla
 			delete(state, act.PackageID)
 		case "enable":
 			if lp, ok := lock.Packages[act.PackageID]; ok {
-				state[act.PackageID] = simPkgConfig{id: lp.ID, patches: lp.MpvConfPatches, bindings: lp.InputBindings}
+				state[act.PackageID] = simPkgConfig{id: lp.ID, patches: lp.MpvConfPatches, bindings: lp.InputBindings, optionsSchema: lp.OptionsSchema}
 			}
 		case "install", "upgrade":
 			if byID != nil {
 				if pkg, ok := byID[act.PackageID]; ok {
-					state[act.PackageID] = simPkgConfig{id: pkg.ID, patches: pkg.MpvConfPatches, bindings: pkg.InputBindings}
+					_, patches, bindings := ResolveEffectiveOSManifest(pkg, goos)
+					state[act.PackageID] = simPkgConfig{id: pkg.ID, patches: patches, bindings: bindings, optionsSchema: pkg.OptionsSchema}
 				}
 			}
 		}
@@ -672,7 +801,7 @@ func detectConfigAndBindingConflicts(pkgs []simPkgConfig, userKeys map[string]st
 		}
 	}
 
-	// 2. Effective InputBindings key conflicts (plugin-vs-plugin AND plugin-vs-user input.conf)
+	// 2. Effective InputBindings + script-opt keybinding fields conflicts
 	userByNorm := make(map[string]string, len(userKeys))
 	for uk, ucmd := range userKeys {
 		if nk := mpvconf.NormalizeKeyToken(uk); nk != "" {
@@ -684,19 +813,26 @@ func detectConfigAndBindingConflicts(pkgs []simPkgConfig, userKeys map[string]st
 		owners  []string
 	}
 	keyOwners := make(map[string]*keyHit)
+	addKey := func(k, owner string) {
+		nk := mpvconf.NormalizeKeyToken(k)
+		if nk == "" {
+			return
+		}
+		h := keyOwners[nk]
+		if h == nil {
+			h = &keyHit{display: k}
+			keyOwners[nk] = h
+		}
+		h.owners = append(h.owners, owner)
+	}
 	for _, p := range pkgs {
 		for _, b := range EffectiveBindingsForPackage(p.id, p.bindings, kb) {
-			k := strings.TrimSpace(b.Key)
-			nk := mpvconf.NormalizeKeyToken(k)
-			if nk == "" {
-				continue
+			addKey(strings.TrimSpace(b.Key), p.id)
+		}
+		for _, f := range p.optionsSchema {
+			if f.Type == "keybinding" && strings.TrimSpace(f.Default) != "" {
+				addKey(strings.TrimSpace(f.Default), p.id+" (script-opts:"+f.Key+")")
 			}
-			h := keyOwners[nk]
-			if h == nil {
-				h = &keyHit{display: k}
-				keyOwners[nk] = h
-			}
-			h.owners = append(h.owners, p.id)
 		}
 	}
 	var bKeys []string

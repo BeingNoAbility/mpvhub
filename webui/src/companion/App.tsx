@@ -7,16 +7,18 @@ import {
   pairWithCode,
   setCompanionUnauthorizedHandler,
 } from './api';
-import { RichTextView } from '../shared/RichTextView';
-import { LocaleSwitcher, translate, useI18n } from '../i18n';
+import { hasMaskedRichText, RichTextView } from '../shared/RichTextView';
+import { LocaleSwitcher, pickLocalizedField, translate, useI18n } from '../i18n';
 import { ThemeSwitcher } from '../shared/theme';
 import {
   formatTime,
   formatUnixTs,
   normalizeOptionChoice,
   type CompanionPublicInstance,
+  type EmptyState,
   type OptionChoice,
   type RichText,
+  type ShaderPackageSummary,
 } from '../shared/types';
 
 // Window playback state owned directly by Studio via mpvSocket (never mixed with plugin state).
@@ -31,8 +33,13 @@ interface MpvWindowState {
   speed: number;
 }
 
-// Extension-private live state served by GET /ext/v1/companion/state.
+// Extension-private live state served by GET /ext/v1/companion/state ({ revision, state }).
 type ExtState = Record<string, unknown>;
+
+interface CompanionStateEnvelope {
+  revision: number;
+  state: ExtState;
+}
 
 interface BrowseTargetSpec {
   id: string;
@@ -44,13 +51,14 @@ interface BrowseTargetSpec {
 }
 
 interface ControlMetricSpec {
+  key: string;
   label: string;
-  stateKey: string;
   unit?: string;
 }
 
 interface ControlToggleSpec {
   key: string;
+  label?: string;
   onLabel: string;
   offLabel: string;
 }
@@ -72,8 +80,8 @@ interface ControlSelectSpec {
 }
 
 interface ControlStepperSpec {
+  key: string;
   label: string;
-  stateKey: string;
   actionId: string;
   step: number;
   unit?: string;
@@ -88,7 +96,7 @@ interface ControlActionSpec {
 
 interface QuickActionSpec {
   actionId: string;
-  stateKey?: string;
+  key?: string;
   value?: number;
   onLabel: string;
   offLabel?: string;
@@ -99,27 +107,32 @@ interface SortOptionSpec {
   label: string;
 }
 
+interface EntryAction {
+  actionId: string;
+  label: string;
+  variant?: 'default' | 'primary' | 'danger';
+  confirmText?: string;
+}
+
 interface ManifestTab {
   id: string;
   label: string;
-  primitive: string; // 'thread-list' | 'article-list' | 'browser' | 'controls' (or unknown future primitive)
+  primitive: string; // 'controls' | 'browser' | 'feed' (unknown future primitive downgrades gracefully)
+  title?: string;
+  // feed fields
   endpoint?: string;
   detailEndpoint?: string;
+  sortOptions?: SortOptionSpec[];
+  maskedToggle?: boolean;
+  // browser fields
   browseEndpoint?: string;
   selectEndpoint?: string;
-  title?: string;
-  sortOptions?: SortOptionSpec[];
-  spoilerToggle?: boolean;
-  emptyMessage?: string;
-  conflictMessage?: string;
-  emptyActionLabel?: string;
-  emptyActionTabId?: string;
-  emptyActionTarget?: string;
   targets?: BrowseTargetSpec[];
   searchable?: boolean;
   initialLoad?: boolean;
   placeholder?: string;
   switchToTabId?: string;
+  // controls fields
   metrics?: ControlMetricSpec[];
   toggles?: ControlToggleSpec[];
   sliders?: ControlSliderSpec[];
@@ -133,67 +146,48 @@ interface CompanionManifest {
   schemaVersion?: number;
   pluginId: string;
   displayName: string;
-  statusMetric?: { label: string; stateKey: string; unit?: string };
+  statusMetric?: { key: string; label: string; unit?: string };
   quickActions?: QuickActionSpec[];
   tabs: ManifestTab[];
 }
 
-interface ReplyItem {
+interface FeedChildEntry {
   id: string;
-  author?: string;
-  createdAt?: number;
-  content: RichText;
+  subtitle?: string;
+  timestamp?: number;
+  badge?: string;
+  body: RichText;
 }
 
-interface ThreadItem {
+interface FeedEntry {
   id: string;
-  author?: string;
-  createdAt?: number;
-  content: RichText;
-  replies?: ReplyItem[];
-  reactionCount?: number;
+  title?: string;
+  subtitle?: string;
+  timestamp?: number;
+  badge?: string;
+  metrics?: string[];
+  summary?: string;
+  body?: RichText;
+  hasDetail?: boolean;
+  children?: FeedChildEntry[];
+  actions?: EntryAction[];
 }
 
-interface ThreadListResp {
-  status: 'loading' | 'ready' | 'unmatched' | 'conflict' | 'error';
-  error?: string;
-  metaLabel?: string;
+interface FeedResp {
+  status: 'loading' | 'ready' | 'empty' | 'error';
+  header?: string;
   sortMode?: string;
   total?: number;
-  items: ThreadItem[];
-}
-
-interface ArticleSummary {
-  id: string;
-  title: string;
-  summary?: string;
-  author?: string;
-  replies?: number;
-  updatedAt?: number;
-}
-
-interface ArticleListResp {
-  status: 'loading' | 'ready' | 'unmatched' | 'conflict' | 'error';
-  error?: string;
-  metaLabel?: string;
-  total?: number;
   nextCursor?: string;
-  items: ArticleSummary[];
+  emptyState?: EmptyState;
+  error?: string;
+  items: FeedEntry[];
 }
 
-interface ArticleDetail {
-  id: string;
-  title: string;
-  author?: string;
-  content: RichText;
-  comments?: ReplyItem[];
-}
-
-interface BrowseNodeAction {
-  actionId: string;
-  label: string;
-  variant?: 'default' | 'primary' | 'danger';
-  confirmText?: string;
+interface FeedDetailResp {
+  status: 'ready' | 'error';
+  entry?: FeedEntry;
+  error?: string;
 }
 
 interface BrowseNode {
@@ -203,7 +197,16 @@ interface BrowseNode {
   badge?: string;
   expandable?: boolean;
   active?: boolean;
-  actions?: BrowseNodeAction[];
+  actions?: EntryAction[];
+}
+
+interface BrowseResp {
+  status?: 'loading' | 'ready' | 'empty' | 'error';
+  header?: string;
+  nextCursor?: string;
+  emptyState?: EmptyState;
+  error?: string;
+  items: BrowseNode[];
 }
 
 interface Breadcrumb {
@@ -212,9 +215,10 @@ interface Breadcrumb {
 }
 
 const MAX_LOADING_POLLS = 8;
+const KNOWN_PRIMITIVES = new Set(['controls', 'browser', 'feed']);
 
 export function App() {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [auth, setAuth] = useState<'loading' | 'ready' | 'pair'>('loading');
   const [pairCode, setPairCode] = useState('');
   const [pairErr, setPairErr] = useState('');
@@ -229,37 +233,42 @@ export function App() {
   const [offlineReading, setOfflineReading] = useState(false);
 
   const [mpvState, setMpvState] = useState<MpvWindowState | null>(null);
+  const [shaderPkgs, setShaderPkgs] = useState<ShaderPackageSummary[]>([]);
+  const [shadersOpen, setShadersOpen] = useState(false);
+
   const [extState, setExtState] = useState<ExtState>({});
   const [manifest, setManifest] = useState<CompanionManifest | null>(null);
   const [activeTabId, setActiveTabId] = useState('');
 
-  // Generic thread-list state
+  // Unified feed primitive state (master-detail drawer preserved in offline reading mode!)
   const [sortMode, setSortMode] = useState<string>('');
-  const [revealSpoilers, setRevealSpoilers] = useState(false);
-  const [threads, setThreads] = useState<ThreadListResp | null>(null);
+  const [revealMasked, setRevealMasked] = useState(false);
+  const [feedData, setFeedData] = useState<FeedResp | null>(null);
+  const [selectedEntry, setSelectedEntry] = useState<FeedEntry | null>(null);
   const [loadingPolls, setLoadingPolls] = useState(0);
-
-  // Generic article-list / detail reader state (stateless cursor pagination, preserved in offline mode)
-  const [articles, setArticles] = useState<ArticleListResp | null>(null);
-  const [selectedArticle, setSelectedArticle] = useState<ArticleDetail | null>(null);
-  const selectedArticleRef = useRef<ArticleDetail | null>(null);
-  selectedArticleRef.current = selectedArticle;
-  const selectedIdRef = useRef<string>('');
-  selectedIdRef.current = selectedId;
 
   // Generic N-level browser primitive state
   const [browseTarget, setBrowseTarget] = useState('');
   const [browseQuery, setBrowseQuery] = useState('');
   const [breadcrumbs, setBreadcrumbs] = useState<Breadcrumb[]>([]);
-  const [browseNodes, setBrowseNodes] = useState<BrowseNode[]>([]);
-  const [browseMsg, setBrowseMsg] = useState('');
+  const [browseData, setBrowseData] = useState<BrowseResp | null>(null);
+
+  const selectedEntryRef = useRef<FeedEntry | null>(null);
+  selectedEntryRef.current = selectedEntry;
+  const selectedIdRef = useRef<string>('');
+  selectedIdRef.current = selectedId;
+  const activeExtIdRef = useRef<string>('');
+  const activeTabIdRef = useRef<string>('');
+  activeTabIdRef.current = activeTabId;
 
   const esRef = useRef<EventSource | null>(null);
   const sseFailCountRef = useRef(0);
-  const clientSeqRef = useRef(0);
+  const clientSeqRef = useRef(Date.now());
+  const lastStateRevRef = useRef(-1);
   const pendingTuneRef = useRef<Record<string, unknown>>({});
   const tuneTimerRef = useRef<number | null>(null);
   const draggingUntilRef = useRef<number>(0);
+  const refreshTabRef = useRef<() => void>(() => {});
 
   const activeInstance = useMemo(
     () => instances.find((i) => i.instanceId === selectedId) || null,
@@ -270,9 +279,23 @@ export function App() {
     () => instanceExts.find((e) => e.pluginId === selectedExtId) || instanceExts[0] || null,
     [instanceExts, selectedExtId],
   );
+  activeExtIdRef.current = activeExt?.pluginId || '';
+
   const extBase = activeInstance && activeExt
     ? `/api/companion/instances/${encodeURIComponent(activeInstance.instanceId)}/ext/${activeExt.pluginId}`
     : '';
+
+  const applyRevisionedState = (revision: number | undefined, nextState: ExtState, isPatch = false) => {
+    if (typeof revision === 'number') {
+      if (revision < lastStateRevRef.current) return;
+      lastStateRevRef.current = revision;
+    }
+    if (isPatch) {
+      setExtState((prev) => ({ ...prev, ...nextState }));
+    } else {
+      setExtState(nextState || {});
+    }
+  };
 
   const closeSSE = () => {
     if (esRef.current) {
@@ -297,7 +320,7 @@ export function App() {
         setOfflineReading(false);
         return;
       }
-      if (curId && selectedArticleRef.current) {
+      if (curId && selectedEntryRef.current) {
         setOfflineReading(true);
         return;
       }
@@ -317,6 +340,28 @@ export function App() {
         handleInstances(d.payload?.instances || []);
       } catch { /* ignore */ }
     });
+    es.addEventListener('ext.state', (ev) => {
+      try {
+        const d = JSON.parse((ev as MessageEvent).data);
+        const p = d.payload;
+        if (!p || p.windowId !== selectedIdRef.current || p.pluginId !== activeExtIdRef.current) return;
+        if (Date.now() < draggingUntilRef.current) return;
+        if (p.patch && typeof p.patch === 'object') {
+          applyRevisionedState(typeof p.revision === 'number' ? p.revision : undefined, p.patch, true);
+        }
+      } catch { /* ignore */ }
+    });
+    es.addEventListener('ext.invalidate', (ev) => {
+      try {
+        const d = JSON.parse((ev as MessageEvent).data);
+        const p = d.payload;
+        if (!p || p.windowId !== selectedIdRef.current || p.pluginId !== activeExtIdRef.current) return;
+        const viewIds: string[] = Array.isArray(p.viewIds) ? p.viewIds : [];
+        if (viewIds.length === 0 || viewIds.includes(activeTabIdRef.current)) {
+          refreshTabRef.current();
+        }
+      } catch { /* ignore */ }
+    });
     es.addEventListener('server.shutdown', () => {
       closeSSE();
       setSseErr(translate('comp.serverShutdown'));
@@ -326,12 +371,8 @@ export function App() {
       if (sseFailCountRef.current >= 3) {
         closeSSE();
         void compGet('/api/companion/session')
-          .then(() => {
-            setSseErr(translate('comp.sseLost'));
-          })
-          .catch(() => {
-            setSseErr(translate('comp.sseLost'));
-          });
+          .then(() => setSseErr(translate('comp.sseLost')))
+          .catch(() => setSseErr(translate('comp.sseLost')));
       }
     };
   };
@@ -343,9 +384,10 @@ export function App() {
       closeSSE();
       clearCompanionCsrf();
       setMpvState(null);
+      setShaderPkgs([]);
       setExtState({});
       setManifest(null);
-      setSelectedArticle(null);
+      setSelectedEntry(null);
       setOfflineReading(false);
       setPairErr(translate('comp.sessionRevoked'));
       setAuth('pair');
@@ -380,7 +422,37 @@ export function App() {
     }
   }, [activeExt?.pluginId]);
 
-  // Poll window mpv playback state (always directly from mpvSocket) + active extension private state cleanly separated!
+  // Load installed shader packs for native Picture Shader Preset hot-switching on this window
+  useEffect(() => {
+    if (auth !== 'ready' || !selectedId || offlineReading) {
+      setShaderPkgs([]);
+      return;
+    }
+    let alive = true;
+    void compGet<{ packages: ShaderPackageSummary[] }>(
+      `/api/companion/instances/${encodeURIComponent(selectedId)}/shaders`,
+    )
+      .then((res) => { if (alive) setShaderPkgs(res.packages || []); })
+      .catch(() => { if (alive) setShaderPkgs([]); });
+    return () => { alive = false; };
+  }, [auth, selectedId, offlineReading]);
+
+  const switchPictureShader = async (packageId: string, presetId: string) => {
+    if (!selectedId || offlineReading) return;
+    setActionErr('');
+    try {
+      const res = await compPost<{ ok: boolean; packages: ShaderPackageSummary[] }>(
+        `/api/companion/instances/${encodeURIComponent(selectedId)}/shaders`,
+        { packageId, presetId },
+      );
+      setShaderPkgs(res.packages || []);
+      setActionMsg(t('comp.pictureShaderUpdated'));
+    } catch (e) {
+      setActionErr((e as Error).message);
+    }
+  };
+
+  // Poll window mpv playback state (always directly from mpvSocket) + extension { revision, state }
   useEffect(() => {
     if (auth !== 'ready' || !selectedId || offlineReading) return;
     let alive = true;
@@ -392,8 +464,10 @@ export function App() {
 
       if (extBase && activeExt?.companionState && Date.now() >= draggingUntilRef.current) {
         try {
-          const est = await compGet<ExtState>(`${extBase}/ext/v1/companion/state`);
-          if (alive && Date.now() >= draggingUntilRef.current) setExtState(est || {});
+          const env = await compGet<CompanionStateEnvelope>(`${extBase}/ext/v1/companion/state`);
+          if (alive && Date.now() >= draggingUntilRef.current && env && typeof env.state === 'object') {
+            applyRevisionedState(env.revision, env.state, false);
+          }
         } catch { /* extension may not be ready */ }
       }
     };
@@ -407,8 +481,7 @@ export function App() {
     };
   }, [auth, selectedId, extBase, activeExt?.companionState, offlineReading]);
 
-  // Load extension Companion manifest from fixed canonical /ext/v1/companion/manifest.
-  // Immediately clear stale extension state and cancel in-flight tune timers on extension switch to prevent cross-plugin 403/bleed!
+  // Reset state & load extension Companion manifest when switching extension
   useEffect(() => {
     if (tuneTimerRef.current !== null) {
       window.clearTimeout(tuneTimerRef.current);
@@ -416,14 +489,13 @@ export function App() {
     }
     pendingTuneRef.current = {};
     clientSeqRef.current += 1;
+    lastStateRevRef.current = -1;
     setManifest(null);
     setExtState({});
     setActiveTabId('');
-    setThreads(null);
-    setArticles(null);
-    setBrowseNodes([]);
+    setFeedData(null);
+    setBrowseData(null);
     setBreadcrumbs([]);
-    setBrowseMsg('');
     setActionMsg('');
 
     if (!extBase || !activeExt?.companionManifest) {
@@ -437,17 +509,9 @@ export function App() {
         setManifest(m);
         const nextTab = m.tabs[0] || null;
         setActiveTabId(nextTab?.id || '');
-        if (nextTab?.sortOptions?.length) {
-          setSortMode(nextTab.sortOptions[0].value);
-        } else {
-          setSortMode('');
-        }
-        const bTab = m.tabs.find((t) => t.primitive === 'browser');
-        if (bTab?.targets?.length) {
-          setBrowseTarget(bTab.targets[0].id);
-        } else {
-          setBrowseTarget('');
-        }
+        setSortMode(nextTab?.sortOptions?.[0]?.value || '');
+        const bTab = m.tabs.find((tb) => tb.primitive === 'browser');
+        setBrowseTarget(bTab?.targets?.[0]?.id || '');
       } catch (e) {
         if (alive) setActionErr(translate('comp.manifestErr', { msg: (e as Error).message }));
       }
@@ -455,40 +519,48 @@ export function App() {
     return () => { alive = false; };
   }, [extBase, activeExt?.companionManifest]);
 
+  // Refetch localized manifest on locale switch WITHOUT wiping extState or losing current tab
+  const prevLocaleRef = useRef(locale);
+  useEffect(() => {
+    if (prevLocaleRef.current === locale) return;
+    prevLocaleRef.current = locale;
+    if (!extBase || !activeExt?.companionManifest) return;
+    let alive = true;
+    (async () => {
+      try {
+        const m = await compGet<CompanionManifest>(`${extBase}/ext/v1/companion/manifest`);
+        if (!alive) return;
+        setManifest(m);
+        setActiveTabId((cur) => (m.tabs.some((tb) => tb.id === cur) ? cur : (m.tabs[0]?.id || '')));
+      } catch {
+        // Keep existing manifest if transient error occurs during locale refresh
+      }
+    })();
+    return () => { alive = false; };
+  }, [locale, extBase, activeExt?.companionManifest]);
+
   const manifestReady = Boolean(manifest && activeExt && manifest.pluginId === activeExt.pluginId);
-  const activeTab = manifestReady ? (manifest!.tabs.find((t) => t.id === activeTabId) || null) : null;
+  const activeTab = manifestReady ? (manifest!.tabs.find((tb) => tb.id === activeTabId) || null) : null;
   const activeBrowseTarget = activeTab?.targets?.find((tg) => tg.id === browseTarget) || activeTab?.targets?.[0] || null;
   const browseSearchable = activeBrowseTarget ? (activeBrowseTarget.searchable ?? true) : (activeTab?.searchable ?? true);
   const browseInitialLoad = activeBrowseTarget ? Boolean(activeBrowseTarget.initialLoad) : Boolean(activeTab?.initialLoad);
   const browsePlaceholder = activeBrowseTarget?.placeholder || activeTab?.placeholder || t('comp.searchPlaceholder');
   const browseSwitchToTabId = activeBrowseTarget?.switchToTabId || activeTab?.switchToTabId;
 
-  const loadThreads = async (refresh = false) => {
+  const loadFeed = async (opts: { cursor?: string; refresh?: boolean } = {}) => {
     if (!extBase || !activeTab?.endpoint) return;
     setActionErr('');
     try {
       const qs = new URLSearchParams();
       if (sortMode) qs.set('sort', sortMode);
-      if (refresh) qs.set('refresh', '1');
+      if (opts.cursor) qs.set('cursor', opts.cursor);
+      if (opts.refresh) qs.set('refresh', '1');
       const suffix = qs.toString() ? `?${qs.toString()}` : '';
-      const data = await compGet<ThreadListResp>(`${extBase}${activeTab.endpoint}${suffix}`);
-      setThreads(data);
-      if (data.status !== 'loading') setLoadingPolls(0);
-    } catch (e) {
-      setThreads({ status: 'error', error: (e as Error).message, total: 0, items: [] });
-    }
-  };
-
-  const loadArticles = async (cursor = '') => {
-    if (!extBase || !activeTab?.endpoint) return;
-    setActionErr('');
-    try {
-      const suffix = cursor ? `?cursor=${encodeURIComponent(cursor)}` : '';
-      const data = await compGet<ArticleListResp>(`${extBase}${activeTab.endpoint}${suffix}`);
-      if (!cursor) {
-        setArticles(data);
+      const data = await compGet<FeedResp>(`${extBase}${activeTab.endpoint}${suffix}`);
+      if (!opts.cursor) {
+        setFeedData(data);
       } else {
-        setArticles((prev) => {
+        setFeedData((prev) => {
           if (!prev) return data;
           const seen = new Set(prev.items.map((it) => it.id));
           const merged = [...prev.items];
@@ -503,13 +575,12 @@ export function App() {
       }
       if (data.status !== 'loading') setLoadingPolls(0);
     } catch (e) {
-      setArticles({ status: 'error', error: (e as Error).message, total: 0, items: [] });
+      setFeedData({ status: 'error', error: (e as Error).message, items: [] });
     }
   };
 
-  const loadBrowse = async (opts: { targetId?: string; q?: string; parentId?: string }) => {
+  const loadBrowse = async (opts: { targetId?: string; q?: string; parentId?: string; cursor?: string }) => {
     if (!extBase || !activeTab?.browseEndpoint) return;
-    setBrowseMsg('');
     setActionErr('');
     try {
       const qs = new URLSearchParams();
@@ -517,48 +588,65 @@ export function App() {
       if (tg) qs.set('target', tg);
       if (opts.q) qs.set('q', opts.q);
       if (opts.parentId) qs.set('parentId', opts.parentId);
+      if (opts.cursor) qs.set('cursor', opts.cursor);
       const suffix = qs.toString() ? `?${qs.toString()}` : '';
-      const res = await compGet<{ items: BrowseNode[]; message?: string }>(`${extBase}${activeTab.browseEndpoint}${suffix}`);
-      setBrowseNodes(res.items || []);
-      if (res.message) setBrowseMsg(res.message);
-      else if (!res.items?.length) setBrowseMsg(t('comp.emptyBrowse'));
+      const res = await compGet<BrowseResp>(`${extBase}${activeTab.browseEndpoint}${suffix}`);
+      if (!opts.cursor) {
+        setBrowseData(res);
+      } else {
+        setBrowseData((prev) => {
+          if (!prev) return res;
+          const seen = new Set(prev.items.map((it) => it.id));
+          const merged = [...prev.items];
+          for (const it of res.items || []) {
+            if (!seen.has(it.id)) {
+              seen.add(it.id);
+              merged.push(it);
+            }
+          }
+          return { ...res, items: merged };
+        });
+      }
+      if (res.status !== 'loading') setLoadingPolls(0);
     } catch (e) {
-      setBrowseMsg((e as Error).message);
+      setBrowseData({ status: 'error', error: (e as Error).message, items: [] });
     }
   };
 
   useEffect(() => {
     if (!manifestReady || !activeTab || offlineReading) return;
     setLoadingPolls(0);
-    if (activeTab.primitive === 'thread-list') {
+    if (activeTab.primitive === 'feed') {
       if (activeTab.sortOptions?.length && !activeTab.sortOptions.some((s) => s.value === sortMode)) {
         setSortMode(activeTab.sortOptions[0].value);
         return;
       }
-      void loadThreads(false);
-    } else if (activeTab.primitive === 'article-list') {
-      void loadArticles('');
+      void loadFeed({});
     } else if (activeTab.primitive === 'browser') {
       setBreadcrumbs([]);
       if (browseInitialLoad) {
         void loadBrowse({ targetId: activeBrowseTarget?.id || '' });
+      } else {
+        setBrowseData(null);
       }
     }
   }, [manifestReady, activeTab?.id, activeTab?.primitive, activeBrowseTarget?.id, browseInitialLoad, sortMode, selectedId, activeExt?.pluginId, offlineReading]);
 
   // Bounded auto-recheck while extension lazy-loads remote metadata
   useEffect(() => {
-    if (threads?.status !== 'loading' && articles?.status !== 'loading') return;
+    if (feedData?.status !== 'loading' && browseData?.status !== 'loading') return;
     if (loadingPolls >= MAX_LOADING_POLLS) return;
-    const t = window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
       setLoadingPolls((n) => n + 1);
-      if (activeTab?.primitive === 'thread-list') void loadThreads(false);
-      if (activeTab?.primitive === 'article-list') void loadArticles('');
+      if (activeTab?.primitive === 'feed') void loadFeed({});
+      if (activeTab?.primitive === 'browser') {
+        const parent = breadcrumbs[breadcrumbs.length - 1];
+        void loadBrowse(parent ? { parentId: parent.id } : { targetId: activeBrowseTarget?.id || '', q: browseQuery.trim() });
+      }
     }, 1500);
-    return () => window.clearTimeout(t);
-  }, [threads?.status, articles?.status, activeTab?.primitive, loadingPolls]);
+    return () => window.clearTimeout(timer);
+  }, [feedData?.status, browseData?.status, activeTab?.primitive, loadingPolls]);
 
-  // Direct mpvSocket window transport action
   const sendPlayback = async (action: string, value?: number) => {
     if (!selectedId || offlineReading) return;
     setActionErr('');
@@ -582,14 +670,12 @@ export function App() {
       } else {
         await loadBrowse({ targetId: activeBrowseTarget?.id || '', q: browseQuery.trim() });
       }
-    } else if (activeTab.primitive === 'thread-list') {
-      await loadThreads(true);
-    } else if (activeTab.primitive === 'article-list') {
-      await loadArticles('');
+    } else if (activeTab.primitive === 'feed') {
+      await loadFeed({ refresh: true });
     }
   };
+  refreshTabRef.current = () => { void refreshCurrentTab(); };
 
-  // Extension-owned Companion action -> POST /ext/v1/companion/action
   const sendExtAction = async (actionId: string, value?: number, extra?: { itemId?: string; target?: string }) => {
     if (!extBase || offlineReading) return;
     const key = `${actionId}:${extra?.itemId || ''}`;
@@ -601,11 +687,11 @@ export function App() {
       if (value !== undefined) payload.value = value;
       if (extra?.itemId) payload.itemId = extra.itemId;
       if (extra?.target) payload.target = extra.target;
-      const res = await compPost<{ ok?: boolean; message?: string; state?: ExtState; refreshView?: boolean }>(
+      const res = await compPost<{ ok?: boolean; message?: string; revision?: number; state?: ExtState; refreshView?: boolean }>(
         `${extBase}/ext/v1/companion/action`,
         payload,
       );
-      if (res.state) setExtState(res.state);
+      if (res.state) applyRevisionedState(res.revision, res.state, false);
       if (res.message) setActionMsg(res.message);
       if (res.refreshView) void refreshCurrentTab();
     } catch (e) {
@@ -615,7 +701,6 @@ export function App() {
     }
   };
 
-  // Extension-owned Companion live tune -> POST /ext/v1/companion/tune (100ms throttled + drag suppression)
   const flushExtTune = async () => {
     if (!extBase) return;
     const patch = { ...pendingTuneRef.current };
@@ -623,9 +708,12 @@ export function App() {
     pendingTuneRef.current = {};
     const seq = ++clientSeqRef.current;
     try {
-      const res = await compPost<{ state?: ExtState }>(`${extBase}/ext/v1/companion/tune`, { ...patch, clientSeq: seq });
-      if (res.state && seq === clientSeqRef.current && Object.keys(pendingTuneRef.current).length === 0) {
-        setExtState(res.state);
+      const res = await compPost<{ stale?: boolean; revision?: number; state?: ExtState }>(
+        `${extBase}/ext/v1/companion/tune`,
+        { ...patch, clientSeq: seq },
+      );
+      if (!res.stale && res.state && seq === clientSeqRef.current && Object.keys(pendingTuneRef.current).length === 0) {
+        applyRevisionedState(res.revision, res.state, false);
       }
     } catch (e) {
       setActionErr(t('comp.tuneErr', { msg: (e as Error).message }));
@@ -652,19 +740,44 @@ export function App() {
     }
   };
 
+  const handleEmptyAction = (es?: EmptyState) => {
+    const act = es?.action;
+    if (!act) return;
+    if (act.switchToTabId) {
+      const tab = manifest?.tabs.find((tb) => tb.id === act.switchToTabId);
+      if (act.targetId) setBrowseTarget(act.targetId);
+      else if (tab?.targets?.[0]) setBrowseTarget(tab.targets[0].id);
+      if (tab) setActiveTabId(tab.id);
+      return;
+    }
+    if (act.actionId) {
+      void sendExtAction(act.actionId);
+    }
+  };
+
+  const renderEmptyState = (es?: EmptyState, fallbackText?: string) => (
+    <div class="card stack" style={{ gap: '8px' }}>
+      {es?.title && <strong>{es.title}</strong>}
+      <div class="small muted">{es?.message || fallbackText || t('comp.emptyFeed')}</div>
+      {es?.action && (
+        <div>
+          <button class="primary" onClick={() => handleEmptyAction(es)}>
+            {es.action.label}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
   const handlePairSubmit = async (e: Event) => {
     e.preventDefault();
     setPairErr('');
     try {
       const r = await pairWithCode(pairCode);
       if (!r.ok) {
-        if (r.error === 'pairing_invalidated') {
-          setPairErr(t('comp.pairInvalidated'));
-        } else if (r.error === 'pairing_expired') {
-          setPairErr(t('comp.pairExpired'));
-        } else {
-          setPairErr(t('comp.pairWrong', { remain: r.attemptsRemaining ?? 0 }));
-        }
+        if (r.error === 'pairing_invalidated') setPairErr(t('comp.pairInvalidated'));
+        else if (r.error === 'pairing_expired') setPairErr(t('comp.pairExpired'));
+        else setPairErr(t('comp.pairWrong', { remain: r.attemptsRemaining ?? 0 }));
         return;
       }
       setAuth('ready');
@@ -688,9 +801,9 @@ export function App() {
           <div class="row between">
             <h2 style={{ margin: 0 }}>{t('comp.pairTitle')}</h2>
             <div class="row" style={{ gap: '6px', flexWrap: 'nowrap' }}>
-          <ThemeSwitcher compact />
-          <LocaleSwitcher compact />
-        </div>
+              <ThemeSwitcher compact />
+              <LocaleSwitcher compact />
+            </div>
           </div>
           <div class="small muted">{t('comp.pairDesc')}</div>
           {pairErr && <div class="banner err small">{pairErr}</div>}
@@ -709,20 +822,11 @@ export function App() {
     );
   }
 
-  const jumpToActionTab = (tabId?: string, target?: string) => {
-    const tab = (tabId ? manifest?.tabs.find((t) => t.id === tabId) : null)
-      || manifest?.tabs.find((t) => t.primitive === 'browser');
-    if (target) setBrowseTarget(target);
-    else if (tab?.targets?.[0]) setBrowseTarget(tab.targets[0].id);
-    if (tab) setActiveTabId(tab.id);
-  };
-
-  const metricVal = manifest?.statusMetric ? extState[manifest.statusMetric.stateKey] : undefined;
-  const knownPrimitives = new Set(['thread-list', 'article-list', 'browser', 'controls']);
+  const metricVal = manifest?.statusMetric ? extState[manifest.statusMetric.key] : undefined;
 
   return (
     <div style={{ paddingBottom: '104px', maxWidth: '720px', margin: '0 auto', padding: '12px 12px 110px' }} class="stack">
-      {/* Multi-window switcher bar + modular language switcher */}
+      {/* Multi-window switcher bar + theme/language */}
       <div class="row between" style={{ gap: '6px' }}>
         <div class="row" style={{ overflowX: 'auto', flexWrap: 'nowrap', paddingBottom: '4px', flex: 1 }}>
           {instances.length === 0 ? (
@@ -735,7 +839,7 @@ export function App() {
                 style={{ whiteSpace: 'nowrap' }}
                 onClick={() => {
                   setOfflineReading(false);
-                  setSelectedArticle(null);
+                  setSelectedEntry(null);
                   setSelectedId(inst.instanceId);
                 }}
               >
@@ -745,13 +849,71 @@ export function App() {
           )}
         </div>
         <div class="row" style={{ gap: '6px', flexWrap: 'nowrap' }}>
+          {shaderPkgs.length > 0 && !selectedEntry && !offlineReading && (
+            <button
+              type="button"
+              class={shadersOpen ? 'primary' : ''}
+              style={{ padding: '4px 8px', fontSize: '12px', whiteSpace: 'nowrap' }}
+              onClick={() => setShadersOpen((v) => !v)}
+            >
+              {t('comp.pictureShaders')}
+            </button>
+          )}
           <ThemeSwitcher compact />
           <LocaleSwitcher compact />
         </div>
       </div>
 
-      {/* Multi-extension selector when 1 mpv window mounts N concurrent L3 plugins */}
-      {instanceExts.length > 1 && !selectedArticle && (
+      {/* Host-owned Native Picture Shaders live preset hot-switch card */}
+      {shadersOpen && shaderPkgs.length > 0 && !selectedEntry && !offlineReading && (
+        <div class="card stack" style={{ gap: '8px' }}>
+          <div class="row between">
+            <strong class="small">{t('comp.pictureShaders')}</strong>
+            <button type="button" class="small" onClick={() => setShadersOpen(false)}>{t('common.close')}</button>
+          </div>
+          {shaderPkgs.map((sp) => {
+            const choices: Array<{ id: string; label: string }> = [
+              { id: 'off', label: t('store.shaderOff') },
+              ...(sp.hasPresets && sp.presets?.length
+                ? sp.presets.map((p) => ({ id: p.id, label: pickLocalizedField(p.label, p.l10n, 'label', locale) }))
+                : [{ id: 'default', label: t('store.shaderDefault') }]),
+            ];
+            return (
+              <div key={sp.packageId} class="stack" style={{ gap: '6px', paddingTop: '6px', borderTop: '1px solid var(--border)' }}>
+                <div class="row between small">
+                  <strong>{sp.packageId}</strong>
+                  {sp.hasWhen && <span class="badge">{t('store.shaderAutoRes')}</span>}
+                </div>
+                {choices.length <= 4 ? (
+                  <div class="seg" style={{ display: 'flex', width: '100%' }}>
+                    {choices.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        class={`seg-btn ${sp.activePreset === c.id ? 'active' : ''}`}
+                        style={{ flex: 1, fontSize: '12px', padding: '5px 6px' }}
+                        onClick={() => void switchPictureShader(sp.packageId, c.id)}
+                      >
+                        {c.label}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <select
+                    value={sp.activePreset}
+                    onChange={(e) => void switchPictureShader(sp.packageId, (e.target as HTMLSelectElement).value)}
+                  >
+                    {choices.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                  </select>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Multi-extension selector */}
+      {instanceExts.length > 1 && !selectedEntry && (
         <div class="row small" style={{ gap: '6px', overflowX: 'auto' }}>
           <span class="muted">{t('comp.extLabel')}</span>
           {instanceExts.map((ext) => (
@@ -772,26 +934,23 @@ export function App() {
           <button onClick={connectSSE}>{t('comp.retryConnect')}</button>
         </div>
       )}
-
       {actionErr && (
         <div class="banner err row between small">
           <span>{actionErr}</span>
           <button onClick={() => setActionErr('')}>{t('common.close')}</button>
         </div>
       )}
-
       {actionMsg && (
         <div class="banner row between small">
           <span>{actionMsg}</span>
           <button onClick={() => setActionMsg('')}>{t('common.close')}</button>
         </div>
       )}
-
       {offlineReading && (
         <div class="banner row between small">
           <span>{t('comp.offlineBanner')}</span>
           {instances[0] && (
-            <button onClick={() => { setOfflineReading(false); setSelectedArticle(null); setSelectedId(instances[0].instanceId); }}>
+            <button onClick={() => { setOfflineReading(false); setSelectedEntry(null); setSelectedId(instances[0].instanceId); }}>
               {t('comp.switchActive')}
             </button>
           )}
@@ -799,7 +958,7 @@ export function App() {
       )}
 
       {/* Extension-declared tabs */}
-      {manifest && manifest.tabs.length > 0 && !selectedArticle && (
+      {manifest && manifest.tabs.length > 0 && !selectedEntry && (
         <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
           {manifest.tabs.map((tab) => (
             <button
@@ -814,36 +973,47 @@ export function App() {
       )}
 
       {/* Plain mpv window without extensions */}
-      {activeInstance && instanceExts.length === 0 && !selectedArticle && (
-        <div class="card small muted">
-          {t('comp.noExtHint')}
-        </div>
+      {activeInstance && instanceExts.length === 0 && !selectedEntry && (
+        <div class="card small muted">{t('comp.noExtHint')}</div>
       )}
 
-      {/* Article Detail Reader */}
-      {selectedArticle && (
+      {/* Feed Master-Detail Reader Drawer (preserved in offline reading mode!) */}
+      {selectedEntry && (
         <div class="card stack">
           <div class="row between">
-            <button onClick={() => setSelectedArticle(null)}>{t('comp.backToList')}</button>
-            {(selectedArticle.content?.hasSpoiler || selectedArticle.comments?.some((c) => c.content?.hasSpoiler) || activeTab?.spoilerToggle) && (
-              <button onClick={() => setRevealSpoilers((v) => !v)}>{revealSpoilers ? t('comp.hideSpoilers') : t('comp.showSpoilers')}</button>
+            <button onClick={() => setSelectedEntry(null)}>{t('comp.backToList')}</button>
+            {(hasMaskedRichText(selectedEntry.body) || selectedEntry.children?.some((c) => hasMaskedRichText(c.body)) || activeTab?.maskedToggle) && (
+              <button onClick={() => setRevealMasked((v) => !v)}>
+                {revealMasked ? t('comp.hideMasked') : t('comp.showMasked')}
+              </button>
             )}
           </div>
-          <h2 style={{ margin: '4px 0' }}>{selectedArticle.title}</h2>
-          {selectedArticle.author && <div class="small muted">{t('comp.author', { name: selectedArticle.author })}</div>}
-          <RichTextView value={selectedArticle.content} revealSpoilers={revealSpoilers} />
-          {selectedArticle.comments && selectedArticle.comments.length > 0 && (
+          {selectedEntry.title && <h2 style={{ margin: '4px 0' }}>{selectedEntry.title}</h2>}
+          {(selectedEntry.subtitle || selectedEntry.timestamp || selectedEntry.badge) && (
+            <div class="row between small muted">
+              <span>{selectedEntry.subtitle || ''}</span>
+              <div class="row" style={{ gap: '6px' }}>
+                {selectedEntry.badge && <span class="badge">{selectedEntry.badge}</span>}
+                {selectedEntry.timestamp ? <span>{formatUnixTs(selectedEntry.timestamp)}</span> : null}
+              </div>
+            </div>
+          )}
+          <RichTextView value={selectedEntry.body} revealMasked={revealMasked} />
+          {selectedEntry.children && selectedEntry.children.length > 0 && (
             <div class="stack" style={{ borderTop: '1px solid var(--border)', paddingTop: '12px' }}>
-              <strong>{t('comp.commentsCount', { count: selectedArticle.comments.length })}</strong>
-              {selectedArticle.comments.map((c) => (
+              <strong>{t('comp.detailCount', { count: selectedEntry.children.length })}</strong>
+              {selectedEntry.children.map((c) => (
                 <div key={c.id} class="card inset" style={{ padding: '10px' }}>
-                  {(c.author || c.createdAt) && (
+                  {(c.subtitle || c.timestamp || c.badge) && (
                     <div class="row between small muted">
-                      <span>{c.author || ''}</span>
-                      <span>{c.createdAt ? formatUnixTs(c.createdAt) : ''}</span>
+                      <span>{c.subtitle || ''}</span>
+                      <div class="row" style={{ gap: '6px' }}>
+                        {c.badge && <span class="badge">{c.badge}</span>}
+                        {c.timestamp ? <span>{formatUnixTs(c.timestamp)}</span> : null}
+                      </div>
                     </div>
                   )}
-                  <RichTextView value={c.content} revealSpoilers={revealSpoilers} />
+                  <RichTextView value={c.body} revealMasked={revealMasked} />
                 </div>
               ))}
             </div>
@@ -851,142 +1021,111 @@ export function App() {
         </div>
       )}
 
-      {/* Primitive 1: thread-list */}
-      {!selectedArticle && activeTab?.primitive === 'thread-list' && (
-        <div class="stack">
+      {/* Primitive 1: controls */}
+      {!selectedEntry && activeTab?.primitive === 'controls' && (
+        <div class="card stack">
           <div class="row between">
+            <strong>{activeTab.title || activeTab.label}</strong>
             <div class="row" style={{ gap: '6px' }}>
-              {(activeTab.sortOptions || []).map((opt) => (
-                <button key={opt.value} class={sortMode === opt.value ? 'primary' : ''} onClick={() => setSortMode(opt.value)}>
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-            <div class="row" style={{ gap: '6px' }}>
-              {activeTab.spoilerToggle && (
-                <button onClick={() => setRevealSpoilers((v) => !v)}>{revealSpoilers ? t('comp.hideSpoilersShort') : t('comp.showSpoilersShort')}</button>
-              )}
-              <button onClick={() => { setLoadingPolls(0); void loadThreads(true); }}>{t('common.refresh')}</button>
+              {(activeTab.toggles || []).map((tg) => {
+                const cur = Boolean(extState[tg.key]);
+                return (
+                  <button
+                    key={tg.key}
+                    class={cur ? 'primary' : ''}
+                    onClick={() => queueExtTune({ [tg.key]: !cur }, true)}
+                  >
+                    {tg.label ? `${tg.label}: ` : ''}{cur ? tg.onLabel : tg.offLabel}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {threads?.status === 'loading' && (
-            <div class="card row between muted">
-              <span>{loadingPolls >= MAX_LOADING_POLLS ? t('comp.loadingTimeout') : t('comp.loadingContent')}</span>
-              {loadingPolls >= MAX_LOADING_POLLS && (
-                <button onClick={() => { setLoadingPolls(0); void loadThreads(true); }}>{t('common.retry')}</button>
-              )}
-            </div>
-          )}
-          {threads?.status === 'error' && <div class="banner err">{threads.error}</div>}
-          {(threads?.status === 'unmatched' || threads?.status === 'conflict') && (
-            <div class="card stack">
-              <div>
-                {threads.status === 'conflict'
-                  ? (activeTab.conflictMessage || t('comp.conflictFallback'))
-                  : (activeTab.emptyMessage || t('comp.emptyThreads'))}
-              </div>
-              {activeTab.emptyActionLabel && (
-                <button class="primary" onClick={() => jumpToActionTab(activeTab.emptyActionTabId, activeTab.emptyActionTarget)}>
-                  {activeTab.emptyActionLabel}
-                </button>
-              )}
-            </div>
-          )}
-          {threads?.status === 'ready' && (
-            <div class="stack">
-              {(threads.metaLabel || threads.total !== undefined) && (
-                <div class="small muted">
-                  {threads.metaLabel || ''}{threads.total !== undefined ? t('comp.totalItems', { count: threads.total }) : ''}
-                </div>
-              )}
-              {(threads.items || []).map((th) => (
-                <div key={th.id} class="card stack" style={{ gap: '8px' }}>
-                  {(th.author || th.createdAt) && (
-                    <div class="row between small muted">
-                      <strong>{th.author || ''}</strong>
-                      <span>{th.createdAt ? formatUnixTs(th.createdAt) : ''}</span>
-                    </div>
-                  )}
-                  <RichTextView value={th.content} revealSpoilers={revealSpoilers} />
-                  {th.replies && th.replies.length > 0 && (
-                    <div class="stack" style={{ paddingLeft: '10px', borderLeft: '2px solid var(--border)', gap: '6px' }}>
-                      {th.replies.map((rep) => (
-                        <div key={rep.id} class="small">
-                          {rep.author && <span class="muted">{rep.author}: </span>}
-                          <RichTextView value={rep.content} revealSpoilers={revealSpoilers} />
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+          {activeTab.metrics && activeTab.metrics.length > 0 && (
+            <div class="row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+              {activeTab.metrics.map((m) => (
+                <span key={m.key} class="badge">
+                  {m.label}: {String(extState[m.key] ?? '-')}{m.unit || ''}
+                </span>
               ))}
             </div>
           )}
-        </div>
-      )}
 
-      {/* Primitive 2: article-list (stateless cursor pagination + ?id= query detail) */}
-      {!selectedArticle && activeTab?.primitive === 'article-list' && (
-        <div class="stack">
-          {articles?.status === 'loading' && (
-            <div class="card row between muted">
-              <span>{loadingPolls >= MAX_LOADING_POLLS ? t('comp.loadingTimeout') : t('comp.loadingList')}</span>
-              {loadingPolls >= MAX_LOADING_POLLS && (
-                <button onClick={() => { setLoadingPolls(0); void loadArticles(''); }}>{t('common.retry')}</button>
-              )}
-            </div>
-          )}
-          {articles?.status === 'error' && <div class="banner err">{articles.error}</div>}
-          {(articles?.status === 'unmatched' || articles?.status === 'conflict') && (
-            <div class="card stack">
-              <div>{activeTab.emptyMessage || t('comp.emptyArticles')}</div>
-              {activeTab.emptyActionLabel && (
-                <button class="primary" onClick={() => jumpToActionTab(activeTab.emptyActionTabId, activeTab.emptyActionTarget)}>
-                  {activeTab.emptyActionLabel}
-                </button>
-              )}
-            </div>
-          )}
-          {articles?.status === 'ready' && (
-            <div class="stack">
-              {(articles.items || []).map((rv) => (
-                <div
-                  key={rv.id}
-                  class="card stack"
-                  style={{ cursor: activeTab.detailEndpoint ? 'pointer' : 'default', gap: '6px' }}
-                  onClick={async () => {
-                    if (!extBase || !activeTab.detailEndpoint) return;
-                    setActionErr('');
-                    try {
-                      const d = await compGet<ArticleDetail>(
-                        `${extBase}${activeTab.detailEndpoint}?id=${encodeURIComponent(rv.id)}`,
-                      );
-                      setSelectedArticle(d);
-                    } catch (e) {
-                      setActionErr(t('comp.articleLoadErr', { msg: (e as Error).message }));
-                    }
+          {(activeTab.sliders || []).map((sl) => {
+            const raw = Number(extState[sl.key] ?? sl.min);
+            const display = sl.format === 'percent' ? `${Math.round(raw * 100)}%` : `${raw}${sl.unit || ''}`;
+            return (
+              <div key={sl.key} class="stack" style={{ gap: '4px' }}>
+                <div class="row between small">
+                  <span>{sl.label}</span>
+                  <span>{display}</span>
+                </div>
+                <input
+                  type="range"
+                  min={sl.min}
+                  max={sl.max}
+                  step={sl.step}
+                  value={raw}
+                  onInput={(e) => queueExtTune({ [sl.key]: Number((e.target as HTMLInputElement).value) })}
+                />
+              </div>
+            );
+          })}
+
+          {(activeTab.selects || []).map((sel) => {
+            const opts = (sel.options || []).map(normalizeOptionChoice);
+            const cur = String(extState[sel.key] ?? '');
+            return (
+              <div key={sel.key} class="row between">
+                <span class="small">{sel.label}</span>
+                <select
+                  style={{ width: 'auto', minWidth: '140px' }}
+                  value={cur}
+                  onChange={(e) => {
+                    const raw = (e.target as HTMLSelectElement).value;
+                    const matched = opts.find((o) => String(o.value) === raw);
+                    queueExtTune({ [sel.key]: matched ? matched.value : raw }, true);
                   }}
                 >
-                  <strong>{rv.title}</strong>
-                  {(rv.author || rv.replies !== undefined) && (
-                    <div class="small muted">
-                      {rv.author || ''}{rv.author && rv.replies !== undefined ? ' · ' : ''}{rv.replies !== undefined ? t('comp.repliesCount', { count: rv.replies }) : ''}
-                    </div>
-                  )}
-                  {rv.summary && <div class="small">{rv.summary}</div>}
+                  {opts.map((o) => <option key={String(o.value)} value={String(o.value)}>{o.label}</option>)}
+                </select>
+              </div>
+            );
+          })}
+
+          {(activeTab.steppers || []).map((st) => {
+            const cur = Number(extState[st.key] ?? 0);
+            const u = st.unit || '';
+            return (
+              <div key={st.key} class="row between">
+                <span class="small">{st.label}: {cur >= 0 ? '+' : ''}{cur.toFixed(1)}{u}</span>
+                <div class="row">
+                  <button onClick={() => void sendExtAction(st.actionId, -st.step)}>-{st.step}{u}</button>
+                  <button onClick={() => void sendExtAction(st.actionId, st.step)}>+{st.step}{u}</button>
                 </div>
+              </div>
+            );
+          })}
+
+          {activeTab.actions && activeTab.actions.length > 0 && (
+            <div class="row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+              {activeTab.actions.map((act) => (
+                <button
+                  key={act.actionId}
+                  class={act.variant === 'primary' ? 'primary' : act.variant === 'danger' ? 'danger' : ''}
+                  onClick={() => void sendExtAction(act.actionId, act.value)}
+                >
+                  {act.label}
+                </button>
               ))}
-              {articles.nextCursor && (
-                <button onClick={() => void loadArticles(articles.nextCursor)}>{t('comp.loadMore')}</button>
-              )}
             </div>
           )}
         </div>
       )}
 
-      {/* Primitive 3: browser (searchable?, initialLoad?, N-level breadcrumbs, leaf select) */}
-      {!selectedArticle && activeTab?.primitive === 'browser' && (
+      {/* Primitive 2: browser */}
+      {!selectedEntry && activeTab?.primitive === 'browser' && (
         <div class="card stack">
           <div class="row between" style={{ gap: '6px', flexWrap: 'wrap' }}>
             <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
@@ -998,8 +1137,7 @@ export function App() {
                     onClick={() => {
                       setBrowseTarget(tg.id);
                       setBreadcrumbs([]);
-                      setBrowseNodes([]);
-                      setBrowseMsg('');
+                      setBrowseData(null);
                     }}
                   >
                     {tg.label}
@@ -1040,7 +1178,7 @@ export function App() {
                   if (browseInitialLoad || browseQuery.trim()) {
                     void loadBrowse({ q: browseQuery.trim() });
                   } else {
-                    setBrowseNodes([]);
+                    setBrowseData(null);
                   }
                 }}
               >
@@ -1062,10 +1200,17 @@ export function App() {
             </div>
           )}
 
-          {browseMsg && <div class="banner small">{browseMsg}</div>}
+          {browseData?.status === 'loading' && (
+            <div class="small muted">{loadingPolls >= MAX_LOADING_POLLS ? t('comp.loadingTimeout') : t('comp.loadingContent')}</div>
+          )}
+          {browseData?.status === 'error' && <div class="banner err small">{browseData.error}</div>}
+          {browseData?.header && <div class="small muted">{browseData.header}</div>}
+          {browseData && (browseData.status === 'empty' || (browseData.status === 'ready' && (browseData.items || []).length === 0)) && (
+            renderEmptyState(browseData.emptyState, t('comp.emptyBrowse'))
+          )}
 
           <div class="stack">
-            {browseNodes.map((node) => {
+            {(browseData?.items || []).map((node) => {
               const rowActions = (node.actions || []).slice(0, 2);
               return (
                 <div key={node.id} class="row" style={{ gap: '6px', alignItems: 'stretch' }}>
@@ -1083,7 +1228,7 @@ export function App() {
                       setActionErr('');
                       try {
                         const parent = breadcrumbs[breadcrumbs.length - 1];
-                        const res = await compPost<{ ok?: boolean; message?: string; state?: ExtState; refreshView?: boolean }>(
+                        const res = await compPost<{ ok?: boolean; message?: string; revision?: number; state?: ExtState; refreshView?: boolean }>(
                           `${extBase}${activeTab.selectEndpoint}`,
                           {
                             target: activeBrowseTarget?.id || '',
@@ -1094,17 +1239,10 @@ export function App() {
                             badge: node.badge || '',
                           },
                         );
-                        if (res.state) setExtState(res.state);
-                        const msg = res.message || t('comp.selectedFallback', { title: node.title });
-                        if (res.refreshView) {
-                          setActionMsg(msg);
-                          void refreshCurrentTab();
-                        } else {
-                          setBrowseMsg(msg);
-                        }
-                        if (browseSwitchToTabId) {
-                          setActiveTabId(browseSwitchToTabId);
-                        }
+                        if (res.state) applyRevisionedState(res.revision, res.state, false);
+                        setActionMsg(res.message || t('comp.selectedFallback', { title: node.title }));
+                        if (res.refreshView) void refreshCurrentTab();
+                        if (browseSwitchToTabId) setActiveTabId(browseSwitchToTabId);
                       } catch (err) {
                         setActionErr(t('comp.selectErr', { msg: (err as Error).message }));
                       }
@@ -1146,123 +1284,158 @@ export function App() {
                 </div>
               );
             })}
+            {browseData?.nextCursor && (
+              <button
+                onClick={() => {
+                  const parent = breadcrumbs[breadcrumbs.length - 1];
+                  void loadBrowse({
+                    targetId: activeBrowseTarget?.id || '',
+                    q: browseQuery.trim(),
+                    parentId: parent?.id,
+                    cursor: browseData.nextCursor,
+                  });
+                }}
+              >
+                {t('comp.loadMore')}
+              </button>
+            )}
           </div>
         </div>
       )}
 
-      {/* Primitive 4: controls (metrics + toggles + sliders + selects + steppers + actions) */}
-      {!selectedArticle && activeTab?.primitive === 'controls' && (
-        <div class="card stack">
+      {/* Primitive 3: feed (rich-text feed + optional master-detail reader) */}
+      {!selectedEntry && activeTab?.primitive === 'feed' && (
+        <div class="stack">
           <div class="row between">
-            <strong>{activeTab.title || activeTab.label}</strong>
             <div class="row" style={{ gap: '6px' }}>
-              {(activeTab.toggles || []).map((tg) => {
-                const cur = Boolean(extState[tg.key]);
-                return (
-                  <button
-                    key={tg.key}
-                    class={cur ? 'primary' : ''}
-                    onClick={() => queueExtTune({ [tg.key]: !cur }, true)}
-                  >
-                    {cur ? tg.onLabel : tg.offLabel}
-                  </button>
-                );
-              })}
+              {(activeTab.sortOptions || []).map((opt) => (
+                <button key={opt.value} class={sortMode === opt.value ? 'primary' : ''} onClick={() => setSortMode(opt.value)}>
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <div class="row" style={{ gap: '6px' }}>
+              {activeTab.maskedToggle && (
+                <button onClick={() => setRevealMasked((v) => !v)}>
+                  {revealMasked ? t('comp.hideMaskedShort') : t('comp.showMaskedShort')}
+                </button>
+              )}
+              <button onClick={() => { setLoadingPolls(0); void loadFeed({ refresh: true }); }}>{t('common.refresh')}</button>
             </div>
           </div>
 
-          {activeTab.metrics && activeTab.metrics.length > 0 && (
-            <div class="row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-              {activeTab.metrics.map((m) => (
-                <span key={m.stateKey} class="badge">
-                  {m.label}：{String(extState[m.stateKey] ?? '-')}{m.unit || ''}
-                </span>
-              ))}
+          {feedData?.status === 'loading' && (
+            <div class="card row between muted">
+              <span>{loadingPolls >= MAX_LOADING_POLLS ? t('comp.loadingTimeout') : t('comp.loadingContent')}</span>
+              {loadingPolls >= MAX_LOADING_POLLS && (
+                <button onClick={() => { setLoadingPolls(0); void loadFeed({ refresh: true }); }}>{t('common.retry')}</button>
+              )}
             </div>
           )}
-
-          {(activeTab.sliders || []).map((sl) => {
-            const raw = Number(extState[sl.key] ?? sl.min);
-            const display = sl.format === 'percent'
-              ? `${Math.round(raw * 100)}%`
-              : `${raw}${sl.unit || ''}`;
-            return (
-              <div key={sl.key} class="stack" style={{ gap: '4px' }}>
-                <div class="row between small">
-                  <span>{sl.label}</span>
-                  <span>{display}</span>
+          {feedData?.status === 'error' && <div class="banner err">{feedData.error}</div>}
+          {feedData?.status === 'empty' && renderEmptyState(feedData.emptyState, t('comp.emptyFeed'))}
+          {feedData?.status === 'ready' && (
+            <div class="stack">
+              {(feedData.header || feedData.total !== undefined) && (
+                <div class="small muted">
+                  {feedData.header || ''}{feedData.total !== undefined ? t('comp.totalItems', { count: feedData.total }) : ''}
                 </div>
-                <input
-                  type="range"
-                  min={sl.min}
-                  max={sl.max}
-                  step={sl.step}
-                  value={raw}
-                  onInput={(e) => queueExtTune({ [sl.key]: Number((e.target as HTMLInputElement).value) })}
-                />
-              </div>
-            );
-          })}
-
-          {(activeTab.selects || []).map((sel) => {
-            const opts = (sel.options || []).map(normalizeOptionChoice);
-            const cur = String(extState[sel.key] ?? '');
-            return (
-              <div key={sel.key} class="row between">
-                <span class="small">{sel.label}</span>
-                <select
-                  style={{ width: 'auto', minWidth: '140px' }}
-                  value={cur}
-                  onChange={(e) => {
-                    const raw = (e.target as HTMLSelectElement).value;
-                    const matched = opts.find((o) => String(o.value) === raw);
-                    queueExtTune({ [sel.key]: matched ? matched.value : raw }, true);
-                  }}
-                >
-                  {opts.map((o) => <option key={String(o.value)} value={String(o.value)}>{o.label}</option>)}
-                </select>
-              </div>
-            );
-          })}
-
-          {(activeTab.steppers || []).map((st) => {
-            const cur = Number(extState[st.stateKey] ?? 0);
-            const u = st.unit || '';
-            return (
-              <div key={st.stateKey} class="row between">
-                <span class="small">{st.label}：{cur >= 0 ? '+' : ''}{cur.toFixed(1)}{u}</span>
-                <div class="row">
-                  <button onClick={() => void sendExtAction(st.actionId, -st.step)}>-{st.step}{u}</button>
-                  <button onClick={() => void sendExtAction(st.actionId, st.step)}>+{st.step}{u}</button>
-                </div>
-              </div>
-            );
-          })}
-
-          {activeTab.actions && activeTab.actions.length > 0 && (
-            <div class="row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-              {activeTab.actions.map((act) => (
-                <button
-                  key={act.actionId}
-                  class={act.variant === 'primary' ? 'primary' : act.variant === 'danger' ? 'danger' : ''}
-                  onClick={() => void sendExtAction(act.actionId, act.value)}
-                >
-                  {act.label}
-                </button>
-              ))}
+              )}
+              {(feedData.items || []).length === 0 ? (
+                renderEmptyState(feedData.emptyState, t('comp.emptyFeed'))
+              ) : (
+                (feedData.items || []).map((entry) => {
+                  const canOpenDetail = Boolean(activeTab.detailEndpoint && entry.hasDetail !== false);
+                  return (
+                    <div
+                      key={entry.id}
+                      class="card stack"
+                      style={{ gap: '8px', cursor: canOpenDetail ? 'pointer' : 'default' }}
+                      onClick={async () => {
+                        if (!canOpenDetail || !extBase || !activeTab.detailEndpoint) return;
+                        setActionErr('');
+                        try {
+                          const d = await compGet<FeedDetailResp>(
+                            `${extBase}${activeTab.detailEndpoint}?id=${encodeURIComponent(entry.id)}`,
+                          );
+                          if (d.status === 'ready' && d.entry) {
+                            setSelectedEntry(d.entry);
+                          } else {
+                            setActionErr(t('comp.detailLoadErr', { msg: d.error || 'empty' }));
+                          }
+                        } catch (e) {
+                          setActionErr(t('comp.detailLoadErr', { msg: (e as Error).message }));
+                        }
+                      }}
+                    >
+                      {(entry.title || entry.badge) && (
+                        <div class="row between" style={{ gap: '6px' }}>
+                          {entry.title ? <strong>{entry.title}</strong> : <span />}
+                          {entry.badge && <span class="badge">{entry.badge}</span>}
+                        </div>
+                      )}
+                      {(entry.subtitle || entry.timestamp || (entry.metrics && entry.metrics.length > 0)) && (
+                        <div class="row between small muted" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                          <span>{entry.subtitle || ''}</span>
+                          <div class="row" style={{ gap: '8px' }}>
+                            {(entry.metrics || []).map((m, i) => <span key={i}>{m}</span>)}
+                            {entry.timestamp ? <span>{formatUnixTs(entry.timestamp)}</span> : null}
+                          </div>
+                        </div>
+                      )}
+                      {entry.summary && !entry.body && <div class="small">{entry.summary}</div>}
+                      {entry.body && <RichTextView value={entry.body} revealMasked={revealMasked} />}
+                      {entry.children && entry.children.length > 0 && (
+                        <div class="stack" style={{ paddingLeft: '10px', borderLeft: '2px solid var(--border)', gap: '6px' }}>
+                          {entry.children.map((ch) => (
+                            <div key={ch.id} class="small">
+                              {(ch.subtitle || ch.badge) && (
+                                <span class="muted">
+                                  {ch.badge ? `[${ch.badge}] ` : ''}{ch.subtitle ? `${ch.subtitle}: ` : ''}
+                                </span>
+                              )}
+                              <RichTextView value={ch.body} revealMasked={revealMasked} />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {entry.actions && entry.actions.length > 0 && (
+                        <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                          {entry.actions.slice(0, 2).map((act) => (
+                            <button
+                              key={act.actionId}
+                              class={act.variant === 'danger' ? 'danger' : act.variant === 'primary' ? 'primary' : ''}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (act.confirmText && !window.confirm(act.confirmText)) return;
+                                void sendExtAction(act.actionId, undefined, { itemId: entry.id });
+                              }}
+                            >
+                              {act.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+              {feedData.nextCursor && (
+                <button onClick={() => void loadFeed({ cursor: feedData.nextCursor })}>{t('comp.loadMore')}</button>
+              )}
             </div>
           )}
         </div>
       )}
 
       {/* Unknown future primitive graceful downgrade */}
-      {!selectedArticle && activeTab && !knownPrimitives.has(activeTab.primitive) && (
+      {!selectedEntry && activeTab && !KNOWN_PRIMITIVES.has(activeTab.primitive) && (
         <div class="card small muted">
           {t('comp.unsupportedPrimitive', { primitive: activeTab.primitive })}
         </div>
       )}
 
-      {/* Sticky neutral bottom mini-remote (window playback via direct mpvSocket + ext quickActions via /ext/v1/companion/action) */}
+      {/* Sticky neutral bottom mini-remote */}
       {mpvState && !offlineReading && (
         <div
           style={{
@@ -1293,7 +1466,7 @@ export function App() {
               </button>
               <button onClick={() => void sendPlayback('seek_rel', 5)}>+5s</button>
               {(manifest?.quickActions || []).map((qa) => {
-                const on = qa.stateKey ? Boolean(extState[qa.stateKey]) : true;
+                const on = qa.key ? Boolean(extState[qa.key]) : true;
                 return (
                   <button key={qa.actionId} onClick={() => void sendExtAction(qa.actionId, qa.value)}>
                     {on ? qa.onLabel : (qa.offLabel || qa.onLabel)}

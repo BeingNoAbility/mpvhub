@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: rsms/inter
-namespace: rsms
-slug: inter
 name: Inter Subtitle Font
 summary: Crisp, highly readable modern sans-serif subtitle font (Regular & SemiBold, SIL OFL-1.1)
 l10n:
@@ -13,5 +11,3 @@ version: 4.1.0
 homepage: https://github.com/rsms/inter
 license: OFL-1.1
 artifacts: []
-riskBadges:
-- pure-script

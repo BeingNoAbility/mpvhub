@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -501,6 +502,10 @@ func main() {
 		studio.UnregisterPlainMpvInstance(rtDir, *mpvPID)
 		return
 
+	case "ext-serve":
+		runExtServe(args)
+		return
+
 	case "ext-check":
 		runExtCheck(args)
 		return
@@ -591,12 +596,21 @@ func main() {
 		return
 
 	default:
-		fmt.Fprintf(os.Stderr, "mpvhub: unknown subcommand %q (usage: mpvhub [studio|stop|companion|init|doctor|list|install|upgrade|remove|enable|disable|share|ext-check|print-runtime-dir|version])\n", sub)
+		fmt.Fprintf(os.Stderr, "mpvhub: unknown subcommand %q (usage: mpvhub [studio|stop|companion|init|doctor|list|install|upgrade|remove|enable|disable|share|ext-serve|ext-check|print-runtime-dir|version])\n", sub)
 		os.Exit(2)
 	}
 }
 
-// runExtCheck verifies live L3 extensions against the frozen ext-v1 contract (Gate B developer DX).
+var validUnifiedFieldTypes = map[string]bool{
+	"bool": true, "number": true, "range": true, "string": true,
+	"secret": true, "color": true, "select": true, "tags": true, "keybinding": true,
+}
+
+var validCompanionPrimitives = map[string]bool{
+	"controls": true, "browser": true, "feed": true,
+}
+
+// runExtCheck verifies live L3 extensions against the endgame ext-v1 contract.
 func runExtCheck(args []string) {
 	fs := flag.NewFlagSet("ext-check", flag.ExitOnError)
 	runtimeDir := fs.String("runtime-dir", "", "optional override runtime directory")
@@ -615,10 +629,10 @@ func runExtCheck(args []string) {
 			os.Exit(1)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	// Strictly read-only scan of <runtimeDir>/instances/*.json (NEVER calling ListLive/Unregister)
-	// so misconfigured third-party extensions still surface exact [FAIL] contract diagnostics!
+
+	// Strictly read-only scan of <runtimeDir>/instances/*.json (NEVER deletes records)
 	rawRecs, err := runtimehub.ListRawRecords(rtDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "mpvhub ext-check: %v\n", err)
@@ -636,24 +650,39 @@ func runExtCheck(args []string) {
 	var reports []extCheckReport
 	checked := 0
 	failures := 0
-	callJSON := func(svc runtimehub.InstanceRecord, method, path string) (int, map[string]any, error) {
+
+	callExt := func(svc runtimehub.InstanceRecord, pluginID, locale, method, path string, body []byte, sendAuth bool) (int, http.Header, []byte, map[string]any, error) {
 		cl := runtimehub.NewRPCClient(svc, 3*time.Second)
-		req, err := http.NewRequestWithContext(ctx, method, runtimehub.RPCBaseURL(svc)+path, nil)
-		if err != nil {
-			return 0, nil, err
+		defer cl.CloseIdleConnections()
+		var br io.Reader
+		if body != nil {
+			br = bytes.NewReader(body)
 		}
-		if svc.RPCSecret != "" {
+		req, err := http.NewRequestWithContext(ctx, method, runtimehub.RPCBaseURL(svc)+path, br)
+		if err != nil {
+			return 0, nil, nil, nil, err
+		}
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if sendAuth && svc.RPCSecret != "" {
 			req.Header.Set("Authorization", "Bearer "+svc.RPCSecret)
+		}
+		if pluginID != "" {
+			req.Header.Set("X-Mpvhub-Plugin-Id", pluginID)
+		}
+		if locale != "" {
+			req.Header.Set("X-Mpvhub-Locale", locale)
 		}
 		resp, err := cl.Do(req)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, nil, nil, err
 		}
 		defer resp.Body.Close()
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 		var obj map[string]any
 		_ = json.Unmarshal(raw, &obj)
-		return resp.StatusCode, obj, nil
+		return resp.StatusCode, resp.Header, raw, obj, nil
 	}
 
 	for _, svc := range rawRecs {
@@ -667,9 +696,34 @@ func runExtCheck(args []string) {
 		if svc.MpvPID > 0 {
 			winID = fmt.Sprintf("mpv-%d", svc.MpvPID)
 		}
-		decls := svc.Extensions
+
+		// Inspect raw registration file for transport-only purity & 0600 permissions
+		regFile := filepath.Join(rtDir, "instances", svc.InstanceID+".json")
+		regRaw, _ := os.ReadFile(regFile)
+		var regRawMap map[string]any
+		_ = json.Unmarshal(regRaw, &regRawMap)
+		_, regHasLegacyExts := regRawMap["extensions"]
+		regModeBad := false
+		if runtime.GOOS != "windows" {
+			if st, serr := os.Stat(regFile); serr == nil && st.Mode().Perm() != 0o600 {
+				regModeBad = true
+			}
+		}
+
+		transportErr := runtimehub.ValidateRPCTransport(rtDir, svc.RPCNetwork, svc.RPCAddr, svc.RPCSecret)
+		var health runtimehub.HealthResponse
+		var healthErr error
+		var unauthStatus int
+		if transportErr == nil {
+			if svc.RPCSecret != "" {
+				unauthStatus, _, _, _, _ = callExt(svc, "", "", http.MethodGet, "/ext/v1/health", nil, false)
+			}
+			health, healthErr = runtimehub.ProbeHealth(ctx, nil, rtDir, svc)
+		}
+
+		decls := health.Extensions
 		if len(decls) == 0 {
-			decls = []runtimehub.ExtensionDecl{{PluginID: "(missing)"}}
+			decls = []runtimehub.ExtensionDecl{{PluginID: "(health-unavailable)"}}
 		}
 		for _, decl := range decls {
 			if target != "" && target != winID && target != decl.PluginID && target != svc.InstanceID {
@@ -700,65 +754,218 @@ func runExtCheck(args []string) {
 					fmt.Printf("  [PASS] %s\n", msg)
 				}
 			}
-			if len(svc.Extensions) == 0 {
-				fail("Extensions list is empty")
-			} else if err := runtimehub.ValidateExtensionDecl(decl); err != nil {
-				fail("ExtensionDecl: " + err.Error())
+
+			if regHasLegacyExts {
+				fail("instances/<id>.json MUST be transport-only (remove extensions[] from registration file; serve via GET /ext/v1/health)")
+			} else if regModeBad {
+				fail("instances/<id>.json permissions MUST be 0600")
 			} else {
-				pass("ExtensionDecl protocolVersion=ext-v1 & pluginId valid")
+				pass("instances/<id>.json transport-only & 0600 verified")
 			}
-			transportOK := true
-			if err := runtimehub.ValidateRPCTransport(svc.RPCNetwork, svc.RPCAddr, svc.RPCSecret); err != nil {
-				transportOK = false
-				fail("RPCTransport: " + err.Error())
-			} else {
-				pass("RPCTransport loopback/secret security verified")
+
+			if transportErr != nil {
+				fail("RPCTransport: " + transportErr.Error())
+				reports = append(reports, rep)
+				continue
 			}
-			if transportOK {
-				st, obj, perr := callJSON(svc, http.MethodGet, "/ext/v1/ping")
-				if perr != nil || st != 200 {
-					fail(fmt.Sprintf("GET /ext/v1/ping failed (status=%d err=%v)", st, perr))
-				} else if obj["protocolVersion"] != "ext-v1" {
-					fail(fmt.Sprintf("GET /ext/v1/ping returned protocolVersion=%v (expected ext-v1)", obj["protocolVersion"]))
-				} else if obj["instanceId"] != svc.InstanceID {
-					fail(fmt.Sprintf("GET /ext/v1/ping instanceId mismatch: got %v want %q", obj["instanceId"], svc.InstanceID))
-				} else if svc.StartedAt > 0 && obj["startedAt"] != nil {
-					if sa, ok := obj["startedAt"].(float64); !ok || int64(sa) != svc.StartedAt {
-						fail(fmt.Sprintf("GET /ext/v1/ping startedAt mismatch: got %v want %d", obj["startedAt"], svc.StartedAt))
-					} else {
-						pass("GET /ext/v1/ping -> 200 protocolVersion=ext-v1 instanceId/startedAt verified")
-					}
+			pass("RPCTransport security verified")
+
+			if svc.RPCSecret != "" {
+				if unauthStatus != http.StatusUnauthorized {
+					fail(fmt.Sprintf("Unauthenticated GET /ext/v1/health returned HTTP %d (expected 401)", unauthStatus))
 				} else {
-					pass("GET /ext/v1/ping -> 200 protocolVersion=ext-v1 instanceId/startedAt verified")
+					pass("Unauthenticated GET /ext/v1/health -> 401")
 				}
-				if decl.Capabilities.AdminSchema {
-					st, obj, err := callJSON(svc, http.MethodGet, "/ext/v1/admin/schema")
-					if err != nil || st != 200 {
-						fail(fmt.Sprintf("GET /ext/v1/admin/schema failed (status=%d err=%v)", st, err))
-					} else if obj["protocolVersion"] != "ext-v1" || obj["schemaVersion"] != float64(1) {
-						fail("GET /ext/v1/admin/schema missing protocolVersion=ext-v1 or schemaVersion=1")
-					} else {
-						pass("GET /ext/v1/admin/schema -> 200 schemaVersion=1")
+			}
+
+			if healthErr != nil {
+				fail("GET /ext/v1/health: " + healthErr.Error())
+				reports = append(reports, rep)
+				continue
+			}
+			pass("GET /ext/v1/health -> 200 protocolVersion=ext-v1 instanceId/startedAt/extensions[] verified")
+
+			var schemaValues any
+			if decl.Capabilities.AdminSchema {
+				st, _, _, obj, err := callExt(svc, decl.PluginID, "en", http.MethodGet, "/ext/v1/admin/schema", nil, true)
+				if err != nil || st != http.StatusOK {
+					fail(fmt.Sprintf("GET /ext/v1/admin/schema failed (status=%d err=%v)", st, err))
+				} else if obj["protocolVersion"] != "ext-v1" || obj["schemaVersion"] != float64(1) {
+					fail("GET /ext/v1/admin/schema missing protocolVersion=ext-v1 or schemaVersion=1")
+				} else {
+					schemaValues = obj["values"]
+					// Verify flat fields[] + optional non-dangling groups[] (NO legacy nested groups[].fields)
+					groupIDs := make(map[string]bool)
+					legacyNested := false
+					if rawGroups, ok := obj["groups"].([]any); ok {
+						for _, g := range rawGroups {
+							if gm, ok := g.(map[string]any); ok {
+								if id, _ := gm["id"].(string); id != "" {
+									groupIDs[id] = true
+								}
+								if _, hasNested := gm["fields"]; hasNested {
+									legacyNested = true
+								}
+							}
+						}
 					}
-				}
-				if decl.Capabilities.CompanionManifest {
-					st, obj, err := callJSON(svc, http.MethodGet, "/ext/v1/companion/manifest")
-					if err != nil || st != 200 {
-						fail(fmt.Sprintf("GET /ext/v1/companion/manifest failed (status=%d err=%v)", st, err))
-					} else if obj["protocolVersion"] != "ext-v1" || obj["schemaVersion"] != float64(1) {
-						fail("GET /ext/v1/companion/manifest missing protocolVersion=ext-v1 or schemaVersion=1")
+					rawFields, hasFields := obj["fields"].([]any)
+					if legacyNested {
+						fail("GET /ext/v1/admin/schema uses legacy nested groups[].fields[] (must use flat fields[] + groups[])")
+					} else if !hasFields {
+						fail("GET /ext/v1/admin/schema missing flat fields[] array")
 					} else {
-						pass("GET /ext/v1/companion/manifest -> 200 schemaVersion=1")
-					}
-				}
-				if decl.Capabilities.CompanionState {
-					if st, _, err := callJSON(svc, http.MethodGet, "/ext/v1/companion/state"); err != nil || st != 200 {
-						fail(fmt.Sprintf("GET /ext/v1/companion/state failed (status=%d err=%v)", st, err))
-					} else {
-						pass("GET /ext/v1/companion/state -> 200")
+						fieldErr := ""
+						for _, rf := range rawFields {
+							fm, ok := rf.(map[string]any)
+							if !ok {
+								fieldErr = "non-object entry in fields[]"
+								break
+							}
+							ft, _ := fm["type"].(string)
+							if !validUnifiedFieldTypes[ft] {
+								fieldErr = fmt.Sprintf("invalid field type %q", ft)
+								break
+							}
+							if grp, _ := fm["group"].(string); grp != "" && !groupIDs[grp] {
+								fieldErr = fmt.Sprintf("dangling group reference %q", grp)
+								break
+							}
+						}
+						if fieldErr != "" {
+							fail("GET /ext/v1/admin/schema " + fieldErr)
+						} else {
+							// Also probe X-Mpvhub-Locale: zh-CN to ensure localized requests succeed cleanly
+							stZh, _, _, _, errZh := callExt(svc, decl.PluginID, "zh-CN", http.MethodGet, "/ext/v1/admin/schema", nil, true)
+							if errZh != nil || stZh != http.StatusOK {
+								fail(fmt.Sprintf("GET /ext/v1/admin/schema (X-Mpvhub-Locale: zh-CN) failed (status=%d err=%v)", stZh, errZh))
+							} else {
+								pass(fmt.Sprintf("GET /ext/v1/admin/schema -> 200 flat fields[%d], valid groups[], and locale header verified", len(rawFields)))
+							}
+						}
 					}
 				}
 			}
+
+			if decl.Capabilities.AdminTune {
+				// Empty tune with clientSeq=1 twice: second call MUST return 200 { ok:true, stale:true } without mutating settings!
+				payload := []byte(`{"clientSeq":1}`)
+				st1, _, _, _, err1 := callExt(svc, decl.PluginID, "en", http.MethodPost, "/ext/v1/admin/tune", payload, true)
+				st2, _, _, obj2, err2 := callExt(svc, decl.PluginID, "en", http.MethodPost, "/ext/v1/admin/tune", payload, true)
+				if err1 != nil || st1 != http.StatusOK || err2 != nil || st2 != http.StatusOK {
+					fail(fmt.Sprintf("POST /ext/v1/admin/tune failed (st1=%d err1=%v st2=%d err2=%v)", st1, err1, st2, err2))
+				} else if stale, _ := obj2["stale"].(bool); !stale {
+					fail("POST /ext/v1/admin/tune did not return stale:true on duplicate/out-of-order clientSeq")
+				} else {
+					pass("POST /ext/v1/admin/tune -> 200 monotonic clientSeq stale:true verified")
+				}
+			}
+
+			if decl.Capabilities.AdminSave && decl.ConfigFile != "" {
+				sentinel := "__mpvhub_ext_check_sentinel__"
+				diskText := "# comment\n" + sentinel + "=1\n"
+				if strings.HasSuffix(strings.ToLower(decl.ConfigFile), ".json") {
+					diskText = `{"` + sentinel + `": "keep"}`
+				}
+				vals := schemaValues
+				if vals == nil {
+					vals = map[string]any{}
+				}
+				vBody, _ := json.Marshal(map[string]any{
+					"values":          vals,
+					"currentDiskText": diskText,
+				})
+				st, _, _, obj, verr := callExt(svc, decl.PluginID, "en", http.MethodPost, "/ext/v1/admin/validate", vBody, true)
+				if verr != nil || st != http.StatusOK {
+					fail(fmt.Sprintf("POST /ext/v1/admin/validate failed (status=%d err=%v)", st, verr))
+				} else if valid, _ := obj["valid"].(bool); !valid {
+					fail(fmt.Sprintf("POST /ext/v1/admin/validate rejected schema values: %v", obj["error"]))
+				} else if rendered, _ := obj["renderedText"].(string); !strings.Contains(rendered, sentinel) {
+					fail("POST /ext/v1/admin/validate dropped unknown key from currentDiskText")
+				} else {
+					pass("POST /ext/v1/admin/validate -> 200 preserves currentDiskText unknown keys")
+				}
+			}
+
+			if decl.Capabilities.CompanionManifest {
+				st, _, raw, obj, err := callExt(svc, decl.PluginID, "en", http.MethodGet, "/ext/v1/companion/manifest", nil, true)
+				if err != nil || st != http.StatusOK {
+					fail(fmt.Sprintf("GET /ext/v1/companion/manifest failed (status=%d err=%v)", st, err))
+				} else if obj["protocolVersion"] != "ext-v1" || obj["schemaVersion"] != float64(1) {
+					fail("GET /ext/v1/companion/manifest missing protocolVersion=ext-v1 or schemaVersion=1")
+				} else {
+					rawStr := string(raw)
+					legacyFound := ""
+					for _, forbidden := range []string{`"stateKey"`, `"spoilerToggle"`, `"hasSpoiler"`, `"thread-list"`, `"article-list"`} {
+						if strings.Contains(rawStr, forbidden) {
+							legacyFound = forbidden
+							break
+						}
+					}
+					primErr := ""
+					if tabs, ok := obj["tabs"].([]any); ok {
+						for _, t := range tabs {
+							if tm, ok := t.(map[string]any); ok {
+								if p, _ := tm["primitive"].(string); !validCompanionPrimitives[p] {
+									primErr = fmt.Sprintf("unknown primitive %q (expected controls|browser|feed)", p)
+									break
+								}
+							}
+						}
+					}
+					if legacyFound != "" {
+						fail("GET /ext/v1/companion/manifest contains forbidden legacy field/primitive " + legacyFound)
+					} else if primErr != "" {
+						fail("GET /ext/v1/companion/manifest " + primErr)
+					} else {
+						pass("GET /ext/v1/companion/manifest -> 200 neutral 3-primitive contract verified")
+					}
+				}
+			}
+
+			if decl.Capabilities.CompanionState {
+				st, _, _, obj, err := callExt(svc, decl.PluginID, "en", http.MethodGet, "/ext/v1/companion/state", nil, true)
+				if err != nil || st != http.StatusOK {
+					fail(fmt.Sprintf("GET /ext/v1/companion/state failed (status=%d err=%v)", st, err))
+				} else {
+					_, hasRev := obj["revision"].(float64)
+					_, hasState := obj["state"].(map[string]any)
+					if !hasRev || !hasState {
+						fail("GET /ext/v1/companion/state MUST return { revision: int, state: object }")
+					} else {
+						pass("GET /ext/v1/companion/state -> 200 {revision, state} envelope verified")
+					}
+				}
+			}
+
+			if decl.Capabilities.Events {
+				ectx, ecancel := context.WithTimeout(ctx, 2*time.Second)
+				cl := runtimehub.NewRPCClient(svc, 2*time.Second)
+				req, _ := http.NewRequestWithContext(ectx, http.MethodGet, runtimehub.RPCBaseURL(svc)+"/ext/v1/events", nil)
+				req.Header.Set("Accept", "text/event-stream")
+				req.Header.Set("X-Mpvhub-Plugin-Id", decl.PluginID)
+				req.Header.Set("X-Mpvhub-Locale", "en")
+				if svc.RPCSecret != "" {
+					req.Header.Set("Authorization", "Bearer "+svc.RPCSecret)
+				}
+				resp, eerr := cl.Do(req)
+				if eerr != nil || resp == nil || resp.StatusCode != http.StatusOK || !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+					stCode := 0
+					ct := ""
+					if resp != nil {
+						stCode = resp.StatusCode
+						ct = resp.Header.Get("Content-Type")
+						resp.Body.Close()
+					}
+					fail(fmt.Sprintf("GET /ext/v1/events failed (status=%d contentType=%q err=%v)", stCode, ct, eerr))
+				} else {
+					resp.Body.Close()
+					pass("GET /ext/v1/events -> 200 text/event-stream verified")
+				}
+				ecancel()
+				cl.CloseIdleConnections()
+			}
+
 			reports = append(reports, rep)
 		}
 	}

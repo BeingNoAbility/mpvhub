@@ -9,8 +9,8 @@ import (
 )
 
 // AppVersion can be overridden at release build time via -ldflags:
-//   -X github.com/BeingNoAbility/mpvhub/pkg/registry.AppVersion=1.0.0
-var AppVersion = "1.0.0"
+//   -X github.com/BeingNoAbility/mpvhub/pkg/registry.AppVersion=1.2.0
+var AppVersion = "1.2.0"
 
 const (
 	IndexSignDomain           = "mpvhub-index-v1\n"
@@ -85,7 +85,7 @@ type ArtifactSpec struct {
 	MirrorPath  string   `json:"mirrorPath,omitempty"` // e.g. blobs/sha256/<hex>.tar.gz
 	SHA256      string   `json:"sha256"`
 	Size        int64    `json:"size,omitempty"`
-	Format      string   `json:"format,omitempty"` // tar.gz | tgz | zip
+	Format      string   `json:"format"` // tar.gz | tgz | zip
 	Executables []string `json:"executables,omitempty"`
 	NativeLibs  []string `json:"nativeLibs,omitempty"` // .so / .dylib / .dll (not chmod +x)
 }
@@ -100,6 +100,22 @@ type PackageL10n struct {
 type RecipeL10n struct {
 	Name        string `json:"name,omitempty"`
 	Description string `json:"description,omitempty"`
+}
+
+// OptionGroupL10n provides optional localized display text for an option group.
+type OptionGroupL10n struct {
+	Label       string `json:"label,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// OptionGroup defines one collapsible or flat section grouping fields in L2 optionsSchema
+// (isomorphic with L3 Admin Schema's groups[]).
+type OptionGroup struct {
+	ID          string                     `json:"id"`
+	Label       string                     `json:"label"`
+	Description string                     `json:"description,omitempty"`
+	Collapsible bool                       `json:"collapsible,omitempty"`
+	L10n        map[string]OptionGroupL10n `json:"l10n,omitempty"`
 }
 
 // OptionL10n provides optional localized option field text keyed by BCP-47 tag.
@@ -147,21 +163,31 @@ func (c *OptionChoice) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// OptionSchemaField defines one L2 curated UI field for a plugin's script-opts/<id>.conf,
-// isomorphic with L3 ExtPanel's FieldSpec.
+// OptionSchemaField defines one unified flat UI field for L2 script-opts/<id>.conf,
+// 100% isomorphic with L3 ExtPanel's FieldSpec.
 type OptionSchemaField struct {
 	Key         string                `json:"key"`
 	Label       string                `json:"label"`
+	Group       string                `json:"group,omitempty"`
 	Description string                `json:"description,omitempty"`
 	Placeholder string                `json:"placeholder,omitempty"`
-	Type        string                `json:"type"` // bool | number | range | string | secret | color | select
+	Type        string                `json:"type"` // bool | number | range | string | secret | color | select | tags | keybinding
 	Default     string                `json:"default,omitempty"`
+	Readonly    bool                  `json:"readonly,omitempty"`
 	Options     []OptionChoice        `json:"options,omitempty"`
 	Min         *float64              `json:"min,omitempty"`
 	Max         *float64              `json:"max,omitempty"`
 	Step        *float64              `json:"step,omitempty"`
 	Unit        string                `json:"unit,omitempty"`
 	L10n        map[string]OptionL10n `json:"l10n,omitempty"`
+}
+
+// OSOverrideBlock overrides platform-specific systemDeps, mpvConfPatches, or inputBindings
+// for linux, darwin, or windows without duplicating package metadata.
+type OSOverrideBlock struct {
+	SystemDeps     *[]string              `json:"systemDeps,omitempty"` // nil = inherit; non-nil (even []) = full replace
+	MpvConfPatches map[string]string      `json:"mpvConfPatches,omitempty"`
+	InputBindings  []mpvconf.InputBinding `json:"inputBindings,omitempty"`
 }
 
 // ExtensionSpec declares that a package ships a Studio/Companion L3 extension speaking ext-v1.
@@ -172,18 +198,28 @@ type ExtensionSpec struct {
 	ConfigMode string `json:"configMode,omitempty"` // "0600" | "0644"
 }
 
-// RiskFinding captures one concrete finding from static Lua/JS/binary scanning.
-type RiskFinding struct {
-	File    string `json:"file"`
-	Line    int    `json:"line,omitempty"`
-	Rule    string `json:"rule"`
-	Badge   string `json:"badge"` // pure-script | subprocess-network | native-binary
-	Snippet string `json:"snippet,omitempty"`
+// ProvenanceSpec carries CI-generated supply-chain traceability metadata (zero author overhead).
+type ProvenanceSpec struct {
+	SourceRepo     string `json:"sourceRepo"`
+	SourceCommit   string `json:"sourceCommit"`
+	SourceTag      string `json:"sourceTag,omitempty"`
+	BuiltBy        string `json:"builtBy"` // github-actions | upstream-release | local
+	AttestationURL string `json:"attestationUrl,omitempty"`
 }
 
-// RiskReport aggregates static scan output shared identically between CI regtool and client.
+// RiskFinding captures one concrete finding from static script/binary capability scanning.
+type RiskFinding struct {
+	File       string `json:"file"`
+	Line       int    `json:"line,omitempty"`
+	Rule       string `json:"rule"`
+	Capability string `json:"capability"` // native-binary | subprocess | network | fs-write | dynamic-code | warning
+	Snippet    string `json:"snippet,omitempty"`
+}
+
+// RiskReport aggregates deterministic static capability scan output shared identically
+// between CI mpvhub-regtool scan and client install-time verification.
 type RiskReport struct {
-	Badges          []string      `json:"badges"`
+	Capabilities    []string      `json:"capabilities"`
 	HasNativeBinary bool          `json:"hasNativeBinary"`
 	HasSubprocess   bool          `json:"hasSubprocess"`
 	Findings        []RiskFinding `json:"findings,omitempty"`
@@ -191,33 +227,55 @@ type RiskReport struct {
 }
 
 // PackageManifest describes one curated mpv plugin, shader, font pack, or L3 extension.
+// Author source manifests declare only ID (no redundant namespace/slug) and MUST NOT declare capabilities.
+// Compiled index.v1.json entries carry machine-audited Capabilities & Provenance.
 type PackageManifest struct {
-	SchemaVersion    int                    `json:"schemaVersion,omitempty"` // 1
-	ID               string                 `json:"id"`                      // "<namespace>/<slug>"
-	Namespace        string                 `json:"namespace"`
-	Slug             string                 `json:"slug"`
-	Name             string                 `json:"name"`
-	Summary          string                 `json:"summary"`
-	L10n             map[string]PackageL10n `json:"l10n,omitempty"`
-	Category         string                 `json:"category"` // ui | script | shader | font | extension
-	Version          string                 `json:"version"`  // SemVer 2.0.0
-	MinMpvVersion    string                 `json:"minMpvVersion,omitempty"`
-	MinMpvhubVersion string                 `json:"minMpvhubVersion,omitempty"`
-	Homepage         string                 `json:"homepage,omitempty"`
-	License          string                 `json:"license,omitempty"`
-	Provides         []string               `json:"provides,omitempty"`   // e.g. ["slot:osc"]
-	Requires         []string               `json:"requires,omitempty"`   // "<ns>/<slug>" or "<ns>/<slug>>=X.Y.Z"
-	Recommends       []string               `json:"recommends,omitempty"` // soft optional recommendations
-	SystemDeps       []string               `json:"systemDeps,omitempty"` // optional external CLI tools checked via PATH (read-only warning)
-	Artifacts        []ArtifactSpec         `json:"artifacts"`
-	MpvConfPatches   map[string]string      `json:"mpvConfPatches,omitempty"`
-	Shaders          []mpvconf.ShaderEntry  `json:"shaders,omitempty"`
-	InputBindings    []mpvconf.InputBinding `json:"inputBindings,omitempty"`
-	ScriptOptsName   string                 `json:"scriptOptsName,omitempty"`
-	OptionsSchema    []OptionSchemaField    `json:"optionsSchema,omitempty"`
-	RiskBadges       []string               `json:"riskBadges,omitempty"`
-	RiskFindings     []RiskFinding          `json:"riskFindings,omitempty"`
-	Extension        *ExtensionSpec         `json:"extension,omitempty"`
+	SchemaVersion    int                        `json:"schemaVersion,omitempty"` // 1
+	ID               string                     `json:"id"`                      // "<namespace>/<slug>"
+	Name             string                     `json:"name"`
+	Summary          string                     `json:"summary"`
+	L10n             map[string]PackageL10n     `json:"l10n,omitempty"`
+	Category         string                     `json:"category"` // ui | script | shader | font | extension
+	Version          string                     `json:"version"`  // SemVer 2.0.0 (snapshots: 0.0.YYYYMMDD[+<sha>])
+	MinMpvVersion    string                     `json:"minMpvVersion,omitempty"`
+	MinMpvhubVersion string                     `json:"minMpvhubVersion,omitempty"`
+	Homepage         string                     `json:"homepage,omitempty"`
+	License          string                     `json:"license,omitempty"`
+	Provides         []string                   `json:"provides,omitempty"`   // e.g. ["slot:osc"]
+	Requires         []string                   `json:"requires,omitempty"`   // "<ns>/<slug> [<semver-range>]" or "slot:<name>"
+	Conflicts        []string                   `json:"conflicts,omitempty"`  // "<ns>/<slug> [<semver-range>]"
+	Recommends       []string                   `json:"recommends,omitempty"` // soft optional recommendations
+	SystemDeps       []string                   `json:"systemDeps,omitempty"` // optional external CLI tools checked via PATH
+	Artifacts        []ArtifactSpec             `json:"artifacts"`
+	MpvConfPatches   map[string]string          `json:"mpvConfPatches,omitempty"`
+	Shaders          []mpvconf.ShaderEntry      `json:"shaders,omitempty"`
+	ShaderPresets    []mpvconf.ShaderPreset     `json:"shaderPresets,omitempty"`
+	InputBindings    []mpvconf.InputBinding     `json:"inputBindings,omitempty"`
+	OSOverrides      map[string]OSOverrideBlock `json:"osOverrides,omitempty"`
+	ScriptOptsName   string                     `json:"scriptOptsName,omitempty"`
+	OptionGroups     []OptionGroup              `json:"optionGroups,omitempty"`
+	OptionsSchema    []OptionSchemaField        `json:"optionsSchema,omitempty"`
+	Extension        *ExtensionSpec             `json:"extension,omitempty"`
+	Provenance       *ProvenanceSpec            `json:"provenance,omitempty"`
+	// Compiled index fields (populated exclusively by mpvhub-regtool scan / build-index.py; forbidden in source manifest.yaml):
+	Capabilities []string      `json:"capabilities,omitempty"`
+	ScanFindings []RiskFinding `json:"scanFindings,omitempty"`
+}
+
+// Namespace derives the package namespace directly from ID (<namespace>/<slug>).
+func (p PackageManifest) Namespace() string {
+	if idx := strings.IndexByte(p.ID, '/'); idx > 0 {
+		return p.ID[:idx]
+	}
+	return ""
+}
+
+// Slug derives the package slug directly from ID (<namespace>/<slug>).
+func (p PackageManifest) Slug() string {
+	if idx := strings.IndexByte(p.ID, '/'); idx >= 0 && idx+1 < len(p.ID) {
+		return p.ID[idx+1:]
+	}
+	return ""
 }
 
 // RecipeSpec describes an OS/capability-aware curated starter bundle.
@@ -230,6 +288,7 @@ type RecipeSpec struct {
 	Packages           []string                     `json:"packages"`
 	Options            map[string]string            `json:"options,omitempty"`
 	OSOptions          map[string]map[string]string `json:"osOptions,omitempty"`
+	ShaderPresets      map[string]string            `json:"shaderPresets,omitempty"`
 	ScriptOptsDefaults map[string]map[string]string `json:"scriptOptsDefaults,omitempty"`
 }
 
@@ -260,12 +319,16 @@ type LockedPackage struct {
 	InstallReason  string                 `json:"installReason"` // explicit | dependency | recipe
 	RequiredBy     []string               `json:"requiredBy,omitempty"`
 	Provides       []string               `json:"provides,omitempty"`
+	Conflicts      []string               `json:"conflicts,omitempty"`
 	SystemDeps     []string               `json:"systemDeps,omitempty"`
+	Capabilities   []string               `json:"capabilities,omitempty"`
 	Files          []OwnedFile            `json:"files"`
 	MpvConfPatches map[string]string      `json:"mpvConfPatches,omitempty"`
 	Shaders        []mpvconf.ShaderEntry  `json:"shaders,omitempty"`
+	ShaderPresets  []mpvconf.ShaderPreset `json:"shaderPresets,omitempty"`
 	InputBindings  []mpvconf.InputBinding `json:"inputBindings,omitempty"`
 	ScriptOptsName string                 `json:"scriptOptsName,omitempty"`
+	OptionGroups   []OptionGroup          `json:"optionGroups,omitempty"`
 	OptionsSchema  []OptionSchemaField    `json:"optionsSchema,omitempty"`
 	Extension      *ExtensionSpec         `json:"extension,omitempty"`
 	DisabledDir    string                 `json:"disabledDir,omitempty"`

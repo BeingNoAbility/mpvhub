@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: observeroftime/clipshot
-namespace: observeroftime
-slug: clipshot
 name: clipshot
 summary: Copy current frame screenshot directly to OS clipboard
 l10n:
@@ -13,5 +11,3 @@ version: 1.0.0
 homepage: https://github.com/ObserverOfTime/mpv-scripts
 license: MIT
 artifacts: []
-riskBadges:
-- subprocess-network

@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: po5/thumbfast
-namespace: po5
-slug: thumbfast
 name: thumbfast
 summary: High-performance on-the-fly thumbnailer script for mpv
 l10n:
@@ -49,5 +47,3 @@ optionsSchema:
     zh-CN:
       label: 网络/SMB 路径启用缩略图
 artifacts: []
-riskBadges:
-- subprocess-network

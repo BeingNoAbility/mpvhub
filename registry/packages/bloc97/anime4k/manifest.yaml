@@ -1,33 +1,90 @@
 schemaVersion: 1
 id: bloc97/anime4k
-namespace: bloc97
-slug: anime4k
 name: Anime4K v4
-summary: High-quality real-time anime upscaling GLSL shaders
+summary: High-quality real-time anime upscaling GLSL shaders with multi-mode presets
 l10n:
   zh-CN:
     name: Anime4K 动漫实时超分着色器
-    summary: 1080p 番剧实时 4K 线条锐化与去模糊着色器
+    summary: 支持 Mode A / B / C 多档预设切换的 1080p 番剧实时 4K 线条锐化与去模糊着色器
 category: shader
 version: 4.0.1
 homepage: https://github.com/bloc97/Anime4K
 license: MIT
-shaders:
-- path: ~~/shaders/anime4k/Anime4K_Clamp_Highlights.glsl
-  stage: pre-scale
-  order: 10
-- path: ~~/shaders/anime4k/Anime4K_Restore_CNN_M.glsl
-  stage: luma-upscale
-  order: 20
-- path: ~~/shaders/anime4k/Anime4K_Upscale_CNN_x2_M.glsl
-  stage: luma-upscale
-  order: 30
-- path: ~~/shaders/anime4k/Anime4K_AutoDownscalePre_x2.glsl
-  stage: post-scale
-  order: 40
-- path: ~~/shaders/anime4k/Anime4K_Upscale_CNN_x2_S.glsl
-  stage: post-scale
-  order: 50
+shaderPresets:
+- id: mode-a
+  label: Mode A (Restore + Upscale)
+  default: true
+  l10n:
+    zh-CN:
+      label: 模式 A（新番修复 + 超分）
+  when:
+    maxHeight: 1080
+  shaders:
+  - path: ~~/shaders/anime4k/Anime4K_Clamp_Highlights.glsl
+    stage: pre-scale
+    order: 10
+  - path: ~~/shaders/anime4k/Anime4K_Restore_CNN_M.glsl
+    stage: pre-scale
+    order: 20
+  - path: ~~/shaders/anime4k/Anime4K_Upscale_CNN_x2_M.glsl
+    stage: luma-upscale
+    order: 10
+  - path: ~~/shaders/anime4k/Anime4K_AutoDownscalePre_x2.glsl
+    stage: post-scale
+    order: 10
+  - path: ~~/shaders/anime4k/Anime4K_AutoDownscalePre_x4.glsl
+    stage: post-scale
+    order: 20
+  - path: ~~/shaders/anime4k/Anime4K_Upscale_CNN_x2_S.glsl
+    stage: post-scale
+    order: 30
+- id: mode-b
+  label: Mode B (720p Soft Restore)
+  l10n:
+    zh-CN:
+      label: 模式 B（720p 柔和修复）
+  when:
+    maxHeight: 1080
+  shaders:
+  - path: ~~/shaders/anime4k/Anime4K_Clamp_Highlights.glsl
+    stage: pre-scale
+    order: 10
+  - path: ~~/shaders/anime4k/Anime4K_Restore_CNN_Soft_M.glsl
+    stage: pre-scale
+    order: 20
+  - path: ~~/shaders/anime4k/Anime4K_Upscale_CNN_x2_M.glsl
+    stage: luma-upscale
+    order: 10
+  - path: ~~/shaders/anime4k/Anime4K_AutoDownscalePre_x2.glsl
+    stage: post-scale
+    order: 10
+  - path: ~~/shaders/anime4k/Anime4K_AutoDownscalePre_x4.glsl
+    stage: post-scale
+    order: 20
+  - path: ~~/shaders/anime4k/Anime4K_Upscale_CNN_x2_S.glsl
+    stage: post-scale
+    order: 30
+- id: mode-c
+  label: Mode C (Clean Upscale Only)
+  l10n:
+    zh-CN:
+      label: 模式 C（纯净高码率仅超分）
+  when:
+    maxHeight: 1080
+  shaders:
+  - path: ~~/shaders/anime4k/Anime4K_Clamp_Highlights.glsl
+    stage: pre-scale
+    order: 10
+  - path: ~~/shaders/anime4k/Anime4K_Upscale_Denoise_CNN_x2_M.glsl
+    stage: luma-upscale
+    order: 10
+  - path: ~~/shaders/anime4k/Anime4K_AutoDownscalePre_x2.glsl
+    stage: post-scale
+    order: 10
+  - path: ~~/shaders/anime4k/Anime4K_AutoDownscalePre_x4.glsl
+    stage: post-scale
+    order: 20
+  - path: ~~/shaders/anime4k/Anime4K_Upscale_CNN_x2_S.glsl
+    stage: post-scale
+    order: 30
 artifacts: []
-riskBadges:
-- pure-script

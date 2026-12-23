@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: occivink/seek-to
-namespace: occivink
-slug: seek-to
 name: seek-to
 summary: Jump directly to HH:MM:SS timestamp
 l10n:
@@ -13,5 +11,3 @@ version: 1.0.0
 homepage: https://github.com/occivink/mpv-scripts
 license: Unlicense
 artifacts: []
-riskBadges:
-- pure-script

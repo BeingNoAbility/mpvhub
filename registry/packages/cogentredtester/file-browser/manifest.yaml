@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: cogentredtester/file-browser
-namespace: cogentredtester
-slug: file-browser
 name: file-browser
 summary: Browse local & remote directories inside mpv
 l10n:
@@ -16,5 +14,3 @@ provides:
 - slot:media-browser
 scriptOptsName: file_browser
 artifacts: []
-riskBadges:
-- pure-script

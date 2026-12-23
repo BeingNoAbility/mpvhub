@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: mpvhub/stream-reload
-namespace: mpvhub
-slug: stream-reload
 name: Auto Stream Reconnect
 summary: Automatically reconnect and resume playback when NAS, WebDAV, or HTTP streams stall or drop
 l10n:
@@ -125,5 +123,3 @@ optionsSchema:
     zh-CN:
       label: OSD 提示高亮色
 artifacts: []
-riskBadges:
-- pure-script

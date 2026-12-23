@@ -1,16 +1,19 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { adminGet, adminPost } from './api';
 import { DiffView } from './DiffView';
-import { pickLocalizedField, pickOptionChoiceLabel, translate, useI18n } from '../i18n';
+import { pickLocalizedField, translate, useI18n } from '../i18n';
 import { useUiMode } from './uiMode';
 import { CategoryIcon, IconShield } from '../shared/Icons';
-import { ToggleSwitch } from '../shared/Controls';
+import { FormRenderer } from '../shared/FormRenderer';
 import {
-  normalizeOptionChoice,
+  eventToMpvKey,
+  normalizeKeyToken,
   type CASConflictPayload,
+  type FieldGroupSpec,
   type FileRevision,
-  type OptionChoice,
-  type SecretFieldState,
+  type ShaderEntry,
+  type ShaderPreset,
+  type UnifiedFieldSpec,
 } from '../shared/types';
 
 const CATEGORY_ORDER: Record<string, number> = {
@@ -83,6 +86,9 @@ interface BindingConflict {
 
 interface ResolvedPluginBinding {
   pluginId: string;
+  source?: 'input-binding' | 'script-opt';
+  optionKey?: string;
+  scriptOptsName?: string;
   command: string;
   defaultKey: string;
   effectiveKey: string;
@@ -95,7 +101,7 @@ interface ResolvedPluginBinding {
 }
 
 interface KeybindingsResponse {
-  packageId: string;
+  packageId?: string;
   bindings: ResolvedPluginBinding[];
   occupied: Record<string, BindingConflict[]>;
   inputConfDiff?: string;
@@ -126,15 +132,26 @@ interface ExtensionSpec {
   configMode?: string;
 }
 
-interface ShaderEntry {
-  path: string;
-  stage: string;
-  order?: number;
+interface ScanFinding {
+  file: string;
+  line?: number;
+  rule: string;
+  capability: string;
+  snippet?: string;
+}
+
+interface PackageProvenance {
+  sourceRepo: string;
+  sourceCommit: string;
+  sourceTag?: string;
+  builtBy: string;
+  attestationUrl?: string;
 }
 
 interface ArtifactSpec {
   os?: string;
   arch?: string;
+  format?: string;
   url?: string;
   sha256?: string;
 }
@@ -142,8 +159,6 @@ interface ArtifactSpec {
 interface PackageManifest {
   schemaVersion?: number;
   id: string;
-  namespace: string;
-  slug: string;
   name: string;
   summary: string;
   l10n?: Record<string, PackageL10n>;
@@ -155,10 +170,14 @@ interface PackageManifest {
   minMpvhubVersion?: string;
   provides?: string[];
   requires?: string[];
+  conflicts?: string[];
   recommends?: string[];
   shaders?: ShaderEntry[];
+  shaderPresets?: ShaderPreset[];
   scriptOptsName?: string;
-  riskBadges?: string[];
+  capabilities?: string[];
+  scanFindings?: ScanFinding[];
+  provenance?: PackageProvenance;
   extension?: ExtensionSpec;
   artifacts?: ArtifactSpec[];
 }
@@ -172,6 +191,7 @@ interface RecipeSpec {
   options?: Record<string, string>;
   osOptions?: Record<string, Record<string, string>>;
   scriptOptsDefaults?: Record<string, Record<string, string>>;
+  shaderPresets?: Record<string, string>;
 }
 
 interface OwnedFile {
@@ -188,6 +208,9 @@ interface LockedPackage {
   installReason: string;
   requiredBy?: string[];
   provides?: string[];
+  capabilities?: string[];
+  shaders?: ShaderEntry[];
+  shaderPresets?: ShaderPreset[];
   files: OwnedFile[];
   scriptOptsName?: string;
   extension?: ExtensionSpec;
@@ -219,6 +242,7 @@ interface StoreIndexResponse {
   fetchError?: string;
   stateWarning?: string;
   lockfile: Lockfile;
+  shaderPresets?: Record<string, string>;
   os: string;
   arch: string;
   configDir: string;
@@ -231,7 +255,7 @@ interface ChangeAction {
   oldVersion?: string;
   reason: string;
   slot?: string;
-  riskBadges?: string[];
+  capabilities?: string[];
   gatekeeperNotice?: string;
 }
 
@@ -239,9 +263,10 @@ interface ChangePlan {
   actions: ChangeAction[];
   recipeId?: string;
   managedOptions?: Record<string, string>;
+  shaderPresets?: Record<string, string>;
   warnings?: string[];
   recommendations?: string[];
-  riskBadges?: string[];
+  capabilities?: string[];
   hasNativeBinary: boolean;
 }
 
@@ -255,31 +280,14 @@ interface PlanResponse {
   scriptOptsDiffs?: ScriptOptsDiff[];
 }
 
-interface ScriptOptField {
-  key: string;
-  label: string;
-  description?: string;
-  placeholder?: string;
-  type: string; // bool | number | range | string | secret | color | select
-  value: string;
-  default?: string;
-  source: string;
-  options?: (string | OptionChoice)[];
-  min?: number;
-  max?: number;
-  step?: number;
-  unit?: string;
-  secretState?: SecretFieldState;
-  l10n?: Record<string, OptionL10n>;
-}
-
 interface ScriptOptsForm {
   packageId: string;
   scriptOptsName: string;
   confPath: string;
   fileRevision: FileRevision;
   hasSecrets?: boolean;
-  fields: ScriptOptField[];
+  groups?: FieldGroupSpec[];
+  fields: (UnifiedFieldSpec & { value: string })[];
   liveUpdatedWindows?: number;
   secretSavedRequiresRestart?: boolean;
 }
@@ -313,63 +321,35 @@ function pickRecipeText(rec: RecipeSpec, locale: string): { name: string; descri
   };
 }
 
-function pickOptText(f: ScriptOptField, locale: string): { label: string; description?: string; placeholder?: string } {
-  return {
-    label: pickLocalizedField(f.label, f.l10n, 'label', locale),
-    description: f.description ? pickLocalizedField(f.description, f.l10n, 'description', locale) : undefined,
-    placeholder: f.placeholder ? pickLocalizedField(f.placeholder, f.l10n, 'placeholder', locale) : undefined,
-  };
-}
-
-function normalizeKeyToken(k: string): string {
-  const raw = k.trim();
-  if (!raw) return '';
-  const parts = raw.split('+').map((s) => s.trim().toLowerCase()).filter(Boolean);
-  if (parts.length <= 1) return raw.toLowerCase();
-  const last = parts[parts.length - 1];
-  const mods = parts.slice(0, -1).sort();
-  return [...mods, last].join('+');
-}
-
-function eventToMpvKey(ev: KeyboardEvent): string | null {
-  if (ev.key === 'Escape') return '__CANCEL__';
-  if (['Control', 'Alt', 'Shift', 'Meta', 'Dead', 'Unidentified'].includes(ev.key)) return null;
-  const mods: string[] = [];
-  if (ev.ctrlKey) mods.push('Ctrl');
-  if (ev.altKey) mods.push('Alt');
-  if (ev.shiftKey) mods.push('Shift');
-  if (ev.metaKey) mods.push('Meta');
-  const special: Record<string, string> = {
-    ' ': 'SPACE',
-    ArrowRight: 'RIGHT',
-    ArrowLeft: 'LEFT',
-    ArrowUp: 'UP',
-    ArrowDown: 'DOWN',
-    Enter: 'ENTER',
-    Tab: 'TAB',
-    Backspace: 'BS',
-    Delete: 'DEL',
-    Home: 'HOME',
-    End: 'END',
-    PageUp: 'PGUP',
-    PageDown: 'PGDWN',
-    Insert: 'INS',
-  };
-  let key = special[ev.key] || '';
-  if (!key) {
-    if (/^F([1-9]|1[0-2])$/.test(ev.key)) {
-      key = ev.key;
-    } else if (ev.code.startsWith('Key') && ev.code.length === 4) {
-      key = ev.code[3].toLowerCase();
-    } else if (ev.code.startsWith('Digit') && ev.code.length === 6) {
-      key = ev.code[5];
-    } else if (ev.key.length === 1 && !/[\s#;]/.test(ev.key)) {
-      key = ev.key;
-    } else {
-      return null;
-    }
+function capabilityLabel(cap: string): { text: string; cls: string } {
+  switch (cap) {
+    case 'native-binary':
+      return { text: translate('store.capNativeBinary'), cls: 'badge err' };
+    case 'dynamic-code':
+      return { text: translate('store.capDynamicCode'), cls: 'badge err' };
+    case 'subprocess':
+      return { text: translate('store.capSubprocess'), cls: 'badge warn' };
+    case 'network':
+      return { text: translate('store.capNetwork'), cls: 'badge warn' };
+    case 'fs-write':
+      return { text: translate('store.capFsWrite'), cls: 'badge warn' };
+    default:
+      return { text: cap, cls: 'badge' };
   }
-  return mods.length > 0 ? `${mods.join('+')}+${key}` : key;
+}
+
+function defaultPresetForLocked(lp: LockedPackage): string {
+  if (lp.shaderPresets && lp.shaderPresets.length > 0) {
+    const def = lp.shaderPresets.find((p) => p.default) || lp.shaderPresets[0];
+    return def.id;
+  }
+  return 'default';
+}
+
+function pkgHasShaderWhen(lp: LockedPackage): boolean {
+  if (lp.shaders?.some((s) => Boolean(s.when))) return true;
+  if (lp.shaderPresets?.some((p) => Boolean(p.when) || p.shaders.some((s) => Boolean(s.when)))) return true;
+  return false;
 }
 
 function cleanBindingLabel(b: ResolvedPluginBinding, locale: string): string {
@@ -393,26 +373,6 @@ function isNewerSemVer(candidate: string, installed: string): boolean {
   if (!a.pre && b.pre) return true;
   if (a.pre && !b.pre) return false;
   return a.pre > b.pre;
-}
-
-function normalizeColorHex(v: string): string {
-  const s = v.trim();
-  if (/^#[0-9a-fA-F]{6}$/.test(s)) return s;
-  if (/^#[0-9a-fA-F]{8}$/.test(s)) return s.slice(0, 7);
-  return '#ffffff';
-}
-
-function riskLabel(badge: string): { text: string; cls: string } {
-  switch (badge) {
-    case 'native-binary':
-      return { text: translate('store.riskBinary'), cls: 'badge err' };
-    case 'native-lib':
-      return { text: translate('store.riskLib'), cls: 'badge warn' };
-    case 'subprocess-network':
-      return { text: translate('store.riskSubproc'), cls: 'badge warn' };
-    default:
-      return { text: translate('store.riskPure'), cls: 'badge ok' };
-  }
 }
 
 function actionLabel(kind: ChangeAction['kind']): { text: string; cls: string } {
@@ -494,6 +454,8 @@ export default function StorePanel({
   const [kbDraft, setKbDraft] = useState<Record<string, { key: string; disabled: boolean }>>({});
   const [recordingCmd, setRecordingCmd] = useState<string | null>(null);
   const [kbPreviewDiff, setKbPreviewDiff] = useState<string | null>(null);
+  const [globalKb, setGlobalKb] = useState<KeybindingsResponse | null>(null);
+  const [shaderActiveMap, setShaderActiveMap] = useState<Record<string, string>>({});
 
   // Add Tap form
   const [tapForm, setTapForm] = useState({
@@ -512,6 +474,7 @@ export default function StorePanel({
       const qs = `tap=${encodeURIComponent(targetTap)}${forceRefresh ? '&refresh=1' : ''}`;
       const res = await adminGet<StoreIndexResponse>(`/api/admin/store/index?${qs}`);
       setData(res);
+      setShaderActiveMap(res.shaderPresets || {});
     } catch (e) {
       setErrMsg((e as Error).message || t('store.loadErr'));
     } finally {
@@ -575,7 +538,7 @@ export default function StorePanel({
     const catRank = (p: PackageManifest) => CATEGORY_ORDER[p.category] ?? 5;
     const subRank = (p: PackageManifest) => {
       if ((p.provides || []).includes('slot:osc')) return 0;
-      if (p.namespace === 'mpvhub') return 1;
+      if (p.id.startsWith('mpvhub/')) return 1;
       return 2;
     };
     return [...list].sort((a, b) => (
@@ -617,6 +580,42 @@ export default function StorePanel({
       await loadIndex(tapId);
     } catch (e) {
       setErrMsg((e as Error).message || t('store.applyErr'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const switchShaderPreset = async (packageId: string, presetId: string) => {
+    setBusy(true);
+    setErrMsg('');
+    setOkMsg('');
+    try {
+      const res = await adminPost<{ ok: boolean; active: Record<string, string>; liveUpdatedWindows?: number }>(
+        '/api/admin/store/shader-presets',
+        { packageId, presetId },
+      );
+      setShaderActiveMap(res.active || {});
+      const n = res.liveUpdatedWindows || 0;
+      setOkMsg(n > 0 ? t('store.shaderSavedLive', { n }) : t('store.shaderSavedOffline'));
+    } catch (e) {
+      setErrMsg((e as Error).message || t('store.applyErr'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openGlobalKeybindings = async () => {
+    if (globalKb) {
+      setGlobalKb(null);
+      return;
+    }
+    setBusy(true);
+    setErrMsg('');
+    try {
+      const res = await adminGet<KeybindingsResponse>('/api/admin/store/keybindings');
+      setGlobalKb(res);
+    } catch (e) {
+      setErrMsg((e as Error).message || t('store.optLoadErr'));
     } finally {
       setBusy(false);
     }
@@ -1017,8 +1016,7 @@ export default function StorePanel({
                     ? t('store.pendingRelease')
                     : t('store.unsupportedPlatform', { os: data?.os || 'os', arch: data?.arch || 'arch' });
                 const loc = pickPkgText(pkg, locale);
-                // Keep Simple-mode browsing grid calm (full helper/network disclosure ALWAYS shown in Install Confirm Modal!)
-                const highRiskBadges = (pkg.riskBadges || []).filter((b) => b !== 'pure-script');
+                const caps = pkg.capabilities || [];
                 return (
                   <div key={pkg.id} class="card stack" style={{ justifyContent: 'space-between', gap: '12px' }}>
                     <div class="stack" style={{ gap: '8px' }}>
@@ -1037,23 +1035,29 @@ export default function StorePanel({
                         <span class="small muted" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>v{pkg.version}</span>
                       </div>
                       <div class="small muted" style={{ color: 'var(--text)', opacity: 0.86 }}>{loc.summary}</div>
-                      {isPro && (highRiskBadges.length > 0 || pkg.extension || (pkg.provides?.length || 0) > 0 || (pkg.shaders?.length || 0) > 0) && (
+                      {isPro && (caps.length > 0 || pkg.extension || (pkg.provides?.length || 0) > 0 || (pkg.shaders?.length || 0) > 0 || (pkg.shaderPresets?.length || 0) > 0) && (
                         <div class="row" style={{ gap: '5px', flexWrap: 'wrap' }}>
-                          {highRiskBadges.map((b) => {
-                            const r = riskLabel(b);
-                            return <span key={b} class={r.cls}>{r.text}</span>;
+                          {caps.length === 0 && <span class="badge ok">{t('store.capPure')}</span>}
+                          {caps.map((c) => {
+                            const r = capabilityLabel(c);
+                            return <span key={c} class={r.cls}>{r.text}</span>;
                           })}
                           {pkg.extension && <span class="badge accent">L3 {pkg.extension.protocol}</span>}
                           {(pkg.provides || []).map((slot) => (
                             <span key={slot} class="badge">{slot}</span>
                           ))}
-                          {(pkg.shaders || []).map((sh) => (
+                          {pkg.shaderPresets && pkg.shaderPresets.length > 0 ? (
+                            <span class="badge">{pkg.shaderPresets.length} presets</span>
+                          ) : (pkg.shaders || []).map((sh) => (
                             <span key={sh.path} class="badge">{sh.stage}</span>
                           ))}
                         </div>
                       )}
                       {isPro && pkg.requires && pkg.requires.length > 0 && (
                         <div class="small muted">{t('store.requires', { list: pkg.requires.join(', ') })}</div>
+                      )}
+                      {isPro && pkg.conflicts && pkg.conflicts.length > 0 && (
+                        <div class="small muted">{t('store.conflicts', { list: pkg.conflicts.join(', ') })}</div>
                       )}
                       {isPro && pkg.recommends && pkg.recommends.length > 0 && (
                         <div class="small muted">{t('store.recommends', { list: pkg.recommends.join(', ') })}</div>
@@ -1086,7 +1090,7 @@ export default function StorePanel({
                           ) : (
                             <>
                               <span class="badge">{unavailableLabel}</span>
-                              {pkg.homepage && (
+                              {pkg.homepage && /^https?:\/\//i.test(pkg.homepage) && (
                                 <a
                                   href={pkg.homepage}
                                   target="_blank"
@@ -1275,56 +1279,151 @@ export default function StorePanel({
         </div>
       )}
 
-      {/* Sub-tab 3: Installed & L1/L2 Script-Opts */}
+      {/* Sub-tab 3: Installed, Shader Presets & Unified L1/L2 Script-Opts */}
       {effectiveSubTab === 'installed' && (
         <div class="stack">
           <div class="card stack">
-            <h3 style={{ margin: 0 }}>{t('store.installedHeading', { count: installedList.length })}</h3>
+            <div class="row between">
+              <h3 style={{ margin: 0 }}>{t('store.installedHeading', { count: installedList.length })}</h3>
+              {installedList.length > 0 && (
+                <button type="button" disabled={busy} onClick={() => void openGlobalKeybindings()}>
+                  {globalKb ? t('common.close') : t('store.kbGlobalBtn')}
+                </button>
+              )}
+            </div>
+
+            {globalKb && (
+              <div class="card inset stack" style={{ gap: '8px' }}>
+                <strong class="small">{t('store.kbGlobalTitle')}</strong>
+                {(globalKb.bindings || []).length === 0 ? (
+                  <div class="small muted">{t('store.kbEmpty')}</div>
+                ) : (
+                  (globalKb.bindings || []).map((b, idx) => {
+                    const pkgMeta = pkgById[b.pluginId];
+                    const ownerLabel = (!isPro && pkgMeta) ? pickPkgText(pkgMeta, locale).name : b.pluginId;
+                    return (
+                      <div key={`${b.pluginId}:${b.command}:${idx}`} class="stack" style={{ padding: '6px 0', borderBottom: '1px solid var(--border)', gap: '4px' }}>
+                        <div class="row between" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                          <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                            <code class="badge" style={{ fontFamily: 'monospace' }}>{b.disabled ? '—' : b.effectiveKey}</code>
+                            <strong>{cleanBindingLabel(b, locale)}</strong>
+                            <span class="small muted">({ownerLabel})</span>
+                            <span class="badge">{b.source === 'script-opt' ? t('store.kbSourceOpt') : t('store.kbSourceInput')}</span>
+                            {b.mode === 'hold' && <span class="badge ok">{t('store.kbHoldBadge')}</span>}
+                          </div>
+                          <button type="button" class="small" onClick={() => { setGlobalKb(null); void openScriptOpts(b.pluginId); }}>
+                            {t('store.kbEditPkg')}
+                          </button>
+                        </div>
+                        {b.conflicts && b.conflicts.length > 0 && (
+                          <div class="banner err small" style={{ padding: '4px 8px' }}>
+                            {b.conflicts.map((c, ci) => (
+                              <div key={ci}>
+                                {c.source === 'user-input-conf'
+                                  ? t('store.kbConflictUser', { cmd: c.command || '' })
+                                  : t('store.kbConflictPlugin', { owner: c.owner })}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+
             {installedList.length === 0 ? (
               <div class="muted small">{isPro ? t('store.installedEmpty') : t('store.simpleInstalledEmpty')}</div>
             ) : (
               installedList.map((lp) => {
                 const pkgMeta = pkgById[lp.id];
                 const displayLabel = (!isPro && pkgMeta) ? pickPkgText(pkgMeta, locale).name : lp.id;
+                const hasShaders = Boolean((lp.shaders && lp.shaders.length > 0) || (lp.shaderPresets && lp.shaderPresets.length > 0));
+                const activePreset = shaderActiveMap[lp.id] || defaultPresetForLocked(lp);
+                const shaderChoices: Array<{ id: string; label: string }> = hasShaders
+                  ? [
+                    { id: 'off', label: t('store.shaderOff') },
+                    ...(lp.shaderPresets && lp.shaderPresets.length > 0
+                      ? lp.shaderPresets.map((p) => ({ id: p.id, label: pickLocalizedField(p.label, p.l10n, 'label', locale) }))
+                      : [{ id: 'default', label: t('store.shaderDefault') }]),
+                  ]
+                  : [];
                 return (
-                  <div key={lp.id} class="card inset row between">
-                    <div class="stack" style={{ gap: '4px' }}>
+                  <div key={lp.id} class="card inset stack" style={{ gap: '8px' }}>
+                    <div class="row between" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                      <div class="stack" style={{ gap: '4px' }}>
+                        <div class="row">
+                          {pkgMeta && <CategoryIcon category={pkgMeta.category} size={15} />}
+                          <strong>{displayLabel}</strong>
+                          <span class="small muted">v{lp.version}</span>
+                          <span class={lp.status === 'enabled' ? 'badge ok' : 'badge warn'}>
+                            {lp.status === 'enabled' ? t('common.enabled') : t('common.disabled')}
+                          </span>
+                          {isPro && <span class="badge">{lp.installReason}</span>}
+                          {isPro && lp.sourceId && <span class="badge">{lp.sourceId}</span>}
+                          {isPro && lp.extension && <span class="badge ok">L3 {lp.extension.protocol}</span>}
+                          {isPro && (lp.provides || []).map((s) => <span key={s} class="badge">{s}</span>)}
+                        </div>
+                        <div class="small muted">
+                          {isPro ? t('store.ownedFiles', { count: lp.files?.length || 0 }) : ''}
+                          {lp.requiredBy && lp.requiredBy.length > 0 ? t('store.requiredBy', { list: lp.requiredBy.join(', ') }) : ''}
+                          {lp.extension ? t('store.liveExtHint') : ''}
+                        </div>
+                      </div>
                       <div class="row">
-                        {pkgMeta && <CategoryIcon category={pkgMeta.category} size={15} />}
-                        <strong>{displayLabel}</strong>
-                        <span class="small muted">v{lp.version}</span>
-                        <span class={lp.status === 'enabled' ? 'badge ok' : 'badge warn'}>
-                          {lp.status === 'enabled' ? t('common.enabled') : t('common.disabled')}
-                        </span>
-                        {isPro && <span class="badge">{lp.installReason}</span>}
-                        {isPro && lp.sourceId && <span class="badge">{lp.sourceId}</span>}
-                        {isPro && lp.extension && <span class="badge ok">L3 {lp.extension.protocol}</span>}
-                        {isPro && (lp.provides || []).map((s) => <span key={s} class="badge">{s}</span>)}
-                      </div>
-                      <div class="small muted">
-                        {isPro ? t('store.ownedFiles', { count: lp.files?.length || 0 }) : ''}
-                        {lp.requiredBy && lp.requiredBy.length > 0 ? t('store.requiredBy', { list: lp.requiredBy.join(', ') }) : ''}
-                        {lp.extension ? t('store.liveExtHint') : ''}
+                        <button disabled={busy} onClick={() => void openScriptOpts(lp.id)}>
+                          {isPro ? t('store.btnL1L2') : t('store.simpleBtnConfig')}
+                        </button>
+                        <button
+                          disabled={busy}
+                          onClick={() => void togglePackage(lp.id, lp.status !== 'enabled')}
+                        >
+                          {lp.status === 'enabled' ? t('store.actionDisable') : t('store.actionEnable')}
+                        </button>
+                        <button
+                          class="danger"
+                          disabled={busy}
+                          onClick={() => void requestPlan({ removePackageId: lp.id }, `${t('store.actionRemove')} ${displayLabel}`)}
+                        >
+                          {t('store.actionRemove')}
+                        </button>
                       </div>
                     </div>
-                    <div class="row">
-                      <button disabled={busy} onClick={() => void openScriptOpts(lp.id)}>
-                        {isPro ? t('store.btnL1L2') : t('store.simpleBtnConfig')}
-                      </button>
-                      <button
-                        disabled={busy}
-                        onClick={() => void togglePackage(lp.id, lp.status !== 'enabled')}
-                      >
-                        {lp.status === 'enabled' ? t('store.actionDisable') : t('store.actionEnable')}
-                      </button>
-                      <button
-                        class="danger"
-                        disabled={busy}
-                        onClick={() => void requestPlan({ removePackageId: lp.id }, `${t('store.actionRemove')} ${displayLabel}`)}
-                      >
-                        {t('store.actionRemove')}
-                      </button>
-                    </div>
+
+                    {hasShaders && lp.status === 'enabled' && (
+                      <div class="row between" style={{ paddingTop: '8px', borderTop: '1px solid var(--border)', gap: '8px', flexWrap: 'wrap' }}>
+                        <div class="row small" style={{ gap: '6px' }}>
+                          <span class="muted">{t('store.shaderPresetLabel')}</span>
+                          {pkgHasShaderWhen(lp) && <span class="badge">{t('store.shaderAutoRes')}</span>}
+                        </div>
+                        {shaderChoices.length <= 4 ? (
+                          <div class="seg">
+                            {shaderChoices.map((ch) => (
+                              <button
+                                key={ch.id}
+                                type="button"
+                                disabled={busy}
+                                class={`seg-btn ${activePreset === ch.id ? 'active' : ''}`}
+                                style={{ padding: '4px 10px', fontSize: '12.5px' }}
+                                onClick={() => void switchShaderPreset(lp.id, ch.id)}
+                              >
+                                {ch.label}
+                              </button>
+                            ))}
+                          </div>
+                        ) : (
+                          <select
+                            style={{ width: 'auto', minWidth: '180px' }}
+                            disabled={busy}
+                            value={activePreset}
+                            onChange={(e) => void switchShaderPreset(lp.id, (e.target as HTMLSelectElement).value)}
+                          >
+                            {shaderChoices.map((ch) => <option key={ch.id} value={ch.id}>{ch.label}</option>)}
+                          </select>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })
@@ -1397,156 +1496,24 @@ export default function StorePanel({
                     </div>
                   )}
 
-                  <div class="stack">
-                    {(optForm.fields || []).map((f) => {
-                      const val = optDraft[f.key] ?? '';
-                      const txt = pickOptText(f, locale);
-                      const normOpts = (f.options || []).map(normalizeOptionChoice);
-                      const isClearing = Boolean(optClearSecrets[f.key]);
-                      const useSegChoice = f.type === 'select'
-                        && normOpts.length >= 2
-                        && normOpts.length <= 3
-                        && (!val || normOpts.some((o) => String(o.value) === val))
-                        && normOpts.every((o) => pickOptionChoiceLabel(o, locale).length <= 16);
-                      return (
-                        <div key={f.key} class="row between" style={{ padding: '8px 0', borderBottom: '1px solid var(--border)', gap: '12px' }}>
-                          <div style={{ flex: '1 1 260px' }}>
-                            <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-                              <strong>{txt.label}{f.unit ? ` (${f.unit})` : ''}</strong>
-                              {isPro && <code class="small muted">{f.key}</code>}
-                              {isPro && <span class="badge">{f.source}</span>}
-                              {f.type === 'secret' && (
-                                <span class={f.secretState?.configured ? 'badge ok' : 'badge'}>
-                                  {isClearing
-                                    ? t('ext.secretClearing')
-                                    : f.secretState?.configured
-                                      ? `${t('ext.secretSet')}${f.secretState.maskedHint ? ` ${f.secretState.maskedHint}` : ''}`
-                                      : t('ext.secretUnset')}
-                                </span>
-                              )}
-                            </div>
-                            {txt.description && <div class="small muted">{txt.description}</div>}
-                          </div>
-                          <div style={{ width: '260px' }}>
-                            {f.type === 'bool' ? (
-                              <ToggleSwitch
-                                checked={val === 'yes' || val === 'true'}
-                                labelOn={t('common.enabled')}
-                                labelOff={t('common.disabled')}
-                                ariaLabel={txt.label}
-                                onChange={(on) => setOptDraft({ ...optDraft, [f.key]: on ? 'yes' : 'no' })}
-                              />
-                            ) : useSegChoice ? (
-                              <div class="seg" style={{ width: '100%', display: 'flex' }}>
-                                {normOpts.map((opt) => (
-                                  <button
-                                    key={String(opt.value)}
-                                    type="button"
-                                    class={`seg-btn ${val === String(opt.value) ? 'active' : ''}`}
-                                    style={{ flex: 1, padding: '5px 8px', fontSize: '12.5px' }}
-                                    onClick={() => setOptDraft({ ...optDraft, [f.key]: String(opt.value) })}
-                                  >
-                                    {pickOptionChoiceLabel(opt, locale)}
-                                  </button>
-                                ))}
-                              </div>
-                            ) : f.type === 'select' && normOpts.length > 0 ? (
-                              <select
-                                value={val}
-                                onChange={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLSelectElement).value })}
-                              >
-                                {val && !normOpts.some((o) => String(o.value) === val) && (
-                                  <option value={val}>{t('store.optDiskVal', { val })}</option>
-                                )}
-                                {normOpts.map((opt) => (
-                                  <option key={String(opt.value)} value={String(opt.value)}>
-                                    {pickOptionChoiceLabel(opt, locale)}
-                                  </option>
-                                ))}
-                              </select>
-                            ) : f.type === 'range' ? (
-                              <div class="row" style={{ gap: '8px' }}>
-                                <input
-                                  type="range"
-                                  min={f.min ?? 0}
-                                  max={f.max ?? 100}
-                                  step={f.step ?? 1}
-                                  value={Number(val || f.default || f.min || 0)}
-                                  onInput={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value })}
-                                />
-                                <span class="badge">{val}{f.unit || ''}</span>
-                              </div>
-                            ) : f.type === 'number' ? (
-                              <input
-                                type="number"
-                                step={f.step ?? 'any'}
-                                min={f.min}
-                                max={f.max}
-                                placeholder={txt.placeholder}
-                                value={val}
-                                onInput={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value })}
-                              />
-                            ) : f.type === 'color' ? (
-                              <div class="row" style={{ gap: '6px' }}>
-                                <input
-                                  type="color"
-                                  style={{ width: '42px', padding: '2px', height: '32px' }}
-                                  value={normalizeColorHex(val || f.default || '#ffffff')}
-                                  onInput={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value })}
-                                />
-                                <input
-                                  type="text"
-                                  placeholder={txt.placeholder || '#RRGGBB'}
-                                  value={val}
-                                  onInput={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value })}
-                                />
-                              </div>
-                            ) : f.type === 'secret' ? (
-                              <div class="stack" style={{ gap: '6px' }}>
-                                <input
-                                  type="password"
-                                  autoComplete="new-password"
-                                  disabled={isClearing}
-                                  placeholder={
-                                    isClearing
-                                      ? t('ext.secretClearPlaceholder')
-                                      : f.secretState?.configured
-                                        ? t('ext.secretKeepPlaceholder')
-                                        : (txt.placeholder || t('ext.secretNewPlaceholder'))
-                                  }
-                                  value={val}
-                                  onInput={(e) => {
-                                    setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value });
-                                    if (isClearing) setOptClearSecrets({ ...optClearSecrets, [f.key]: false });
-                                  }}
-                                />
-                                {f.secretState?.configured && (
-                                  <button
-                                    type="button"
-                                    class={isClearing ? 'primary' : 'danger'}
-                                    onClick={() => {
-                                      const next = !isClearing;
-                                      setOptClearSecrets({ ...optClearSecrets, [f.key]: next });
-                                      if (next) setOptDraft({ ...optDraft, [f.key]: '' });
-                                    }}
-                                  >
-                                    {isClearing ? t('ext.secretCancelClear') : t('ext.secretClearBtn')}
-                                  </button>
-                                )}
-                              </div>
-                            ) : (
-                              <input
-                                type="text"
-                                placeholder={txt.placeholder}
-                                value={val}
-                                onInput={(e) => setOptDraft({ ...optDraft, [f.key]: (e.target as HTMLInputElement).value })}
-                              />
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                  <FormRenderer
+                    fields={optForm.fields || []}
+                    groups={optForm.groups || []}
+                    values={optDraft}
+                    valueMode="string"
+                    layout="rows"
+                    isPro={isPro}
+                    clearSecrets={optClearSecrets}
+                    occupiedKeys={kbData?.occupied}
+                    onChange={(f, nextVal) => {
+                      const str = String(nextVal ?? '');
+                      setOptDraft((prev) => ({ ...prev, [f.key]: str }));
+                    }}
+                    onToggleClearSecret={(k, next) => {
+                      setOptClearSecrets((prev) => ({ ...prev, [k]: next }));
+                      if (next) setOptDraft((prev) => ({ ...prev, [k]: '' }));
+                    }}
+                  />
 
                   {/* L0 Raw KV append (Pro only) */}
                   {isPro && (
@@ -1823,11 +1790,7 @@ export default function StorePanel({
       {pendingPlan && (() => {
         const plan = pendingPlan.resp.plan;
         const isInstallOrUpgrade = plan.actions.some((a) => a.kind === 'install' || a.kind === 'upgrade');
-        const hasHelperRisk = Boolean(
-          plan.hasNativeBinary
-          || (plan.riskBadges || []).some((b) => b !== 'pure-script')
-          || plan.actions.some((a) => (a.riskBadges || []).some((b) => b !== 'pure-script')),
-        );
+        const planCaps = plan.capabilities || [];
         return (
           <div class="modal-backdrop">
             <div class="card modal-card stack" role="dialog" aria-modal="true">
@@ -1840,10 +1803,22 @@ export default function StorePanel({
                 <button disabled={busy} onClick={() => { setPendingPlan(null); setErrMsg(''); }}>{t('common.cancel')}</button>
               </div>
 
-              {!isPro && isInstallOrUpgrade && (
-                <div class={hasHelperRisk ? 'banner info row small' : 'banner ok row small'} style={{ flexWrap: 'nowrap', alignItems: 'flex-start' }}>
-                  <IconShield size={16} />
-                  <span>{hasHelperRisk ? t('store.simpleModalHelperNotice') : t('store.simpleModalPureNotice')}</span>
+              {isInstallOrUpgrade && (
+                <div class={planCaps.length > 0 ? 'banner info stack small' : 'banner ok stack small'} style={{ gap: '6px' }}>
+                  <div class="row" style={{ gap: '8px', flexWrap: 'nowrap', alignItems: 'flex-start' }}>
+                    <IconShield size={16} />
+                    <span>{t('store.noSandboxNotice')}</span>
+                  </div>
+                  <div class="row" style={{ gap: '5px', flexWrap: 'wrap' }}>
+                    {planCaps.length === 0 ? (
+                      <span class="badge ok">{t('store.capPure')}</span>
+                    ) : (
+                      planCaps.map((c) => {
+                        const r = capabilityLabel(c);
+                        return <span key={c} class={r.cls}>{r.text}</span>;
+                      })
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1866,8 +1841,10 @@ export default function StorePanel({
                   const a = actionLabel(act.kind);
                   const pkgMeta = pkgById[act.packageId];
                   const actLabel = (!isPro && pkgMeta) ? pickPkgText(pkgMeta, locale).name : act.packageId;
+                  const actCaps = act.capabilities || pkgMeta?.capabilities || [];
+                  const findings = pkgMeta?.scanFindings || [];
                   return (
-                    <div key={`${act.packageId}-${i}`} class="card inset stack" style={{ gap: '4px', padding: '12px 14px' }}>
+                    <div key={`${act.packageId}-${i}`} class="card inset stack" style={{ gap: '6px', padding: '12px 14px' }}>
                       <div class="row between">
                         <div class="row">
                           <span class={a.cls}>{a.text}</span>
@@ -1875,15 +1852,33 @@ export default function StorePanel({
                           {act.version && <span class="small muted">v{act.version}</span>}
                           {isPro && <span class="badge">{act.reason}</span>}
                         </div>
-                        {isPro && (
-                          <div class="row">
-                            {(act.riskBadges || []).map((b) => {
-                              const r = riskLabel(b);
-                              return <span key={b} class={r.cls}>{r.text}</span>;
-                            })}
-                          </div>
-                        )}
+                        <div class="row" style={{ gap: '4px' }}>
+                          {actCaps.length === 0 && (act.kind === 'install' || act.kind === 'upgrade') ? (
+                            <span class="badge ok">{t('store.capPure')}</span>
+                          ) : actCaps.map((c) => {
+                            const r = capabilityLabel(c);
+                            return <span key={c} class={r.cls}>{r.text}</span>;
+                          })}
+                        </div>
                       </div>
+                      {isPro && pkgMeta?.provenance && (
+                        <div class="small muted">
+                          {t('store.provenanceSummary', {
+                            repo: pkgMeta.provenance.sourceRepo,
+                            commit: pkgMeta.provenance.sourceCommit.slice(0, 10),
+                          })}
+                        </div>
+                      )}
+                      {isPro && findings.length > 0 && (
+                        <details class="disclosure">
+                          <summary class="small">{t('store.scanFindingsSummary', { count: findings.length })}</summary>
+                          <div class="stack small" style={{ marginTop: '6px', gap: '3px', fontFamily: 'monospace' }}>
+                            {findings.map((fd, fi) => (
+                              <div key={fi}>[{fd.capability}] {fd.file}{fd.line ? `:${fd.line}` : ''} ({fd.rule})</div>
+                            ))}
+                          </div>
+                        </details>
+                      )}
                       {act.gatekeeperNotice && (
                         <div class="small" style={{ color: 'var(--warn-text)' }}>{act.gatekeeperNotice}</div>
                       )}

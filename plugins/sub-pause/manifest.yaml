@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: mpvhub/sub-pause
-namespace: mpvhub
-slug: sub-pause
 name: Language Listening Assistant
 summary: Auto-pause at each subtitle line, replay sentences with one key, and practice blind listening with quick subtitle peek
 l10n:
@@ -47,5 +45,3 @@ inputBindings:
     zh-CN:
       comment: 盲听时临时偷看字幕
 artifacts: []
-riskBadges:
-- pure-script

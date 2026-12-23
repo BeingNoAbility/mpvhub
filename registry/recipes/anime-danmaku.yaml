@@ -14,6 +14,8 @@ packages:
 - uvu/uvu-anime
 - mpvhub/hold-speed
 - mpvhub/chapter-skip
+shaderPresets:
+  bloc97/anime4k: mode-a
 options:
   alang: jpn,ja,chi,zh
   deband: 'yes'

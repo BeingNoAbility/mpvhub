@@ -88,6 +88,8 @@ type App struct {
 	timePos      float64
 	abState      string // off | a-set | active
 	byFile       map[string][]Bookmark
+	revision     int64
+	lastSeq      int64
 }
 
 func newApp(ipc *mpvipc.Client, cfgPath, cacheDir string) *App {
@@ -111,7 +113,12 @@ func newApp(ipc *mpvipc.Client, cfgPath, cacheDir string) *App {
 		storePath:  sp,
 		abState:    "off",
 		byFile:     byFile,
+		revision:   1,
 	}
+}
+
+func isZhLocale(r *http.Request) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("X-Mpvhub-Locale"))), "zh")
 }
 
 func (a *App) persistLocked() {
@@ -302,14 +309,14 @@ func (a *App) listNodes() []map[string]any {
 	return nodes
 }
 
-func (a *App) extState() map[string]any {
+func (a *App) extStateEnvelope() (int64, map[string]any) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	key := a.currentFile
 	if key == "" {
 		key = "__default__"
 	}
-	return map[string]any{
+	return a.revision, map[string]any{
 		"bookmarkCount": len(a.byFile[key]),
 		"abStatus":      a.abState,
 		"leadInSec":     a.cfg.LeadInSec,
@@ -443,9 +450,28 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	ipc, err := mpvipc.Connect(ctx, *socketPath)
+	// Cold-start mpv IPC retry (up to 5s exponential backoff) so startup races never abort cleanly.
+	var ipc *mpvipc.Client
+	var err error
+	ipcDeadline := time.Now().Add(5 * time.Second)
+	backoff := 100 * time.Millisecond
+	for {
+		cctx, ccancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+		ipc, err = mpvipc.Connect(cctx, *socketPath)
+		ccancel()
+		if err == nil || time.Now().After(ipcDeadline) || ctx.Err() != nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(backoff):
+		}
+		if backoff < 500*time.Millisecond {
+			backoff *= 2
+		}
+	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "mpvhub-bookmarks: ipc connect failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "mpvhub-bookmarks: ipc connect failed after retry: %v\n", err)
 		os.Exit(1)
 	}
 	defer ipc.Close()
@@ -501,11 +527,72 @@ func main() {
 		}
 	}
 
+	extDecl := runtimehub.ExtensionDecl{
+		ProtocolVersion: runtimehub.ProtocolVersionV1,
+		PluginID:        pluginID,
+		DisplayName:     "Time Bookmarks & A-B Loop",
+		ConfigFile:      configRel,
+		ConfigMode:      "0600",
+		Capabilities: runtimehub.ExtensionCapabilities{
+			AdminSchema: true, AdminTune: true, AdminSave: true, AdminAction: true,
+			CompanionManifest: true, CompanionState: true, CompanionTune: true, CompanionAction: true,
+		},
+		AllowedCompanionRoutes: []string{
+			"GET /ext/v1/companion/browse",
+			"POST /ext/v1/companion/select",
+		},
+	}
+
+	applyTune := func(w http.ResponseWriter, r *http.Request) {
+		var patch struct {
+			ClientSeq  int64    `json:"clientSeq"`
+			LeadInSec  *float64 `json:"leadInSec"`
+			AutoResume *bool    `json:"autoResume"`
+			SortOrder  *string  `json:"sortOrder"`
+		}
+		if json.NewDecoder(r.Body).Decode(&patch) != nil {
+			writeJSON(w, 400, map[string]string{"code": "invalid_json", "error": "invalid_json"})
+			return
+		}
+		app.mu.Lock()
+		if patch.ClientSeq > 0 && patch.ClientSeq <= app.lastSeq {
+			last := app.lastSeq
+			app.mu.Unlock()
+			rev, st := app.extStateEnvelope()
+			writeJSON(w, 200, map[string]any{"ok": true, "stale": true, "clientSeq": last, "revision": rev, "state": st})
+			return
+		}
+		if patch.ClientSeq > app.lastSeq {
+			app.lastSeq = patch.ClientSeq
+		}
+		if patch.LeadInSec != nil {
+			app.cfg.LeadInSec = math.Max(-5, math.Min(5, *patch.LeadInSec))
+		}
+		if patch.AutoResume != nil {
+			app.cfg.AutoResume = *patch.AutoResume
+		}
+		if patch.SortOrder != nil && (*patch.SortOrder == "time" || *patch.SortOrder == "recent") {
+			app.cfg.SortOrder = *patch.SortOrder
+		}
+		app.revision++
+		last := app.lastSeq
+		app.mu.Unlock()
+		rev, st := app.extStateEnvelope()
+		writeJSON(w, 200, map[string]any{"ok": true, "stale": false, "clientSeq": last, "revision": rev, "state": st})
+	}
+
 	mux := http.NewServeMux()
-	mux.HandleFunc("/ext/v1/ping", authMethod(http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]any{"protocolVersion": "ext-v1", "instanceId": instID, "startedAt": startedAt, "pluginId": pluginID})
+	mux.HandleFunc("/ext/v1/health", authMethod(http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, runtimehub.HealthResponse{
+			OK:              true,
+			ProtocolVersion: runtimehub.ProtocolVersionV1,
+			InstanceID:      instID,
+			StartedAt:       startedAt,
+			Extensions:      []runtimehub.ExtensionDecl{extDecl},
+		})
 	}))
 	mux.HandleFunc("/ext/v1/admin/schema", authMethod(http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
+		zh := isZhLocale(r)
 		_ = app.refreshABState(r.Context())
 		app.mu.Lock()
 		vals := map[string]any{
@@ -522,58 +609,42 @@ func main() {
 		cnt := len(app.byFile[key])
 		abSt := app.abState
 		app.mu.Unlock()
+		pick := func(z, e string) string {
+			if zh {
+				return z
+			}
+			return e
+		}
 		writeJSON(w, 200, map[string]any{
-			"protocolVersion": "ext-v1", "schemaVersion": 1, "pluginId": pluginID, "displayName": displayName,
-			"configFile": configRel, "configMode": "0600",
+			"protocolVersion": "ext-v1", "schemaVersion": 1, "pluginId": pluginID,
+			"displayName": pick(displayName, "Time Bookmarks & A-B Loop"),
+			"configFile":  configRel, "configMode": "0600",
 			"statusItems": []map[string]any{
-				{"label": "当前文件书签数", "value": fmt.Sprintf("%d 条", cnt)},
-				{"label": "A-B 循环状态", "value": abSt},
+				{"label": pick("当前文件书签数", "Bookmarks"), "value": fmt.Sprintf("%d", cnt)},
+				{"label": pick("A-B 循环状态", "A-B Loop"), "value": abSt},
 			},
 			"actions": []map[string]any{
-				{"id": "validate_sync", "label": "校验同步地址格式", "passDraftValues": true},
-				{"id": "clear_bookmarks", "label": "清空当前文件书签", "variant": "danger"},
+				{"id": "validate_sync", "label": pick("校验同步地址格式", "Validate Sync URL"), "passDraftValues": true},
+				{"id": "clear_bookmarks", "label": pick("清空当前文件书签", "Clear Current File Bookmarks"), "variant": "danger"},
 			},
 			"values":      vals,
 			"secretState": app.secretState(),
-			"groups": []map[string]any{{
-				"id": "bm-main", "title": "书签跳转与同步凭证（0600 写只保护）",
-				"fields": []map[string]any{
-					{"key": "leadInSec", "label": "跳转提前回退", "type": "range", "min": -5, "max": 5, "step": 0.5, "unit": "s", "live": true},
-					{"key": "autoResume", "label": "跳转后自动续播", "type": "bool", "live": true},
-					{"key": "sortOrder", "label": "书签排序", "type": "select", "live": true, "options": []map[string]any{
-						{"value": "time", "label": "按时间轴升序"},
-						{"value": "recent", "label": "按最近添加倒序"},
-					}},
-					{"key": "syncEndpoint", "label": "可选 WebDAV 同步地址", "type": "string", "placeholder": "https://dav.example.com/bookmarks"},
-					{"key": "syncToken", "label": "同步密钥 (Token)", "type": "secret", "description": "0600 落盘保护；留空保留磁盘原值，环境变量注入绝不落盘"},
-				},
-			}},
+			"groups": []map[string]any{
+				{"id": "bm-main", "label": pick("书签跳转与同步凭证（0600 写只保护）", "Bookmarks & Sync Credentials (0600)")},
+			},
+			"fields": []map[string]any{
+				{"key": "leadInSec", "group": "bm-main", "label": pick("跳转提前回退", "Jump Lead-In"), "type": "range", "min": -5, "max": 5, "step": 0.5, "unit": "s", "live": true},
+				{"key": "autoResume", "group": "bm-main", "label": pick("跳转后自动续播", "Auto-Resume on Jump"), "type": "bool", "live": true},
+				{"key": "sortOrder", "group": "bm-main", "label": pick("书签排序", "Sort Order"), "type": "select", "live": true, "options": []map[string]any{
+					{"value": "time", "label": pick("按时间轴升序", "By Timestamp")},
+					{"value": "recent", "label": pick("按最近添加倒序", "Newest First")},
+				}},
+				{"key": "syncEndpoint", "group": "bm-main", "label": pick("可选 WebDAV 同步地址", "Optional WebDAV Sync URL"), "type": "string", "placeholder": "https://dav.example.com/bookmarks"},
+				{"key": "syncToken", "group": "bm-main", "label": pick("同步密钥 (Token)", "Sync Token"), "type": "secret", "description": pick("0600 落盘保护；留空保留磁盘原值，环境变量注入绝不落盘", "Protected with 0600; leave blank to keep existing")},
+			},
 		})
 	}))
-	mux.HandleFunc("/ext/v1/admin/tune", authMethod(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
-		var patch struct {
-			ClientSeq  int64    `json:"clientSeq"`
-			LeadInSec  *float64 `json:"leadInSec"`
-			AutoResume *bool    `json:"autoResume"`
-			SortOrder  *string  `json:"sortOrder"`
-		}
-		if json.NewDecoder(r.Body).Decode(&patch) != nil {
-			writeJSON(w, 400, map[string]string{"code": "invalid_json", "error": "invalid_json"})
-			return
-		}
-		app.mu.Lock()
-		if patch.LeadInSec != nil {
-			app.cfg.LeadInSec = math.Max(-5, math.Min(5, *patch.LeadInSec))
-		}
-		if patch.AutoResume != nil {
-			app.cfg.AutoResume = *patch.AutoResume
-		}
-		if patch.SortOrder != nil && (*patch.SortOrder == "time" || *patch.SortOrder == "recent") {
-			app.cfg.SortOrder = *patch.SortOrder
-		}
-		app.mu.Unlock()
-		writeJSON(w, 200, map[string]any{"ok": true, "clientSeq": patch.ClientSeq, "state": app.extState()})
-	}))
+	mux.HandleFunc("/ext/v1/admin/tune", authMethod(http.MethodPost, applyTune))
 	mux.HandleFunc("/ext/v1/admin/validate", authMethod(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Values          map[string]any `json:"values"`
@@ -584,13 +655,22 @@ func main() {
 			writeJSON(w, 400, map[string]any{"valid": false, "code": "invalid_json", "error": "invalid_json"})
 			return
 		}
+		rawDisk := map[string]any{}
 		base := defaultConfig()
 		if strings.TrimSpace(req.CurrentDiskText) != "" {
+			if err := json.Unmarshal([]byte(req.CurrentDiskText), &rawDisk); err != nil {
+				writeJSON(w, 400, map[string]any{
+					"valid": false,
+					"code":  "invalid_disk_json",
+					"error": "invalid existing disk JSON: " + err.Error(),
+				})
+				return
+			}
 			if err := json.Unmarshal([]byte(req.CurrentDiskText), &base); err != nil {
 				writeJSON(w, 400, map[string]any{
 					"valid": false,
 					"code":  "invalid_disk_json",
-					"error": "现有配置文件 JSON 格式损坏，已拒绝覆盖以防丢失原密钥: " + err.Error(),
+					"error": "invalid existing disk JSON: " + err.Error(),
 				})
 				return
 			}
@@ -624,16 +704,33 @@ func main() {
 
 		fieldErrs := map[string]string{}
 		if base.LeadInSec < -5 || base.LeadInSec > 5 {
-			fieldErrs["leadInSec"] = "提前回退秒数必须在 -5 到 5 之间"
+			fieldErrs["leadInSec"] = "leadInSec must be between -5 and 5"
 		}
 		if base.SyncEndpoint != "" && !strings.HasPrefix(base.SyncEndpoint, "https://") {
-			fieldErrs["syncEndpoint"] = "同步地址必须使用 https:// 协议"
+			fieldErrs["syncEndpoint"] = "syncEndpoint must use https://"
 		}
 		if len(fieldErrs) > 0 {
-			writeJSON(w, 400, map[string]any{"valid": false, "code": "validation_failed", "error": "表单参数校验失败", "fieldErrors": fieldErrs})
+			writeJSON(w, 400, map[string]any{"valid": false, "code": "validation_failed", "error": "validation_failed", "fieldErrors": fieldErrs})
 			return
 		}
-		out, _ := json.MarshalIndent(base, "", "  ")
+		// Preserve unknown keys from currentDiskText while writing normalized known fields
+		merged := make(map[string]any, len(rawDisk)+6)
+		for k, v := range rawDisk {
+			merged[k] = v
+		}
+		normBytes, _ := json.Marshal(base)
+		var normMap map[string]any
+		_ = json.Unmarshal(normBytes, &normMap)
+		for k, v := range normMap {
+			merged[k] = v
+		}
+		if base.SyncToken == "" {
+			delete(merged, "syncToken")
+		}
+		if base.SyncEndpoint == "" {
+			delete(merged, "syncEndpoint")
+		}
+		out, _ := json.MarshalIndent(merged, "", "  ")
 		writeJSON(w, 200, map[string]any{"valid": true, "renderedText": string(append(out, '\n')), "hasSecrets": true})
 	}))
 	mux.HandleFunc("/ext/v1/admin/reload", authMethod(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
@@ -645,8 +742,10 @@ func main() {
 		}
 		app.mu.Lock()
 		app.cfg = loadConfig(p)
+		app.revision++
 		app.mu.Unlock()
-		writeJSON(w, 200, map[string]any{"ok": true, "state": app.extState()})
+		rev, st := app.extStateEnvelope()
+		writeJSON(w, 200, map[string]any{"ok": true, "revision": rev, "state": st})
 	}))
 	mux.HandleFunc("/ext/v1/admin/action", authMethod(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -662,10 +761,10 @@ func main() {
 			ep, _ := req.DraftValues["syncEndpoint"].(string)
 			ep = strings.TrimSpace(ep)
 			if ep != "" && !strings.HasPrefix(ep, "https://") {
-				writeJSON(w, 200, map[string]any{"ok": false, "message": "同步地址格式错误", "fieldErrors": map[string]string{"syncEndpoint": "必须以 https:// 开头"}})
+				writeJSON(w, 200, map[string]any{"ok": false, "message": "Invalid sync URL", "fieldErrors": map[string]string{"syncEndpoint": "Must start with https://"}})
 				return
 			}
-			writeJSON(w, 200, map[string]any{"ok": true, "message": "同步配置格式校验通过"})
+			writeJSON(w, 200, map[string]any{"ok": true, "message": "Sync endpoint format valid"})
 		case "clear_bookmarks":
 			app.mu.Lock()
 			key := app.currentFile
@@ -674,39 +773,48 @@ func main() {
 			}
 			delete(app.byFile, key)
 			app.persistLocked()
+			app.revision++
 			app.mu.Unlock()
-			writeJSON(w, 200, map[string]any{"ok": true, "message": "已清空当前文件全部书签", "refreshSchema": true})
+			writeJSON(w, 200, map[string]any{"ok": true, "message": "Cleared bookmarks for current file", "refreshSchema": true})
 		default:
 			writeJSON(w, 400, map[string]string{"code": "unknown_action", "error": "unknown_action"})
 		}
 	}))
 	mux.HandleFunc("/ext/v1/companion/manifest", authMethod(http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
+		zh := isZhLocale(r)
+		pick := func(z, e string) string {
+			if zh {
+				return z
+			}
+			return e
+		}
 		writeJSON(w, 200, map[string]any{
-			"protocolVersion": "ext-v1", "schemaVersion": 1, "pluginId": pluginID, "displayName": displayName,
-			"statusMetric": map[string]any{"label": "书签", "stateKey": "bookmarkCount", "unit": "条"},
-			"quickActions": []map[string]any{{"actionId": "add_bookmark", "onLabel": "+书签"}},
+			"protocolVersion": "ext-v1", "schemaVersion": 1, "pluginId": pluginID,
+			"displayName":  pick(displayName, "Bookmarks & A-B Loop"),
+			"statusMetric": map[string]any{"key": "bookmarkCount", "label": pick("书签", "Bookmarks")},
+			"quickActions": []map[string]any{{"actionId": "add_bookmark", "onLabel": pick("+书签", "+Mark")}},
 			"tabs": []map[string]any{
 				{
-					"id": "list", "label": "书签列表", "primitive": "browser",
+					"id": "list", "label": pick("书签列表", "Bookmarks"), "primitive": "browser",
 					"searchable": false, "initialLoad": true,
 					"browseEndpoint": "/ext/v1/companion/browse", "selectEndpoint": "/ext/v1/companion/select",
 				},
 				{
-					"id": "ctrl", "label": "A-B 与微调", "primitive": "controls",
-					"title": "书签跳转与 A-B 循环控制",
+					"id": "ctrl", "label": pick("A-B 与微调", "A-B & Controls"), "primitive": "controls",
+					"title": pick("书签跳转与 A-B 循环控制", "Bookmark Jump & A-B Loop"),
 					"metrics": []map[string]any{
-						{"label": "当前书签", "stateKey": "bookmarkCount", "unit": "条"},
-						{"label": "A-B 状态", "stateKey": "abStatus"},
+						{"key": "bookmarkCount", "label": pick("当前书签", "Bookmarks")},
+						{"key": "abStatus", "label": pick("A-B 状态", "A-B Loop")},
 					},
-					"toggles": []map[string]any{{"key": "autoResume", "onLabel": "跳转后续播：开", "offLabel": "跳转后续播：关"}},
-					"sliders": []map[string]any{{"key": "leadInSec", "label": "提前回退", "min": -5, "max": 5, "step": 0.5, "unit": "s"}},
-					"selects": []map[string]any{{"key": "sortOrder", "label": "排序方式", "options": []map[string]any{
-						{"value": "time", "label": "按时间轴"}, {"value": "recent", "label": "按最近添加"},
+					"toggles": []map[string]any{{"key": "autoResume", "onLabel": pick("跳转后续播：开", "Auto-Resume: On"), "offLabel": pick("跳转后续播：关", "Auto-Resume: Off")}},
+					"sliders": []map[string]any{{"key": "leadInSec", "label": pick("提前回退", "Lead-In"), "min": -5, "max": 5, "step": 0.5, "unit": "s"}},
+					"selects": []map[string]any{{"key": "sortOrder", "label": pick("排序方式", "Sort"), "options": []map[string]any{
+						{"value": "time", "label": pick("按时间轴", "Timestamp")}, {"value": "recent", "label": pick("按最近添加", "Recent")},
 					}}},
-					"steppers": []map[string]any{{"label": "回退步进", "stateKey": "leadInSec", "actionId": "lead_in_delta", "step": 0.5, "unit": "s"}},
+					"steppers": []map[string]any{{"key": "leadInSec", "label": pick("回退步进", "Lead-In Step"), "actionId": "lead_in_delta", "step": 0.5, "unit": "s"}},
 					"actions": []map[string]any{
-						{"actionId": "add_bookmark", "label": "标记当前时间点", "variant": "primary"},
-						{"actionId": "toggle_ab_loop", "label": "设置/切换 A-B 点"},
+						{"actionId": "add_bookmark", "label": pick("标记当前时间点", "Add Bookmark Here"), "variant": "primary"},
+						{"actionId": "toggle_ab_loop", "label": pick("设置/切换 A-B 点", "Cycle A-B Loop")},
 					},
 				},
 			},
@@ -714,32 +822,10 @@ func main() {
 	}))
 	mux.HandleFunc("/ext/v1/companion/state", authMethod(http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
 		_ = app.refreshABState(r.Context())
-		writeJSON(w, 200, app.extState())
+		rev, st := app.extStateEnvelope()
+		writeJSON(w, 200, map[string]any{"revision": rev, "state": st})
 	}))
-	mux.HandleFunc("/ext/v1/companion/tune", authMethod(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
-		var patch struct {
-			ClientSeq  int64    `json:"clientSeq"`
-			LeadInSec  *float64 `json:"leadInSec"`
-			AutoResume *bool    `json:"autoResume"`
-			SortOrder  *string  `json:"sortOrder"`
-		}
-		if json.NewDecoder(r.Body).Decode(&patch) != nil {
-			writeJSON(w, 400, map[string]string{"code": "invalid_json", "error": "invalid_json"})
-			return
-		}
-		app.mu.Lock()
-		if patch.LeadInSec != nil {
-			app.cfg.LeadInSec = math.Max(-5, math.Min(5, *patch.LeadInSec))
-		}
-		if patch.AutoResume != nil {
-			app.cfg.AutoResume = *patch.AutoResume
-		}
-		if patch.SortOrder != nil && (*patch.SortOrder == "time" || *patch.SortOrder == "recent") {
-			app.cfg.SortOrder = *patch.SortOrder
-		}
-		app.mu.Unlock()
-		writeJSON(w, 200, map[string]any{"ok": true, "clientSeq": patch.ClientSeq, "state": app.extState()})
-	}))
+	mux.HandleFunc("/ext/v1/companion/tune", authMethod(http.MethodPost, applyTune))
 	mux.HandleFunc("/ext/v1/companion/action", authMethod(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ActionID string  `json:"actionId"`
@@ -753,29 +839,62 @@ func main() {
 		switch req.ActionID {
 		case "add_bookmark":
 			_, msg := app.addCurrentBookmark(r.Context())
-			writeJSON(w, 200, map[string]any{"ok": true, "message": msg, "refreshView": true, "state": app.extState()})
+			app.mu.Lock()
+			app.revision++
+			app.mu.Unlock()
+			rev, st := app.extStateEnvelope()
+			writeJSON(w, 200, map[string]any{"ok": true, "message": msg, "refreshView": true, "revision": rev, "state": st})
 		case "delete_bookmark":
 			if strings.TrimSpace(req.ItemID) == "" || !app.deleteBookmark(strings.TrimSpace(req.ItemID)) {
 				writeJSON(w, 400, map[string]string{"code": "bookmark_not_found", "error": "bookmark not found"})
 				return
 			}
-			writeJSON(w, 200, map[string]any{"ok": true, "message": "已删除书签", "refreshView": true, "state": app.extState()})
+			app.mu.Lock()
+			app.revision++
+			app.mu.Unlock()
+			rev, st := app.extStateEnvelope()
+			writeJSON(w, 200, map[string]any{"ok": true, "message": "Bookmark deleted", "refreshView": true, "revision": rev, "state": st})
 		case "lead_in_delta":
 			app.mu.Lock()
 			app.cfg.LeadInSec = math.Max(-5, math.Min(5, math.Round((app.cfg.LeadInSec+req.Value)*10)/10))
 			cur := app.cfg.LeadInSec
+			app.revision++
 			app.mu.Unlock()
-			writeJSON(w, 200, map[string]any{"ok": true, "message": fmt.Sprintf("回退偏移 %.1fs", cur), "state": app.extState()})
+			rev, st := app.extStateEnvelope()
+			writeJSON(w, 200, map[string]any{"ok": true, "message": fmt.Sprintf("Lead-in %.1fs", cur), "revision": rev, "state": st})
 		case "toggle_ab_loop":
 			_, _ = app.ipc.Command(r.Context(), []any{"ab-loop"})
 			stLabel := app.refreshABState(r.Context())
-			writeJSON(w, 200, map[string]any{"ok": true, "message": "A-B 循环状态：" + stLabel, "state": app.extState()})
+			app.mu.Lock()
+			app.revision++
+			app.mu.Unlock()
+			rev, st := app.extStateEnvelope()
+			writeJSON(w, 200, map[string]any{"ok": true, "message": "A-B loop: " + stLabel, "revision": rev, "state": st})
 		default:
 			writeJSON(w, 400, map[string]string{"code": "unknown_action", "error": "unknown_action"})
 		}
 	}))
 	mux.HandleFunc("/ext/v1/companion/browse", authMethod(http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]any{"items": app.listNodes()})
+		nodes := app.listNodes()
+		if len(nodes) == 0 {
+			msg := "No bookmarks yet for this video"
+			actLabel := "Add Bookmark Here"
+			if isZhLocale(r) {
+				msg = "当前视频暂无时间书签"
+				actLabel = "标记当前时间点"
+			}
+			writeJSON(w, 200, map[string]any{
+				"status": "empty",
+				"items":  nodes,
+				"emptyState": map[string]any{
+					"kind":    "empty",
+					"message": msg,
+					"action":  map[string]any{"label": actLabel, "actionId": "add_bookmark"},
+				},
+			})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"status": "ready", "items": nodes})
 	}))
 	mux.HandleFunc("/ext/v1/companion/select", authMethod(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ ID string `json:"id"` }
@@ -788,13 +907,14 @@ func main() {
 			writeJSON(w, 400, map[string]string{"code": "jump_failed", "error": jerr.Error()})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "message": msg, "state": app.extState()})
+		rev, st := app.extStateEnvelope()
+		writeJSON(w, 200, map[string]any{"ok": true, "message": msg, "revision": rev, "state": st})
 	}))
 
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
 
-	// Write registration ONCE on startup; unregister ONCE on exit.
+	// Write transport-only registration ONCE on startup; unregister ONCE on exit.
 	if _, err := runtimehub.Register(rtDir, runtimehub.InstanceRecord{
 		InstanceID:   instID,
 		Role:         "extension",
@@ -806,21 +926,6 @@ func main() {
 		RPCAddr:      rpcAddr,
 		RPCSecret:    rpcSecret,
 		StartedAt:    startedAt,
-		Extensions: []runtimehub.ExtensionDecl{{
-			ProtocolVersion: runtimehub.ProtocolVersionV1,
-			PluginID:        pluginID,
-			DisplayName:     displayName,
-			ConfigFile:      configRel,
-			ConfigMode:      "0600",
-			Capabilities: runtimehub.ExtensionCapabilities{
-				AdminSchema: true, AdminTune: true, AdminSave: true, AdminAction: true,
-				CompanionManifest: true, CompanionState: true, CompanionTune: true, CompanionAction: true,
-			},
-			AllowedCompanionRoutes: []string{
-				"GET /ext/v1/companion/browse",
-				"POST /ext/v1/companion/select",
-			},
-		}},
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "mpvhub-bookmarks: register failed: %v\n", err)
 		os.Exit(1)

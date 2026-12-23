@@ -2,12 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://beingnoability.github.io/mpvhub/schemas/ext-v1.schema.json",
   "title": "mpvhub ext-v1 Protocol Schema",
-  "description": "Language-agnostic JSON Schema (Draft 2020-12) covering all frozen mpvhub ext-v1 registration, Admin, and Companion wire payloads.",
+  "description": "Language-agnostic JSON Schema (Draft 2020-12) covering all mpvhub ext-v1 transport, health/discovery, Admin, Companion (3 orthogonal primitives), and SSE event wire payloads.",
   "type": "object",
   "$defs": {
     "pluginId": {
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9_-]{0,63}$"
+    },
+    "companionEndpoint": {
+      "type": "string",
+      "pattern": "^/ext/v1/companion/[a-z0-9][a-z0-9_-]{0,63}$"
     },
     "optionChoice": {
       "oneOf": [
@@ -60,7 +64,8 @@
         "companionManifest": { "type": "boolean" },
         "companionState": { "type": "boolean" },
         "companionTune": { "type": "boolean" },
-        "companionAction": { "type": "boolean" }
+        "companionAction": { "type": "boolean" },
+        "events": { "type": "boolean" }
       }
     },
     "extensionDecl": {
@@ -71,7 +76,11 @@
         "protocolVersion": { "const": "ext-v1" },
         "pluginId": { "$ref": "#/$defs/pluginId" },
         "displayName": { "type": "string", "minLength": 1 },
-        "configFile": { "type": "string", "pattern": "^script-opts/[A-Za-z0-9._/-]+$" },
+        "configFile": {
+          "type": "string",
+          "pattern": "^script-opts/[A-Za-z0-9._/-]+$",
+          "not": { "pattern": "(^|/)\\.\\.(/|$)" }
+        },
         "configMode": { "type": "string", "enum": ["0600", "0644"] },
         "capabilities": { "$ref": "#/$defs/extensionCapabilities" },
         "allowedCompanionRoutes": {
@@ -85,6 +94,7 @@
     },
     "instanceRecord": {
       "type": "object",
+      "description": "Transport-only registration record written atomically (0600) to <runtimeDir>/instances/<instanceId>.json. Extension declarations are fetched exclusively from GET /ext/v1/health.",
       "additionalProperties": false,
       "required": ["instanceId", "role", "pid", "mpvPid", "startedAt"],
       "properties": {
@@ -95,38 +105,102 @@
         "mpvSocket": { "type": "string" },
         "mpvConfigDir": { "type": "string" },
         "rpcNetwork": { "type": "string", "enum": ["unix", "tcp"] },
-        "rpcAddr": { "type": "string" },
-        "rpcSecret": { "type": "string", "pattern": "^[0-9a-fA-F]{64,}$" },
+        "rpcAddr": { "type": "string", "minLength": 1 },
+        "rpcSecret": { "type": "string" },
         "mediaTitle": { "type": "string" },
         "sanitizedPath": { "type": "string" },
-        "extensions": {
-          "type": "array",
-          "items": { "$ref": "#/$defs/extensionDecl" }
+        "startedAt": { "type": "integer", "minimum": 1 }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "role": { "const": "extension" } },
+            "required": ["role"]
+          },
+          "then": {
+            "required": ["rpcNetwork", "rpcAddr"]
+          }
         },
+        {
+          "if": {
+            "properties": { "rpcNetwork": { "const": "tcp" } },
+            "required": ["rpcNetwork"]
+          },
+          "then": {
+            "required": ["rpcAddr", "rpcSecret"],
+            "properties": {
+              "rpcSecret": { "type": "string", "pattern": "^[0-9a-fA-F]{64,}$" }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "rpcNetwork": { "const": "unix" } },
+            "required": ["rpcNetwork"]
+          },
+          "then": {
+            "required": ["rpcAddr"],
+            "properties": {
+              "rpcAddr": { "type": "string", "minLength": 1, "maxLength": 100 },
+              "rpcSecret": { "type": "string", "pattern": "^(|[0-9a-fA-F]{64,})$" }
+            }
+          }
+        }
+      ]
+    },
+    "readyFilePayload": {
+      "type": "object",
+      "description": "JSON written atomically by an ext-serve child process to MPVHUB_EXT_READY_FILE once bound.",
+      "additionalProperties": false,
+      "required": ["rpcNetwork", "rpcAddr"],
+      "properties": {
+        "rpcNetwork": { "type": "string", "enum": ["unix", "tcp"] },
+        "rpcAddr": { "type": "string", "minLength": 1 },
         "startedAt": { "type": "integer", "minimum": 1 }
       }
     },
-    "pingResponse": {
+    "healthResponse": {
       "type": "object",
-      "required": ["protocolVersion", "instanceId", "startedAt"],
+      "description": "Response for GET /ext/v1/health. Serves both liveness verification and as the single source of truth for extensions[] cached by RuntimeIndex per (instanceId, startedAt).",
+      "additionalProperties": false,
+      "required": ["ok", "protocolVersion", "instanceId", "startedAt", "extensions"],
       "properties": {
+        "ok": { "const": true },
         "protocolVersion": { "const": "ext-v1" },
-        "instanceId": { "type": "string", "minLength": 1 },
+        "instanceId": { "type": "string", "minLength": 1, "maxLength": 64 },
         "startedAt": { "type": "integer", "minimum": 1 },
-        "pluginId": { "$ref": "#/$defs/pluginId" }
+        "extensions": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/extensionDecl" }
+        }
       }
     },
-    "adminFieldSpec": {
+    "fieldGroup": {
       "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
+        "label": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" },
+        "collapsible": { "type": "boolean" }
+      }
+    },
+    "fieldSpec": {
+      "type": "object",
+      "description": "Unified flat FieldSpec shared identically across L2 optionsSchema and L3 Admin schema.",
+      "additionalProperties": false,
       "required": ["key", "label", "type"],
       "properties": {
         "key": { "type": "string", "minLength": 1 },
         "label": { "type": "string", "minLength": 1 },
+        "group": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
         "description": { "type": "string" },
         "placeholder": { "type": "string" },
         "type": {
           "type": "string",
-          "enum": ["bool", "number", "range", "string", "secret", "color", "select", "tags"]
+          "enum": ["bool", "number", "range", "string", "secret", "color", "select", "tags", "keybinding"]
         },
         "default": {},
         "min": { "type": "number" },
@@ -143,19 +217,25 @@
     },
     "adminSchemaResponse": {
       "type": "object",
-      "description": "Plugin RPC response for GET /ext/v1/admin/schema. Note: Studio Admin proxy additionally injects fileRevision and resolvedConfigPath on the HTTP response returned to the WebUI; plugins do NOT return those transport fields.",
-      "required": ["protocolVersion", "schemaVersion", "pluginId", "displayName", "values", "groups"],
+      "description": "Plugin RPC response for GET /ext/v1/admin/schema. Uses flat fields[] + optional groups[] matching L2 optionsSchema.",
+      "additionalProperties": false,
+      "required": ["protocolVersion", "schemaVersion", "pluginId", "displayName", "values", "fields"],
       "properties": {
         "protocolVersion": { "const": "ext-v1" },
         "schemaVersion": { "type": "integer", "const": 1 },
         "pluginId": { "$ref": "#/$defs/pluginId" },
         "displayName": { "type": "string", "minLength": 1 },
-        "configFile": { "type": "string" },
+        "configFile": {
+          "type": "string",
+          "pattern": "^script-opts/[A-Za-z0-9._/-]+$",
+          "not": { "pattern": "(^|/)\\.\\.(/|$)" }
+        },
         "configMode": { "type": "string", "enum": ["0600", "0644"] },
         "statusItems": {
           "type": "array",
           "items": {
             "type": "object",
+            "additionalProperties": false,
             "required": ["label", "value"],
             "properties": {
               "label": { "type": "string" },
@@ -167,6 +247,7 @@
           "type": "array",
           "items": {
             "type": "object",
+            "additionalProperties": false,
             "required": ["id", "label"],
             "properties": {
               "id": { "type": "string", "minLength": 1 },
@@ -184,23 +265,37 @@
         },
         "groups": {
           "type": "array",
-          "items": {
-            "type": "object",
-            "required": ["id", "title", "fields"],
-            "properties": {
-              "id": { "type": "string", "minLength": 1 },
-              "title": { "type": "string", "minLength": 1 },
-              "fields": {
-                "type": "array",
-                "items": { "$ref": "#/$defs/adminFieldSpec" }
-              }
-            }
-          }
+          "items": { "$ref": "#/$defs/fieldGroup" }
+        },
+        "fields": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/fieldSpec" }
         }
+      }
+    },
+    "tuneRequest": {
+      "type": "object",
+      "description": "Flat JSON patch for POST /ext/v1/admin/tune and POST /ext/v1/companion/tune with optional monotonic clientSeq.",
+      "properties": {
+        "clientSeq": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": true
+    },
+    "tuneResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "stale": { "type": "boolean" },
+        "clientSeq": { "type": "integer", "minimum": 0 },
+        "revision": { "type": "integer", "minimum": 0 },
+        "state": { "type": "object" }
       }
     },
     "adminValidateRequest": {
       "type": "object",
+      "additionalProperties": false,
       "required": ["values", "currentDiskText"],
       "properties": {
         "values": { "type": "object" },
@@ -213,6 +308,7 @@
     },
     "adminValidateResponse": {
       "type": "object",
+      "additionalProperties": false,
       "required": ["valid"],
       "properties": {
         "valid": { "type": "boolean" },
@@ -231,8 +327,26 @@
         "normalizedValues": { "type": "object" }
       }
     },
+    "adminReloadRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["configPath"],
+      "properties": {
+        "configPath": { "type": "string", "minLength": 1 }
+      }
+    },
+    "adminReloadResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "message": { "type": "string" }
+      }
+    },
     "adminActionRequest": {
       "type": "object",
+      "additionalProperties": false,
       "required": ["actionId"],
       "properties": {
         "actionId": { "type": "string", "minLength": 1 },
@@ -241,6 +355,7 @@
     },
     "adminActionResponse": {
       "type": "object",
+      "additionalProperties": false,
       "required": ["ok", "message"],
       "properties": {
         "ok": { "type": "boolean" },
@@ -252,48 +367,153 @@
         "refreshSchema": { "type": "boolean" }
       }
     },
-    "richTextNode": {
+    "sseStateChangedPayload": {
       "type": "object",
-      "required": ["kind"],
+      "additionalProperties": false,
+      "required": ["pluginId", "revision"],
       "properties": {
-        "kind": { "type": "string", "enum": ["text", "styled", "link", "image", "emoji"] },
-        "text": { "type": "string" },
-        "style": { "type": "string" },
-        "value": { "type": "string" },
-        "url": { "type": "string" },
-        "hasUrl": { "type": "boolean" },
-        "emoji": { "type": "string" },
-        "children": {
+        "pluginId": { "$ref": "#/$defs/pluginId" },
+        "revision": { "type": "integer", "minimum": 0 },
+        "patch": { "type": "object" }
+      }
+    },
+    "sseViewInvalidatedPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pluginId", "viewIds"],
+      "properties": {
+        "pluginId": { "$ref": "#/$defs/pluginId" },
+        "viewIds": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "sseSchemaInvalidatedPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pluginId"],
+      "properties": {
+        "pluginId": { "$ref": "#/$defs/pluginId" }
+      }
+    },
+    "emptyState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["message"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["empty", "unlinked", "ambiguous"] },
+        "title": { "type": "string" },
+        "message": { "type": "string", "minLength": 1 },
+        "action": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["label"],
+          "properties": {
+            "label": { "type": "string", "minLength": 1 },
+            "switchToTabId": { "type": "string", "minLength": 1 },
+            "targetId": { "type": "string", "minLength": 1 },
+            "actionId": { "type": "string", "minLength": 1 }
+          },
+          "oneOf": [
+            { "required": ["switchToTabId"] },
+            { "required": ["actionId"] }
+          ]
+        }
+      }
+    },
+    "entryAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["actionId", "label"],
+      "properties": {
+        "actionId": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "variant": { "type": "string", "enum": ["default", "primary", "danger"] },
+        "confirmText": { "type": "string" }
+      }
+    },
+    "richTextNode": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "text"],
+          "properties": {
+            "kind": { "const": "text" },
+            "text": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "url"],
+          "properties": {
+            "kind": { "const": "link" },
+            "url": { "type": "string", "pattern": "^https?://" },
+            "text": { "type": "string" },
+            "children": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/richTextNode" }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "url"],
+          "properties": {
+            "kind": { "const": "image" },
+            "url": { "type": "string", "pattern": "^https?://" },
+            "alt": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "style", "children"],
+          "properties": {
+            "kind": { "const": "styled" },
+            "style": {
+              "type": "string",
+              "enum": ["bold", "italic", "underline", "strike", "code", "quote", "masked", "muted", "color", "size"]
+            },
+            "value": { "type": "string" },
+            "children": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/richTextNode" }
+            }
+          }
+        }
+      ]
+    },
+    "richText": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["nodes"],
+      "properties": {
+        "nodes": {
           "type": "array",
           "items": { "$ref": "#/$defs/richTextNode" }
         }
       }
     },
-    "richText": {
-      "type": "object",
-      "required": ["nodes", "hasSpoiler"],
-      "properties": {
-        "nodes": {
-          "type": "array",
-          "items": { "$ref": "#/$defs/richTextNode" }
-        },
-        "hasSpoiler": { "type": "boolean" }
-      }
-    },
     "companionTab": {
       "type": "object",
+      "additionalProperties": false,
       "required": ["id", "label", "primitive"],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "label": { "type": "string", "minLength": 1 },
         "primitive": {
           "type": "string",
-          "enum": ["browser", "controls", "thread-list", "article-list"]
+          "enum": ["controls", "browser", "feed"]
         },
-        "endpoint": { "type": "string", "pattern": "^/ext/v1/companion/[a-z0-9][a-z0-9_-]{0,63}$" },
-        "detailEndpoint": { "type": "string", "pattern": "^/ext/v1/companion/[a-z0-9][a-z0-9_-]{0,63}$" },
-        "browseEndpoint": { "type": "string", "pattern": "^/ext/v1/companion/[a-z0-9][a-z0-9_-]{0,63}$" },
-        "selectEndpoint": { "type": "string", "pattern": "^/ext/v1/companion/[a-z0-9][a-z0-9_-]{0,63}$" },
+        "endpoint": { "$ref": "#/$defs/companionEndpoint" },
+        "detailEndpoint": { "$ref": "#/$defs/companionEndpoint" },
+        "browseEndpoint": { "$ref": "#/$defs/companionEndpoint" },
+        "selectEndpoint": { "$ref": "#/$defs/companionEndpoint" },
         "title": { "type": "string" },
         "searchable": { "type": "boolean" },
         "initialLoad": { "type": "boolean" },
@@ -303,27 +523,24 @@
           "type": "array",
           "items": {
             "type": "object",
+            "additionalProperties": false,
             "required": ["value", "label"],
             "properties": {
-              "value": { "type": "string" },
-              "label": { "type": "string" }
+              "value": { "type": "string", "minLength": 1 },
+              "label": { "type": "string", "minLength": 1 }
             }
           }
         },
-        "spoilerToggle": { "type": "boolean" },
-        "emptyMessage": { "type": "string" },
-        "conflictMessage": { "type": "string" },
-        "emptyActionLabel": { "type": "string" },
-        "emptyActionTabId": { "type": "string" },
-        "emptyActionTarget": { "type": "string" },
+        "maskedToggle": { "type": "boolean" },
         "targets": {
           "type": "array",
           "items": {
             "type": "object",
+            "additionalProperties": false,
             "required": ["id", "label"],
             "properties": {
-              "id": { "type": "string" },
-              "label": { "type": "string" },
+              "id": { "type": "string", "minLength": 1 },
+              "label": { "type": "string", "minLength": 1 },
               "searchable": { "type": "boolean" },
               "initialLoad": { "type": "boolean" },
               "placeholder": { "type": "string" },
@@ -335,10 +552,11 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["label", "stateKey"],
+            "additionalProperties": false,
+            "required": ["key", "label"],
             "properties": {
-              "label": { "type": "string" },
-              "stateKey": { "type": "string" },
+              "key": { "type": "string", "minLength": 1 },
+              "label": { "type": "string", "minLength": 1 },
               "unit": { "type": "string" }
             }
           }
@@ -347,11 +565,13 @@
           "type": "array",
           "items": {
             "type": "object",
+            "additionalProperties": false,
             "required": ["key", "onLabel", "offLabel"],
             "properties": {
-              "key": { "type": "string" },
-              "onLabel": { "type": "string" },
-              "offLabel": { "type": "string" }
+              "key": { "type": "string", "minLength": 1 },
+              "label": { "type": "string" },
+              "onLabel": { "type": "string", "minLength": 1 },
+              "offLabel": { "type": "string", "minLength": 1 }
             }
           }
         },
@@ -359,13 +579,14 @@
           "type": "array",
           "items": {
             "type": "object",
+            "additionalProperties": false,
             "required": ["key", "label", "min", "max", "step"],
             "properties": {
-              "key": { "type": "string" },
-              "label": { "type": "string" },
+              "key": { "type": "string", "minLength": 1 },
+              "label": { "type": "string", "minLength": 1 },
               "min": { "type": "number" },
               "max": { "type": "number" },
-              "step": { "type": "number" },
+              "step": { "type": "number", "exclusiveMinimum": 0 },
               "format": { "type": "string", "enum": ["percent", "number"] },
               "unit": { "type": "string" }
             }
@@ -375,10 +596,11 @@
           "type": "array",
           "items": {
             "type": "object",
+            "additionalProperties": false,
             "required": ["key", "label", "options"],
             "properties": {
-              "key": { "type": "string" },
-              "label": { "type": "string" },
+              "key": { "type": "string", "minLength": 1 },
+              "label": { "type": "string", "minLength": 1 },
               "options": { "type": "array", "items": { "$ref": "#/$defs/optionChoice" } }
             }
           }
@@ -387,12 +609,13 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["label", "stateKey", "actionId", "step"],
+            "additionalProperties": false,
+            "required": ["key", "label", "actionId", "step"],
             "properties": {
-              "label": { "type": "string" },
-              "stateKey": { "type": "string" },
-              "actionId": { "type": "string" },
-              "step": { "type": "number" },
+              "key": { "type": "string", "minLength": 1 },
+              "label": { "type": "string", "minLength": 1 },
+              "actionId": { "type": "string", "minLength": 1 },
+              "step": { "type": "number", "exclusiveMinimum": 0 },
               "unit": { "type": "string" }
             }
           }
@@ -401,10 +624,11 @@
           "type": "array",
           "items": {
             "type": "object",
+            "additionalProperties": false,
             "required": ["actionId", "label"],
             "properties": {
-              "actionId": { "type": "string" },
-              "label": { "type": "string" },
+              "actionId": { "type": "string", "minLength": 1 },
+              "label": { "type": "string", "minLength": 1 },
               "value": { "type": "number" },
               "variant": { "type": "string", "enum": ["default", "primary", "danger"] }
             }
@@ -414,6 +638,7 @@
     },
     "companionManifestResponse": {
       "type": "object",
+      "additionalProperties": false,
       "required": ["protocolVersion", "schemaVersion", "pluginId", "displayName", "tabs"],
       "properties": {
         "protocolVersion": { "const": "ext-v1" },
@@ -422,10 +647,11 @@
         "displayName": { "type": "string", "minLength": 1 },
         "statusMetric": {
           "type": "object",
-          "required": ["label", "stateKey"],
+          "additionalProperties": false,
+          "required": ["key", "label"],
           "properties": {
-            "label": { "type": "string" },
-            "stateKey": { "type": "string" },
+            "key": { "type": "string", "minLength": 1 },
+            "label": { "type": "string", "minLength": 1 },
             "unit": { "type": "string" }
           }
         },
@@ -433,12 +659,13 @@
           "type": "array",
           "items": {
             "type": "object",
+            "additionalProperties": false,
             "required": ["actionId", "onLabel"],
             "properties": {
-              "actionId": { "type": "string" },
-              "stateKey": { "type": "string" },
+              "actionId": { "type": "string", "minLength": 1 },
+              "key": { "type": "string", "minLength": 1 },
               "value": { "type": "number" },
-              "onLabel": { "type": "string" },
+              "onLabel": { "type": "string", "minLength": 1 },
               "offLabel": { "type": "string" }
             }
           }
@@ -449,52 +676,156 @@
         }
       }
     },
+    "companionStateResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revision", "state"],
+      "properties": {
+        "revision": { "type": "integer", "minimum": 0 },
+        "state": { "type": "object" }
+      }
+    },
+    "companionActionRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["actionId"],
+      "properties": {
+        "actionId": { "type": "string", "minLength": 1 },
+        "value": {},
+        "itemId": { "type": "string" },
+        "target": { "type": "string" }
+      }
+    },
+    "companionSelectRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "target": { "type": "string" },
+        "id": { "type": "string", "minLength": 1 },
+        "parentId": { "type": "string" },
+        "parentTitle": { "type": "string" },
+        "title": { "type": "string" },
+        "badge": { "type": "string" }
+      }
+    },
+    "browseNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "badge": { "type": "string" },
+        "expandable": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "actions": {
+          "type": "array",
+          "maxItems": 2,
+          "items": { "$ref": "#/$defs/entryAction" }
+        }
+      }
+    },
     "browseResponse": {
       "type": "object",
-      "required": ["items"],
+      "additionalProperties": false,
+      "required": ["status", "items"],
       "properties": {
-        "parentTitle": { "type": "string" },
-        "message": { "type": "string" },
+        "status": { "type": "string", "enum": ["loading", "ready", "empty", "error"] },
+        "header": { "type": "string" },
+        "nextCursor": { "type": "string" },
+        "emptyState": { "$ref": "#/$defs/emptyState" },
+        "error": { "type": "string" },
         "items": {
           "type": "array",
-          "items": {
-            "type": "object",
-            "required": ["id", "title"],
-            "properties": {
-              "id": { "type": "string" },
-              "title": { "type": "string" },
-              "subtitle": { "type": "string" },
-              "badge": { "type": "string" },
-              "expandable": { "type": "boolean" },
-              "active": { "type": "boolean" },
-              "actions": {
-                "type": "array",
-                "maxItems": 2,
-                "items": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": ["actionId", "label"],
-                  "properties": {
-                    "actionId": { "type": "string", "minLength": 1 },
-                    "label": { "type": "string", "minLength": 1 },
-                    "variant": { "type": "string", "enum": ["default", "primary", "danger"] },
-                    "confirmText": { "type": "string" }
-                  }
-                }
-              }
-            }
-          }
+          "items": { "$ref": "#/$defs/browseNode" }
         }
+      }
+    },
+    "feedChildEntry": {
+      "type": "object",
+      "description": "Non-recursive nested child entry inside FeedEntry.children (strictly enforces depth <= 1).",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "timestamp": { "type": "integer" },
+        "badge": { "type": "string" },
+        "metrics": { "type": "array", "items": { "type": "string" } },
+        "summary": { "type": "string" },
+        "body": { "$ref": "#/$defs/richText" },
+        "actions": {
+          "type": "array",
+          "maxItems": 2,
+          "items": { "$ref": "#/$defs/entryAction" }
+        }
+      }
+    },
+    "feedEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "timestamp": { "type": "integer" },
+        "badge": { "type": "string" },
+        "metrics": { "type": "array", "items": { "type": "string" } },
+        "summary": { "type": "string" },
+        "body": { "$ref": "#/$defs/richText" },
+        "hasDetail": { "type": "boolean" },
+        "children": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/feedChildEntry" }
+        },
+        "actions": {
+          "type": "array",
+          "maxItems": 2,
+          "items": { "$ref": "#/$defs/entryAction" }
+        }
+      }
+    },
+    "feedResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "items"],
+      "properties": {
+        "status": { "type": "string", "enum": ["loading", "ready", "empty", "error"] },
+        "header": { "type": "string" },
+        "sortMode": { "type": "string" },
+        "total": { "type": "integer", "minimum": 0 },
+        "nextCursor": { "type": "string" },
+        "emptyState": { "$ref": "#/$defs/emptyState" },
+        "error": { "type": "string" },
+        "items": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/feedEntry" }
+        }
+      }
+    },
+    "feedDetailResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "status": { "type": "string", "enum": ["ready", "error"] },
+        "entry": { "$ref": "#/$defs/feedEntry" },
+        "error": { "type": "string" }
       }
     },
     "companionMutationResponse": {
       "type": "object",
-      "description": "Response for POST /ext/v1/companion/action and POST <selectEndpoint>. Setting refreshView: true triggers Companion UI to re-fetch the active browser/thread-list/article-list view.",
+      "additionalProperties": false,
       "required": ["ok"],
       "properties": {
         "ok": { "type": "boolean" },
         "message": { "type": "string" },
         "refreshView": { "type": "boolean" },
+        "revision": { "type": "integer", "minimum": 0 },
         "state": { "type": "object" }
       }
     }

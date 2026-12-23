@@ -1,4 +1,4 @@
-import { translate } from '../i18n';
+import { getLocale, translate } from '../i18n';
 
 let csrfToken = '';
 let onAdminUnauth: (() => void) | null = null;
@@ -48,7 +48,10 @@ export async function bootstrapAdminSession(): Promise<{ ok: boolean; error?: st
 }
 
 export async function adminGet<T>(url: string): Promise<T> {
-  const resp = await fetch(url, { cache: 'no-store' });
+  const resp = await fetch(url, {
+    cache: 'no-store',
+    headers: { 'X-Mpvhub-Locale': getLocale() },
+  });
   if (!resp.ok) {
     if (resp.status === 401 && onAdminUnauth) {
       csrfToken = '';
@@ -66,6 +69,7 @@ export async function adminPost<T>(url: string, body: unknown): Promise<T> {
     headers: {
       'Content-Type': 'application/json',
       'X-CSRF-Token': csrfToken,
+      'X-Mpvhub-Locale': getLocale(),
     },
     body: JSON.stringify(body),
   });

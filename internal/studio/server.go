@@ -59,6 +59,15 @@ type Server struct {
 	// writeMu serializes ALL config/extension/store file mutations and snapshot rollbacks across routes.
 	writeMu sync.Mutex
 
+	rtIndex   *runtimehub.RuntimeIndex
+	extEvents *extEventMux
+
+	extSecretMu sync.RWMutex
+	extSecrets  map[string]bool // keyed by "<serviceId>|<pluginId>"
+
+	sessionShadersMu sync.Mutex
+	sessionShaders   map[string]map[string]string // windowId -> packageId -> presetId (session-only Companion hot-switch)
+
 	lock          *singleinst.Lock
 	adminListener net.Listener
 	adminAddr     string
@@ -220,6 +229,9 @@ func startOwnedServer(parentCtx context.Context, rtDir string, lock *singleinst.
 		mpvBin:         opts.MpvBin,
 		noIdleExit:     opts.NoIdleExit,
 		appSettings:    loadedSettings,
+		rtIndex:        runtimehub.NewRuntimeIndex(rtDir),
+		extSecrets:     make(map[string]bool),
+		sessionShaders: make(map[string]map[string]string),
 		lock:           lock,
 		adminListener:  adminLn,
 		adminAddr:      adminAddr,
@@ -248,10 +260,14 @@ func startOwnedServer(parentCtx context.Context, rtDir string, lock *singleinst.
 		fmt.Fprintf(os.Stderr, "mpvhub studio auto-exit (%s)\n", reason)
 		cancel()
 	})
+	s.extEvents = newExtEventMux(s)
 	s.adminSSE = ssehub.NewHub(func() any { return s.adminSnapshot() }, func(n int) {
 		s.idleCtrl.SetAdminSSECount(n)
+		s.reconcileExtEventsAsync()
 	})
-	s.companionSSE = ssehub.NewHub(func() any { return s.companionSnapshot() }, nil)
+	s.companionSSE = ssehub.NewHub(func() any { return s.companionSnapshot() }, func(_ int) {
+		s.reconcileExtEventsAsync()
+	})
 	s.previewMgr = NewPreviewManager(rtDir, func(st PreviewStatus) {
 		s.adminSSE.Publish("telemetry", st)
 	}, func(active bool) {
@@ -286,6 +302,14 @@ func startOwnedServer(parentCtx context.Context, rtDir string, lock *singleinst.
 		}
 	}
 
+	// Best-effort publish ~~/.mpvhub/host.json so Lua bridges can locate `mpvhub ext-serve` on Windows without PATH.
+	if exe, eerr := os.Executable(); eerr == nil && exe != "" {
+		env, _ := s.resolveEnvAndCaps(runCtx)
+		if env.ConfigDir != "" {
+			_ = mpvconf.WriteHostInfo(env.ConfigDir, exe)
+		}
+	}
+
 	go s.watchInstancesLoop(runCtx)
 	return s, nil
 }
@@ -304,6 +328,12 @@ func (s *Server) CompanionPort() int {
 func (s *Server) Close() {
 	if s.cancelRun != nil {
 		s.cancelRun()
+	}
+	if s.extEvents != nil {
+		s.extEvents.Close()
+	}
+	if s.rtIndex != nil {
+		s.rtIndex.Close()
 	}
 	if s.previewMgr != nil {
 		_ = s.previewMgr.Stop(context.Background(), false)
@@ -535,7 +565,7 @@ func (s *Server) buildAdminMux() http.Handler {
 			writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
 			return
 		}
-		wins, err := runtimehub.ListWindows(r.Context(), s.runtimeDir)
+		wins, err := s.rtIndex.ListWindows(r.Context())
 		if err != nil {
 			writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
@@ -574,7 +604,7 @@ func (s *Server) buildAdminMux() http.Handler {
 
 func (s *Server) adminSnapshot() map[string]any {
 	winCtx, winCancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
-	wins, _ := runtimehub.ListWindows(winCtx, s.runtimeDir)
+	wins, _ := s.rtIndex.ListWindows(winCtx)
 	winCancel()
 
 	pub := make([]runtimehub.PublicInstance, 0, len(wins))
@@ -600,7 +630,7 @@ func (s *Server) adminSnapshot() map[string]any {
 func (s *Server) companionSnapshot() map[string]any {
 	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
 	defer cancel()
-	wins, _ := runtimehub.ListWindows(ctx, s.runtimeDir)
+	wins, _ := s.rtIndex.ListWindows(ctx)
 	pub := make([]runtimehub.CompanionPublicInstance, 0, len(wins))
 	for _, win := range wins {
 		pub = append(pub, win.ToCompanionPublic())
@@ -608,6 +638,29 @@ func (s *Server) companionSnapshot() map[string]any {
 	return map[string]any{
 		"instances": pub,
 	}
+}
+
+func (s *Server) reconcileExtEventsAsync() {
+	if s.extEvents == nil || s.rtIndex == nil {
+		return
+	}
+	adminActive := s.adminSSE != nil && s.adminSSE.ActiveCount() > 0
+	compActive := s.companionSSE != nil && s.companionSSE.ActiveCount() > 0
+	if !adminActive && !compActive {
+		s.extEvents.Reconcile(nil, false, false)
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+		defer cancel()
+		wins, err := s.rtIndex.ListWindows(ctx)
+		if err != nil {
+			return
+		}
+		a := s.adminSSE != nil && s.adminSSE.ActiveCount() > 0
+		c := s.companionSSE != nil && s.companionSSE.ActiveCount() > 0
+		s.extEvents.Reconcile(wins, a, c)
+	}()
 }
 
 func (s *Server) watchInstancesLoop(ctx context.Context) {
@@ -622,13 +675,19 @@ func (s *Server) watchInstancesLoop(ctx context.Context) {
 			adminActive := s.adminSSE != nil && s.adminSSE.ActiveCount() > 0
 			compActive := s.companionSSE != nil && s.companionSSE.ActiveCount() > 0
 			if !adminActive && !compActive {
+				if s.extEvents != nil {
+					s.extEvents.Reconcile(nil, false, false)
+				}
 				continue
 			}
-			lctx, cancel := context.WithTimeout(ctx, 600*time.Millisecond)
-			wins, err := runtimehub.ListWindows(lctx, s.runtimeDir)
+			lctx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+			wins, err := s.rtIndex.Refresh(lctx)
 			cancel()
 			if err != nil {
 				continue
+			}
+			if s.extEvents != nil {
+				s.extEvents.Reconcile(wins, adminActive, compActive)
 			}
 			if adminActive {
 				pub := make([]runtimehub.PublicInstance, 0, len(wins))
@@ -888,13 +947,22 @@ func RunCompanionStandalone(ctx context.Context, opts Options) error {
 	if opts.AttachSocket != "" && opts.AttachMpvPID > 0 {
 		_ = RegisterPlainMpvInstance(rtDir, opts.AttachMpvPID, opts.AttachSocket, opts.MpvConfigDir, opts.AttachTitle)
 	}
+	runCtx, cancelRun := context.WithCancel(ctx)
 	s := &Server{
 		runtimeDir:     rtDir,
 		mpvConfigDir:   opts.MpvConfigDir,
+		rtIndex:        runtimehub.NewRuntimeIndex(rtDir),
+		extSecrets:     make(map[string]bool),
+		sessionShaders: make(map[string]map[string]string),
 		companionGuard: websec.NewCompanionGuard(),
 		assetsFS:       webui.FS(),
+		runCtx:         runCtx,
+		cancelRun:      cancelRun,
 	}
-	s.companionSSE = ssehub.NewHub(func() any { return s.companionSnapshot() }, nil)
+	s.extEvents = newExtEventMux(s)
+	s.companionSSE = ssehub.NewHub(func() any { return s.companionSnapshot() }, func(_ int) {
+		s.reconcileExtEventsAsync()
+	})
 	s.idleCtrl = ssehub.NewIdleController(0, 0, true, nil)
 
 	bind := opts.CompanionAddr
@@ -903,11 +971,19 @@ func RunCompanionStandalone(ctx context.Context, opts Options) error {
 	}
 	port, err := s.StartCompanion(bind)
 	if err != nil {
+		cancelRun()
+		s.extEvents.Close()
+		s.rtIndex.Close()
 		return err
 	}
-	defer s.stopCompanion()
+	defer func() {
+		cancelRun()
+		s.extEvents.Close()
+		s.rtIndex.Close()
+		s.stopCompanion()
+	}()
 
-	go s.watchInstancesLoop(ctx)
+	go s.watchInstancesLoop(runCtx)
 
 	status := s.buildCompanionStatusPayload("")
 	fmt.Fprintf(os.Stdout, "mpvhub companion listening on port %d (%s)\n", port, status["baseUrl"])

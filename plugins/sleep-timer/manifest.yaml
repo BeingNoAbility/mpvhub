@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: mpvhub/sleep-timer
-namespace: mpvhub
-slug: sleep-timer
 name: Sleep Timer & Gentle Fade
 summary: Set a bedtime countdown or stop after the current episode, smoothly fading out volume before pausing
 l10n:
@@ -136,5 +134,3 @@ optionsSchema:
     zh-CN:
       label: 屏幕提示高亮色
 artifacts: []
-riskBadges:
-- pure-script

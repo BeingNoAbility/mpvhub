@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: igv/krigbilateral
-namespace: igv
-slug: krigbilateral
 name: KrigBilateral
 summary: High-accuracy chroma upscaling shader
 l10n:
@@ -17,5 +15,3 @@ shaders:
   stage: chroma-upscale
   order: 10
 artifacts: []
-riskBadges:
-- pure-script

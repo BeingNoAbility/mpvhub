@@ -41,11 +41,34 @@ type ProfileBlock struct {
 	Options map[string]string `json:"options"`
 }
 
+// ShaderWhen restricts when a shader or preset is active using a safe declarative 1D height interval.
+// Arbitrary mpv profile-cond Lua expressions are strictly forbidden.
+type ShaderWhen struct {
+	MinHeight int `json:"minHeight,omitempty"` // inclusive lower bound (>0)
+	MaxHeight int `json:"maxHeight,omitempty"` // inclusive upper bound (>0)
+}
+
 // ShaderEntry describes one stage-ordered GLSL shader contributed by an enabled plugin.
 type ShaderEntry struct {
-	Path  string `json:"path"`            // e.g. "~~/shaders/fsrcnnx.glsl"
-	Stage string `json:"stage"`           // pre-scale | chroma-upscale | luma-upscale | post-scale | sharpen
-	Order int    `json:"order,omitempty"` // deterministic sub-ordering within the same stage
+	Path  string      `json:"path"`            // e.g. "~~/shaders/fsrcnnx.glsl"
+	Stage string      `json:"stage"`           // pre-scale | chroma-upscale | luma-upscale | post-scale | sharpen
+	Order int         `json:"order,omitempty"` // deterministic sub-ordering within the same stage
+	When  *ShaderWhen `json:"when,omitempty"`  // optional 1D height guard
+}
+
+// ShaderPresetL10n provides optional localized display text for a shader preset.
+type ShaderPresetL10n struct {
+	Label string `json:"label,omitempty"`
+}
+
+// ShaderPreset defines one selectable shader chain preset for multi-tier shader packs (e.g. Anime4K).
+type ShaderPreset struct {
+	ID      string                      `json:"id"`
+	Label   string                      `json:"label"`
+	L10n    map[string]ShaderPresetL10n `json:"l10n,omitempty"`
+	Default bool                        `json:"default,omitempty"`
+	When    *ShaderWhen                 `json:"when,omitempty"`
+	Shaders []ShaderEntry               `json:"shaders"`
 }
 
 // ShaderStageRank returns the canonical GLSL rendering pipeline execution rank.
@@ -287,34 +310,151 @@ func RenderManagedMpvConf(state ManagedState) ([]byte, error) {
 	}
 
 	if len(allShaders) > 0 {
-		sort.Slice(allShaders, func(i, j int) bool {
-			ri, rj := ShaderStageRank(allShaders[i].entry.Stage), ShaderStageRank(allShaders[j].entry.Stage)
-			if ri != rj {
-				return ri < rj
-			}
-			if allShaders[i].entry.Order != allShaders[j].entry.Order {
-				return allShaders[i].entry.Order < allShaders[j].entry.Order
-			}
-			if allShaders[i].pluginID != allShaders[j].pluginID {
-				return allShaders[i].pluginID < allShaders[j].pluginID
-			}
-			return allShaders[i].entry.Path < allShaders[j].entry.Path
-		})
-		b.WriteString("# --- Shader Pipeline ---\n")
+		sortStaged := func(list []stagedShader) {
+			sort.Slice(list, func(i, j int) bool {
+				ri, rj := ShaderStageRank(list[i].entry.Stage), ShaderStageRank(list[j].entry.Stage)
+				if ri != rj {
+					return ri < rj
+				}
+				if list[i].entry.Order != list[j].entry.Order {
+					return list[i].entry.Order < list[j].entry.Order
+				}
+				if list[i].pluginID != list[j].pluginID {
+					return list[i].pluginID < list[j].pluginID
+				}
+				return list[i].entry.Path < list[j].entry.Path
+			})
+		}
+
+		const maxIntHeight = int(^uint(0) >> 1)
+		type boundedShader struct {
+			s  stagedShader
+			lo int
+			hi int
+		}
+		var bounded []boundedShader
+		var uncond []stagedShader
+		hasCond := false
+		breakSet := map[int]bool{1: true}
 		for _, item := range allShaders {
-			stage := item.entry.Stage
-			if stage == "" {
-				stage = "post-scale"
+			lo, hi := 1, maxIntHeight
+			if item.entry.When != nil {
+				if item.entry.When.MinHeight > 0 {
+					lo = item.entry.When.MinHeight
+				}
+				if item.entry.When.MaxHeight > 0 {
+					hi = item.entry.When.MaxHeight
+				}
 			}
-			fmt.Fprintf(&b, "# shader: %s [%s:%d]\n", item.pluginID, stage, item.entry.Order)
-			line, err := formatMpvOptionLine("glsl-shaders-append", item.entry.Path)
-			if err != nil {
-				return nil, fmt.Errorf("plugin %s shader %q: %w", item.pluginID, item.entry.Path, err)
+			if lo > hi {
+				return nil, fmt.Errorf("plugin %s shader %q has empty height range [%d,%d]", item.pluginID, item.entry.Path, lo, hi)
 			}
-			b.WriteString(line)
+			bounded = append(bounded, boundedShader{s: item, lo: lo, hi: hi})
+			if lo == 1 && hi == maxIntHeight {
+				uncond = append(uncond, item)
+			} else {
+				hasCond = true
+				breakSet[lo] = true
+				if hi < maxIntHeight {
+					breakSet[hi+1] = true
+				}
+			}
+		}
+
+		sortStaged(uncond)
+		if len(uncond) > 0 {
+			b.WriteString("# --- Shader Pipeline ---\n")
+			for _, item := range uncond {
+				stage := item.entry.Stage
+				if stage == "" {
+					stage = "post-scale"
+				}
+				fmt.Fprintf(&b, "# shader: %s [%s:%d]\n", item.pluginID, stage, item.entry.Order)
+				line, err := formatMpvOptionLine("glsl-shaders-append", item.entry.Path)
+				if err != nil {
+					return nil, fmt.Errorf("plugin %s shader %q: %w", item.pluginID, item.entry.Path, err)
+				}
+				b.WriteString(line)
+				b.WriteByte('\n')
+			}
 			b.WriteByte('\n')
 		}
-		b.WriteByte('\n')
+
+		// When any shader carries a declarative 1D height interval, partition the positive height axis into
+		// strictly disjoint contiguous intervals and emit deterministic [mpvhub-shaders-tier-N] profiles
+		// containing the full globally 5-stage-sorted chain for each interval that differs from baseline.
+		if hasCond {
+			var pts []int
+			for p := range breakSet {
+				pts = append(pts, p)
+			}
+			sort.Ints(pts)
+
+			chainKey := func(list []stagedShader) string {
+				var sb strings.Builder
+				for _, x := range list {
+					sb.WriteString(x.entry.Path)
+					sb.WriteByte('\x00')
+				}
+				return sb.String()
+			}
+			baseKey := chainKey(uncond)
+			tierIdx := 0
+
+			for i := 0; i < len(pts); i++ {
+				segLo := pts[i]
+				segHi := maxIntHeight
+				if i+1 < len(pts) {
+					segHi = pts[i+1] - 1
+				}
+				if segLo > segHi {
+					continue
+				}
+				var active []stagedShader
+				for _, bs := range bounded {
+					if bs.lo <= segLo && bs.hi >= segHi {
+						active = append(active, bs.s)
+					}
+				}
+				sortStaged(active)
+				if chainKey(active) == baseKey {
+					continue
+				}
+				tierIdx++
+				var cond string
+				switch {
+				case segLo <= 1 && segHi < maxIntHeight:
+					cond = fmt.Sprintf("height > 0 and height <= %d", segHi)
+				case segLo > 1 && segHi == maxIntHeight:
+					cond = fmt.Sprintf("height >= %d", segLo)
+				default:
+					cond = fmt.Sprintf("height >= %d and height <= %d", segLo, segHi)
+				}
+				fmt.Fprintf(&b, "[mpvhub-shaders-tier-%d]\n", tierIdx)
+				fmt.Fprintf(&b, "profile-cond=%s\n", cond)
+				b.WriteString("profile-restore=copy\n")
+				b.WriteString("glsl-shaders=\"\"\n")
+				for _, item := range active {
+					stage := item.entry.Stage
+					if stage == "" {
+						stage = "post-scale"
+					}
+					fmt.Fprintf(&b, "# shader: %s [%s:%d]\n", item.pluginID, stage, item.entry.Order)
+					line, err := formatMpvOptionLine("glsl-shaders-append", item.entry.Path)
+					if err != nil {
+						return nil, fmt.Errorf("plugin %s shader %q: %w", item.pluginID, item.entry.Path, err)
+					}
+					b.WriteString(line)
+					b.WriteByte('\n')
+				}
+				b.WriteByte('\n')
+			}
+			if tierIdx > 0 {
+				// Immediately reset mpv parser scope back to [default] so Global Managed Options
+				// and any subsequent mpv.conf lines are NEVER swallowed by [mpvhub-shaders-tier-N].
+				b.WriteString("[default]\n\n")
+			}
+		}
 	}
 
 	if len(state.GlobalOptions) > 0 {
@@ -340,6 +480,7 @@ func RenderManagedMpvConf(state ManagedState) ([]byte, error) {
 	if len(state.Profiles) > 0 {
 		profs := append([]ProfileBlock(nil), state.Profiles...)
 		sort.Slice(profs, func(i, j int) bool { return profs[i].Name < profs[j].Name })
+		emittedUserProfile := false
 		for _, pr := range profs {
 			if strings.TrimSpace(pr.Name) == "" || len(pr.Options) == 0 {
 				continue
@@ -362,6 +503,11 @@ func RenderManagedMpvConf(state ManagedState) ([]byte, error) {
 				b.WriteByte('\n')
 			}
 			b.WriteByte('\n')
+			emittedUserProfile = true
+		}
+		if emittedUserProfile {
+			// Reset scope back to [default] so user lines below the mpv.conf include anchor are never swallowed.
+			b.WriteString("[default]\n")
 		}
 	}
 
@@ -446,6 +592,9 @@ func ParseManagedMpvConf(raw []byte) ManagedState {
 				if prof == "default" {
 					curSection = "global"
 					curName = ""
+				} else if strings.HasPrefix(prof, "mpvhub-shaders-tier-") {
+					curSection = "auto-shader-tier"
+					curName = prof
 				} else {
 					curSection = "profile"
 					curName = prof
@@ -458,6 +607,9 @@ func ParseManagedMpvConf(raw []byte) ManagedState {
 			continue
 		}
 		switch curSection {
+		case "auto-shader-tier":
+			// Auto-generated conditional shader tier profiles are recomputed deterministically from lockfile + shader-presets.json
+			continue
 		case "shaders":
 			if key == "glsl-shaders-append" && pendingShaderPlugin != "" {
 				shaderMap[pendingShaderPlugin] = append(shaderMap[pendingShaderPlugin], ShaderEntry{

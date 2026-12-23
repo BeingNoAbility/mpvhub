@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: christoph-heinrich/quality-menu
-namespace: christoph-heinrich
-slug: quality-menu
 name: quality-menu
 summary: Switch yt-dlp video/audio formats on the fly
 l10n:
@@ -16,5 +14,3 @@ systemDeps:
 - yt-dlp
 scriptOptsName: quality-menu
 artifacts: []
-riskBadges:
-- subprocess-network

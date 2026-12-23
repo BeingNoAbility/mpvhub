@@ -39,6 +39,8 @@ func main() {
 		runPack(args)
 	case "lint":
 		runLint(args)
+	case "scan":
+		runScan(args)
 	case "build-index":
 		runBuildIndex(args)
 	case "verify":
@@ -51,7 +53,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "Usage: mpvhub-regtool <keygen|pack|lint|build-index|verify> [flags]")
+	fmt.Fprintln(os.Stderr, "Usage: mpvhub-regtool <keygen|pack|lint|scan|build-index|verify> [flags]")
 }
 
 func runKeygen(args []string) {
@@ -123,6 +125,11 @@ func runPack(args []string) {
 			executables = append(executables, riskRep.Findings[i].File)
 		case "native-lib":
 			nativeLibs = append(nativeLibs, riskRep.Findings[i].File)
+		}
+	}
+	if cleanPrefix != "" {
+		for i := range riskRep.Warnings {
+			riskRep.Warnings[i].File = cleanPrefix + "/" + strings.TrimLeft(riskRep.Warnings[i].File, "/")
 		}
 	}
 	sort.Strings(executables)
@@ -284,6 +291,46 @@ func runLint(args []string) {
 	if len(errs) > 0 {
 		os.Exit(1)
 	}
+}
+
+func runScan(args []string) {
+	flagSet := flag.NewFlagSet("scan", flag.ExitOnError)
+	prefix := flagSet.String("prefix", "", "optional archive prefix when scanning a source directory")
+	var excludes multiFlag
+	flagSet.Var(&excludes, "exclude", "glob pattern to exclude when scanning a directory (repeatable)")
+	_ = flagSet.Parse(args)
+	if flagSet.NArg() != 1 {
+		fatal(fmt.Errorf("usage: mpvhub-regtool scan [--prefix=scripts] [--exclude=...] <pkg-dir|archive.tar.gz|archive.zip>"))
+	}
+	target := flagSet.Arg(0)
+	st, err := os.Stat(target)
+	if err != nil {
+		fatal(err)
+	}
+	var rep registry.RiskReport
+	if st.IsDir() {
+		effectiveExcludes := append(append([]string{".git", ".gitignore", ".DS_Store", ".mpvhubignore", "manifest.yaml", "manifest.json", "__pycache__", "*.pyc", "*.pyo"}, registry.LoadIgnoreFile(target)...), excludes...)
+		rep, err = registry.ScanDirectoryWithExcludes(target, effectiveExcludes)
+		if err != nil {
+			fatal(err)
+		}
+		cleanPrefix := strings.Trim(filepath.ToSlash(strings.TrimSpace(*prefix)), "/")
+		if cleanPrefix != "" {
+			for i := range rep.Findings {
+				rep.Findings[i].File = cleanPrefix + "/" + strings.TrimLeft(rep.Findings[i].File, "/")
+			}
+			for i := range rep.Warnings {
+				rep.Warnings[i].File = cleanPrefix + "/" + strings.TrimLeft(rep.Warnings[i].File, "/")
+			}
+		}
+	} else {
+		rep, err = registry.ScanArchive(target)
+		if err != nil {
+			fatal(err)
+		}
+	}
+	out, _ := json.MarshalIndent(rep, "", "  ")
+	fmt.Println(string(out))
 }
 
 func runBuildIndex(args []string) {

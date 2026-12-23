@@ -7,14 +7,14 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvconf"
 )
 
 var (
 	ErrIndexValidation = errors.New("registry index validation failed")
 
 	// Frozen system-wide v1 identifier regexes (strictly synced with mpv-pkg.schema.json & runtimehub):
-	// - namespace: lowercase alphanumeric + hyphen
-	// - slug:      lowercase alphanumeric + hyphen + underscore (NO dots, zero traversal ambiguity)
 	reValidNamespace  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 	reValidSlug       = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 	reValidPkgID      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9_-]{0,63}$`)
@@ -23,13 +23,16 @@ var (
 	reValidShaderRef  = regexp.MustCompile(`^~~/shaders/[A-Za-z0-9._/-]+$`)
 	reValidCustomSlot = regexp.MustCompile(`^slot:[a-z0-9][a-z0-9-]{0,31}\.[a-z0-9][a-z0-9-]{0,31}$`)
 	reValidOptKey     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
+	reValidGroupID    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 	reValidSystemDep  = regexp.MustCompile(`^[a-zA-Z0-9._+-]{1,64}$`)
 	reValidSHA256     = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	reValidCommitSHA  = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 
 var validArtifactOS = map[string]bool{"any": true, "linux": true, "darwin": true, "windows": true}
+var validTargetOS = map[string]bool{"linux": true, "darwin": true, "windows": true}
 var validArtifactArch = map[string]bool{"any": true, "amd64": true, "arm64": true}
-var validRiskBadges = map[string]bool{"pure-script": true, "subprocess-network": true, "native-binary": true}
+var validProvenanceBuiltBy = map[string]bool{"github-actions": true, "upstream-release": true, "local": true}
 
 // OfficialReservedSlots is the frozen v1 official virtual slot taxonomy.
 // Third-party slots must use namespaced `slot:<ns>.<name>` syntax.
@@ -60,14 +63,17 @@ var validShaderStages = map[string]bool{
 	"sharpen":        true,
 }
 
-var validL2FieldTypes = map[string]bool{
-	"bool":   true,
-	"number": true,
-	"range":  true,
-	"string": true,
-	"secret": true,
-	"color":  true,
-	"select": true,
+// Unified L2/L3 FieldSpec types (100% shared across mpv-pkg optionsSchema and ext-v1 Admin fields).
+var validFieldTypes = map[string]bool{
+	"bool":       true,
+	"number":     true,
+	"range":      true,
+	"string":     true,
+	"secret":     true,
+	"color":      true,
+	"select":     true,
+	"tags":       true,
+	"keybinding": true,
 }
 
 func hasControlChar(s string) bool {
@@ -79,7 +85,7 @@ func hasControlChar(s string) bool {
 	return false
 }
 
-// ValidateSlot checks whether a provides slot matches either the frozen official slot taxonomy
+// ValidateSlot checks whether a provides/requires slot matches either the official slot taxonomy
 // or a third-party namespaced slot (`slot:<ns>.<name>`).
 func ValidateSlot(slot string) error {
 	if OfficialReservedSlots[slot] || reValidCustomSlot.MatchString(slot) {
@@ -89,16 +95,16 @@ func ValidateSlot(slot string) error {
 }
 
 // NormalizeArchiveFormat validates and normalizes an artifact archive format strictly against
-// the supported allowlist ("tar.gz" / "tgz" -> "tar.gz", "zip" -> "zip", "" -> "tar.gz").
+// the supported allowlist ("tar.gz" / "tgz" -> "tar.gz", "zip" -> "zip").
 func NormalizeArchiveFormat(raw string) (string, error) {
 	f := strings.ToLower(strings.TrimSpace(raw))
 	switch f {
-	case "", "tar.gz", "tgz":
+	case "tar.gz", "tgz":
 		return "tar.gz", nil
 	case "zip":
 		return "zip", nil
 	default:
-		return "", fmt.Errorf("%w: disallowed artifact archive format %q", ErrIndexValidation, raw)
+		return "", fmt.Errorf("%w: disallowed or empty artifact archive format %q (expected tar.gz, tgz, or zip)", ErrIndexValidation, raw)
 	}
 }
 
@@ -192,8 +198,7 @@ func validateHoldBindingCommand(scope, key, cmd string) error {
 	return nil
 }
 
-// IsSensitiveScriptOptKeyName detects obvious credential/secret key names for defense-in-depth
-// (blocking accidental inclusion in recipe.scriptOptsDefaults even for L1 packages without optionsSchema).
+// IsSensitiveScriptOptKeyName detects obvious credential/secret key names for defense-in-depth.
 func IsSensitiveScriptOptKeyName(key string) bool {
 	low := strings.ToLower(strings.TrimSpace(key))
 	for _, hint := range []string{"secret", "token", "password", "passwd", "apikey", "api_key", "cookie", "auth_key", "private_key"} {
@@ -235,6 +240,44 @@ func validateInputBindingCommand(scope, cmd string) error {
 	return nil
 }
 
+func validateInputBinding(scope string, b mpvconf.InputBinding, allowDisabled bool) error {
+	if hasControlChar(b.Key) || hasControlChar(b.Command) || hasControlChar(b.Comment) {
+		return fmt.Errorf("%w: %s input binding contains control characters", ErrIndexValidation, scope)
+	}
+	k := strings.TrimSpace(b.Key)
+	cmd := strings.TrimSpace(b.Command)
+	if cmd == "" {
+		return fmt.Errorf("%w: %s input binding missing required command", ErrIndexValidation, scope)
+	}
+	if b.Disabled {
+		if !allowDisabled {
+			return fmt.Errorf("%w: %s top-level input binding cannot set disabled=true (only allowed in osOverrides)", ErrIndexValidation, scope)
+		}
+		return validateInputBindingCommand(scope, cmd)
+	}
+	if k == "" || strings.ContainsAny(k, " \t") {
+		return fmt.Errorf("%w: %s has invalid input binding key=%q", ErrIndexValidation, scope, b.Key)
+	}
+	if err := validateInputBindingCommand(scope, cmd); err != nil {
+		return err
+	}
+	switch b.Mode {
+	case "", "press":
+	case "hold":
+		if err := validateHoldBindingCommand(scope, k, cmd); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("%w: %s input binding %q has invalid mode %q (expected press or hold)", ErrIndexValidation, scope, k, b.Mode)
+	}
+	for lang, loc := range b.L10n {
+		if hasControlChar(lang) || hasControlChar(loc.Comment) || strings.TrimSpace(loc.Comment) == "" {
+			return fmt.Errorf("%w: %s input binding %q has invalid l10n[%q]", ErrIndexValidation, scope, k, lang)
+		}
+	}
+	return nil
+}
+
 func validateOptionMap(scope string, opts map[string]string) error {
 	for k, v := range opts {
 		if hasControlChar(k) || !reValidPatchKey.MatchString(k) {
@@ -250,9 +293,33 @@ func validateOptionMap(scope string, opts map[string]string) error {
 	return nil
 }
 
-// ValidatePackageManifest validates a package manifest 100% consistently with mpv-pkg.schema.json,
-// enforcing ID/namespace/slug identity, SemVer 2.0.0, category, slot taxonomy, dependency syntax,
-// extension metadata, shader pipeline stages, L2 optionsSchema, artifacts, and injection defenses.
+func validateShaderWhen(scope string, w *mpvconf.ShaderWhen) error {
+	if w == nil {
+		return nil
+	}
+	if w.MinHeight == 0 && w.MaxHeight == 0 {
+		return fmt.Errorf("%w: %s shader when must specify at least one of minHeight or maxHeight", ErrIndexValidation, scope)
+	}
+	if w.MinHeight < 0 || w.MaxHeight < 0 {
+		return fmt.Errorf("%w: %s shader when bounds must be positive integers", ErrIndexValidation, scope)
+	}
+	if w.MinHeight > 0 && w.MaxHeight > 0 && w.MinHeight > w.MaxHeight {
+		return fmt.Errorf("%w: %s shader when minHeight (%d) must be <= maxHeight (%d)", ErrIndexValidation, scope, w.MinHeight, w.MaxHeight)
+	}
+	return nil
+}
+
+func validateShaderEntry(scope string, sh mpvconf.ShaderEntry) error {
+	if hasControlChar(sh.Path) || !reValidShaderRef.MatchString(sh.Path) || strings.Contains(sh.Path, "..") || strings.Contains(sh.Path, "//") {
+		return fmt.Errorf("%w: %s has invalid shader path %q", ErrIndexValidation, scope, sh.Path)
+	}
+	if !validShaderStages[sh.Stage] {
+		return fmt.Errorf("%w: %s shader %q has invalid stage %q", ErrIndexValidation, scope, sh.Path, sh.Stage)
+	}
+	return validateShaderWhen(scope+" shader "+sh.Path, sh.When)
+}
+
+// ValidatePackageManifest validates a package manifest 100% consistently with mpv-pkg.schema.json.
 func ValidatePackageManifest(pkg PackageManifest) error {
 	if pkg.SchemaVersion != 0 && pkg.SchemaVersion != 1 {
 		return fmt.Errorf("%w: unsupported manifest schemaVersion %d", ErrIndexValidation, pkg.SchemaVersion)
@@ -261,19 +328,14 @@ func ValidatePackageManifest(pkg PackageManifest) error {
 		return fmt.Errorf("%w: invalid package id %q", ErrIndexValidation, pkg.ID)
 	}
 	scope := "package " + pkg.ID
-	if pkg.Namespace != "" || pkg.Slug != "" {
-		if !reValidNamespace.MatchString(pkg.Namespace) || !reValidSlug.MatchString(pkg.Slug) {
-			return fmt.Errorf("%w: %s has invalid namespace=%q or slug=%q", ErrIndexValidation, scope, pkg.Namespace, pkg.Slug)
-		}
-		if pkg.ID != pkg.Namespace+"/"+pkg.Slug {
-			return fmt.Errorf("%w: %s id mismatches namespace/slug (%s/%s)", ErrIndexValidation, scope, pkg.Namespace, pkg.Slug)
-		}
-	}
 	if pkg.Category != "" && !validCategories[pkg.Category] {
 		return fmt.Errorf("%w: %s has invalid category %q", ErrIndexValidation, scope, pkg.Category)
 	}
 	if strings.TrimSpace(pkg.Version) == "" {
 		return fmt.Errorf("%w: %s missing required SemVer version", ErrIndexValidation, scope)
+	}
+	if IsDisallowedSnapshotVersion(pkg.Version) {
+		return fmt.Errorf("%w: %s version %q is forbidden (SemVer ignores +build in ordering; use 0.0.YYYYMMDD[+<shortsha>])", ErrIndexValidation, scope, pkg.Version)
 	}
 	if _, err := ParseSemVer(pkg.Version); err != nil {
 		return fmt.Errorf("%w: %s: %v", ErrIndexValidation, scope, err)
@@ -281,9 +343,23 @@ func ValidatePackageManifest(pkg PackageManifest) error {
 	if pkg.Homepage != "" && !strings.HasPrefix(pkg.Homepage, "https://") {
 		return fmt.Errorf("%w: %s homepage %q must start with https://", ErrIndexValidation, scope, pkg.Homepage)
 	}
-	for _, badge := range pkg.RiskBadges {
-		if !validRiskBadges[badge] {
-			return fmt.Errorf("%w: %s has invalid riskBadge %q", ErrIndexValidation, scope, badge)
+	for _, capName := range pkg.Capabilities {
+		if !ObjectiveCapabilities[capName] {
+			return fmt.Errorf("%w: %s has invalid capability %q", ErrIndexValidation, scope, capName)
+		}
+	}
+	if pkg.Provenance != nil {
+		if !strings.HasPrefix(pkg.Provenance.SourceRepo, "https://") {
+			return fmt.Errorf("%w: %s provenance.sourceRepo must start with https://", ErrIndexValidation, scope)
+		}
+		if !reValidCommitSHA.MatchString(pkg.Provenance.SourceCommit) {
+			return fmt.Errorf("%w: %s provenance.sourceCommit must be a 40-char lowercase hex SHA", ErrIndexValidation, scope)
+		}
+		if !validProvenanceBuiltBy[pkg.Provenance.BuiltBy] {
+			return fmt.Errorf("%w: %s provenance.builtBy %q is invalid", ErrIndexValidation, scope, pkg.Provenance.BuiltBy)
+		}
+		if pkg.Provenance.AttestationURL != "" && !strings.HasPrefix(pkg.Provenance.AttestationURL, "https://") {
+			return fmt.Errorf("%w: %s provenance.attestationUrl must start with https://", ErrIndexValidation, scope)
 		}
 	}
 	if pkg.MinMpvVersion != "" {
@@ -302,8 +378,13 @@ func ValidatePackageManifest(pkg PackageManifest) error {
 		}
 	}
 	for _, dep := range pkg.Requires {
-		if _, _, err := ParseDepSpec(dep); err != nil {
-			return fmt.Errorf("%w: %s: %v", ErrIndexValidation, scope, err)
+		if _, err := ParseDepConstraint(dep, true); err != nil {
+			return fmt.Errorf("%w: %s requires: %v", ErrIndexValidation, scope, err)
+		}
+	}
+	for _, conf := range pkg.Conflicts {
+		if _, err := ParseDepConstraint(conf, false); err != nil {
+			return fmt.Errorf("%w: %s conflicts: %v", ErrIndexValidation, scope, err)
 		}
 	}
 	for _, rec := range pkg.Recommends {
@@ -353,8 +434,10 @@ func ValidatePackageManifest(pkg PackageManifest) error {
 		if art.SHA256 != "" && !reValidSHA256.MatchString(strings.ToLower(art.SHA256)) {
 			return fmt.Errorf("%w: %s artifact sha256 %q must be 64 hex chars", ErrIndexValidation, scope, art.SHA256)
 		}
-		if _, err := NormalizeArchiveFormat(art.Format); err != nil {
-			return fmt.Errorf("%s: %w", scope, err)
+		if art.Format != "" {
+			if _, err := NormalizeArchiveFormat(art.Format); err != nil {
+				return fmt.Errorf("%s: %w", scope, err)
+			}
 		}
 		if err := validateSafeRelFragment(scope, "mirrorPath", art.MirrorPath); err != nil {
 			return err
@@ -379,40 +462,100 @@ func ValidatePackageManifest(pkg PackageManifest) error {
 	if err := validateOptionMap(scope, pkg.MpvConfPatches); err != nil {
 		return err
 	}
+	if len(pkg.Shaders) > 0 && len(pkg.ShaderPresets) > 0 {
+		return fmt.Errorf("%w: %s cannot declare both shaders and shaderPresets (strictly mutually exclusive)", ErrIndexValidation, scope)
+	}
 	for _, sh := range pkg.Shaders {
-		if hasControlChar(sh.Path) || !reValidShaderRef.MatchString(sh.Path) || strings.Contains(sh.Path, "..") || strings.Contains(sh.Path, "//") {
-			return fmt.Errorf("%w: %s has invalid shader path %q", ErrIndexValidation, scope, sh.Path)
+		if err := validateShaderEntry(scope, sh); err != nil {
+			return err
 		}
-		if !validShaderStages[sh.Stage] {
-			return fmt.Errorf("%w: %s shader %q has invalid stage %q", ErrIndexValidation, scope, sh.Path, sh.Stage)
+	}
+	if len(pkg.ShaderPresets) > 0 {
+		seenPreset := make(map[string]bool, len(pkg.ShaderPresets))
+		defaultCount := 0
+		for _, pr := range pkg.ShaderPresets {
+			if pr.ID == "off" || !reValidPresetID.MatchString(pr.ID) {
+				return fmt.Errorf("%w: %s has invalid shaderPreset id %q (reserved 'off' or invalid syntax)", ErrIndexValidation, scope, pr.ID)
+			}
+			if seenPreset[pr.ID] {
+				return fmt.Errorf("%w: %s has duplicate shaderPreset id %q", ErrIndexValidation, scope, pr.ID)
+			}
+			seenPreset[pr.ID] = true
+			if strings.TrimSpace(pr.Label) == "" || hasControlChar(pr.Label) {
+				return fmt.Errorf("%w: %s shaderPreset %q has invalid label", ErrIndexValidation, scope, pr.ID)
+			}
+			for lang, loc := range pr.L10n {
+				if hasControlChar(lang) || hasControlChar(loc.Label) || strings.TrimSpace(loc.Label) == "" {
+					return fmt.Errorf("%w: %s shaderPreset %q has invalid l10n[%q]", ErrIndexValidation, scope, pr.ID, lang)
+				}
+			}
+			if pr.Default {
+				defaultCount++
+			}
+			if err := validateShaderWhen(scope+" preset "+pr.ID, pr.When); err != nil {
+				return err
+			}
+			if len(pr.Shaders) == 0 {
+				return fmt.Errorf("%w: %s shaderPreset %q must include at least one shader", ErrIndexValidation, scope, pr.ID)
+			}
+			for _, sh := range pr.Shaders {
+				if err := validateShaderEntry(scope+" preset "+pr.ID, sh); err != nil {
+					return err
+				}
+				if _, ok := IntersectShaderWhen(pr.When, sh.When); !ok {
+					return fmt.Errorf("%w: %s shaderPreset %q shader %q has empty height range intersection", ErrIndexValidation, scope, pr.ID, sh.Path)
+				}
+			}
+		}
+		if defaultCount != 1 {
+			return fmt.Errorf("%w: %s shaderPresets must mark exactly one preset with default: true (got %d)", ErrIndexValidation, scope, defaultCount)
 		}
 	}
 	for _, b := range pkg.InputBindings {
-		if hasControlChar(b.Key) || hasControlChar(b.Command) || hasControlChar(b.Comment) {
-			return fmt.Errorf("%w: %s input binding contains control characters", ErrIndexValidation, scope)
-		}
-		k := strings.TrimSpace(b.Key)
-		cmd := strings.TrimSpace(b.Command)
-		if k == "" || cmd == "" || strings.ContainsAny(k, " \t") {
-			return fmt.Errorf("%w: %s has invalid input binding key=%q", ErrIndexValidation, scope, b.Key)
-		}
-		if err := validateInputBindingCommand(scope, cmd); err != nil {
+		if err := validateInputBinding(scope, b, false); err != nil {
 			return err
 		}
-		switch b.Mode {
-		case "", "press":
-		case "hold":
-			if err := validateHoldBindingCommand(scope, k, cmd); err != nil {
+	}
+	for osName, ov := range pkg.OSOverrides {
+		if !validTargetOS[osName] {
+			return fmt.Errorf("%w: %s osOverrides key %q must be linux, darwin, or windows", ErrIndexValidation, scope, osName)
+		}
+		if ov.SystemDeps == nil && len(ov.MpvConfPatches) == 0 && len(ov.InputBindings) == 0 {
+			return fmt.Errorf("%w: %s osOverrides.%s must specify at least one override", ErrIndexValidation, scope, osName)
+		}
+		if ov.SystemDeps != nil {
+			for _, dep := range *ov.SystemDeps {
+				if !reValidSystemDep.MatchString(dep) || strings.Contains(dep, "..") {
+					return fmt.Errorf("%w: %s osOverrides.%s has invalid systemDeps entry %q", ErrIndexValidation, scope, osName, dep)
+				}
+			}
+		}
+		if err := validateOptionMap(scope+" osOverrides."+osName, ov.MpvConfPatches); err != nil {
+			return err
+		}
+		for _, b := range ov.InputBindings {
+			if err := validateInputBinding(scope+" osOverrides."+osName, b, true); err != nil {
 				return err
 			}
-		default:
-			return fmt.Errorf("%w: %s input binding %q has invalid mode %q (expected press or hold)", ErrIndexValidation, scope, k, b.Mode)
 		}
-		for lang, loc := range b.L10n {
-			if hasControlChar(lang) || hasControlChar(loc.Comment) || strings.TrimSpace(loc.Comment) == "" {
-				return fmt.Errorf("%w: %s input binding %q has invalid l10n[%q]", ErrIndexValidation, scope, k, lang)
+	}
+	groupIDs := make(map[string]bool, len(pkg.OptionGroups))
+	for _, grp := range pkg.OptionGroups {
+		if !reValidGroupID.MatchString(grp.ID) || hasControlChar(grp.ID) {
+			return fmt.Errorf("%w: %s has invalid optionGroups id %q", ErrIndexValidation, scope, grp.ID)
+		}
+		if groupIDs[grp.ID] {
+			return fmt.Errorf("%w: %s has duplicate optionGroups id %q", ErrIndexValidation, scope, grp.ID)
+		}
+		if strings.TrimSpace(grp.Label) == "" || hasControlChar(grp.Label) || hasControlChar(grp.Description) {
+			return fmt.Errorf("%w: %s optionGroups %q has invalid label or description", ErrIndexValidation, scope, grp.ID)
+		}
+		for lang, loc := range grp.L10n {
+			if hasControlChar(lang) || hasControlChar(loc.Label) || hasControlChar(loc.Description) {
+				return fmt.Errorf("%w: %s optionGroups %q has invalid l10n[%q]", ErrIndexValidation, scope, grp.ID, lang)
 			}
 		}
+		groupIDs[grp.ID] = true
 	}
 	for _, f := range pkg.OptionsSchema {
 		if !reValidOptKey.MatchString(f.Key) || hasControlChar(f.Key) {
@@ -421,7 +564,10 @@ func ValidatePackageManifest(pkg PackageManifest) error {
 		if strings.TrimSpace(f.Label) == "" {
 			return fmt.Errorf("%w: %s option %q missing required label", ErrIndexValidation, scope, f.Key)
 		}
-		if !validL2FieldTypes[f.Type] {
+		if f.Group != "" && !groupIDs[f.Group] {
+			return fmt.Errorf("%w: %s option %q references undeclared optionGroups id %q", ErrIndexValidation, scope, f.Key, f.Group)
+		}
+		if !validFieldTypes[f.Type] {
 			return fmt.Errorf("%w: %s option %q has invalid type %q", ErrIndexValidation, scope, f.Key, f.Type)
 		}
 		if hasControlChar(f.Label) || hasControlChar(f.Description) || hasControlChar(f.Placeholder) || hasControlChar(f.Default) {
@@ -446,13 +592,17 @@ func ValidatePackageManifest(pkg PackageManifest) error {
 	return nil
 }
 
-// ValidateManifestStrict enforces full authoring-time required fields (for regtool lint & CI checks).
+// ValidateManifestStrict enforces full authoring-time required fields for source manifest.yaml
+// (used by regtool lint & CI checks). Source manifests MUST NOT self-report capabilities.
 func ValidateManifestStrict(pkg PackageManifest, allowEmptyArtifacts bool) error {
 	if pkg.SchemaVersion != 1 {
 		return fmt.Errorf("%w: schemaVersion must be 1", ErrIndexValidation)
 	}
-	if pkg.Namespace == "" || pkg.Slug == "" || pkg.Name == "" || pkg.Summary == "" || pkg.Category == "" || pkg.Version == "" {
-		return fmt.Errorf("%w: package %q missing required fields (namespace/slug/name/summary/category/version)", ErrIndexValidation, pkg.ID)
+	if pkg.ID == "" || pkg.Name == "" || pkg.Summary == "" || pkg.Category == "" || pkg.Version == "" {
+		return fmt.Errorf("%w: package %q missing required fields (id/name/summary/category/version)", ErrIndexValidation, pkg.ID)
+	}
+	if len(pkg.Capabilities) > 0 || len(pkg.ScanFindings) > 0 {
+		return fmt.Errorf("%w: source manifest %q must not declare capabilities or scanFindings (computed automatically by mpvhub-regtool scan)", ErrIndexValidation, pkg.ID)
 	}
 	if !allowEmptyArtifacts {
 		if len(pkg.Artifacts) == 0 {
@@ -462,12 +612,15 @@ func ValidateManifestStrict(pkg PackageManifest, allowEmptyArtifacts bool) error
 			if art.OS == "" || art.Arch == "" || art.URL == "" || art.SHA256 == "" || art.Format == "" {
 				return fmt.Errorf("%w: package %q artifact[%d] missing required os/arch/url/sha256/format", ErrIndexValidation, pkg.ID, i)
 			}
+			if _, err := NormalizeArchiveFormat(art.Format); err != nil {
+				return fmt.Errorf("package %q artifact[%d]: %w", pkg.ID, i, err)
+			}
 		}
 	}
 	return ValidatePackageManifest(pkg)
 }
 
-// ValidateRecipe validates a recipe's ID, package references, and options/osOptions maps.
+// ValidateRecipe validates a recipe's ID, package references, options/osOptions, shaderPresets, and scriptOptsDefaults.
 func ValidateRecipe(rec RecipeSpec) error {
 	if rec.SchemaVersion != 0 && rec.SchemaVersion != 1 {
 		return fmt.Errorf("%w: unsupported recipe schemaVersion %d", ErrIndexValidation, rec.SchemaVersion)
@@ -475,50 +628,82 @@ func ValidateRecipe(rec RecipeSpec) error {
 	if !reValidRecipeID.MatchString(rec.ID) || hasControlChar(rec.ID) {
 		return fmt.Errorf("%w: invalid recipe id %q", ErrIndexValidation, rec.ID)
 	}
+	pkgSet := make(map[string]bool, len(rec.Packages))
 	for _, pkgID := range rec.Packages {
 		if !reValidPkgID.MatchString(pkgID) {
 			return fmt.Errorf("%w: recipe %s references invalid package id %q", ErrIndexValidation, rec.ID, pkgID)
 		}
+		pkgSet[pkgID] = true
 	}
 	if err := validateOptionMap("recipe "+rec.ID, rec.Options); err != nil {
 		return err
 	}
 	for osName, osOpts := range rec.OSOptions {
-		if hasControlChar(osName) || strings.TrimSpace(osName) == "" {
-			return fmt.Errorf("%w: recipe %s has invalid osOptions key %q", ErrIndexValidation, rec.ID, osName)
+		if !validTargetOS[osName] {
+			return fmt.Errorf("%w: recipe %s has invalid osOptions key %q (expected linux, darwin, or windows)", ErrIndexValidation, rec.ID, osName)
 		}
 		if err := validateOptionMap("recipe "+rec.ID+" ("+osName+")", osOpts); err != nil {
 			return err
 		}
 	}
-	if len(rec.ScriptOptsDefaults) > 0 {
-		pkgSet := make(map[string]bool, len(rec.Packages))
-		for _, pid := range rec.Packages {
-			pkgSet[pid] = true
+	for pid, presetID := range rec.ShaderPresets {
+		if !reValidPkgID.MatchString(pid) {
+			return fmt.Errorf("%w: recipe %s shaderPresets has invalid package id %q", ErrIndexValidation, rec.ID, pid)
 		}
-		for pid, kv := range rec.ScriptOptsDefaults {
-			if !reValidPkgID.MatchString(pid) {
-				return fmt.Errorf("%w: recipe %s scriptOptsDefaults has invalid package id %q", ErrIndexValidation, rec.ID, pid)
+		if !pkgSet[pid] {
+			return fmt.Errorf("%w: recipe %s shaderPresets targets %q which is not in recipe.packages", ErrIndexValidation, rec.ID, pid)
+		}
+		if presetID != "off" && !reValidPresetID.MatchString(presetID) {
+			return fmt.Errorf("%w: recipe %s shaderPresets.%s has invalid preset id %q", ErrIndexValidation, rec.ID, pid, presetID)
+		}
+	}
+	for pid, kv := range rec.ScriptOptsDefaults {
+		if !reValidPkgID.MatchString(pid) {
+			return fmt.Errorf("%w: recipe %s scriptOptsDefaults has invalid package id %q", ErrIndexValidation, rec.ID, pid)
+		}
+		if !pkgSet[pid] {
+			return fmt.Errorf("%w: recipe %s scriptOptsDefaults targets %q which is not in recipe.packages", ErrIndexValidation, rec.ID, pid)
+		}
+		for optK, optV := range kv {
+			if !reValidOptKey.MatchString(optK) || hasControlChar(optK) || hasControlChar(optV) {
+				return fmt.Errorf("%w: recipe %s scriptOptsDefaults.%s has invalid option %q", ErrIndexValidation, rec.ID, pid, optK)
 			}
-			if !pkgSet[pid] {
-				return fmt.Errorf("%w: recipe %s scriptOptsDefaults targets %q which is not in recipe.packages", ErrIndexValidation, rec.ID, pid)
-			}
-			for optK, optV := range kv {
-				if !reValidOptKey.MatchString(optK) || hasControlChar(optK) || hasControlChar(optV) {
-					return fmt.Errorf("%w: recipe %s scriptOptsDefaults.%s has invalid option %q", ErrIndexValidation, rec.ID, pid, optK)
-				}
-				if IsSensitiveScriptOptKeyName(optK) {
-					return fmt.Errorf("%w: recipe %s scriptOptsDefaults refuses secret-like key %s.%s", ErrIndexValidation, rec.ID, pid, optK)
-				}
+			if IsSensitiveScriptOptKeyName(optK) {
+				return fmt.Errorf("%w: recipe %s scriptOptsDefaults refuses secret-like key %s.%s", ErrIndexValidation, rec.ID, pid, optK)
 			}
 		}
 	}
 	return nil
 }
 
-// ValidateRecipeAgainstPackages validates cross-package constraints of recipe.scriptOptsDefaults
-// (target exists, declares scriptOptsName, key exists in optionsSchema when declared, and is never type="secret").
+// ValidateRecipeAgainstPackages validates cross-package constraints of recipe.shaderPresets and recipe.scriptOptsDefaults.
 func ValidateRecipeAgainstPackages(rec RecipeSpec, byID map[string]PackageManifest) error {
+	for pid, presetID := range rec.ShaderPresets {
+		pkg, ok := byID[pid]
+		if !ok {
+			return fmt.Errorf("%w: recipe %s shaderPresets targets unknown package %q", ErrIndexValidation, rec.ID, pid)
+		}
+		if len(pkg.Shaders) == 0 && len(pkg.ShaderPresets) == 0 {
+			return fmt.Errorf("%w: recipe %s shaderPresets targets %s which declares no shaders or shaderPresets", ErrIndexValidation, rec.ID, pid)
+		}
+		if presetID == "off" {
+			continue
+		}
+		if len(pkg.ShaderPresets) > 0 {
+			found := false
+			for _, pr := range pkg.ShaderPresets {
+				if pr.ID == presetID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return fmt.Errorf("%w: recipe %s shaderPresets.%s references unknown preset %q", ErrIndexValidation, rec.ID, pid, presetID)
+			}
+		} else if presetID != "default" {
+			return fmt.Errorf("%w: recipe %s shaderPresets.%s must be 'default' or 'off' for single-chain shader package (got %q)", ErrIndexValidation, rec.ID, pid, presetID)
+		}
+	}
 	for pid, kv := range rec.ScriptOptsDefaults {
 		pkg, ok := byID[pid]
 		if !ok {
@@ -551,6 +736,9 @@ func ValidateRecipeAgainstPackages(rec RecipeSpec, byID map[string]PackageManife
 
 // ValidateIndex validates every package manifest and recipe in a decoded RegistryIndex.
 func ValidateIndex(idx RegistryIndex) error {
+	if idx.FormatVersion != 0 && idx.FormatVersion != 1 {
+		return fmt.Errorf("%w: unsupported registry index formatVersion %d (please upgrade mpvhub)", ErrIndexValidation, idx.FormatVersion)
+	}
 	byID := make(map[string]PackageManifest, len(idx.Packages))
 	for _, pkg := range idx.Packages {
 		if err := ValidatePackageManifest(pkg); err != nil {

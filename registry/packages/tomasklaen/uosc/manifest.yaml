@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: tomasklaen/uosc
-namespace: tomasklaen
-slug: uosc
 name: uosc
 summary: Feature-rich minimalist proximity-based UI for mpv
 l10n:
@@ -92,6 +90,3 @@ optionsSchema:
     zh-CN:
       label: 菜单语言
 artifacts: []
-riskBadges:
-- native-binary
-- subprocess-network

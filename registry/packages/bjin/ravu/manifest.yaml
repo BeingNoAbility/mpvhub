@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: bjin/ravu
-namespace: bjin
-slug: ravu
 name: RAVU Lite
 summary: Rapid and accurate video upscaling shaders
 l10n:
@@ -17,5 +15,3 @@ shaders:
   stage: luma-upscale
   order: 20
 artifacts: []
-riskBadges:
-- pure-script

@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: samillion/modernz
-namespace: samillion
-slug: modernz
 name: ModernZ
 summary: Sleek modern OSC replacing deprecated ModernX with active maintenance
 l10n:
@@ -51,5 +49,3 @@ optionsSchema:
     zh-CN:
       label: 进度条高亮色
 artifacts: []
-riskBadges:
-- pure-script

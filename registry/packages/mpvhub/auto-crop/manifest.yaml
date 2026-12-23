@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: mpvhub/auto-crop
-namespace: mpvhub
-slug: auto-crop
 name: Auto Black-Bar Crop
 summary: One-key black bar detection and cropping for ultrawide screens, with instant lossless restore
 l10n:
@@ -176,5 +174,3 @@ optionsSchema:
     zh-CN:
       label: 屏幕提示高亮色
 artifacts: []
-riskBadges:
-- pure-script

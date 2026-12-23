@@ -8,25 +8,32 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
 )
 
-func startMockExtV1Server(t *testing.T, instanceID, secret string, started int64) *httptest.Server {
+func startMockExtV1Server(t *testing.T, instanceID, secret string, started int64, exts []runtimehub.ExtensionDecl, hits *atomic.Int32) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if secret != "" && r.Header.Get("Authorization") != "Bearer "+secret {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		if r.URL.Path == "/ext/v1/ping" {
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"protocolVersion": runtimehub.ProtocolVersionV1,
-				"instanceId":      instanceID,
-				"startedAt":       started,
+		if r.URL.Path == "/ext/v1/health" {
+			if hits != nil {
+				hits.Add(1)
+			}
+			_ = json.NewEncoder(w).Encode(runtimehub.HealthResponse{
+				OK:              true,
+				ProtocolVersion: runtimehub.ProtocolVersionV1,
+				InstanceID:      instanceID,
+				StartedAt:       started,
+				Extensions:      exts,
 			})
 			return
 		}
@@ -36,6 +43,7 @@ func startMockExtV1Server(t *testing.T, instanceID, secret string, started int64
 
 func TestListWindowsAggregatesMultipleConcurrentExtensionsOnSingleMpvWindow(t *testing.T) {
 	rtDir := t.TempDir()
+	_ = os.Chmod(rtDir, 0o700)
 	pid := os.Getpid()
 	sockPath := filepath.Join(rtDir, "m-test.sock")
 	ln, err := net.Listen("unix", sockPath)
@@ -56,12 +64,25 @@ func TestListWindowsAggregatesMultipleConcurrentExtensionsOnSingleMpvWindow(t *t
 	started := time.Now().UnixMilli()
 	sec1 := runtimehub.NewID(32)
 	sec2 := runtimehub.NewID(32)
-	srv1 := startMockExtV1Server(t, "ext-a", sec1, started)
+	var hits1, hits2 atomic.Int32
+	srv1 := startMockExtV1Server(t, "ext-a", sec1, started, []runtimehub.ExtensionDecl{{
+		ProtocolVersion: runtimehub.ProtocolVersionV1,
+		PluginID:        "dev/plugin-alpha",
+		DisplayName:     "Alpha",
+		ConfigFile:      "script-opts/alpha.json",
+		ConfigMode:      "0600",
+		Capabilities:    runtimehub.ExtensionCapabilities{AdminSchema: true, AdminSave: true, CompanionManifest: true, CompanionState: true, Events: true},
+	}}, &hits1)
 	defer srv1.Close()
-	srv2 := startMockExtV1Server(t, "ext-b", sec2, started+10)
+	srv2 := startMockExtV1Server(t, "ext-b", sec2, started+10, []runtimehub.ExtensionDecl{{
+		ProtocolVersion: runtimehub.ProtocolVersionV1,
+		PluginID:        "dev/plugin-beta",
+		DisplayName:     "Beta",
+		Capabilities:    runtimehub.ExtensionCapabilities{AdminSchema: true, CompanionManifest: true},
+	}}, &hits2)
 	defer srv2.Close()
 
-	// Register 1 plain mpv window + 2 independent L3 extension services bound to the SAME MpvPID!
+	// Register 1 plain mpv window + 2 independent transport-only L3 extension services bound to the SAME MpvPID!
 	if _, err := runtimehub.Register(rtDir, runtimehub.InstanceRecord{
 		InstanceID: "mpv-plain",
 		Role:       "mpv",
@@ -83,14 +104,6 @@ func TestListWindowsAggregatesMultipleConcurrentExtensionsOnSingleMpvWindow(t *t
 		RPCAddr:    strings.TrimPrefix(srv1.URL, "http://"),
 		RPCSecret:  sec1,
 		StartedAt:  started,
-		Extensions: []runtimehub.ExtensionDecl{{
-			ProtocolVersion: runtimehub.ProtocolVersionV1,
-			PluginID:        "dev/plugin-alpha",
-			DisplayName:     "Alpha",
-			ConfigFile:      "script-opts/alpha.json",
-			ConfigMode:      "0600",
-			Capabilities:    runtimehub.ExtensionCapabilities{AdminSchema: true, AdminSave: true, CompanionManifest: true, CompanionState: true},
-		}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -104,17 +117,21 @@ func TestListWindowsAggregatesMultipleConcurrentExtensionsOnSingleMpvWindow(t *t
 		RPCAddr:    strings.TrimPrefix(srv2.URL, "http://"),
 		RPCSecret:  sec2,
 		StartedAt:  started + 10,
-		Extensions: []runtimehub.ExtensionDecl{{
-			ProtocolVersion: runtimehub.ProtocolVersionV1,
-			PluginID:        "dev/plugin-beta",
-			DisplayName:     "Beta",
-			Capabilities:    runtimehub.ExtensionCapabilities{AdminSchema: true, CompanionManifest: true},
-		}},
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	wins, err := runtimehub.ListWindows(context.Background(), rtDir)
+	// Verify transport-only registration file contains NO extensions[]
+	rawReg, _ := os.ReadFile(filepath.Join(rtDir, "instances", "ext-a.json"))
+	if strings.Contains(string(rawReg), `"extensions"`) {
+		t.Fatalf("registration file must be transport-only without extensions[], got:\n%s", rawReg)
+	}
+
+	// Verify RuntimeIndex O(1) cache & single-fetch extensions[] from GET /ext/v1/health
+	idx := runtimehub.NewRuntimeIndex(rtDir)
+	defer idx.Close()
+
+	wins, err := idx.ListWindows(context.Background())
 	if err != nil {
 		t.Fatalf("ListWindows error: %v", err)
 	}
@@ -124,15 +141,37 @@ func TestListWindowsAggregatesMultipleConcurrentExtensionsOnSingleMpvWindow(t *t
 	if len(wins[0].Extensions) != 2 {
 		t.Fatalf("expected BOTH concurrent L3 extensions preserved on 1 mpv window, got %d: %+v", len(wins[0].Extensions), wins[0].Extensions)
 	}
-
-	// Verify (windowId, pluginId) routes to the exact distinct hosting RPC service!
-	_, boundA, err := runtimehub.FindWindowExtension(context.Background(), rtDir, wins[0].WindowID, "dev/plugin-alpha")
-	if err != nil || boundA.Service.InstanceID != "ext-a" {
-		t.Fatalf("expected dev/plugin-alpha -> ext-a, got %+v err=%v", boundA, err)
+	if hits1.Load() != 1 || hits2.Load() != 1 {
+		t.Fatalf("expected 1 initial /ext/v1/health probe each, got hits1=%d hits2=%d", hits1.Load(), hits2.Load())
 	}
-	_, boundB, err := runtimehub.FindWindowExtension(context.Background(), rtDir, wins[0].WindowID, "dev/plugin-beta")
+
+	// Hot path O(1) lookup MUST NOT re-probe /ext/v1/health within TTL!
+	_, boundA, err := idx.FindWindowExtension(context.Background(), wins[0].WindowID, "dev/plugin-alpha")
+	if err != nil || boundA.Service.InstanceID != "ext-a" || !boundA.Decl.Capabilities.Events {
+		t.Fatalf("expected dev/plugin-alpha -> ext-a (events=true), got %+v err=%v", boundA, err)
+	}
+	_, boundB, err := idx.FindWindowExtension(context.Background(), wins[0].WindowID, "dev/plugin-beta")
 	if err != nil || boundB.Service.InstanceID != "ext-b" {
 		t.Fatalf("expected dev/plugin-beta -> ext-b, got %+v err=%v", boundB, err)
+	}
+	if hits1.Load() != 1 || hits2.Load() != 1 {
+		t.Fatalf("RuntimeIndex hot lookup triggered redundant health probes: hits1=%d hits2=%d", hits1.Load(), hits2.Load())
+	}
+
+	// ClientFor reuses Keep-Alive client pool for same instance
+	c1 := idx.ClientFor(boundA.Service)
+	c2 := idx.ClientFor(boundA.Service)
+	if c1 != c2 {
+		t.Fatal("ClientFor should reuse pooled Keep-Alive client for identical instance")
+	}
+
+	// EvictInstance clears cached service & forces clean re-probe
+	idx.EvictInstance("ext-a")
+	if _, _, err := idx.FindWindowExtension(context.Background(), wins[0].WindowID, "dev/plugin-alpha"); err != nil {
+		t.Fatalf("expected re-probe after eviction to succeed: %v", err)
+	}
+	if hits1.Load() != 2 {
+		t.Fatalf("expected 2nd health probe after eviction, got %d", hits1.Load())
 	}
 
 	// Verify CompanionPublicInstance strips ALL Admin-private fields (configFile, configMode, admin caps)
@@ -141,14 +180,20 @@ func TestListWindowsAggregatesMultipleConcurrentExtensionsOnSingleMpvWindow(t *t
 	if strings.Contains(string(rawComp), "script-opts/alpha.json") || strings.Contains(string(rawComp), "0600") || strings.Contains(string(rawComp), "adminSchema") {
 		t.Fatalf("CompanionPublicInstance leaked Admin-only fields: %s", string(rawComp))
 	}
+	if !strings.Contains(string(rawComp), `"events":true`) {
+		t.Fatalf("CompanionPublicInstance should expose events capability: %s", string(rawComp))
+	}
 }
 
-func TestValidateRPCTransportAndExtensionDeclSecurityGuards(t *testing.T) {
+func TestValidateRPCTransportAndUnixSecurityGuards(t *testing.T) {
+	rtDir := t.TempDir()
+	_ = os.Chmod(rtDir, 0o700)
 	validSec := runtimehub.NewID(32)
-	if err := runtimehub.ValidateRPCTransport("tcp", "127.0.0.1:43210", validSec); err != nil {
+
+	if err := runtimehub.ValidateRPCTransport(rtDir, "tcp", "127.0.0.1:43210", validSec); err != nil {
 		t.Fatalf("valid loopback TCP rejected: %v", err)
 	}
-	if err := runtimehub.ValidateRPCTransport("tcp", "[::1]:43210", validSec); err != nil {
+	if err := runtimehub.ValidateRPCTransport(rtDir, "tcp", "[::1]:43210", validSec); err != nil {
 		t.Fatalf("valid IPv6 loopback TCP rejected: %v", err)
 	}
 	for _, tc := range []struct {
@@ -160,9 +205,44 @@ func TestValidateRPCTransportAndExtensionDeclSecurityGuards(t *testing.T) {
 		{"tcp", "127.0.0.1:43210", ""},       // missing secret
 		{"tcp", "127.0.0.1:43210", "short"},  // < 64 hex chars
 		{"tcp", "127.0.0.1:43210", strings.Repeat("z", 64)}, // non-hex
+		{"unix", filepath.Join(rtDir, "..", "escape.sock"), ""},
+		{"unix", strings.Repeat("/a", 55) + ".sock", ""},
 	} {
-		if err := runtimehub.ValidateRPCTransport(tc.net, tc.addr, tc.sec); err == nil {
+		if err := runtimehub.ValidateRPCTransport(rtDir, tc.net, tc.addr, tc.sec); err == nil {
 			t.Fatalf("unsafe RPC transport (%q, %q, %q) MUST be rejected", tc.net, tc.addr, tc.sec)
+		}
+	}
+
+	if runtime.GOOS != "windows" {
+		// Valid 0600 unix socket strictly inside 0700 rtDir
+		okSock := filepath.Join(rtDir, "ok.sock")
+		ln, err := net.Listen("unix", okSock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		_ = os.Chmod(okSock, 0o600)
+		if err := runtimehub.ValidateRPCTransport(rtDir, "unix", okSock, ""); err != nil {
+			t.Fatalf("valid 0600 unix socket inside 0700 rtDir rejected: %v", err)
+		}
+		// World-readable 0644 unix socket MUST be rejected
+		_ = os.Chmod(okSock, 0o644)
+		if err := runtimehub.ValidateRPCTransport(rtDir, "unix", okSock, ""); err == nil {
+			t.Fatal("0644 unix socket MUST be rejected")
+		}
+		_ = os.Chmod(okSock, 0o600)
+
+		// Sibling directory sharing string prefix (rtDir + "-evil") MUST NOT be treated as inside rtDir!
+		siblingDir := rtDir + "-evil"
+		_ = os.MkdirAll(siblingDir, 0o700)
+		defer os.RemoveAll(siblingDir)
+		siblingSock := filepath.Join(siblingDir, "s.sock")
+		if err := os.WriteFile(siblingSock, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runtimehub.Unregister(rtDir, "nonexistent", "unix", siblingSock)
+		if _, err := os.Stat(siblingSock); err != nil {
+			t.Fatalf("Unregister deleted file in prefix-matching sibling dir: %v", err)
 		}
 	}
 
@@ -208,24 +288,30 @@ func TestNewRPCClientDoesNotFollowRedirects(t *testing.T) {
 	}
 }
 
-func TestListLiveNeverDeletesAliveExtensionOnContextCancelOrTransientPingFailure(t *testing.T) {
+func TestListWindowsNeverDeletesAliveExtensionOnContextCancelOrTransientHealthFailure(t *testing.T) {
 	rtDir := t.TempDir()
+	_ = os.Chmod(rtDir, 0o700)
 	pid := os.Getpid()
 	sec := runtimehub.NewID(32)
 	started := time.Now().UnixMilli()
 
-	// Extension server that fails ping transiently on call 1, then succeeds on call 2
-	attempts := 0
+	// Extension server that fails /ext/v1/health transiently on call 1, then succeeds on call 2
+	var attempts atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		attempts++
-		if attempts == 1 {
+		if attempts.Add(1) == 1 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"protocolVersion": runtimehub.ProtocolVersionV1,
-			"instanceId":      "alive-ext",
-			"startedAt":       started,
+		_ = json.NewEncoder(w).Encode(runtimehub.HealthResponse{
+			OK:              true,
+			ProtocolVersion: runtimehub.ProtocolVersionV1,
+			InstanceID:      "alive-ext",
+			StartedAt:       started,
+			Extensions: []runtimehub.ExtensionDecl{{
+				ProtocolVersion: runtimehub.ProtocolVersionV1,
+				PluginID:        "dev/transient",
+				DisplayName:     "Transient",
+			}},
 		})
 	}))
 	defer srv.Close()
@@ -239,11 +325,6 @@ func TestListLiveNeverDeletesAliveExtensionOnContextCancelOrTransientPingFailure
 		RPCAddr:    strings.TrimPrefix(srv.URL, "http://"),
 		RPCSecret:  sec,
 		StartedAt:  started,
-		Extensions: []runtimehub.ExtensionDecl{{
-			ProtocolVersion: runtimehub.ProtocolVersionV1,
-			PluginID:        "dev/transient",
-			DisplayName:     "Transient",
-		}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -252,25 +333,25 @@ func TestListLiveNeverDeletesAliveExtensionOnContextCancelOrTransientPingFailure
 	// 1. Canceled context must NOT delete registration file
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := runtimehub.ListLive(canceledCtx, rtDir); err == nil {
+	if _, err := runtimehub.ListWindows(canceledCtx, rtDir); err == nil {
 		t.Fatal("expected context.Canceled error")
 	}
 	if _, err := os.Stat(regPath); err != nil {
-		t.Fatalf("ListLive deleted alive extension registration on canceled context: %v", err)
+		t.Fatalf("ListWindows deleted alive extension registration on canceled context: %v", err)
 	}
 
-	// 2. Transient 503 Ping failure on an ALIVE process must NOT delete registration file!
-	live1, err := runtimehub.ListLive(context.Background(), rtDir)
+	// 2. Transient 503 health failure on an ALIVE process must NOT delete registration file!
+	live1, err := runtimehub.ListWindows(context.Background(), rtDir)
 	if err != nil || len(live1) != 0 {
 		t.Fatalf("expected 0 live during 503, got %+v err=%v", live1, err)
 	}
 	if _, err := os.Stat(regPath); err != nil {
-		t.Fatalf("ListLive deleted alive extension registration on transient Ping failure: %v", err)
+		t.Fatalf("ListWindows deleted alive extension registration on transient health failure: %v", err)
 	}
 
-	// 3. Subsequent ListLive recovers cleanly without re-registering!
-	live2, err := runtimehub.ListLive(context.Background(), rtDir)
-	if err != nil || len(live2) != 1 || live2[0].InstanceID != "alive-ext" {
-		t.Fatalf("alive extension failed to recover on subsequent ListLive: %+v err=%v", live2, err)
+	// 3. Subsequent ListWindows recovers cleanly without re-registering!
+	live2, err := runtimehub.ListWindows(context.Background(), rtDir)
+	if err != nil || len(live2) != 1 || len(live2[0].Extensions) != 1 || live2[0].Extensions[0].ServiceID != "alive-ext" {
+		t.Fatalf("alive extension failed to recover on subsequent ListWindows: %+v err=%v", live2, err)
 	}
 }

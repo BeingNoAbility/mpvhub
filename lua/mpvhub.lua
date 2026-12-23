@@ -68,6 +68,21 @@ local function resolve_mpv_config_dir()
     return ""
 end
 
+local function read_host_json_bin()
+    local ok, p = pcall(mp.command_native, { "expand-path", "~~/.mpvhub/host.json" })
+    if not ok or type(p) ~= "string" or p == "" then return "" end
+    local f = io.open(p, "r")
+    if not f then return "" end
+    local raw = f:read("*a")
+    f:close()
+    if type(raw) ~= "string" or raw == "" then return "" end
+    local parsed = utils.parse_json(raw)
+    if type(parsed) == "table" and type(parsed.mpvhubBin) == "string" and parsed.mpvhubBin ~= "" then
+        return parsed.mpvhubBin
+    end
+    return ""
+end
+
 local function find_mpvhub_bin()
     local env_bin = os.getenv("MPVHUB_BIN")
     if env_bin and env_bin ~= "" then return env_bin end
@@ -75,6 +90,10 @@ local function find_mpvhub_bin()
         if not opts.mpvhub_bin:find("[/\\]") or file_exists(opts.mpvhub_bin) then
             return opts.mpvhub_bin
         end
+    end
+    local host_bin = read_host_json_bin()
+    if host_bin ~= "" and file_exists(host_bin) then
+        return host_bin
     end
 
     local exe = is_windows and "mpvhub.exe" or "mpvhub"

@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: mpvhub/file-remote
-namespace: mpvhub
-slug: file-remote
 name: Remote Media Browser
 summary: Browse local folders and switch or queue videos right from your phone on the same Wi-Fi
 l10n:
@@ -18,11 +16,13 @@ provides:
 - slot:media-browser
 systemDeps:
 - python3
+osOverrides:
+  windows:
+    systemDeps:
+    - python
 scriptOptsName: mpvhub_file_remote
 extension:
   protocol: ext-v1
   configFile: script-opts/mpvhub_file_remote.conf
   configMode: '0644'
 artifacts: []
-riskBadges:
-- subprocess-network

@@ -26,9 +26,10 @@ const ProtocolVersionV1 = "ext-v1"
 var (
 	reValidPluginID       = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9_-]{0,63}$`)
 	reValidCompanionRoute = regexp.MustCompile(`^(GET|POST) /ext/v1/companion/[a-z0-9][a-z0-9_-]{0,63}$`)
+	reValidConfigFile     = regexp.MustCompile(`^script-opts/[A-Za-z0-9._/-]+$`)
 )
 
-// ExtensionCapabilities declares which fixed canonical /ext/v1/* endpoints an L3 extension serves.
+// ExtensionCapabilities declares which canonical /ext/v1/* endpoints an L3 extension serves.
 type ExtensionCapabilities struct {
 	AdminSchema       bool `json:"adminSchema,omitempty"`
 	AdminTune         bool `json:"adminTune,omitempty"`
@@ -38,9 +39,10 @@ type ExtensionCapabilities struct {
 	CompanionState    bool `json:"companionState,omitempty"`
 	CompanionTune     bool `json:"companionTune,omitempty"`
 	CompanionAction   bool `json:"companionAction,omitempty"`
+	Events            bool `json:"events,omitempty"`
 }
 
-// ExtensionDecl describes a frozen ext-v1 studio/companion extension exposed by a registered L3 service.
+// ExtensionDecl describes an ext-v1 studio/companion extension exposed by GET /ext/v1/health.
 type ExtensionDecl struct {
 	ProtocolVersion        string                `json:"protocolVersion"` // must be "ext-v1"
 	PluginID               string                `json:"pluginId"`        // "<ns>/<slug>"
@@ -61,6 +63,7 @@ type CompanionExtensionDecl struct {
 	CompanionState         bool     `json:"companionState,omitempty"`
 	CompanionTune          bool     `json:"companionTune,omitempty"`
 	CompanionAction        bool     `json:"companionAction,omitempty"`
+	Events                 bool     `json:"events,omitempty"`
 	AllowedCompanionRoutes []string `json:"allowedCompanionRoutes,omitempty"`
 }
 
@@ -73,27 +76,36 @@ func (e ExtensionDecl) ToCompanion() CompanionExtensionDecl {
 		CompanionState:         e.Capabilities.CompanionState,
 		CompanionTune:          e.Capabilities.CompanionTune,
 		CompanionAction:        e.Capabilities.CompanionAction,
+		Events:                 e.Capabilities.Events,
 		AllowedCompanionRoutes: e.AllowedCompanionRoutes,
 	}
 }
 
-// InstanceRecord stores local metadata for ONE registered process inside runtimeDir/instances/<id>.json:
+// InstanceRecord stores transport-only registration metadata inside <runtimeDir>/instances/<id>.json (0600):
 //   - Role == "mpv":       lightweight mpv window registration (MpvPID + MpvSocket, no RPC server)
-//   - Role == "extension": L3 extension service process bound to MpvPID (independent RPC server + Extensions[])
+//   - Role == "extension": L3 extension service process bound to MpvPID (extensions[] fetched exclusively from GET /ext/v1/health)
 type InstanceRecord struct {
-	InstanceID    string          `json:"instanceId"`
-	Role          string          `json:"role"` // "mpv" | "extension"
-	PID           int             `json:"pid"`
-	MpvPID        int             `json:"mpvPid"`
-	MpvSocket     string          `json:"mpvSocket,omitempty"`
-	MpvConfigDir  string          `json:"mpvConfigDir,omitempty"`
-	RPCNetwork    string          `json:"rpcNetwork,omitempty"` // "unix" | "tcp"
-	RPCAddr       string          `json:"rpcAddr,omitempty"`
-	RPCSecret     string          `json:"rpcSecret,omitempty"`
-	MediaTitle    string          `json:"mediaTitle,omitempty"`
-	SanitizedPath string          `json:"sanitizedPath,omitempty"`
-	Extensions    []ExtensionDecl `json:"extensions,omitempty"`
-	StartedAt     int64           `json:"startedAt"`
+	InstanceID    string `json:"instanceId"`
+	Role          string `json:"role"` // "mpv" | "extension"
+	PID           int    `json:"pid"`
+	MpvPID        int    `json:"mpvPid"`
+	MpvSocket     string `json:"mpvSocket,omitempty"`
+	MpvConfigDir  string `json:"mpvConfigDir,omitempty"`
+	RPCNetwork    string `json:"rpcNetwork,omitempty"` // "unix" | "tcp"
+	RPCAddr       string `json:"rpcAddr,omitempty"`
+	RPCSecret     string `json:"rpcSecret,omitempty"`
+	MediaTitle    string `json:"mediaTitle,omitempty"`
+	SanitizedPath string `json:"sanitizedPath,omitempty"`
+	StartedAt     int64  `json:"startedAt"`
+}
+
+// HealthResponse is returned by GET /ext/v1/health and serves as both liveness probe and single source of truth for extensions[].
+type HealthResponse struct {
+	OK              bool            `json:"ok"`
+	ProtocolVersion string          `json:"protocolVersion"`
+	InstanceID      string          `json:"instanceId"`
+	StartedAt       int64           `json:"startedAt"`
+	Extensions      []ExtensionDecl `json:"extensions"`
 }
 
 // BoundExtension binds one ExtensionDecl to the specific live extension service process hosting it.
@@ -104,7 +116,7 @@ type BoundExtension struct {
 }
 
 // WindowGroup aggregates ONE mpv window together with ALL concurrently attached L3 extension services
-// sharing the same MpvPID (zero single-plugin deadlock).
+// sharing the same MpvPID.
 type WindowGroup struct {
 	WindowID      string
 	MpvPID        int
@@ -189,18 +201,27 @@ func (w WindowGroup) ToCompanionPublic() CompanionPublicInstance {
 	}
 }
 
-// ValidatePluginID enforces the frozen system-wide <ns>/<slug> regex (no dots, zero traversal risk).
+// ValidatePluginID enforces the system-wide <ns>/<slug> regex (no dots, zero traversal risk).
 func ValidatePluginID(id string) bool {
 	return reValidPluginID.MatchString(strings.TrimSpace(id))
 }
 
-// ValidateExtensionDecl verifies frozen ext-v1 extension metadata invariants.
+// ValidateExtensionDecl verifies ext-v1 extension metadata invariants.
 func ValidateExtensionDecl(ext ExtensionDecl) error {
 	if ext.ProtocolVersion != ProtocolVersionV1 {
 		return fmt.Errorf("runtimehub: unsupported extension protocolVersion %q (expected %q)", ext.ProtocolVersion, ProtocolVersionV1)
 	}
 	if !ValidatePluginID(ext.PluginID) {
 		return fmt.Errorf("runtimehub: invalid pluginId %q", ext.PluginID)
+	}
+	if strings.TrimSpace(ext.DisplayName) == "" {
+		return fmt.Errorf("runtimehub: extension %s missing displayName", ext.PluginID)
+	}
+	if ext.ConfigFile != "" {
+		cf := strings.TrimSpace(ext.ConfigFile)
+		if !reValidConfigFile.MatchString(cf) || strings.Contains(cf, "..") {
+			return fmt.Errorf("runtimehub: extension %s has invalid configFile %q (must live inside script-opts/ without '..')", ext.PluginID, ext.ConfigFile)
+		}
 	}
 	if ext.ConfigMode != "" && ext.ConfigMode != "0600" && ext.ConfigMode != "0644" {
 		return fmt.Errorf("runtimehub: invalid configMode %q (must be 0600 or 0644)", ext.ConfigMode)
@@ -213,14 +234,61 @@ func ValidateExtensionDecl(ext ExtensionDecl) error {
 	return nil
 }
 
+// isStrictlyInsideDir verifies target is strictly inside baseDir using clean path-separator boundaries
+// and resolving symlinks on the parent directory to prevent symlink escape.
+func isStrictlyInsideDir(baseDir, target string) bool {
+	if strings.TrimSpace(baseDir) == "" || strings.TrimSpace(target) == "" {
+		return false
+	}
+	cleanBase := filepath.Clean(baseDir)
+	if resolvedBase, err := filepath.EvalSymlinks(cleanBase); err == nil {
+		cleanBase = filepath.Clean(resolvedBase)
+	}
+	cleanTarget := filepath.Clean(target)
+	if !filepath.IsAbs(cleanTarget) {
+		return false
+	}
+	parent := filepath.Dir(cleanTarget)
+	if resolvedParent, err := filepath.EvalSymlinks(parent); err == nil {
+		cleanTarget = filepath.Join(filepath.Clean(resolvedParent), filepath.Base(cleanTarget))
+	}
+	prefix := cleanBase + string(filepath.Separator)
+	return strings.HasPrefix(cleanTarget, prefix)
+}
+
 // ValidateRPCTransport enforces strict cross-platform local-only RPC security:
-// - unix: non-empty local socket path
-// - tcp:  MUST bind loopback only (127.0.0.1 or ::1) with valid port AND >= 32-byte hex rpcSecret!
-func ValidateRPCTransport(rpcNetwork, rpcAddr, rpcSecret string) error {
+//   - unix: <= 100 bytes, strictly inside 0700 runtimeDir (no '..' or symlink escape), ModeSocket + 0600, optional 64-hex rpcSecret
+//   - tcp:  MUST bind loopback IP literal (127.0.0.1 or ::1) with valid port AND >= 32-byte hex rpcSecret
+func ValidateRPCTransport(runtimeDir, rpcNetwork, rpcAddr, rpcSecret string) error {
 	switch rpcNetwork {
 	case "unix":
-		if strings.TrimSpace(rpcAddr) == "" {
+		addr := strings.TrimSpace(rpcAddr)
+		if addr == "" {
 			return fmt.Errorf("runtimehub: empty unix rpcAddr")
+		}
+		if len(addr) > 100 {
+			return fmt.Errorf("runtimehub: unix rpcAddr exceeds 100-byte limit (%d bytes)", len(addr))
+		}
+		for _, seg := range strings.Split(filepath.ToSlash(addr), "/") {
+			if seg == ".." {
+				return fmt.Errorf("runtimehub: unix rpcAddr %q contains path traversal", addr)
+			}
+		}
+		cleanAddr := filepath.Clean(addr)
+		if runtimeDir != "" && !isStrictlyInsideDir(runtimeDir, cleanAddr) {
+			return fmt.Errorf("runtimehub: unix rpcAddr %q must reside strictly inside runtimeDir %q", addr, runtimeDir)
+		}
+		if err := validateUnixSocketSecurity(runtimeDir, cleanAddr); err != nil {
+			return err
+		}
+		sec := strings.TrimSpace(rpcSecret)
+		if sec != "" {
+			if len(sec) < 64 {
+				return fmt.Errorf("runtimehub: unix rpcSecret must be empty or >= 64 hex chars")
+			}
+			if _, err := hex.DecodeString(sec); err != nil {
+				return fmt.Errorf("runtimehub: unix rpcSecret must be valid hex")
+			}
 		}
 		return nil
 	case "tcp":
@@ -275,7 +343,7 @@ func instanceFilePath(runtimeDir, instanceID string) string {
 	return filepath.Join(runtimeDir, "instances", instanceID+".json")
 }
 
-// Register atomically writes the instance record with 0600 permissions inside runtimeDir/instances/.
+// Register atomically writes the transport-only instance record with 0600 permissions inside runtimeDir/instances/.
 func Register(runtimeDir string, rec InstanceRecord) (string, error) {
 	if rec.InstanceID == "" || strings.ContainsAny(rec.InstanceID, `/\.`) {
 		return "", fmt.Errorf("runtimehub: invalid instanceId %q", rec.InstanceID)
@@ -286,13 +354,8 @@ func Register(runtimeDir string, rec InstanceRecord) (string, error) {
 			return "", fmt.Errorf("runtimehub: role=mpv requires mpvPid and mpvSocket")
 		}
 	case "extension":
-		if err := ValidateRPCTransport(rec.RPCNetwork, rec.RPCAddr, rec.RPCSecret); err != nil {
+		if err := ValidateRPCTransport(runtimeDir, rec.RPCNetwork, rec.RPCAddr, rec.RPCSecret); err != nil {
 			return "", err
-		}
-		for _, ext := range rec.Extensions {
-			if err := ValidateExtensionDecl(ext); err != nil {
-				return "", err
-			}
 		}
 	default:
 		return "", fmt.Errorf("runtimehub: invalid role %q (expected mpv or extension)", rec.Role)
@@ -318,24 +381,26 @@ func Register(runtimeDir string, rec InstanceRecord) (string, error) {
 	return dst, nil
 }
 
-// Unregister removes the instance metadata file (and unix RPC socket if owned inside runtimeDir).
+// Unregister removes the instance metadata file (and unix RPC socket if strictly inside runtimeDir).
 func Unregister(runtimeDir, instanceID string, rpcNetwork, rpcAddr string) {
 	if runtimeDir == "" || instanceID == "" || strings.ContainsAny(instanceID, `/\.`) {
 		return
 	}
 	_ = os.Remove(instanceFilePath(runtimeDir, instanceID))
-	if rpcNetwork == "unix" && rpcAddr != "" && strings.HasPrefix(rpcAddr, runtimeDir) {
-		_ = os.Remove(rpcAddr)
+	if rpcNetwork == "unix" && rpcAddr != "" && isStrictlyInsideDir(runtimeDir, rpcAddr) {
+		_ = os.Remove(filepath.Clean(rpcAddr))
 	}
 }
 
-// NewRPCClient returns a stdlib HTTP client configured for the extension's validated Unix or loopback TCP endpoint.
+// NewRPCClient returns a pooled Keep-Alive HTTP client configured for the extension's validated Unix or loopback TCP endpoint.
 func NewRPCClient(rec InstanceRecord, timeout time.Duration) *http.Client {
 	if timeout <= 0 {
-		timeout = 3 * time.Second
+		timeout = 12 * time.Second
 	}
 	tr := &http.Transport{
-		DisableKeepAlives: true,
+		MaxIdleConns:        4,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     30 * time.Second,
 	}
 	if rec.RPCNetwork == "unix" {
 		sockPath := rec.RPCAddr
@@ -361,66 +426,51 @@ func RPCBaseURL(rec InstanceRecord) string {
 	return "http://" + rec.RPCAddr
 }
 
-// Ping verifies an extension service's /ext/v1/ping endpoint is alive, speaks ext-v1,
-// and returns the exact matching instanceId and startedAt (guarding against PID reuse).
-func Ping(ctx context.Context, rec InstanceRecord) bool {
-	if err := ValidateRPCTransport(rec.RPCNetwork, rec.RPCAddr, rec.RPCSecret); err != nil {
-		return false
+// ProbeHealth queries GET /ext/v1/health to verify liveness, identity (anti-PID-reuse), and fetch validated extensions[].
+func ProbeHealth(ctx context.Context, client *http.Client, runtimeDir string, rec InstanceRecord) (HealthResponse, error) {
+	if err := ValidateRPCTransport(runtimeDir, rec.RPCNetwork, rec.RPCAddr, rec.RPCSecret); err != nil {
+		return HealthResponse{}, err
 	}
-	pctx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
+	if client == nil {
+		client = NewRPCClient(rec, 1500*time.Millisecond)
+		defer client.CloseIdleConnections()
+	}
+	pctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
-	client := NewRPCClient(rec, 350*time.Millisecond)
-	req, err := http.NewRequestWithContext(pctx, http.MethodGet, RPCBaseURL(rec)+"/ext/v1/ping", nil)
+	req, err := http.NewRequestWithContext(pctx, http.MethodGet, RPCBaseURL(rec)+"/ext/v1/health", nil)
 	if err != nil {
-		return false
+		return HealthResponse{}, err
 	}
 	if rec.RPCSecret != "" {
 		req.Header.Set("Authorization", "Bearer "+rec.RPCSecret)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return false
+		return HealthResponse{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return false
+		return HealthResponse{}, fmt.Errorf("health endpoint returned HTTP %d", resp.StatusCode)
 	}
-	var body struct {
-		ProtocolVersion string `json:"protocolVersion"`
-		InstanceID      string `json:"instanceId"`
-		StartedAt       int64  `json:"startedAt"`
-	}
+	var body HealthResponse
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return false
+		return HealthResponse{}, fmt.Errorf("decode /ext/v1/health: %w", err)
 	}
-	if body.ProtocolVersion != ProtocolVersionV1 || body.InstanceID != rec.InstanceID {
-		return false
+	if !body.OK || body.ProtocolVersion != ProtocolVersionV1 || body.InstanceID != rec.InstanceID {
+		return HealthResponse{}, fmt.Errorf("health identity mismatch (ok=%v proto=%q id=%q want=%q)", body.OK, body.ProtocolVersion, body.InstanceID, rec.InstanceID)
 	}
-	if rec.StartedAt > 0 && body.StartedAt > 0 && body.StartedAt != rec.StartedAt {
-		return false
+	if body.StartedAt <= 0 || (rec.StartedAt > 0 && body.StartedAt != rec.StartedAt) {
+		return HealthResponse{}, fmt.Errorf("health startedAt mismatch (%d != %d)", body.StartedAt, rec.StartedAt)
 	}
-	return true
-}
-
-func isInstanceAlive(ctx context.Context, rec InstanceRecord) bool {
-	if rec.Role == "mpv" {
-		if rec.MpvPID <= 0 || strings.TrimSpace(rec.MpvSocket) == "" || !watchdog.IsParentAlive(rec.MpvPID) {
-			return false
-		}
-		return ProbeMpvSocket(rec.MpvSocket)
+	if len(body.Extensions) == 0 {
+		return HealthResponse{}, fmt.Errorf("health response returned empty extensions[]")
 	}
-	if rec.Role != "extension" {
-		return false
-	}
-	if err := ValidateRPCTransport(rec.RPCNetwork, rec.RPCAddr, rec.RPCSecret); err != nil {
-		return false
-	}
-	for _, ext := range rec.Extensions {
+	for _, ext := range body.Extensions {
 		if err := ValidateExtensionDecl(ext); err != nil {
-			return false
+			return HealthResponse{}, err
 		}
 	}
-	return rec.PID > 0 && watchdog.IsParentAlive(rec.PID) && Ping(ctx, rec)
+	return body, nil
 }
 
 // ListRawRecords performs a strictly read-only scan of <runtimeDir>/instances/*.json
@@ -469,96 +519,17 @@ func isProcessConfirmedDead(rec InstanceRecord) bool {
 	}
 }
 
-// ListLive reads ALL live process descriptors (both role="mpv" and every concurrent role="extension"),
-// reaps ONLY corrupted files or confirmed-dead processes (NEVER deleting files/sockets of an alive process
-// on transient Ping failures or caller context cancellation), and runs Ping/socket probes in parallel.
-func ListLive(ctx context.Context, runtimeDir string) ([]InstanceRecord, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	dir := filepath.Join(runtimeDir, "instances")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-
-	var candidates []InstanceRecord
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-			continue
-		}
-		full := filepath.Join(dir, entry.Name())
-		raw, rerr := os.ReadFile(full)
-		if rerr != nil {
-			continue
-		}
-		var rec InstanceRecord
-		if jerr := json.Unmarshal(raw, &rec); jerr != nil || rec.InstanceID == "" {
-			_ = os.Remove(full)
-			continue
-		}
-		// ONLY reap when the owning OS process is confirmed dead!
-		if isProcessConfirmedDead(rec) {
-			Unregister(runtimeDir, rec.InstanceID, rec.RPCNetwork, rec.RPCAddr)
-			continue
-		}
-		candidates = append(candidates, rec)
-	}
-
-	if len(candidates) == 0 {
-		return nil, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	// Probe all alive candidates concurrently so slow extensions never stall 600ms SSE polls.
-	aliveFlags := make([]bool, len(candidates))
-	var wg sync.WaitGroup
-	for i, rec := range candidates {
-		wg.Add(1)
-		go func(idx int, r InstanceRecord) {
-			defer wg.Done()
-			if ctx.Err() != nil {
-				return
-			}
-			aliveFlags[idx] = isInstanceAlive(ctx, r)
-		}(i, rec)
-	}
-	wg.Wait()
-
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	var live []InstanceRecord
-	for i, ok := range aliveFlags {
-		if ok {
-			live = append(live, candidates[i])
-		}
-	}
-	sort.Slice(live, func(i, j int) bool {
-		if live[i].StartedAt != live[j].StartedAt {
-			return live[i].StartedAt > live[j].StartedAt
-		}
-		return live[i].InstanceID < live[j].InstanceID
-	})
-	return live, nil
+type liveEntry struct {
+	rec        InstanceRecord
+	extensions []ExtensionDecl
 }
 
-// ListWindows aggregates all live mpv registrations and concurrent L3 extension services by MpvPID,
-// allowing 1 mpv window to cleanly host N independent L3 extensions with distinct RPC endpoints.
-func ListWindows(ctx context.Context, runtimeDir string) ([]WindowGroup, error) {
-	live, err := ListLive(ctx, runtimeDir)
-	if err != nil {
-		return nil, err
-	}
+// aggregateWindows groups validated live records into sorted WindowGroups.
+func aggregateWindows(items []liveEntry) []WindowGroup {
 	byKey := make(map[string]*WindowGroup)
 	var order []string
-	for _, rec := range live {
+	for _, item := range items {
+		rec := item.rec
 		winID := rec.InstanceID
 		if rec.MpvPID > 0 {
 			winID = fmt.Sprintf("mpv-%d", rec.MpvPID)
@@ -594,8 +565,7 @@ func ListWindows(ctx context.Context, runtimeDir string) ([]WindowGroup, error) 
 			}
 		}
 		if rec.Role == "extension" {
-			for _, ext := range rec.Extensions {
-				// Keep newest service if the exact same pluginId registered twice for the same window
+			for _, ext := range item.extensions {
 				replaced := false
 				for i := range wg.Extensions {
 					if wg.Extensions[i].Decl.PluginID == ext.PluginID {
@@ -631,7 +601,83 @@ func ListWindows(ctx context.Context, runtimeDir string) ([]WindowGroup, error) 
 		}
 		return out[i].WindowID < out[j].WindowID
 	})
-	return out, nil
+	return out
+}
+
+// ListWindows performs a fresh one-shot scan + concurrent /ext/v1/health probe (for CLI / tests).
+// Long-lived Studio servers should use RuntimeIndex for O(1) memory hits and pooled Keep-Alive connections!
+func ListWindows(ctx context.Context, runtimeDir string) ([]WindowGroup, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(runtimeDir, "instances")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var candidates []InstanceRecord
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		full := filepath.Join(dir, entry.Name())
+		raw, rerr := os.ReadFile(full)
+		if rerr != nil {
+			continue
+		}
+		var rec InstanceRecord
+		if jerr := json.Unmarshal(raw, &rec); jerr != nil || rec.InstanceID == "" {
+			_ = os.Remove(full)
+			continue
+		}
+		if isProcessConfirmedDead(rec) {
+			Unregister(runtimeDir, rec.InstanceID, rec.RPCNetwork, rec.RPCAddr)
+			continue
+		}
+		candidates = append(candidates, rec)
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+
+	results := make([]*liveEntry, len(candidates))
+	var wg sync.WaitGroup
+	for i, rec := range candidates {
+		wg.Add(1)
+		go func(idx int, r InstanceRecord) {
+			defer wg.Done()
+			if ctx.Err() != nil {
+				return
+			}
+			if r.Role == "mpv" {
+				if r.MpvPID > 0 && strings.TrimSpace(r.MpvSocket) != "" && watchdog.IsParentAlive(r.MpvPID) && ProbeMpvSocket(r.MpvSocket) {
+					results[idx] = &liveEntry{rec: r}
+				}
+				return
+			}
+			if r.Role != "extension" || r.PID <= 0 || !watchdog.IsParentAlive(r.PID) {
+				return
+			}
+			health, herr := ProbeHealth(ctx, nil, runtimeDir, r)
+			if herr == nil {
+				results[idx] = &liveEntry{rec: r, extensions: health.Extensions}
+			}
+		}(i, rec)
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var live []liveEntry
+	for _, res := range results {
+		if res != nil {
+			live = append(live, *res)
+		}
+	}
+	return aggregateWindows(live), nil
 }
 
 // FindWindow locates one aggregated live WindowGroup by WindowID (or fallback ServiceID).
@@ -643,13 +689,19 @@ func FindWindow(ctx context.Context, runtimeDir, windowID string) (*WindowGroup,
 	if err != nil {
 		return nil, err
 	}
+	return matchWindow(wins, windowID)
+}
+
+func matchWindow(wins []WindowGroup, windowID string) (*WindowGroup, error) {
 	for i := range wins {
 		if wins[i].WindowID == windowID {
-			return &wins[i], nil
+			cp := wins[i]
+			return &cp, nil
 		}
 		for _, ext := range wins[i].Extensions {
 			if ext.ServiceID == windowID {
-				return &wins[i], nil
+				cp := wins[i]
+				return &cp, nil
 			}
 		}
 	}
@@ -664,7 +716,8 @@ func FindWindowExtension(ctx context.Context, runtimeDir, windowID, pluginID str
 	}
 	for i := range wg.Extensions {
 		if wg.Extensions[i].Decl.PluginID == pluginID {
-			return wg, &wg.Extensions[i], nil
+			b := wg.Extensions[i]
+			return wg, &b, nil
 		}
 	}
 	return wg, nil, os.ErrNotExist

@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: mpvhub/chapter-skip
-namespace: mpvhub
-slug: chapter-skip
 name: Chapter Auto-Skip
 summary: Automatically skip anime openings, endings, and sponsor chapters with one-key undo
 l10n:
@@ -125,5 +123,3 @@ optionsSchema:
       label: 可选云端规则同步密钥
       description: 强制 0600 落盘且写只保护（离线或 --local 安装依然受保护）
 artifacts: []
-riskBadges:
-- pure-script

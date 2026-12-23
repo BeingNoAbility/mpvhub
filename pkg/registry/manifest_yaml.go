@@ -17,6 +17,16 @@ var (
 )
 
 func decodeStrictManifestJSON(raw []byte) (PackageManifest, error) {
+	// Reject forbidden source-manifest top-level keys even when empty (e.g. capabilities: [] / scanFindings: []).
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return PackageManifest{}, err
+	}
+	for _, banned := range []string{"namespace", "slug", "riskBadges", "capabilities", "scanFindings"} {
+		if _, exists := top[banned]; exists {
+			return PackageManifest{}, fmt.Errorf("forbidden source manifest field %q (derived or machine-audited at index build time)", banned)
+		}
+	}
 	var pkg PackageManifest
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()

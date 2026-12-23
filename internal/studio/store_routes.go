@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvconf"
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvipc"
 	"github.com/BeingNoAbility/mpvhub/pkg/registry"
-	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
 )
 
 var reSafeScriptOptName = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
@@ -29,6 +29,7 @@ func (s *Server) registerStoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/store/apply", s.adminGuard.RequireAuth(s.handleStoreApply, true))
 	mux.HandleFunc("/api/admin/store/script-opts", s.adminGuard.RequireAuth(s.handleStoreScriptOpts, false))
 	mux.HandleFunc("/api/admin/store/keybindings", s.adminGuard.RequireAuth(s.handleStoreKeybindings, false))
+	mux.HandleFunc("/api/admin/store/shader-presets", s.adminGuard.RequireAuth(s.handleStoreShaderPresets, false))
 	mux.HandleFunc("/api/admin/store/taps", s.adminGuard.RequireAuth(s.handleStoreTaps, true))
 	mux.HandleFunc("/api/admin/store/share/export", s.adminGuard.RequireAuth(s.handleStoreShareExport, false))
 }
@@ -64,6 +65,7 @@ func (s *Server) handleStoreIndex(w http.ResponseWriter, r *http.Request) {
 		ForceRefresh: forceRefresh,
 	})
 	lf := registry.LoadLockfile(env.ConfigDir)
+	sp := registry.LoadShaderPresets(env.ConfigDir)
 	writeJSONResp(w, http.StatusOK, map[string]any{
 		"tap":           eff.Tap,
 		"taps":          eff.Taps,
@@ -82,6 +84,7 @@ func (s *Server) handleStoreIndex(w http.ResponseWriter, r *http.Request) {
 		"fetchError":    eff.FetchError,
 		"stateWarning":  eff.StateWarning,
 		"lockfile":      lf,
+		"shaderPresets": sp.Active,
 		"os":            runtime.GOOS,
 		"arch":          runtime.GOARCH,
 		"configDir":     env.ConfigDir,
@@ -143,18 +146,25 @@ func computePlanDiffs(configDir string, lf registry.Lockfile, idx registry.Regis
 			delete(simLock.Packages, act.PackageID)
 		case "install", "upgrade":
 			if pkg, ok := byID[act.PackageID]; ok {
+				_, effPatches, effBindings := registry.ResolveEffectiveOSManifest(pkg, runtime.GOOS)
 				simLock.Packages[act.PackageID] = registry.LockedPackage{
 					ID:             pkg.ID,
 					Version:        pkg.Version,
 					Status:         "enabled",
-					MpvConfPatches: pkg.MpvConfPatches,
+					MpvConfPatches: effPatches,
 					Shaders:        pkg.Shaders,
-					InputBindings:  pkg.InputBindings,
+					ShaderPresets:  pkg.ShaderPresets,
+					InputBindings:  effBindings,
 				}
 			}
 		}
 	}
-	if _, nextManaged, nextInput, derr := registry.RecomputeManagedConfigs(configDir, simLock, plan.ManagedOptions); derr == nil {
+	kb := registry.LoadKeybindings(configDir)
+	sp := registry.LoadShaderPresets(configDir)
+	for k, v := range plan.ShaderPresets {
+		sp.Active[k] = v
+	}
+	if _, nextManaged, nextInput, derr := registry.RecomputeManagedConfigsWithState(configDir, simLock, plan.ManagedOptions, kb, sp); derr == nil {
 		managedDiff = mpvconf.ComputeUnifiedDiff(string(curManagedRaw), string(nextManaged), mpvconf.ManagedRelPath)
 		inputConfDiff = mpvconf.ComputeUnifiedDiff(string(curInputRaw), string(nextInput), "input.conf")
 	}
@@ -390,11 +400,13 @@ func (s *Server) handleStoreApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.adminSSE.Publish("store.changed", map[string]any{"lockfile": nextLock})
+	sp := registry.LoadShaderPresets(env.ConfigDir)
+	s.adminSSE.Publish("store.changed", map[string]any{"lockfile": nextLock, "shaderPresets": sp.Active})
 	writeJSONResp(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"lockfile": nextLock,
-		"plan":     plan,
+		"ok":            true,
+		"lockfile":      nextLock,
+		"shaderPresets": sp.Active,
+		"plan":          plan,
 	})
 }
 
@@ -622,7 +634,7 @@ func (s *Server) broadcastScriptOptsToMpv(ctx context.Context, configDir, optNam
 		return 0
 	}
 	listCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
-	wins, err := runtimehub.ListWindows(listCtx, s.runtimeDir)
+	wins, err := s.rtIndex.ListWindows(listCtx)
 	cancel()
 	if err != nil || len(wins) == 0 {
 		return 0
@@ -680,7 +692,7 @@ func (s *Server) broadcastLocaleToMpv(ctx context.Context, configDir, locale str
 		return 0
 	}
 	listCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
-	wins, err := runtimehub.ListWindows(listCtx, s.runtimeDir)
+	wins, err := s.rtIndex.ListWindows(listCtx)
 	cancel()
 	if err != nil || len(wins) == 0 {
 		return 0
@@ -713,19 +725,25 @@ func (s *Server) handleStoreKeybindings(w http.ResponseWriter, r *http.Request) 
 	switch r.Method {
 	case http.MethodGet:
 		pkgID := strings.TrimSpace(r.URL.Query().Get("packageId"))
-		if pkgID == "" {
-			writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "missing_package_id"})
+		allMode := pkgID == "" || r.URL.Query().Get("all") == "1"
+		lf := registry.LoadLockfile(env.ConfigDir)
+		kb := registry.LoadKeybindings(env.ConfigDir)
+		inputRaw, rev, _ := mpvconf.ReadFileWithRevision(filepath.Join(env.ConfigDir, "input.conf"))
+		userKeys := mpvconf.ParseUserInputKeys(inputRaw)
+		if allMode {
+			bindings, occupied := registry.ResolveGlobalKeybindings(env.ConfigDir, lf, kb, userKeys)
+			writeJSONResp(w, http.StatusOK, map[string]any{
+				"bindings":          bindings,
+				"occupied":          occupied,
+				"inputConfRevision": rev,
+			})
 			return
 		}
-		lf := registry.LoadLockfile(env.ConfigDir)
 		if _, ok := lf.Packages[pkgID]; !ok {
 			writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "package_not_installed"})
 			return
 		}
-		kb := registry.LoadKeybindings(env.ConfigDir)
-		inputRaw, rev, _ := mpvconf.ReadFileWithRevision(filepath.Join(env.ConfigDir, "input.conf"))
-		userKeys := mpvconf.ParseUserInputKeys(inputRaw)
-		bindings, occupied := registry.ResolvePackageBindings(pkgID, lf, kb, userKeys)
+		bindings, occupied := registry.ResolvePackageBindings(env.ConfigDir, pkgID, lf, kb, userKeys)
 		writeJSONResp(w, http.StatusOK, map[string]any{
 			"packageId":         pkgID,
 			"bindings":          bindings,
@@ -817,7 +835,7 @@ func (s *Server) handleStoreKeybindings(w http.ResponseWriter, r *http.Request) 
 			}
 			inputDiff := mpvconf.ComputeUnifiedDiff(string(curInputRaw), string(nextInputRaw), "input.conf")
 			userKeys := mpvconf.ParseUserInputKeys(curInputRaw)
-			bindings, occupied := registry.ResolvePackageBindings(pkgID, lf, normKB, userKeys)
+			bindings, occupied := registry.ResolvePackageBindings(env.ConfigDir, pkgID, lf, normKB, userKeys)
 
 			if req.DryRun {
 				writeJSONResp(w, http.StatusOK, map[string]any{
@@ -860,6 +878,183 @@ func (s *Server) handleStoreKeybindings(w http.ResponseWriter, r *http.Request) 
 	default:
 		writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
 	}
+}
+
+func (s *Server) handleStoreShaderPresets(w http.ResponseWriter, r *http.Request) {
+	env, _ := s.resolveEnvAndCaps(r.Context())
+	switch r.Method {
+	case http.MethodGet:
+		lf := registry.LoadLockfile(env.ConfigDir)
+		sp := registry.LoadShaderPresets(env.ConfigDir)
+		writeJSONResp(w, http.StatusOK, map[string]any{
+			"active":   sp.Active,
+			"packages": buildShaderPackagesSummary(lf, sp),
+		})
+
+	case http.MethodPost:
+		s.adminGuard.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				PackageID string `json:"packageId"`
+				PresetID  string `json:"presetId"`
+				DryRun    bool   `json:"dryRun,omitempty"`
+			}
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req); err != nil {
+				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+				return
+			}
+			pkgID := strings.TrimSpace(req.PackageID)
+			presetID := strings.TrimSpace(req.PresetID)
+			if pkgID == "" || presetID == "" {
+				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "missing_package_or_preset_id"})
+				return
+			}
+
+			s.writeMu.Lock()
+			defer s.writeMu.Unlock()
+
+			lf := registry.LoadLockfile(env.ConfigDir)
+			lp, ok := lf.Packages[pkgID]
+			if !ok {
+				writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "package_not_installed"})
+				return
+			}
+			if len(lp.Shaders) == 0 && len(lp.ShaderPresets) == 0 {
+				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "package_has_no_shaders"})
+				return
+			}
+			if !isValidPresetForLockedPackage(lp, presetID) {
+				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_shader_preset"})
+				return
+			}
+
+			sp := registry.LoadShaderPresets(env.ConfigDir)
+			if sp.Active == nil {
+				sp.Active = make(map[string]string)
+			}
+			defaultID := registry.DefaultShaderPresetID(lp.Shaders, lp.ShaderPresets)
+			if presetID == defaultID {
+				delete(sp.Active, pkgID)
+			} else {
+				sp.Active[pkgID] = presetID
+			}
+			normSP, verr := registry.ValidateAndNormalizeShaderPresets(sp)
+			if verr != nil {
+				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": verr.Error()})
+				return
+			}
+
+			kb := registry.LoadKeybindings(env.ConfigDir)
+			mpvConfPath := filepath.Join(env.ConfigDir, "mpv.conf")
+			managedPath := filepath.Join(env.ConfigDir, filepath.FromSlash(mpvconf.ManagedRelPath))
+			curMpvRaw, _, _ := mpvconf.ReadFileWithRevision(mpvConfPath)
+			curManagedRaw, _, _ := mpvconf.ReadFileWithRevision(managedPath)
+
+			nextMpvRaw, nextManagedRaw, _, rerr := registry.RecomputeManagedConfigsWithState(env.ConfigDir, lf, nil, kb, normSP)
+			if rerr != nil {
+				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": rerr.Error()})
+				return
+			}
+			managedDiff := mpvconf.ComputeUnifiedDiff(string(curManagedRaw), string(nextManagedRaw), mpvconf.ManagedRelPath)
+			if req.DryRun {
+				writeJSONResp(w, http.StatusOK, map[string]any{
+					"ok":          true,
+					"dryRun":      true,
+					"managedDiff": managedDiff,
+					"active":      normSP.Active,
+					"packages":    buildShaderPackagesSummary(lf, normSP),
+				})
+				return
+			}
+
+			if env.MpvFound {
+				dr, derr := mpvenv.DryRunConfigDiff(r.Context(), env.MpvBin, env.ConfigDir, string(curMpvRaw), string(curManagedRaw), string(nextMpvRaw), string(nextManagedRaw))
+				if derr != nil {
+					writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": derr.Error()})
+					return
+				}
+				if !dr.OK {
+					writeJSONResp(w, http.StatusUnprocessableEntity, map[string]any{
+						"error":  "dry_run_failed",
+						"dryRun": dr,
+					})
+					return
+				}
+			}
+
+			if _, serr := mpvconf.CreateSnapshot(env.ConfigDir, "", "shader-preset-save", []string{"mpv.conf", mpvconf.ManagedRelPath, registry.ShaderPresetsRelPath}); serr != nil {
+				writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": serr.Error()})
+				return
+			}
+			if serr := registry.SaveShaderPresets(env.ConfigDir, normSP); serr != nil {
+				writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": serr.Error()})
+				return
+			}
+			if string(nextManagedRaw) != string(curManagedRaw) {
+				if _, werr := mpvconf.AtomicWriteFile(managedPath, nextManagedRaw); werr != nil {
+					writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": werr.Error()})
+					return
+				}
+			}
+			if string(nextMpvRaw) != string(curMpvRaw) {
+				if _, werr := mpvconf.AtomicWriteFile(mpvConfPath, nextMpvRaw); werr != nil {
+					writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": werr.Error()})
+					return
+				}
+			}
+
+			// Clear any per-window Companion session override for this package and live-push glsl-shaders via IPC!
+			s.sessionShadersMu.Lock()
+			for winID, m := range s.sessionShaders {
+				delete(m, pkgID)
+				if len(m) == 0 {
+					delete(s.sessionShaders, winID)
+				}
+			}
+			s.sessionShadersMu.Unlock()
+
+			liveUpdated := s.broadcastShadersToMpv(r.Context(), env.ConfigDir, lf, normSP)
+			s.adminSSE.Publish("store.changed", map[string]any{
+				"lockfile":      lf,
+				"shaderPresets": normSP.Active,
+			})
+			writeJSONResp(w, http.StatusOK, map[string]any{
+				"ok":                 true,
+				"managedDiff":        managedDiff,
+				"active":             normSP.Active,
+				"packages":           buildShaderPackagesSummary(lf, normSP),
+				"liveUpdatedWindows": liveUpdated,
+			})
+		}, true)(w, r)
+
+	default:
+		writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+	}
+}
+
+func (s *Server) broadcastShadersToMpv(ctx context.Context, configDir string, lf registry.Lockfile, sp registry.ShaderPresetsStore) int {
+	targetCanon := canonicalConfigDir(configDir)
+	if targetCanon == "" {
+		return 0
+	}
+	listCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+	wins, err := s.rtIndex.ListWindows(listCtx)
+	cancel()
+	if err != nil || len(wins) == 0 {
+		return 0
+	}
+	updated := 0
+	for _, win := range wins {
+		if strings.TrimSpace(win.MpvSocket) == "" {
+			continue
+		}
+		if canonicalConfigDir(win.MpvConfigDir) != targetCanon {
+			continue
+		}
+		if _, _, perr := pushShadersToMpvWindow(ctx, win.MpvSocket, lf, sp); perr == nil {
+			updated++
+		}
+	}
+	return updated
 }
 
 func (s *Server) handleStoreTaps(w http.ResponseWriter, r *http.Request) {

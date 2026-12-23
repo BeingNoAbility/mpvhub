@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: lxgw/wenkai-lite
-namespace: lxgw
-slug: wenkai-lite
 name: LXGW WenKai Lite
 summary: Elegant open-source Chinese & English subtitle font (SIL OFL-1.1) installed directly to mpv fonts/
 l10n:
@@ -13,5 +11,3 @@ version: 1.530.0
 homepage: https://github.com/lxgw/LxgwWenKai-Lite
 license: OFL-1.1
 artifacts: []
-riskBadges:
-- pure-script

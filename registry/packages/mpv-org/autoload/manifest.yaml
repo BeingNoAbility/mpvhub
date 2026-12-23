@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: mpv-org/autoload
-namespace: mpv-org
-slug: autoload
 name: autoload
 summary: Auto-populate playlist with sibling directory media
 l10n:
@@ -14,5 +12,3 @@ homepage: https://github.com/mpv-player/mpv
 license: ISC
 scriptOptsName: autoload
 artifacts: []
-riskBadges:
-- pure-script

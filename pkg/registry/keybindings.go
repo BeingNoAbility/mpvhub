@@ -28,26 +28,29 @@ type KeybindingsStore struct {
 	Overrides map[string]map[string]KeybindingOverride `json:"overrides"`
 }
 
-// BindingConflict describes a conflict between a binding's key and either another plugin or user input.conf.
+// BindingConflict describes a conflict between a binding's key and another plugin, a script-opt keybinding, or user input.conf.
 type BindingConflict struct {
-	Source  string `json:"source"` // "plugin" | "user-input-conf"
+	Source  string `json:"source"` // "plugin" | "script-opt" | "user-input-conf"
 	Owner   string `json:"owner"`  // pluginId or "input.conf"
 	Key     string `json:"key"`
 	Command string `json:"command,omitempty"`
 }
 
-// ResolvedPluginBinding is the Studio-facing view of one managed plugin binding merged with overrides.
+// ResolvedPluginBinding is the Studio-facing view of one managed plugin binding (or script-opt keybinding) merged with overrides.
 type ResolvedPluginBinding struct {
-	PluginID     string                              `json:"pluginId"`
-	Command      string                              `json:"command"`
-	DefaultKey   string                              `json:"defaultKey"`
-	EffectiveKey string                              `json:"effectiveKey"`
-	Disabled     bool                                `json:"disabled"`
-	Overridden   bool                                `json:"overridden"`
-	Mode         string                              `json:"mode"` // "press" | "hold"
-	Comment      string                              `json:"comment,omitempty"`
-	L10n         map[string]mpvconf.InputBindingL10n `json:"l10n,omitempty"`
-	Conflicts    []BindingConflict                   `json:"conflicts,omitempty"`
+	PluginID       string                              `json:"pluginId"`
+	Source         string                              `json:"source,omitempty"` // "input-binding" (default) | "script-opt"
+	OptionKey      string                              `json:"optionKey,omitempty"`
+	ScriptOptsName string                              `json:"scriptOptsName,omitempty"`
+	Command        string                              `json:"command"`
+	DefaultKey     string                              `json:"defaultKey"`
+	EffectiveKey   string                              `json:"effectiveKey"`
+	Disabled       bool                                `json:"disabled"`
+	Overridden     bool                                `json:"overridden"`
+	Mode           string                              `json:"mode"` // "press" | "hold"
+	Comment        string                              `json:"comment,omitempty"`
+	L10n           map[string]mpvconf.InputBindingL10n `json:"l10n,omitempty"`
+	Conflicts      []BindingConflict                   `json:"conflicts,omitempty"`
 }
 
 func KeybindingsPath(mpvConfigDir string) string {
@@ -149,9 +152,80 @@ func EffectiveBindingsForPackage(pkgID string, base []mpvconf.InputBinding, kb K
 	return out
 }
 
+// CollectScriptOptKeybindings reads active type:"keybinding" fields across all enabled packages
+// (reading current disk script-opts/<name>.conf with fallback to OptionsSchema.Default) so dual-track
+// hotkeys participate bidirectionally in global conflict detection!
+func CollectScriptOptKeybindings(mpvConfigDir string, lf Lockfile) []ResolvedPluginBinding {
+	var ids []string
+	for id := range lf.Packages {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var out []ResolvedPluginBinding
+	for _, id := range ids {
+		lp := lf.Packages[id]
+		if lp.Status != "enabled" || len(lp.OptionsSchema) == 0 {
+			continue
+		}
+		var kbFields []OptionSchemaField
+		for _, f := range lp.OptionsSchema {
+			if f.Type == "keybinding" {
+				kbFields = append(kbFields, f)
+			}
+		}
+		if len(kbFields) == 0 {
+			continue
+		}
+		diskVals := make(map[string]string)
+		optName := strings.TrimSpace(lp.ScriptOptsName)
+		if optName != "" && mpvConfigDir != "" && reSafeScriptOptName.MatchString(optName) && !strings.Contains(optName, "..") {
+			if raw, err := os.ReadFile(filepath.Join(mpvConfigDir, "script-opts", optName+".conf")); err == nil && len(raw) > 0 {
+				for _, tf := range ParseTemplateConf(raw) {
+					diskVals[tf.Key] = tf.Value
+				}
+			}
+		}
+		for _, f := range kbFields {
+			effKey := strings.TrimSpace(f.Default)
+			if v, exists := diskVals[f.Key]; exists {
+				effKey = strings.TrimSpace(v)
+			}
+			var l10nMap map[string]mpvconf.InputBindingL10n
+			if len(f.L10n) > 0 {
+				l10nMap = make(map[string]mpvconf.InputBindingL10n, len(f.L10n))
+				for lang, loc := range f.L10n {
+					if loc.Label != "" {
+						l10nMap[lang] = mpvconf.InputBindingL10n{Comment: loc.Label}
+					}
+				}
+			}
+			out = append(out, ResolvedPluginBinding{
+				PluginID:       id,
+				Source:         "script-opt",
+				OptionKey:      f.Key,
+				ScriptOptsName: optName,
+				Command:        "script-opts:" + f.Key,
+				DefaultKey:     strings.TrimSpace(f.Default),
+				EffectiveKey:   effKey,
+				Disabled:       effKey == "",
+				Overridden:     mpvconf.NormalizeKeyToken(effKey) != mpvconf.NormalizeKeyToken(f.Default),
+				Mode:           "press",
+				Comment:        f.Label,
+				L10n:           l10nMap,
+			})
+		}
+	}
+	return out
+}
+
 // BuildOccupiedKeysMap returns a map of normalized key token -> all existing bindings across
 // enabled plugins (excluding excludePkgID when non-empty) and hand-written user input.conf entries.
 func BuildOccupiedKeysMap(lf Lockfile, kb KeybindingsStore, userInputKeys map[string]string, excludePkgID string) map[string][]BindingConflict {
+	return BuildOccupiedKeysMapWithConfigDir("", lf, kb, userInputKeys, excludePkgID)
+}
+
+// BuildOccupiedKeysMapWithConfigDir includes both managed inputBindings AND type:"keybinding" script-opts entries.
+func BuildOccupiedKeysMapWithConfigDir(mpvConfigDir string, lf Lockfile, kb KeybindingsStore, userInputKeys map[string]string, excludePkgID string) map[string][]BindingConflict {
 	occ := make(map[string][]BindingConflict)
 	var ids []string
 	for id := range lf.Packages {
@@ -179,6 +253,21 @@ func BuildOccupiedKeysMap(lf Lockfile, kb KeybindingsStore, userInputKeys map[st
 			})
 		}
 	}
+	for _, sb := range CollectScriptOptKeybindings(mpvConfigDir, lf) {
+		if sb.PluginID == excludePkgID || sb.Disabled || sb.EffectiveKey == "" {
+			continue
+		}
+		nk := mpvconf.NormalizeKeyToken(sb.EffectiveKey)
+		if nk == "" {
+			continue
+		}
+		occ[nk] = append(occ[nk], BindingConflict{
+			Source:  "script-opt",
+			Owner:   sb.PluginID,
+			Key:     sb.EffectiveKey,
+			Command: sb.Command,
+		})
+	}
 	var uKeys []string
 	for k := range userInputKeys {
 		uKeys = append(uKeys, k)
@@ -199,11 +288,77 @@ func BuildOccupiedKeysMap(lf Lockfile, kb KeybindingsStore, userInputKeys map[st
 	return occ
 }
 
+// ResolveGlobalKeybindings returns the unified list of ALL enabled plugin bindings (both managed inputBindings
+// and type:"keybinding" script-opts entries) with full cross-plugin, cross-track, and user input.conf conflict annotations.
+func ResolveGlobalKeybindings(mpvConfigDir string, lf Lockfile, kb KeybindingsStore, userInputKeys map[string]string) ([]ResolvedPluginBinding, map[string][]BindingConflict) {
+	occ := BuildOccupiedKeysMapWithConfigDir(mpvConfigDir, lf, kb, userInputKeys, "")
+	var ids []string
+	for id := range lf.Packages {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var all []ResolvedPluginBinding
+	for _, id := range ids {
+		lp := lf.Packages[id]
+		if lp.Status != "enabled" {
+			continue
+		}
+		pkgOv := kb.Overrides[id]
+		for _, b := range lp.InputBindings {
+			normCmd := mpvconf.NormalizeBindingCommand(b.Command)
+			effKey := strings.TrimSpace(b.Key)
+			disabled := false
+			overridden := false
+			if ov, exists := pkgOv[normCmd]; exists {
+				if ov.Disabled {
+					disabled = true
+					effKey = ""
+					overridden = true
+				} else if strings.TrimSpace(ov.Key) != "" {
+					effKey = strings.TrimSpace(ov.Key)
+					overridden = mpvconf.NormalizeKeyToken(effKey) != mpvconf.NormalizeKeyToken(b.Key)
+				}
+			}
+			mode := b.Mode
+			if mode == "" {
+				mode = "press"
+			}
+			all = append(all, ResolvedPluginBinding{
+				PluginID:     id,
+				Source:       "input-binding",
+				Command:      normCmd,
+				DefaultKey:   strings.TrimSpace(b.Key),
+				EffectiveKey: effKey,
+				Disabled:     disabled,
+				Overridden:   overridden,
+				Mode:         mode,
+				Comment:      b.Comment,
+				L10n:         b.L10n,
+			})
+		}
+	}
+	all = append(all, CollectScriptOptKeybindings(mpvConfigDir, lf)...)
+
+	for i := range all {
+		if all[i].Disabled || all[i].EffectiveKey == "" {
+			continue
+		}
+		nk := mpvconf.NormalizeKeyToken(all[i].EffectiveKey)
+		for _, hit := range occ[nk] {
+			if hit.Owner == all[i].PluginID && hit.Command == all[i].Command {
+				continue
+			}
+			all[i].Conflicts = append(all[i].Conflicts, hit)
+		}
+	}
+	return all, occ
+}
+
 // ResolvePackageBindings returns resolved bindings (with current effective key, override flag, and conflicts)
-// for a single installed package.
-func ResolvePackageBindings(pkgID string, lf Lockfile, kb KeybindingsStore, userInputKeys map[string]string) ([]ResolvedPluginBinding, map[string][]BindingConflict) {
+// for a single installed package, including disk-backed Track B script-opts keybindings when mpvConfigDir is set.
+func ResolvePackageBindings(mpvConfigDir, pkgID string, lf Lockfile, kb KeybindingsStore, userInputKeys map[string]string) ([]ResolvedPluginBinding, map[string][]BindingConflict) {
 	lp, ok := lf.Packages[pkgID]
-	occ := BuildOccupiedKeysMap(lf, kb, userInputKeys, pkgID)
+	occ := BuildOccupiedKeysMapWithConfigDir(mpvConfigDir, lf, kb, userInputKeys, pkgID)
 	if !ok {
 		return nil, occ
 	}

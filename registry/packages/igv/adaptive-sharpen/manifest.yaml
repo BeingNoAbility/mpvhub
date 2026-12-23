@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: igv/adaptive-sharpen
-namespace: igv
-slug: adaptive-sharpen
 name: Adaptive Sharpen
 summary: Edge-aware curve-guided sharpening
 l10n:
@@ -17,5 +15,3 @@ shaders:
   stage: sharpen
   order: 20
 artifacts: []
-riskBadges:
-- pure-script

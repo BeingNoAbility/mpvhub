@@ -15,10 +15,11 @@ type InputBindingL10n struct {
 // InputBinding represents one managed keybinding line for input.conf.
 type InputBinding struct {
 	PluginID string                      `json:"pluginId,omitempty"`
-	Key      string                      `json:"key"`
+	Key      string                      `json:"key,omitempty"`
 	Command  string                      `json:"command"`
 	Comment  string                      `json:"comment,omitempty"`
-	Mode     string                      `json:"mode,omitempty"` // press (default) | hold
+	Mode     string                      `json:"mode,omitempty"`     // press (default) | hold
+	Disabled bool                        `json:"disabled,omitempty"` // used by osOverrides to disable a binding on a specific OS
 	L10n     map[string]InputBindingL10n `json:"l10n,omitempty"`
 }
 

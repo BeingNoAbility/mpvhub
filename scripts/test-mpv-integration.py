@@ -629,14 +629,31 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
                 if not self._auth_ok():
                     self._json(401, {"code": "unauthorized", "error": "unauthorized"})
                     return
-                if self.path == "/ext/v1/ping":
-                    self._json(200, {"protocolVersion": "ext-v1", "instanceId": second_inst_id, "startedAt": second_started, "pluginId": "demo/second-ext"})
+                if self.path == "/ext/v1/health":
+                    self._json(200, {
+                        "ok": True,
+                        "protocolVersion": "ext-v1",
+                        "instanceId": second_inst_id,
+                        "startedAt": second_started,
+                        "extensions": [{
+                            "protocolVersion": "ext-v1",
+                            "pluginId": "demo/second-ext",
+                            "displayName": "Second Ext",
+                            "capabilities": {"adminSchema": True, "companionManifest": True, "companionState": True},
+                        }],
+                    })
                 elif self.path == "/ext/v1/admin/schema":
-                    self._json(200, {"protocolVersion": "ext-v1", "schemaVersion": 1, "pluginId": "demo/second-ext", "displayName": "Second Ext", "values": {"flag": True}, "groups": [{"id": "g", "title": "General", "fields": [{"key": "flag", "label": "Flag", "type": "bool"}]}]})
+                    self._json(200, {
+                        "protocolVersion": "ext-v1", "schemaVersion": 1,
+                        "pluginId": "demo/second-ext", "displayName": "Second Ext",
+                        "values": {"flag": True},
+                        "groups": [{"id": "g", "label": "General"}],
+                        "fields": [{"key": "flag", "group": "g", "label": "Flag", "type": "bool"}],
+                    })
                 elif self.path == "/ext/v1/companion/manifest":
                     self._json(200, {"protocolVersion": "ext-v1", "schemaVersion": 1, "pluginId": "demo/second-ext", "displayName": "Second Ext", "tabs": [{"id": "ctrl", "label": "Controls", "primitive": "controls", "toggles": [{"key": "flag", "onLabel": "On", "offLabel": "Off"}]}]})
                 elif self.path == "/ext/v1/companion/state":
-                    self._json(200, {"flag": True})
+                    self._json(200, {"revision": 1, "state": {"flag": True}})
                 else:
                     self._json(404, {"error": "not_found"})
 
@@ -656,13 +673,8 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
                 "rpcAddr": f"127.0.0.1:{second_port}",
                 "rpcSecret": second_sec,
                 "startedAt": second_started,
-                "extensions": [{
-                    "protocolVersion": "ext-v1",
-                    "pluginId": "demo/second-ext",
-                    "displayName": "Second Ext",
-                    "capabilities": {"adminSchema": True, "companionManifest": True, "companionState": True},
-                }],
             }, fh)
+        os.chmod(second_reg_path, 0o600)
 
         st, raw, _, _, _ = http_req(admin_host, "GET", "/api/admin/instances", headers={"Cookie": admin_cookie})
         assert st == 200, f"list instances failed: {st}"
@@ -748,7 +760,7 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
         assert st == 200 and len(json.loads(raw)["instances"]) == 2
         assert b"uvu_plugin.json" not in raw and b"adminSchema" not in raw and b"0600" not in raw, f"Companion leaked Admin metadata: {raw}"
 
-        # Verify data-driven frozen ext-v1 Companion manifest (browser + controls + thread-list + article-list)
+        # Verify data-driven frozen ext-v1 Companion manifest (neutral 3-primitive contract: feed + browser + controls)
         st, raw, _, _, _ = http_req(
             comp_host, "GET", f"/api/companion/instances/{inst_a}/ext/uvu/uvu-anime/ext/v1/companion/manifest",
             headers={"Cookie": comp_cookie},
@@ -757,9 +769,9 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
         c_manifest = json.loads(raw)
         assert c_manifest.get("protocolVersion") == "ext-v1" and c_manifest.get("schemaVersion") == 1
         prims = {t["primitive"] for t in c_manifest.get("tabs", [])}
-        assert prims == {"thread-list", "article-list", "browser", "controls"}, f"unexpected primitives: {prims}"
+        assert prims == {"feed", "browser", "controls"}, f"unexpected primitives: {prims}"
 
-        # Companion triggers lazy Bangumi comments & verifies string IDs + typed RichText AST
+        # Companion triggers lazy Bangumi comments & verifies string IDs + typed lowercase RichText AST
         comments_ready = None
         for _ in range(25):
             st, raw, _, _, _ = http_req(
@@ -773,9 +785,9 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
                 break
             time.sleep(0.15)
         assert comments_ready and comments_ready["total"] == 2, f"lazy Bangumi comments did not reach ready: {comments_ready}"
-        assert isinstance(comments_ready["items"][0]["id"], str), f"expected string ID in thread-list: {comments_ready['items'][0]}"
-        first_nodes = comments_ready["items"][0]["content"]["nodes"]
-        assert any(n.get("kind") == "styled" and n.get("style") == "SPOILER" for n in first_nodes), f"unexpected RichText AST: {first_nodes}"
+        assert isinstance(comments_ready["items"][0]["id"], str), f"expected string ID in feed: {comments_ready['items'][0]}"
+        first_nodes = comments_ready["items"][0]["body"]["nodes"]
+        assert any(n.get("kind") == "styled" and n.get("style") == "masked" for n in first_nodes), f"unexpected RichText AST: {first_nodes}"
 
         # Verify Companion blocks /ext/v1/admin/reload with 403
         st, _, _, _, _ = http_req(
@@ -1030,14 +1042,12 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
             {
                 "schemaVersion": 1,
                 "id": "demo/hello-m2",
-                "namespace": "demo",
-                "slug": "hello-m2",
                 "name": "Hello M2",
                 "summary": "Real mpv M2 E2E test plugin",
                 "category": "script",
                 "version": "1.0.0",
                 "scriptOptsName": "hello_m2",
-                "riskBadges": pack1["riskReport"]["badges"],
+                "capabilities": pack1["riskReport"]["capabilities"],
                 "mpvConfPatches": {"volume": "68"},
                 "inputBindings": [{"key": "Alt+h", "command": "show-text hello-m2", "comment": "m2 demo"}],
                 "artifacts": [{
@@ -1053,13 +1063,11 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
             {
                 "schemaVersion": 1,
                 "id": "demo/test-shader",
-                "namespace": "demo",
-                "slug": "test-shader",
                 "name": "Noop Shader",
                 "summary": "Minimal valid GLSL test shader",
                 "category": "shader",
                 "version": "1.0.0",
-                "riskBadges": pack2["riskReport"]["badges"],
+                "capabilities": pack2["riskReport"]["capabilities"],
                 "shaders": [{"path": "~~/shaders/m2_noop.glsl", "stage": "luma-upscale", "order": 10}],
                 "artifacts": [{
                     "os": "any",
@@ -1226,8 +1234,9 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
 
         # 8g. CLI `mpvhub-regtool lint` + `mpvhub install --local` DX check
         local_manifest = os.path.join(m2_root, "hello-m2.manifest.json")
+        src_pkg0 = {k: v for k, v in raw_idx["packages"][0].items() if k not in ("capabilities", "scanFindings")}
         with open(local_manifest, "w", encoding="utf-8") as fh:
-            json.dump(raw_idx["packages"][0], fh)
+            json.dump(src_pkg0, fh)
         subprocess.run([regtool_bin, "lint", "--draft", local_manifest], env=env_m2, check=True, stdout=subprocess.PIPE)
         subprocess.run([regtool_bin, "lint", "--draft", pkg1_src], env=env_m2, check=True, stdout=subprocess.PIPE)
         local_cfg = os.path.join(m2_root, "local_cfg")

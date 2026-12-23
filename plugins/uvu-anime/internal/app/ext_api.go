@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -591,8 +592,16 @@ func (e *Engine) ReloadConfigFromFile(ctx context.Context, configPath string) (L
 // merges unexposed fields + write-only 3-state secrets without ever leaking env secrets to disk,
 // and returns the final UTF-8 JSON document as renderedText for Studio's CAS atomic write.
 func ValidateAndRenderConfig(req AdminValidateRequest) AdminValidateResult {
+	rawDiskMap := map[string]any{}
 	base := config.DefaultConfig()
 	if strings.TrimSpace(req.CurrentDiskText) != "" {
+		if err := json.Unmarshal([]byte(req.CurrentDiskText), &rawDiskMap); err != nil {
+			return AdminValidateResult{
+				Valid: false,
+				Code:  "invalid_disk_json",
+				Error: fmt.Sprintf("existing disk config is not valid JSON: %v", err),
+			}
+		}
 		if err := json.Unmarshal([]byte(req.CurrentDiskText), &base); err != nil {
 			return AdminValidateResult{
 				Valid: false,
@@ -744,7 +753,29 @@ func ValidateAndRenderConfig(req AdminValidateRequest) AdminValidateResult {
 		base.HUDFontName = base.DanmakuFontName
 	}
 
-	out, err := json.MarshalIndent(base, "", "  ")
+	structBytes, err := json.Marshal(base)
+	if err != nil {
+		return AdminValidateResult{Valid: false, Code: "marshal_failed", Error: err.Error()}
+	}
+	var out []byte
+	if len(rawDiskMap) > 0 {
+		merged := make(map[string]any, len(rawDiskMap)+32)
+		var normMap map[string]any
+		if json.Unmarshal(structBytes, &normMap) == nil {
+			for k, v := range normMap {
+				merged[k] = v
+			}
+		}
+		knownKeys := structJSONKeys(reflect.TypeOf(base))
+		for k, v := range rawDiskMap {
+			if _, isKnown := knownKeys[k]; !isKnown {
+				merged[k] = v
+			}
+		}
+		out, err = json.MarshalIndent(merged, "", "  ")
+	} else {
+		out, err = json.MarshalIndent(base, "", "  ")
+	}
 	if err != nil {
 		return AdminValidateResult{Valid: false, Code: "marshal_failed", Error: err.Error()}
 	}
@@ -753,6 +784,26 @@ func ValidateAndRenderConfig(req AdminValidateRequest) AdminValidateResult {
 		RenderedText: string(append(out, '\n')),
 		HasSecrets:   true,
 	}
+}
+
+func structJSONKeys(t reflect.Type) map[string]struct{} {
+	keys := make(map[string]struct{}, t.NumField())
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		tag := f.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		name := strings.Split(tag, ",")[0]
+		if name == "" {
+			name = f.Name
+		}
+		keys[name] = struct{}{}
+	}
+	return keys
 }
 
 // ExecuteExtensionAction executes plugin-owned Companion actions (NOT mpv window playback).

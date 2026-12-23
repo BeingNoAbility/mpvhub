@@ -12,7 +12,6 @@ local opts = {
     show_osd = true,
     osd_language = "auto", -- auto | zh-CN | en
     osd_color = "#F59E0B",
-    hold_key = "",
 }
 
 local DEFAULT_SPEED_PRESETS = { 1.5, 2.0, 2.5, 3.0 }
@@ -24,7 +23,6 @@ local is_latched = false
 local orig_speed = 1.0
 local hold_timer = nil
 local osd_timer = nil
-local custom_bound_key = ""
 
 local MESSAGES = {
     ["zh-CN"] = {
@@ -229,21 +227,6 @@ local function on_hold_key(tbl)
     end
 end
 
-local function sync_custom_key()
-    local desired = tostring(opts.hold_key or ""):gsub("^%s+", ""):gsub("%s+$", "")
-    if desired == custom_bound_key then
-        return
-    end
-    if custom_bound_key ~= "" then
-        mp.remove_key_binding("mpvhub_hold_speed_custom")
-        custom_bound_key = ""
-    end
-    if desired ~= "" then
-        mp.add_forced_key_binding(desired, "mpvhub_hold_speed_custom", on_hold_key, { complex = true })
-        custom_bound_key = desired
-    end
-end
-
 local function on_opts_update()
     opts.hold_speed = clamp_speed(opts.hold_speed)
     opts.hold_threshold_ms = clamp_threshold_ms(opts.hold_threshold_ms)
@@ -251,7 +234,6 @@ local function on_opts_update()
     if is_holding or is_latched then
         mp.set_property_number("speed", opts.hold_speed)
     end
-    sync_custom_key()
     publish_state()
 end
 

@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: jonniek/playlistmanager
-namespace: jonniek
-slug: playlistmanager
 name: playlistmanager
 summary: Interactive playlist editor & sort
 l10n:
@@ -16,5 +14,3 @@ provides:
 - slot:playlist
 scriptOptsName: playlistmanager
 artifacts: []
-riskBadges:
-- pure-script

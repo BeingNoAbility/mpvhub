@@ -173,13 +173,18 @@ func ValidateShaderPaths(mpvConfigDir, managedConfText string) []string {
 }
 
 // RecomputeManagedConfigs deterministically regenerates mpv.conf anchor, managed.mpv.conf, and input.conf
-// from ALL currently enabled packages plus existing/extra user global options and user keybinding overrides.
+// from ALL currently enabled packages plus existing/extra user global options, keybindings, and shader presets.
 func RecomputeManagedConfigs(mpvConfigDir string, lf Lockfile, extraGlobalOpts map[string]string) (mpvConfBytes, managedBytes, inputConfBytes []byte, err error) {
-	return RecomputeManagedConfigsWithKeybindings(mpvConfigDir, lf, extraGlobalOpts, LoadKeybindings(mpvConfigDir))
+	return RecomputeManagedConfigsWithState(mpvConfigDir, lf, extraGlobalOpts, LoadKeybindings(mpvConfigDir), LoadShaderPresets(mpvConfigDir))
 }
 
 // RecomputeManagedConfigsWithKeybindings regenerates managed configs using an explicit KeybindingsStore.
 func RecomputeManagedConfigsWithKeybindings(mpvConfigDir string, lf Lockfile, extraGlobalOpts map[string]string, kb KeybindingsStore) (mpvConfBytes, managedBytes, inputConfBytes []byte, err error) {
+	return RecomputeManagedConfigsWithState(mpvConfigDir, lf, extraGlobalOpts, kb, LoadShaderPresets(mpvConfigDir))
+}
+
+// RecomputeManagedConfigsWithState regenerates managed configs using explicit KeybindingsStore and ShaderPresetsStore.
+func RecomputeManagedConfigsWithState(mpvConfigDir string, lf Lockfile, extraGlobalOpts map[string]string, kb KeybindingsStore, sp ShaderPresetsStore) (mpvConfBytes, managedBytes, inputConfBytes []byte, err error) {
 	mpvConfPath := filepath.Join(mpvConfigDir, "mpv.conf")
 	managedPath := filepath.Join(mpvConfigDir, filepath.FromSlash(mpvconf.ManagedRelPath))
 	inputPath := filepath.Join(mpvConfigDir, "input.conf")
@@ -214,11 +219,12 @@ func RecomputeManagedConfigsWithKeybindings(mpvConfigDir string, lf Lockfile, ex
 		if lp.Status != "enabled" {
 			continue
 		}
-		if len(lp.MpvConfPatches) > 0 || len(lp.Shaders) > 0 {
+		effShaders, _ := EffectiveShadersForPackage(lp, sp)
+		if len(lp.MpvConfPatches) > 0 || len(effShaders) > 0 {
 			patches = append(patches, mpvconf.PluginPatch{
 				PluginID: lp.ID,
 				Options:  lp.MpvConfPatches,
-				Shaders:  lp.Shaders,
+				Shaders:  effShaders,
 			})
 		}
 		bindings = append(bindings, EffectiveBindingsForPackage(lp.ID, lp.InputBindings, kb)...)
@@ -330,8 +336,10 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 	lf := LoadLockfile(opts.MpvConfigDir)
 	kb := LoadKeybindings(opts.MpvConfigDir)
 	kbModified := false
+	sp := LoadShaderPresets(opts.MpvConfigDir)
+	spModified := false
 	snapPaths := []string{
-		"mpv.conf", mpvconf.ManagedRelPath, "input.conf", LockfileRelPath, KeybindingsRelPath,
+		"mpv.conf", mpvconf.ManagedRelPath, "input.conf", LockfileRelPath, KeybindingsRelPath, ShaderPresetsRelPath,
 	}
 	for pid := range plan.ScriptOptsDefaults {
 		optName := ""
@@ -498,14 +506,14 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 		lf.Packages[act.PackageID] = lp
 		if pkg, hasManifest := byID[act.PackageID]; hasManifest {
 			for _, depSpec := range pkg.Requires {
-				depID, _, derr := ParseDepSpec(depSpec)
-				if derr != nil {
+				dc, derr := ParseDepConstraint(depSpec, true)
+				if derr != nil || dc.IsSlot {
 					continue
 				}
-				if dep, ok := lf.Packages[depID]; ok && !containsStr(dep.RequiredBy, pkg.ID) {
+				if dep, ok := lf.Packages[dc.PackageID]; ok && !containsStr(dep.RequiredBy, pkg.ID) {
 					dep.RequiredBy = append(dep.RequiredBy, pkg.ID)
 					sort.Strings(dep.RequiredBy)
-					lf.Packages[depID] = dep
+					lf.Packages[dc.PackageID] = dep
 				}
 			}
 		}
@@ -579,11 +587,20 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 			}
 		}
 
-		// Local static risk re-scan: EVERY compiled binary must match art.Executables, EVERY native lib must match art.NativeLibs (or art.Executables)!
+		// Local static capability re-scan:
+		// 1. EVERY compiled binary must match art.Executables, EVERY native lib must match art.NativeLibs (or art.Executables).
+		// 2. For registry-indexed packages, scanned capabilities MUST be a subset of index-attested pkg.Capabilities!
 		scanRep, err := ScanDirectory(extractDir)
 		if err != nil {
 			rollbackAll()
 			return lf, err
+		}
+		isLocalInstall := strings.TrimSpace(opts.LocalArchiveByPkg[pkg.ID]) != ""
+		if !isLocalInstall {
+			if okCap, undeclared := CapabilitiesSubset(scanRep.Capabilities, pkg.Capabilities); !okCap {
+				rollbackAll()
+				return lf, fmt.Errorf("security block: %s archive exhibits undeclared capabilities [%s] not attested in registry index", pkg.ID, strings.Join(undeclared, ", "))
+			}
 		}
 		execAllow := make(map[string]bool, len(art.Executables))
 		for _, ex := range art.Executables {
@@ -605,8 +622,8 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 			}
 		}
 
-		// Verify every declared Shaders entry belongs to files actually extracted from THIS package!
-		if len(pkg.Shaders) > 0 {
+		// Verify every declared Shaders and ShaderPresets entry belongs to files actually extracted from THIS package!
+		if len(pkg.Shaders) > 0 || len(pkg.ShaderPresets) > 0 {
 			extractedSet := make(map[string]bool, len(extracted))
 			for _, ef := range extracted {
 				extractedSet[ef.RelPath] = true
@@ -616,6 +633,15 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 				if !extractedSet[rel] {
 					rollbackAll()
 					return lf, fmt.Errorf("security block: %s declares shader %q not present in package archive", pkg.ID, sh.Path)
+				}
+			}
+			for _, pr := range pkg.ShaderPresets {
+				for _, sh := range pr.Shaders {
+					rel := strings.TrimPrefix(strings.TrimSpace(sh.Path), "~~/")
+					if !extractedSet[rel] {
+						rollbackAll()
+						return lf, fmt.Errorf("security block: %s preset %q declares shader %q not present in package archive", pkg.ID, pr.ID, sh.Path)
+					}
 				}
 			}
 		}
@@ -776,6 +802,11 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 			}
 		}
 
+		effSysDeps, effPatches, effBindings := ResolveEffectiveOSManifest(pkg, runtime.GOOS)
+		effCaps := append([]string(nil), scanRep.Capabilities...)
+		if !isLocalInstall && len(pkg.Capabilities) > 0 {
+			effCaps = append([]string(nil), pkg.Capabilities...)
+		}
 		lp := LockedPackage{
 			ID:             pkg.ID,
 			Version:        pkg.Version,
@@ -784,12 +815,16 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 			InstallReason:  act.Reason,
 			RequiredBy:     prevPkg.RequiredBy,
 			Provides:       pkg.Provides,
-			SystemDeps:     append([]string(nil), pkg.SystemDeps...),
+			Conflicts:      append([]string(nil), pkg.Conflicts...),
+			SystemDeps:     effSysDeps,
+			Capabilities:   effCaps,
 			Files:          newOwned,
-			MpvConfPatches: pkg.MpvConfPatches,
+			MpvConfPatches: effPatches,
 			Shaders:        pkg.Shaders,
-			InputBindings:  pkg.InputBindings,
+			ShaderPresets:  pkg.ShaderPresets,
+			InputBindings:  effBindings,
 			ScriptOptsName: pkg.ScriptOptsName,
+			OptionGroups:   pkg.OptionGroups,
 			OptionsSchema:  pkg.OptionsSchema,
 			Extension:      pkg.Extension,
 			InstalledAt:    time.Now().UnixMilli(),
@@ -810,14 +845,14 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 			}
 		}
 		for _, depSpec := range pkg.Requires {
-			depID, _, derr := ParseDepSpec(depSpec)
-			if derr != nil {
+			dc, derr := ParseDepConstraint(depSpec, true)
+			if derr != nil || dc.IsSlot {
 				continue
 			}
-			if dep, ok := lf.Packages[depID]; ok && !containsStr(dep.RequiredBy, pkg.ID) {
+			if dep, ok := lf.Packages[dc.PackageID]; ok && !containsStr(dep.RequiredBy, pkg.ID) {
 				dep.RequiredBy = append(dep.RequiredBy, pkg.ID)
 				sort.Strings(dep.RequiredBy)
-				lf.Packages[depID] = dep
+				lf.Packages[dc.PackageID] = dep
 			}
 		}
 	}
@@ -865,6 +900,10 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 			delete(kb.Overrides, act.PackageID)
 			kbModified = true
 		}
+		if _, hadSP := sp.Active[act.PackageID]; hadSP {
+			delete(sp.Active, act.PackageID)
+			spModified = true
+		}
 		for id, other := range lf.Packages {
 			other.RequiredBy = removeStr(other.RequiredBy, act.PackageID)
 			lf.Packages[id] = other
@@ -907,12 +946,22 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 		}
 	}
 
+	// 3c. Apply recipe.shaderPresets cleanly to ~~/.mpvhub/shader-presets.json
+	if len(plan.ShaderPresets) > 0 {
+		for pid, presetID := range plan.ShaderPresets {
+			if _, installed := lf.Packages[pid]; installed {
+				sp.Active[pid] = presetID
+				spModified = true
+			}
+		}
+	}
+
 	// 4. Declaratively regenerate managed.mpv.conf + mpv.conf anchor + input.conf
 	progress("configure", "regenerating managed.mpv.conf & input.conf")
 	prevMpvRaw, _, _ := mpvconf.ReadFileWithRevision(filepath.Join(opts.MpvConfigDir, "mpv.conf"))
 	prevManagedRaw, _, _ := mpvconf.ReadFileWithRevision(filepath.Join(opts.MpvConfigDir, filepath.FromSlash(mpvconf.ManagedRelPath)))
 	prevInputRaw, _, _ := mpvconf.ReadFileWithRevision(filepath.Join(opts.MpvConfigDir, "input.conf"))
-	nextMpvConf, nextManaged, nextInput, err := RecomputeManagedConfigsWithKeybindings(opts.MpvConfigDir, lf, plan.ManagedOptions, kb)
+	nextMpvConf, nextManaged, nextInput, err := RecomputeManagedConfigsWithState(opts.MpvConfigDir, lf, plan.ManagedOptions, kb, sp)
 	if err != nil {
 		rollbackAll()
 		return lf, err
@@ -955,6 +1004,12 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 	}
 	if kbModified {
 		if err := SaveKeybindings(opts.MpvConfigDir, kb); err != nil {
+			rollbackAll()
+			return lf, err
+		}
+	}
+	if spModified {
+		if err := SaveShaderPresets(opts.MpvConfigDir, sp); err != nil {
 			rollbackAll()
 			return lf, err
 		}

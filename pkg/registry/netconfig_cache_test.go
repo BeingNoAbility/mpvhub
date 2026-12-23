@@ -187,7 +187,7 @@ func TestSignedDiskCacheLifecycleAndTamperDefense(t *testing.T) {
 		Serial:        3,
 		GeneratedAt:   now.Unix(),
 		Packages: []PackageManifest{{
-			SchemaVersion: 1, ID: "mpvhub/demo", Namespace: "mpvhub", Slug: "demo",
+			SchemaVersion: 1, ID: "mpvhub/demo",
 			Name: "Demo", Summary: "Demo pkg", Category: "script", Version: "1.0.0",
 		}},
 	}

@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: mpvhub/bookmarks
-namespace: mpvhub
-slug: bookmarks
 name: Bookmarks & A-B Loop
 summary: Save favorite moments, jump between timestamps, and loop A-B clips from mpv or your phone
 l10n:
@@ -35,6 +33,3 @@ extension:
   configFile: script-opts/mpvhub_bookmarks.json
   configMode: '0600'
 artifacts: []
-riskBadges:
-- native-binary
-- subprocess-network

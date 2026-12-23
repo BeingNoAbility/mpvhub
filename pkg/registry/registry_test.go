@@ -289,12 +289,12 @@ func TestSemVerSolverGuardrailsCrossTapAndLocalInstallLifecycle(t *testing.T) {
 		Serial:        1,
 		Packages: []registry.PackageManifest{
 			{
-				SchemaVersion: 1, ID: "dev/thumb", Namespace: "dev", Slug: "thumb", Name: "Thumb", Summary: "Thumb", Category: "ui",
+				SchemaVersion: 1, ID: "dev/thumb", Name: "Thumb", Summary: "Thumb", Category: "ui",
 				Version: "1.2.0", Provides: []string{"slot:thumbnailer"},
 				Artifacts: []registry.ArtifactSpec{{OS: "any", Arch: "any", URL: thumbURL, SHA256: thumbSHA, Format: "tar.gz"}},
 			},
 			{
-				SchemaVersion: 1, ID: "dev/osc-a", Namespace: "dev", Slug: "osc-a", Name: "OscA", Summary: "OscA", Category: "ui",
+				SchemaVersion: 1, ID: "dev/osc-a", Name: "OscA", Summary: "OscA", Category: "ui",
 				Version: "2.0.0", Provides: []string{"slot:osc"}, Requires: []string{"dev/thumb>=1.0.0"},
 				MpvConfPatches: map[string]string{"osc": "no"},
 				InputBindings:  []mpvconf.InputBinding{{Key: "g", Command: "script-message osc-a"}},
@@ -302,7 +302,7 @@ func TestSemVerSolverGuardrailsCrossTapAndLocalInstallLifecycle(t *testing.T) {
 				Artifacts:      []registry.ArtifactSpec{{OS: "any", Arch: "any", URL: oscAURL, SHA256: oscASHA, Format: "tar.gz"}},
 			},
 			{
-				SchemaVersion: 1, ID: "dev/osc-b", Namespace: "dev", Slug: "osc-b", Name: "OscB", Summary: "OscB", Category: "ui",
+				SchemaVersion: 1, ID: "dev/osc-b", Name: "OscB", Summary: "OscB", Category: "ui",
 				Version: "1.0.0", Provides: []string{"slot:osc"}, Requires: []string{"dev/thumb>=1.0.0"},
 				MpvConfPatches: map[string]string{"osc": "no", "border": "no"},
 				Artifacts:      []registry.ArtifactSpec{{OS: "any", Arch: "any", URL: oscBURL, SHA256: oscBSHA, Format: "tar.gz"}},
@@ -444,7 +444,7 @@ func TestSemVerSolverGuardrailsCrossTapAndLocalInstallLifecycle(t *testing.T) {
 		"README.md":              "# Local Demo\n",
 	})
 	localPkg := registry.PackageManifest{
-		SchemaVersion: 1, ID: "local/demo", Namespace: "local", Slug: "demo", Name: "Local Demo",
+		SchemaVersion: 1, ID: "local/demo", Name: "Local Demo",
 		Summary: "Local dev test", Category: "script", Version: "0.1.0",
 	}
 	localLF, err := registry.InstallLocalPackage(ctx, registry.ApplyOptions{MpvConfigDir: localCfg}, localPkg, localTgz)
@@ -530,7 +530,7 @@ options.read_options(opts, "demo")
 	// ValidateIndex blocks bad patches, bad shader stages/paths, bad inputs, bad IDs, and bad extension specs
 	basePkg := func() registry.PackageManifest {
 		return registry.PackageManifest{
-			SchemaVersion: 1, ID: "evil/pkg", Namespace: "evil", Slug: "pkg",
+			SchemaVersion: 1, ID: "evil/pkg",
 			Name: "Pkg", Summary: "Pkg", Category: "script", Version: "1.0.0",
 		}
 	}
@@ -551,7 +551,7 @@ options.read_options(opts, "demo")
 		mkBad(func(p *registry.PackageManifest) { p.MpvConfPatches = map[string]string{"watch-later-directory": "/tmp/wl"} }),
 		mkBad(func(p *registry.PackageManifest) { p.InputBindings = []mpvconf.InputBinding{{Key: "x", Command: "show-text ok ; no-osd run /bin/sh -c id"}} }),
 		mkBad(func(p *registry.PackageManifest) { p.InputBindings = []mpvconf.InputBinding{{Key: "x", Command: "no-osd set ytdl-raw-options exec=id"}} }),
-		mkBad(func(p *registry.PackageManifest) { p.ID = "evil/bad.dot"; p.Slug = "bad.dot" }),
+		mkBad(func(p *registry.PackageManifest) { p.ID = "evil/bad.dot" }),
 		mkBad(func(p *registry.PackageManifest) { p.Extension = &registry.ExtensionSpec{Protocol: "ext-v99"} }),
 		{Recipes: []registry.RecipeSpec{{ID: "evil-rec", Options: map[string]string{"input-commands": "run /bin/sh"}}}},
 		{Recipes: []registry.RecipeSpec{{ID: "evil-rec2", OSOptions: map[string]map[string]string{"linux": {"log-file": "/tmp/pwn"}}}}},
@@ -592,7 +592,7 @@ options.read_options(opts, "demo")
 	evilIdx := registry.RegistryIndex{
 		FormatVersion: 1, Serial: 1,
 		Packages: []registry.PackageManifest{{
-			SchemaVersion: 1, ID: "evil/rootfile", Namespace: "evil", Slug: "rootfile",
+			SchemaVersion: 1, ID: "evil/rootfile",
 			Name: "Root", Summary: "Root", Category: "script", Version: "1.0.0",
 			Artifacts: []registry.ArtifactSpec{{OS: "any", Arch: "any", URL: srv.URL + "/rootconf.tar.gz", SHA256: evilSHA, Format: "tar.gz"}},
 		}},
@@ -626,16 +626,16 @@ options.read_options(opts, "demo")
 		t.Fatalf("BumpMaxSerial clobbered concurrent tap state: %+v", stAfter)
 	}
 
-	// systemDeps: valid missing CLI produces non-blocking warning; invalid name rejected; invalid riskBadge native-lib rejected
+	// systemDeps: valid missing CLI produces non-blocking warning; invalid name rejected; invalid capability rejected
 	if err := registry.ValidatePackageManifest(registry.PackageManifest{
-		SchemaVersion: 1, ID: "dev/bad-badge", Namespace: "dev", Slug: "bad-badge",
+		SchemaVersion: 1, ID: "dev/bad-cap",
 		Name: "Bad", Summary: "Bad", Category: "script", Version: "1.0.0",
-		RiskBadges: []string{"native-lib"},
+		Capabilities: []string{"native-lib"},
 	}); err == nil {
-		t.Fatal("expected invalid riskBadge native-lib to be rejected")
+		t.Fatal("expected invalid capability native-lib to be rejected")
 	}
 	if err := registry.ValidatePackageManifest(registry.PackageManifest{
-		SchemaVersion: 1, ID: "dev/bad-sysdep", Namespace: "dev", Slug: "bad-sysdep",
+		SchemaVersion: 1, ID: "dev/bad-sysdep",
 		Name: "Bad", Summary: "Bad", Category: "script", Version: "1.0.0",
 		SystemDeps: []string{"../evil"},
 	}); err == nil {
@@ -644,7 +644,7 @@ options.read_options(opts, "demo")
 	sysDepIdx := registry.RegistryIndex{
 		FormatVersion: 1, Serial: 1,
 		Packages: []registry.PackageManifest{{
-			SchemaVersion: 1, ID: "dev/sysdep-demo", Namespace: "dev", Slug: "sysdep-demo",
+			SchemaVersion: 1, ID: "dev/sysdep-demo",
 			Name: "SysDep", Summary: "SysDep", Category: "script", Version: "1.0.0",
 			SystemDeps: []string{"definitely_missing_cli_mpvhub_9999"},
 			Artifacts:  []registry.ArtifactSpec{{OS: "any", Arch: "any", URL: "https://example.com/a.tar.gz", SHA256: strings.Repeat("a", 64), Format: "tar.gz"}},
@@ -761,19 +761,19 @@ func TestShareCodeAndPlanUpgradeAll(t *testing.T) {
 		FormatVersion: 1, Serial: 2,
 		Packages: []registry.PackageManifest{
 			{
-				SchemaVersion: 1, ID: "mpvhub/sub-pause", Namespace: "mpvhub", Slug: "sub-pause",
+				SchemaVersion: 1, ID: "mpvhub/sub-pause",
 				Name: "Sub Pause", Summary: "S", Category: "script", Version: "1.1.0",
 				Provides:  []string{"slot:osc"},
 				Artifacts: []registry.ArtifactSpec{{OS: "any", Arch: "any", URL: "https://example.com/sp.tar.gz", SHA256: strings.Repeat("a", 64), Format: "tar.gz"}},
 			},
 			{
-				SchemaVersion: 1, ID: "mpvhub/disabled-osc", Namespace: "mpvhub", Slug: "disabled-osc",
+				SchemaVersion: 1, ID: "mpvhub/disabled-osc",
 				Name: "Disabled OSC", Summary: "D", Category: "ui", Version: "2.0.0",
 				Provides:  []string{"slot:osc"},
 				Artifacts: []registry.ArtifactSpec{{OS: "any", Arch: "any", URL: "https://example.com/do.tar.gz", SHA256: strings.Repeat("c", 64), Format: "tar.gz"}},
 			},
 			{
-				SchemaVersion: 1, ID: "other/third-party", Namespace: "other", Slug: "third-party",
+				SchemaVersion: 1, ID: "other/third-party",
 				Name: "Other", Summary: "O", Category: "script", Version: "2.0.0",
 				Artifacts: []registry.ArtifactSpec{{OS: "any", Arch: "any", URL: "https://example.com/ot.tar.gz", SHA256: strings.Repeat("b", 64), Format: "tar.gz"}},
 			},

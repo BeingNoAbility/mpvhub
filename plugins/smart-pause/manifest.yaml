@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: mpvhub/smart-pause
-namespace: mpvhub
-slug: smart-pause
 name: Smart Pause on Minimize
 summary: Automatically pause video playback when minimized and resume when restored, without interrupting audio-only listening
 l10n:
@@ -121,5 +119,3 @@ optionsSchema:
     zh-CN:
       label: OSD 提示高亮色
 artifacts: []
-riskBadges:
-- pure-script

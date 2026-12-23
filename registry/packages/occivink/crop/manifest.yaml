@@ -1,7 +1,5 @@
 schemaVersion: 1
 id: occivink/crop
-namespace: occivink
-slug: crop
 name: crop
 summary: Interactive video cropping tool
 l10n:
@@ -13,5 +11,3 @@ version: 1.0.0
 homepage: https://github.com/occivink/mpv-scripts
 license: Unlicense
 artifacts: []
-riskBadges:
-- pure-script

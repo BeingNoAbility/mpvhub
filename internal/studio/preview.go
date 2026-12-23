@@ -248,6 +248,9 @@ func (p *PreviewManager) StartSandbox(ctx context.Context, mpvBin, realConfigDir
 		extraRoots = append(extraRoots, filepath.Dir(targetMedia))
 	}
 	cmd := mpvenv.BuildMpvCommand(nil, mpvBin, extraRoots, args...)
+	if exe, eerr := os.Executable(); eerr == nil && exe != "" {
+		cmd.Env = append(os.Environ(), "MPVHUB_BIN="+exe)
+	}
 	if err := cmd.Start(); err != nil {
 		_ = os.RemoveAll(sbDir)
 		return PreviewStatus{}, fmt.Errorf("launch sandbox mpv: %w", err)

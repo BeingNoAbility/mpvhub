@@ -20,15 +20,17 @@ type SecretFieldState struct {
 }
 
 // ScriptOptField represents one merged L1/L2 editable field for script-opts/<id>.conf,
-// structurally isomorphic with L3 ExtPanel's FieldSpec.
+// 100% isomorphic with L3 ExtPanel's FieldSpec.
 type ScriptOptField struct {
 	Key         string                `json:"key"`
 	Label       string                `json:"label"`
+	Group       string                `json:"group,omitempty"`
 	Description string                `json:"description,omitempty"`
 	Placeholder string                `json:"placeholder,omitempty"`
-	Type        string                `json:"type"` // bool | number | range | string | secret | color | select
+	Type        string                `json:"type"` // bool | number | range | string | secret | color | select | tags | keybinding
 	Value       string                `json:"value"`
 	Default     string                `json:"default,omitempty"`
+	Readonly    bool                  `json:"readonly,omitempty"`
 	Source      string                `json:"source"` // template | lua-scan | js-scan | disk | l2-schema
 	Options     []OptionChoice        `json:"options,omitempty"`
 	Min         *float64              `json:"min,omitempty"`
@@ -46,6 +48,7 @@ type ScriptOptsForm struct {
 	ConfPath                   string               `json:"confPath"`
 	FileRevision               mpvconf.FileRevision `json:"fileRevision"`
 	HasSecrets                 bool                 `json:"hasSecrets,omitempty"`
+	Groups                     []OptionGroup        `json:"groups,omitempty"`
 	Fields                     []ScriptOptField     `json:"fields"`
 	LiveUpdatedWindows         int                  `json:"liveUpdatedWindows,omitempty"`
 	SecretSavedRequiresRestart bool                 `json:"secretSavedRequiresRestart,omitempty"`
@@ -81,6 +84,17 @@ func EffectiveOptionsSchema(pkg *PackageManifest, locked *LockedPackage) []Optio
 	}
 	if locked != nil && len(locked.OptionsSchema) > 0 {
 		return locked.OptionsSchema
+	}
+	return nil
+}
+
+// EffectiveOptionGroups returns L2 optionGroups from the live manifest or persisted lockfile.
+func EffectiveOptionGroups(pkg *PackageManifest, locked *LockedPackage) []OptionGroup {
+	if pkg != nil && len(pkg.OptionGroups) > 0 {
+		return pkg.OptionGroups
+	}
+	if locked != nil && len(locked.OptionGroups) > 0 {
+		return locked.OptionGroups
 	}
 	return nil
 }
@@ -399,13 +413,13 @@ func inferValueType(v string) string {
 	return "string"
 }
 
-// DiscoverScriptOptsForm builds a unified L1+L2 progressive form following exact 4-tier priority:
-// 1. Packaged default script-opts/<id>.conf template (stored under ~~/.mpvhub/templates/<pkg>/)
-// 2. Static Lua/JS literal scan of installed .lua/.js/.mjs entrypoints
-// 3. Existing disk script-opts/<id>.conf (L0 Raw KV fallback)
-// 4. Merged by key with L2 pkg.OptionsSchema (never hiding upstream keys, redacting secret fields!)
+// DiscoverScriptOptsForm builds a unified L1+L2 progressive form following exact §5.2 priority:
+//   L2 optionsSchema > packaged default template .conf > static Lua/JS read_options scan > disk current values.
+// Field ordering strictly preserves L2 optionsSchema declaration order; extra L1/disk keys follow alphabetically.
 func DiscoverScriptOptsForm(mpvConfigDir string, pkg *PackageManifest, locked *LockedPackage) (ScriptOptsForm, error) {
-	form := ScriptOptsForm{}
+	form := ScriptOptsForm{
+		Groups: EffectiveOptionGroups(pkg, locked),
+	}
 	if pkg != nil {
 		form.PackageID = pkg.ID
 		form.ScriptOptsName = pkg.ScriptOptsName
@@ -419,22 +433,14 @@ func DiscoverScriptOptsForm(mpvConfigDir string, pkg *PackageManifest, locked *L
 		}
 	}
 
-	fieldsByKey := make(map[string]ScriptOptField)
-	var keyOrder []string
-	upsert := func(f ScriptOptField) {
-		if _, exists := fieldsByKey[f.Key]; !exists {
-			keyOrder = append(keyOrder, f.Key)
-		}
-		fieldsByKey[f.Key] = f
+	// Step A: Scan installed .lua and .js/.mjs scripts (static non-executing scan) to discover scriptOptsName & L1 defaults
+	type scriptSourceFile struct {
+		rel     string
+		ext     string
+		content string
 	}
-
-	// Step A: Scan installed .lua and .js/.mjs scripts & submodules (supports cross-file default lookup; never executes scripts)
+	var scannedFields []ScriptOptField
 	if locked != nil {
-		type scriptSourceFile struct {
-			rel     string
-			ext     string
-			content string
-		}
 		var scriptFiles []scriptSourceFile
 		for _, f := range locked.Files {
 			ext := strings.ToLower(filepath.Ext(f.Path))
@@ -488,9 +494,7 @@ func DiscoverScriptOptsForm(mpvConfigDir string, pkg *PackageManifest, locked *L
 					}
 				}
 			}
-			for _, field := range scanned {
-				upsert(field)
-			}
+			scannedFields = append(scannedFields, scanned...)
 		}
 	}
 	if form.ScriptOptsName == "" && form.PackageID != "" {
@@ -498,34 +502,61 @@ func DiscoverScriptOptsForm(mpvConfigDir string, pkg *PackageManifest, locked *L
 		form.ScriptOptsName = parts[len(parts)-1]
 	}
 
-	// Strictly validate ScriptOptsName BEFORE touching disk (prevents GET path traversal e.g. "../mpv")
+	// Strictly validate ScriptOptsName BEFORE touching disk (prevents path traversal e.g. "../mpv")
 	cleanOptName := strings.TrimSpace(form.ScriptOptsName)
 	if cleanOptName == "" || !reSafeScriptOptName.MatchString(cleanOptName) || strings.Contains(cleanOptName, "..") {
 		return ScriptOptsForm{}, fmt.Errorf("invalid scriptOptsName %q", form.ScriptOptsName)
 	}
 	form.ScriptOptsName = cleanOptName
 
-	// Step B: Overlay persisted packaged template defaults (~~/.mpvhub/templates/<pkg>/script-opts/<id>.conf)
+	fieldsByKey := make(map[string]ScriptOptField)
+	var extraKeys []string
+	seenExtra := make(map[string]bool)
+	recordExtra := func(k string) {
+		if !seenExtra[k] {
+			seenExtra[k] = true
+			extraKeys = append(extraKeys, k)
+		}
+	}
+
+	// Layer 1 (lowest metadata priority): static Lua/JS scan
+	for _, field := range scannedFields {
+		if _, exists := fieldsByKey[field.Key]; !exists {
+			fieldsByKey[field.Key] = field
+			recordExtra(field.Key)
+		}
+	}
+
+	// Layer 2 (higher metadata priority than static scan per §5.2): packaged template .conf
+	var tmplOrder []string
 	if locked != nil && locked.TemplateDir != "" {
 		tmplPath := filepath.Join(mpvConfigDir, filepath.FromSlash(locked.TemplateDir), "script-opts", form.ScriptOptsName+".conf")
 		if tmplRaw, err := os.ReadFile(tmplPath); err == nil && len(tmplRaw) > 0 {
 			for _, tf := range ParseTemplateConf(tmplRaw) {
+				tmplOrder = append(tmplOrder, tf.Key)
 				if cur, exists := fieldsByKey[tf.Key]; exists {
-					if cur.Default == "" {
+					// Packaged template overrides static-scan default & comment while preserving richer inferred type if needed
+					if tf.Default != "" {
 						cur.Default = tf.Default
+						cur.Value = tf.Value
 					}
-					if cur.Description == "" && tf.Description != "" {
+					if tf.Description != "" {
 						cur.Description = tf.Description
 					}
+					if tf.Type != "" && tf.Type != "string" {
+						cur.Type = tf.Type
+					}
+					cur.Source = "template"
 					fieldsByKey[tf.Key] = cur
 				} else {
-					upsert(tf)
+					fieldsByKey[tf.Key] = tf
+					recordExtra(tf.Key)
 				}
 			}
 		}
 	}
 
-	// Step C: Read disk script-opts/<id>.conf (preserving template/Lua/JS defaults while overlaying disk values)
+	// Layer 3 (authoritative user current value): disk script-opts/<id>.conf
 	confPath := filepath.Join(mpvConfigDir, "script-opts", form.ScriptOptsName+".conf")
 	form.ConfPath = confPath
 	diskRaw, rev, _ := mpvconf.ReadFileWithRevision(confPath)
@@ -543,15 +574,21 @@ func DiscoverScriptOptsForm(mpvConfigDir string, pkg *PackageManifest, locked *L
 			} else {
 				tf.Default = ""
 				tf.Source = "disk"
-				upsert(tf)
+				fieldsByKey[tf.Key] = tf
+				recordExtra(tf.Key)
 			}
 		}
 	}
 
-	// Step D: Merge L2 OptionsSchema (falling back to locked.OptionsSchema for --local / cross-Tap / offline packages!)
-	// onto L1 fields by key (never dropping L1 keys; write-only redaction for secret!).
+	// Layer 4 (highest metadata priority): L2 OptionsSchema, preserving exact author declaration order!
 	l2Schema := EffectiveOptionsSchema(pkg, locked)
+	l2KeySet := make(map[string]bool, len(l2Schema))
+	l2Order := make([]string, 0, len(l2Schema))
 	for _, l2 := range l2Schema {
+		if !l2KeySet[l2.Key] {
+			l2KeySet[l2.Key] = true
+			l2Order = append(l2Order, l2.Key)
+		}
 		cur, exists := fieldsByKey[l2.Key]
 		if !exists {
 			cur = ScriptOptField{
@@ -560,10 +597,12 @@ func DiscoverScriptOptsForm(mpvConfigDir string, pkg *PackageManifest, locked *L
 				Default: l2.Default,
 				Source:  "l2-schema",
 			}
-			keyOrder = append(keyOrder, l2.Key)
 		}
 		if l2.Label != "" {
 			cur.Label = l2.Label
+		}
+		if l2.Group != "" {
+			cur.Group = l2.Group
 		}
 		if l2.Description != "" {
 			cur.Description = l2.Description
@@ -573,6 +612,9 @@ func DiscoverScriptOptsForm(mpvConfigDir string, pkg *PackageManifest, locked *L
 		}
 		if l2.Type != "" {
 			cur.Type = l2.Type
+		}
+		if l2.Readonly {
+			cur.Readonly = true
 		}
 		if len(l2.Options) > 0 {
 			cur.Options = l2.Options
@@ -616,9 +658,37 @@ func DiscoverScriptOptsForm(mpvConfigDir string, pkg *PackageManifest, locked *L
 		fieldsByKey[l2.Key] = cur
 	}
 
-	sort.Strings(keyOrder)
-	for _, k := range keyOrder {
-		form.Fields = append(form.Fields, fieldsByKey[k])
+	// Deterministic final field ordering:
+	//   1. Exact L2 optionsSchema declaration order
+	//   2. Remaining template-declared keys (template order) when no L2 schema exists
+	//   3. Remaining extra L1 static-scan / disk keys sorted alphabetically
+	emitted := make(map[string]bool, len(fieldsByKey))
+	for _, k := range l2Order {
+		if f, ok := fieldsByKey[k]; ok && !emitted[k] {
+			emitted[k] = true
+			form.Fields = append(form.Fields, f)
+		}
+	}
+	if len(l2Order) == 0 {
+		for _, k := range tmplOrder {
+			if f, ok := fieldsByKey[k]; ok && !emitted[k] {
+				emitted[k] = true
+				form.Fields = append(form.Fields, f)
+			}
+		}
+	}
+	var remaining []string
+	for _, k := range extraKeys {
+		if !emitted[k] {
+			remaining = append(remaining, k)
+		}
+	}
+	sort.Strings(remaining)
+	for _, k := range remaining {
+		if f, ok := fieldsByKey[k]; ok && !emitted[k] {
+			emitted[k] = true
+			form.Fields = append(form.Fields, f)
+		}
 	}
 	return form, nil
 }

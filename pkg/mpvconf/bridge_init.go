@@ -2,6 +2,7 @@ package mpvconf
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -111,7 +112,41 @@ func InitBridge(configDir, mpvhubBin, openKey string, luaSource []byte) (BridgeS
 		}
 		return BridgeStatus{}, fmt.Errorf("concurrent modification while writing script-opts/mpvhub.conf")
 	}
+	if absBin != "" {
+		_ = WriteHostInfo(configDir, absBin)
+	}
 	return InspectBridge(configDir, luaSource), nil
+}
+
+// HostInfo records the current mpvhub executable absolute path inside ~~/.mpvhub/host.json
+// so Lua plugin bridges (especially on Windows where mpvhub may not be on PATH) can reliably locate `mpvhub ext-serve`.
+type HostInfo struct {
+	MpvhubBin string `json:"mpvhubBin"`
+}
+
+// HostInfoRelPath is the canonical relative path under mpv's configDir for host binary discovery.
+const HostInfoRelPath = ".mpvhub/host.json"
+
+// WriteHostInfo atomically writes ~~/.mpvhub/host.json with the resolved mpvhub executable path.
+func WriteHostInfo(configDir, mpvhubBin string) error {
+	if strings.TrimSpace(configDir) == "" || strings.TrimSpace(mpvhubBin) == "" {
+		return nil
+	}
+	if hasControlChar(mpvhubBin) {
+		return fmt.Errorf("%w: mpvhubBin contains control characters", ErrInvalidBridgeOption)
+	}
+	absBin := strings.TrimSpace(mpvhubBin)
+	if resolved, err := filepath.Abs(absBin); err == nil {
+		absBin = resolved
+	}
+	raw, err := json.MarshalIndent(HostInfo{MpvhubBin: absBin}, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	dst := filepath.Join(configDir, filepath.FromSlash(HostInfoRelPath))
+	_, err = AtomicWriteFile(dst, raw)
+	return err
 }
 
 // SetBridgeLocale updates `locale=<val>` in script-opts/mpvhub.conf if the bridge script or conf

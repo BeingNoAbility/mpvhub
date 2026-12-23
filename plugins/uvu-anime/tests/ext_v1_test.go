@@ -16,7 +16,8 @@ func TestExtV1ValidateAndRenderConfigSecretsAndFieldErrors(t *testing.T) {
   "danmakuOpacity": 0.88,
   "dandanplayProxyApiKey": "DISK_PROXY_KEY_1234",
   "bangumiGatewayApiKey": "DISK_BGM_KEY_5678",
-  "hashTimeoutMillis": 7777
+  "hashTimeoutMillis": 7777,
+  "__mpvhub_ext_check_sentinel__": "keep-me"
 }`
 	res := app.ValidateAndRenderConfig(app.AdminValidateRequest{
 		Values:          json.RawMessage(`{"danmakuOpacity": 0.72, "dandanplayAppSecret": "", "dandanplayProxyApiKey": ""}`),
@@ -25,6 +26,9 @@ func TestExtV1ValidateAndRenderConfigSecretsAndFieldErrors(t *testing.T) {
 	})
 	if !res.Valid || !res.HasSecrets || res.RenderedText == "" {
 		t.Fatalf("expected valid renderedText, got %+v", res)
+	}
+	if !strings.Contains(res.RenderedText, "__mpvhub_ext_check_sentinel__") {
+		t.Fatalf("ValidateAndRenderConfig MUST preserve unknown keys from currentDiskText:\n%s", res.RenderedText)
 	}
 	if strings.Contains(res.RenderedText, "ENV_ONLY_DO_NOT_WRITE") {
 		t.Fatalf("env-sourced secret MUST NEVER be written to disk:\n%s", res.RenderedText)

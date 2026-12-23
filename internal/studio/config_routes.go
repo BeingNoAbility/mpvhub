@@ -10,15 +10,14 @@ import (
 
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvconf"
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
-	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
 )
 
 func (s *Server) resolveEnvAndCaps(ctx context.Context) (mpvenv.EnvInfo, *mpvenv.Capabilities) {
 	st := s.getSettings()
 	cfgDir := strings.TrimSpace(s.mpvConfigDir)
 	fromSettings := false
-	if cfgDir == "" {
-		if wins, err := runtimehub.ListWindows(ctx, s.runtimeDir); err == nil {
+	if cfgDir == "" && s.rtIndex != nil {
+		if wins, err := s.rtIndex.ListWindows(ctx); err == nil {
 			for _, win := range wins {
 				if strings.TrimSpace(win.MpvConfigDir) != "" {
 					cfgDir = strings.TrimSpace(win.MpvConfigDir)
@@ -435,7 +434,7 @@ func (s *Server) handlePreviewAttach(w http.ResponseWriter, r *http.Request) {
 	}
 	sock := strings.TrimSpace(req.MpvSocket)
 	if sock == "" && req.InstanceID != "" {
-		win, err := runtimehub.FindWindow(r.Context(), s.runtimeDir, req.InstanceID)
+		win, err := s.rtIndex.FindWindow(r.Context(), req.InstanceID)
 		if err != nil {
 			writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "instance_not_found"})
 			return
@@ -482,7 +481,7 @@ func (s *Server) handlePreviewSandbox(w http.ResponseWriter, r *http.Request) {
 	timePos := req.TimePos
 	// When an explicit instanceId is requested, prioritize querying that window first
 	if mediaPath == "" && strings.TrimSpace(req.InstanceID) != "" {
-		if win, err := runtimehub.FindWindow(r.Context(), s.runtimeDir, strings.TrimSpace(req.InstanceID)); err == nil && win != nil && strings.TrimSpace(win.MpvSocket) != "" {
+		if win, err := s.rtIndex.FindWindow(r.Context(), strings.TrimSpace(req.InstanceID)); err == nil && win != nil && strings.TrimSpace(win.MpvSocket) != "" {
 			if curPath, curPos := QueryInstanceMediaInfo(r.Context(), win.MpvSocket); curPath != "" {
 				mediaPath = curPath
 				if timePos <= 0 {
@@ -500,7 +499,7 @@ func (s *Server) handlePreviewSandbox(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if mediaPath == "" {
-		if wins, err := runtimehub.ListWindows(r.Context(), s.runtimeDir); err == nil {
+		if wins, err := s.rtIndex.ListWindows(r.Context()); err == nil {
 			for _, win := range wins {
 				if strings.TrimSpace(win.MpvSocket) != "" {
 					if curPath, curPos := QueryInstanceMediaInfo(r.Context(), win.MpvSocket); curPath != "" {

@@ -206,6 +206,7 @@ jobs:
             --registry-dir registry \
             --archives-dir dist/meta \
             --tag "${RELEASE_TAG}" \
+            --commit "${GITHUB_SHA:-}" \
             --serial "${SERIAL}" \
             --download-base "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}" \
             --out dist/raw-index.json

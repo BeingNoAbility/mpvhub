@@ -1,38 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { adminGet, adminPost } from './api';
 import { DiffView } from './DiffView';
-import { pickOptionChoiceLabel, useI18n } from '../i18n';
-import { ToggleSwitch } from '../shared/Controls';
-import {
-  normalizeOptionChoice,
-  type CASConflictPayload,
-  type ExtensionDecl,
-  type FileRevision,
-  type OptionChoice,
-  type SecretFieldState,
+import { useI18n } from '../i18n';
+import { useUiMode } from './uiMode';
+import { FormRenderer } from '../shared/FormRenderer';
+import type {
+  CASConflictPayload,
+  ExtensionDecl,
+  FieldGroupSpec,
+  FileRevision,
+  SecretFieldState,
+  UnifiedFieldSpec,
 } from '../shared/types';
-
-interface FieldSpec {
-  key: string;
-  label: string;
-  description?: string;
-  placeholder?: string;
-  type: string; // bool | number | range | string | secret | color | select | tags (or unknown future type)
-  default?: unknown;
-  min?: number;
-  max?: number;
-  step?: number;
-  unit?: string;
-  live?: boolean;
-  readonly?: boolean;
-  options?: (string | OptionChoice)[];
-}
-
-interface GroupSpec {
-  id: string;
-  title: string;
-  fields: FieldSpec[];
-}
 
 interface StatusItemSpec {
   label: string;
@@ -60,30 +39,37 @@ interface ExtSchemaResp {
   secretState?: Record<string, SecretFieldState>;
   fileRevision?: FileRevision;
   resolvedConfigPath?: string;
-  groups: GroupSpec[];
+  groups?: FieldGroupSpec[];
+  fields: UnifiedFieldSpec[];
 }
 
-function normalizeColorHex(v: string): string {
-  const s = v.trim();
-  if (/^#[0-9a-fA-F]{6}$/.test(s)) return s;
-  if (/^#[0-9a-fA-F]{8}$/.test(s)) return s.slice(0, 7);
-  return '#ffffff';
+export interface ExtEventSignal {
+  kind: 'state' | 'schema';
+  windowId: string;
+  pluginId: string;
+  revision?: number;
+  patch?: Record<string, unknown>;
+  seq: number;
 }
 
 export default function ExtPanel({
   instanceId,
   ext,
+  extEvent,
 }: {
   instanceId: string;
   ext: ExtensionDecl;
+  extEvent?: ExtEventSignal | null;
 }) {
   const { locale, t } = useI18n();
+  const { isPro } = useUiMode();
   const [schema, setSchema] = useState<ExtSchemaResp | null>(null);
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [savedValues, setSavedValues] = useState<Record<string, unknown>>({});
-  const [tagsText, setTagsText] = useState<Record<string, string>>({});
   const [clearSecrets, setClearSecrets] = useState<Record<string, boolean>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [resetKey, setResetKey] = useState(0);
+  const [occupiedKeys, setOccupiedKeys] = useState<Record<string, Array<{ source: string; owner: string; command?: string }>> | undefined>(undefined);
   const [rev, setRev] = useState<FileRevision | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -97,10 +83,8 @@ export default function ExtPanel({
 
   const secretKeys = useMemo(() => {
     const s = new Set<string>(Object.keys(schema?.secretState || {}));
-    for (const grp of schema?.groups || []) {
-      for (const f of grp.fields) {
-        if (f.type === 'secret') s.add(f.key);
-      }
+    for (const f of schema?.fields || []) {
+      if (f.type === 'secret') s.add(f.key);
     }
     return s;
   }, [schema]);
@@ -110,7 +94,8 @@ export default function ExtPanel({
     return JSON.stringify(values) !== JSON.stringify(savedValues);
   }, [values, savedValues, clearSecrets]);
 
-  const clientSeqRef = useRef(0);
+  const clientSeqRef = useRef(Date.now());
+  const stateRevRef = useRef(0);
   const pendingPatchRef = useRef<Record<string, unknown>>({});
   const throttleTimerRef = useRef<number | null>(null);
   const inFlightRef = useRef(false);
@@ -119,21 +104,14 @@ export default function ExtPanel({
 
   const hydrateFromSchema = (data: ExtSchemaResp) => {
     const nextVals: Record<string, unknown> = { ...(data.values || {}) };
-    const nextTags: Record<string, string> = {};
-    for (const grp of data.groups || []) {
-      for (const f of grp.fields) {
-        if (f.type === 'secret') {
-          nextVals[f.key] = '';
-        } else if (f.type === 'tags') {
-          const cur = nextVals[f.key];
-          nextTags[f.key] = Array.isArray(cur) ? (cur as string[]).join('\n') : '';
-        }
+    for (const f of data.fields || []) {
+      if (f.type === 'secret') {
+        nextVals[f.key] = '';
       }
     }
     setSchema(data);
     setValues(nextVals);
     setSavedValues({ ...nextVals });
-    setTagsText(nextTags);
     setClearSecrets({});
     setFieldErrors({});
     setRev(data.fileRevision);
@@ -153,7 +131,9 @@ export default function ExtPanel({
     }
   };
 
+  // Re-fetch automatically on window/plugin switch OR UI locale change (X-Mpvhub-Locale)
   useEffect(() => {
+    stateRevRef.current = 0;
     void loadSchema();
     return () => {
       if (throttleTimerRef.current !== null) {
@@ -162,7 +142,30 @@ export default function ExtPanel({
       }
       pendingPatchRef.current = {};
     };
-  }, [instanceId, ext.pluginId]);
+  }, [instanceId, ext.pluginId, locale]);
+
+  // React to multiplexed upstream SSE events (`ext.schema` / `ext.state`)
+  useEffect(() => {
+    if (!extEvent) return;
+    if (extEvent.windowId !== instanceId || extEvent.pluginId !== ext.pluginId) return;
+    if (extEvent.kind === 'schema') {
+      if (!isDirty) void loadSchema();
+      return;
+    }
+    if (extEvent.kind === 'state' && extEvent.patch) {
+      if (extEvent.revision !== undefined && extEvent.revision < stateRevRef.current) return;
+      if (extEvent.revision !== undefined) stateRevRef.current = extEvent.revision;
+      setValues((prev) => {
+        const next = { ...prev };
+        for (const [k, v] of Object.entries(extEvent.patch || {})) {
+          if (!secretKeys.has(k) && !(k in pendingPatchRef.current)) {
+            next[k] = v;
+          }
+        }
+        return next;
+      });
+    }
+  }, [extEvent?.seq]);
 
   const flushLiveTune = async (): Promise<boolean> => {
     if (inFlightRef.current || !canTune) return true;
@@ -175,8 +178,13 @@ export default function ExtPanel({
     inFlightRef.current = true;
     let ok = true;
     try {
-      // Frozen ext-v1 flat JSON payload (single RPC, zero wrapper!)
-      await adminPost(`${basePath}/tune`, { ...patch, clientSeq: seq });
+      const res = await adminPost<{ ok?: boolean; stale?: boolean; revision?: number }>(
+        `${basePath}/tune`,
+        { ...patch, clientSeq: seq },
+      );
+      if (!res.stale && typeof res.revision === 'number' && res.revision > stateRevRef.current) {
+        stateRevRef.current = res.revision;
+      }
     } catch (e) {
       ok = false;
       setMsg({ kind: 'err', text: t('ext.tuneErr', { msg: (e as Error).message }) });
@@ -195,7 +203,7 @@ export default function ExtPanel({
     return ok;
   };
 
-  const updateField = (field: FieldSpec, nextVal: unknown) => {
+  const updateField = (field: UnifiedFieldSpec, nextVal: unknown) => {
     if (field.readonly) return;
     setValues((prev) => ({ ...prev, [field.key]: nextVal }));
     if (fieldErrors[field.key]) {
@@ -219,27 +227,31 @@ export default function ExtPanel({
     }
   };
 
+  useEffect(() => {
+    const hasKeybinding = (schema?.fields || []).some((f) => f.type === 'keybinding');
+    if (!hasKeybinding) {
+      setOccupiedKeys(undefined);
+      return;
+    }
+    let alive = true;
+    adminGet<{ occupied?: Record<string, Array<{ source: string; owner: string; command?: string }>> }>('/api/admin/store/keybindings')
+      .then((res) => {
+        if (alive) setOccupiedKeys(res.occupied || {});
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [schema?.fields]);
+
   const resetDraft = async () => {
     setValues({ ...savedValues });
     setClearSecrets({});
     setFieldErrors({});
-    const restoredTags: Record<string, string> = {};
-    for (const grp of schema?.groups || []) {
-      for (const f of grp.fields) {
-        if (f.type === 'tags') {
-          const cur = savedValues[f.key];
-          restoredTags[f.key] = Array.isArray(cur) ? (cur as string[]).join('\n') : '';
-        }
-      }
-    }
-    setTagsText(restoredTags);
+    setResetKey((k) => k + 1);
     if (canTune && schema) {
       const liveRestore: Record<string, unknown> = {};
-      for (const grp of schema.groups) {
-        for (const f of grp.fields) {
-          if (f.live && f.type !== 'secret' && f.key in savedValues) {
-            liveRestore[f.key] = savedValues[f.key];
-          }
+      for (const f of schema.fields || []) {
+        if (f.live && f.type !== 'secret' && f.key in savedValues) {
+          liveRestore[f.key] = savedValues[f.key];
         }
       }
       pendingPatchRef.current = liveRestore;
@@ -397,13 +409,9 @@ export default function ExtPanel({
       {conflict && (
         <div class="card stack" style={{ borderColor: 'var(--warn)' }}>
           <strong>{t('ext.casTitle')}</strong>
-          <div class="small muted">
-            {t('ext.casDesc')}
-          </div>
+          <div class="small muted">{t('ext.casDesc')}</div>
           {conflict.secretsRedacted ? (
-            <div class="banner small">
-              {t('ext.casRedacted')}
-            </div>
+            <div class="banner small">{t('ext.casRedacted')}</div>
           ) : conflict.diskDiffFromExpected ? (
             <DiffView diff={conflict.diskDiffFromExpected} title={t('ext.casDiffTitle')} />
           ) : (
@@ -442,176 +450,26 @@ export default function ExtPanel({
         </div>
       )}
 
-      {schema.groups.map((grp) => (
-        <div key={grp.id} class="card stack">
-          <h3 style={{ margin: 0, fontSize: '15px' }}>{grp.title}</h3>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(270px, 1fr))', gap: '14px' }}>
-            {grp.fields.map((f) => {
-              const val = values[f.key];
-              const ferr = fieldErrors[f.key];
-              const secState = schema.secretState?.[f.key];
-              const isClearing = Boolean(clearSecrets[f.key]);
-              const normOpts = (f.options || []).map(normalizeOptionChoice);
-
-              return (
-                <div key={f.key} class="stack" style={{ gap: '6px' }}>
-                  <div class="row between">
-                    <label class="small">
-                      {f.label}
-                      {f.unit && f.type !== 'range' ? ` (${f.unit})` : ''}
-                    </label>
-                    {f.type === 'range' && (
-                      <span class="badge">
-                        {String(val ?? '')}{f.unit || ''}
-                      </span>
-                    )}
-                    {f.type === 'secret' && (
-                      <span class={secState?.configured ? 'badge ok' : 'badge'}>
-                        {isClearing
-                          ? t('ext.secretClearing')
-                          : secState?.configured
-                            ? `${secState.source === 'env' ? t('ext.secretEnv') : t('ext.secretSet')}${secState.maskedHint ? ` ${secState.maskedHint}` : ''}`
-                            : t('ext.secretUnset')}
-                      </span>
-                    )}
-                  </div>
-
-                  {f.type === 'bool' ? (
-                    <div>
-                      <ToggleSwitch
-                        checked={Boolean(val)}
-                        disabled={Boolean(f.readonly)}
-                        labelOn={t('common.enabled')}
-                        labelOff={t('common.disabled')}
-                        ariaLabel={f.label}
-                        onChange={(next) => updateField(f, next)}
-                      />
-                    </div>
-                  ) : f.type === 'range' ? (
-                    <input
-                      type="range"
-                      disabled={Boolean(f.readonly)}
-                      min={f.min}
-                      max={f.max}
-                      step={f.step ?? 1}
-                      value={Number(val ?? f.min ?? 0)}
-                      onInput={(e) => updateField(f, Number((e.target as HTMLInputElement).value))}
-                    />
-                  ) : f.type === 'number' ? (
-                    <input
-                      type="number"
-                      disabled={Boolean(f.readonly)}
-                      min={f.min}
-                      max={f.max}
-                      step={f.step ?? 'any'}
-                      placeholder={f.placeholder}
-                      value={val === undefined || val === null ? '' : String(val)}
-                      onInput={(e) => {
-                        const raw = (e.target as HTMLInputElement).value;
-                        updateField(f, raw === '' ? null : Number(raw));
-                      }}
-                    />
-                  ) : f.type === 'string' ? (
-                    <input
-                      type="text"
-                      readOnly={Boolean(f.readonly)}
-                      placeholder={f.placeholder}
-                      value={String(val ?? '')}
-                      onInput={(e) => updateField(f, (e.target as HTMLInputElement).value)}
-                    />
-                  ) : f.type === 'secret' ? (
-                    <div class="stack" style={{ gap: '6px' }}>
-                      <input
-                        type="password"
-                        autoComplete="new-password"
-                        disabled={Boolean(f.readonly) || isClearing}
-                        placeholder={
-                          isClearing
-                            ? t('ext.secretClearPlaceholder')
-                            : secState?.configured
-                              ? t('ext.secretKeepPlaceholder')
-                              : (f.placeholder || t('ext.secretNewPlaceholder'))
-                        }
-                        value={String(val ?? '')}
-                        onInput={(e) => updateField(f, (e.target as HTMLInputElement).value)}
-                      />
-                      {secState?.configured && secState.source !== 'env' && !f.readonly && (
-                        <div class="row">
-                          <button
-                            type="button"
-                            class={isClearing ? 'primary' : 'danger'}
-                            onClick={() => {
-                              const nextClear = !isClearing;
-                              setClearSecrets((prev) => ({ ...prev, [f.key]: nextClear }));
-                              if (nextClear) {
-                                setValues((prev) => ({ ...prev, [f.key]: '' }));
-                              }
-                            }}
-                          >
-                            {isClearing ? t('ext.secretCancelClear') : t('ext.secretClearBtn')}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ) : f.type === 'color' ? (
-                    <div class="row" style={{ gap: '8px' }}>
-                      <input
-                        type="color"
-                        disabled={Boolean(f.readonly)}
-                        style={{ width: '44px', padding: '2px', height: '34px' }}
-                        value={normalizeColorHex(String(val ?? '#ffffff'))}
-                        onInput={(e) => updateField(f, (e.target as HTMLInputElement).value)}
-                      />
-                      <input
-                        type="text"
-                        readOnly={Boolean(f.readonly)}
-                        placeholder={f.placeholder || '#RRGGBB'}
-                        value={String(val ?? '')}
-                        onInput={(e) => updateField(f, (e.target as HTMLInputElement).value)}
-                      />
-                    </div>
-                  ) : f.type === 'select' ? (
-                    <select
-                      disabled={Boolean(f.readonly)}
-                      value={String(val ?? '')}
-                      onChange={(e) => {
-                        const raw = (e.target as HTMLSelectElement).value;
-                        const matched = normOpts.find((opt) => String(opt.value) === raw);
-                        updateField(f, matched ? matched.value : raw);
-                      }}
-                    >
-                      {normOpts.map((opt) => (
-                        <option key={String(opt.value)} value={String(opt.value)}>{pickOptionChoiceLabel(opt, locale)}</option>
-                      ))}
-                    </select>
-                  ) : f.type === 'tags' ? (
-                    <textarea
-                      rows={2}
-                      readOnly={Boolean(f.readonly)}
-                      placeholder={f.placeholder}
-                      value={tagsText[f.key] ?? (Array.isArray(val) ? (val as string[]).join('\n') : '')}
-                      onInput={(e) => {
-                        const raw = (e.target as HTMLTextAreaElement).value;
-                        setTagsText((prev) => ({ ...prev, [f.key]: raw }));
-                        const arr = raw.split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
-                        updateField(f, arr);
-                      }}
-                    />
-                  ) : (
-                    <div class="stack" style={{ gap: '4px' }}>
-                      <input type="text" readOnly value={typeof val === 'object' ? JSON.stringify(val) : String(val ?? '')} />
-                      <span class="small muted">{t('ext.unknownControl', { type: f.type })}</span>
-                    </div>
-                  )}
-
-                  {f.description && <div class="small muted">{f.description}</div>}
-                  {ferr && <div class="small" style={{ color: 'var(--err-text)' }}>{ferr}</div>}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      ))}
+      <FormRenderer
+        fields={schema.fields || []}
+        groups={schema.groups || []}
+        values={values}
+        valueMode="typed"
+        layout="grid"
+        isPro={isPro}
+        secretStates={schema.secretState}
+        clearSecrets={clearSecrets}
+        fieldErrors={fieldErrors}
+        occupiedKeys={occupiedKeys}
+        resetKey={resetKey}
+        onChange={updateField}
+        onToggleClearSecret={(k, nextClear) => {
+          setClearSecrets((prev) => ({ ...prev, [k]: nextClear }));
+          if (nextClear) {
+            setValues((prev) => ({ ...prev, [k]: '' }));
+          }
+        }}
+      />
     </div>
   );
 }
