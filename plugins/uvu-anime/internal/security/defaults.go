@@ -2,72 +2,61 @@ package security
 
 import "strings"
 
-// Build-time injectable official API slots (all empty by default in source builds).
+// Build-time injectable official cfdanban gateway slots (all empty by default in source builds).
 //
-// Once official API credentials or an official gateway are approved, populate the
-// corresponding variables via `-ldflags "-X github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/security.<Var>=..."`
-// (pre-wired in .github/workflows/release.yml) so release binaries work out of the box
-// with zero source modifications.
+// Once deployed, configure repository variable `UVU_GATEWAY_BASE_URL` (e.g. `https://api.example.com`)
+// and secret `UVU_GATEWAY_API_KEY` in `.github/workflows/release.yml` so release binaries route
+// DanDanPlay through cfdanban out of the box with zero source edits, while keeping DanDanPlay's
+// upstream `AppID`/`AppSecret` strictly inside Cloudflare Workers Secrets (never embedded in
+// client binaries).
 //
-// Security recommendation: for public release binaries, prefer routing traffic through
-// an official server-side proxy (OfficialDandanplayProxyURL) rather than embedding a
-// long-lived OfficialDandanplayAppSecret directly into public client binaries where it
-// could be extracted with `strings`.
+// Optional explicit per-service overrides (`OfficialDandanplayProxyURL` / `OfficialBangumiGatewayURL`)
+// take precedence over `OfficialGatewayBaseURL` for multi-subdomain cfdanban deployments.
 var (
-	// Direct official Dandanplay API credential slots (optional).
-	OfficialDandanplayAppID     = ""
-	OfficialDandanplayAppSecret = ""
+	// Primary single-domain cfdanban base URL (derives `<base>/dandan` and `<base>/bgm`).
+	OfficialGatewayBaseURL = ""
 
-	// Optional official server-side proxy / gateway slots.
-	OfficialDandanplayProxyURL  = ""
-	OfficialBangumiGatewayURL   = ""
-	OfficialBangumiImageBaseURL = ""
-	OfficialGatewayAPIKey       = ""
+	// Optional explicit per-service overrides (multi-subdomain deployments).
+	OfficialDandanplayProxyURL = ""
+	OfficialBangumiGatewayURL  = ""
 
-	// Honest client User-Agent (may be overridden at release time with version).
-	OfficialUserAgent = "mpvhub-uvu-anime/0.2.2 (+https://github.com/BeingNoAbility/mpvhub)"
+	// Shared client gateway key for the built-in official cfdanban deployment (rotatable).
+	OfficialGatewayAPIKey = ""
+
+	// Space-free plugin version injected at build time to avoid -ldflags quoting issues.
+	OfficialPluginVersion = "0.2.2"
 )
 
 func trimURL(s string) string {
 	return strings.TrimRight(strings.TrimSpace(s), "/")
 }
 
-func HasOfficialDandanplayApp() bool {
-	return strings.TrimSpace(OfficialDandanplayAppID) != "" && strings.TrimSpace(OfficialDandanplayAppSecret) != ""
-}
-
-func HasOfficialDandanplayProxy() bool {
-	return trimURL(OfficialDandanplayProxyURL) != ""
-}
-
-func HasOfficialBangumiGateway() bool {
-	return trimURL(OfficialBangumiGatewayURL) != ""
-}
-
-func DandanplayAppID() string {
-	return strings.TrimSpace(OfficialDandanplayAppID)
-}
-
-func DandanplayAppSecret() string {
-	return strings.TrimSpace(OfficialDandanplayAppSecret)
-}
-
 func DandanplayProxyURL() string {
-	return trimURL(OfficialDandanplayProxyURL)
+	if u := trimURL(OfficialDandanplayProxyURL); u != "" {
+		return u
+	}
+	if base := trimURL(OfficialGatewayBaseURL); base != "" {
+		return base + "/dandan"
+	}
+	return ""
 }
 
 func BangumiGatewayAPIBaseURL() string {
-	return trimURL(OfficialBangumiGatewayURL)
-}
-
-func BangumiGatewayImageBaseURL() string {
-	if u := trimURL(OfficialBangumiImageBaseURL); u != "" {
+	if u := trimURL(OfficialBangumiGatewayURL); u != "" {
 		return u
 	}
-	if gw := trimURL(OfficialBangumiGatewayURL); gw != "" {
-		return gw + "/i"
+	if base := trimURL(OfficialGatewayBaseURL); base != "" {
+		return base + "/bgm"
 	}
 	return ""
+}
+
+func HasOfficialDandanplayProxy() bool {
+	return DandanplayProxyURL() != ""
+}
+
+func HasOfficialBangumiGateway() bool {
+	return BangumiGatewayAPIBaseURL() != ""
 }
 
 func GatewayAPIKey() string {
@@ -75,8 +64,9 @@ func GatewayAPIKey() string {
 }
 
 func UserAgent() string {
-	if ua := strings.TrimSpace(OfficialUserAgent); ua != "" {
-		return ua
+	ver := strings.TrimSpace(OfficialPluginVersion)
+	if ver == "" {
+		ver = "0.2.2"
 	}
-	return "mpvhub-uvu-anime/0.2.2 (+https://github.com/BeingNoAbility/mpvhub)"
+	return "mpvhub-uvu-anime/" + ver + " (+https://github.com/BeingNoAbility/mpvhub)"
 }

@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
@@ -214,6 +215,7 @@ type ExtensionActionRequest struct {
 type AdminActionRequest struct {
 	ActionID    string         `json:"actionId"` // clear_cache | test_connection
 	DraftValues map[string]any `json:"draftValues,omitempty"`
+	Locale      string         `json:"locale,omitempty"`
 }
 
 type AdminActionResult struct {
@@ -728,7 +730,7 @@ func ValidateAndRenderConfig(req AdminValidateRequest) AdminValidateResult {
 	switch strings.ToUpper(strings.TrimSpace(base.BangumiSourcePreset)) {
 	case "", "GATEWAY", "OFFICIAL", "CUSTOM":
 		if strings.TrimSpace(base.BangumiSourcePreset) == "" {
-			base.BangumiSourcePreset = "GATEWAY"
+			base.BangumiSourcePreset = config.DefaultBangumiSourcePreset()
 		} else {
 			base.BangumiSourcePreset = strings.ToUpper(strings.TrimSpace(base.BangumiSourcePreset))
 		}
@@ -841,8 +843,120 @@ func (e *Engine) ExecuteExtensionAction(ctx context.Context, act ExtensionAction
 	return snap, msg, actErr
 }
 
+func isZhLocale(loc string) bool {
+	l := strings.ToLower(strings.TrimSpace(loc))
+	return l == "" || strings.HasPrefix(l, "zh")
+}
+
+func pickLocaleText(zh bool, zhText, enText string) string {
+	if zh {
+		return zhText
+	}
+	return enText
+}
+
+type connectionProbeSpec struct {
+	label          string
+	targetURL      string
+	authHeader     string
+	authValue      string
+	isGateway      bool
+	isBuiltIn      bool
+	apiKeyField    string
+	isDandanProxy  bool
+	skipSummaryMsg string
+}
+
+type connectionProbeOutcome struct {
+	ok         bool
+	summary    string
+	fieldKey   string
+	fieldError string
+}
+
+func runConnectionProbe(ctx context.Context, client *http.Client, spec connectionProbeSpec, zh bool) connectionProbeOutcome {
+	if spec.skipSummaryMsg != "" {
+		return connectionProbeOutcome{ok: true, summary: spec.skipSummaryMsg}
+	}
+	httpReq, rerr := http.NewRequestWithContext(ctx, http.MethodHead, spec.targetURL, nil)
+	if rerr != nil {
+		return connectionProbeOutcome{
+			ok:      false,
+			summary: fmt.Sprintf("%s: %s (%v)", spec.label, pickLocaleText(zh, "无效地址", "invalid URL"), rerr),
+		}
+	}
+	httpReq.Header.Set("User-Agent", security.UserAgent())
+	if spec.authHeader != "" && spec.authValue != "" {
+		httpReq.Header.Set(spec.authHeader, spec.authValue)
+	}
+	start := time.Now()
+	resp, derr := client.Do(httpReq)
+	if derr != nil {
+		return connectionProbeOutcome{
+			ok:      false,
+			summary: fmt.Sprintf("%s: %s (%v)", spec.label, pickLocaleText(zh, "连接失败", "connection failed"), derr),
+		}
+	}
+	_ = resp.Body.Close()
+	ms := time.Since(start).Milliseconds()
+
+	if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+		return connectionProbeOutcome{
+			ok:      true,
+			summary: fmt.Sprintf("%s: OK (HTTP %d, %dms)", spec.label, resp.StatusCode, ms),
+		}
+	}
+	// Direct API root endpoints (non-gateway) may not implement HEAD / and return 404/405 while reachable.
+	if !spec.isGateway && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed) {
+		return connectionProbeOutcome{
+			ok:      true,
+			summary: fmt.Sprintf("%s: %s (HTTP %d, %dms)", spec.label, pickLocaleText(zh, "可达", "reachable"), resp.StatusCode, ms),
+		}
+	}
+
+	switch resp.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		var fe string
+		if spec.isBuiltIn {
+			fe = pickLocaleText(zh,
+				"内置共享网关密钥已轮换或失效，请在商店升级 uvu-anime，或改填自有凭证/自建 cfdanban 网关",
+				"Built-in gateway key rotated or rejected; upgrade uvu-anime in Store, or enter your own credentials / self-hosted cfdanban")
+		} else {
+			fe = pickLocaleText(zh,
+				"网关鉴权失败（HTTP 401/403），请检查 API Key 是否正确",
+				"Gateway authentication failed (HTTP 401/403); check your API key")
+		}
+		return connectionProbeOutcome{
+			ok:         false,
+			summary:    fmt.Sprintf("%s: %s (HTTP %d, %dms)", spec.label, pickLocaleText(zh, "鉴权失败", "auth failed"), resp.StatusCode, ms),
+			fieldKey:   spec.apiKeyField,
+			fieldError: fe,
+		}
+	case http.StatusTooManyRequests:
+		return connectionProbeOutcome{
+			ok:      false,
+			summary: fmt.Sprintf("%s: %s (HTTP 429, %dms)", spec.label, pickLocaleText(zh, "请求限流，请稍后再试", "rate limited, retry shortly"), ms),
+		}
+	case http.StatusServiceUnavailable:
+		detail := pickLocaleText(zh, "服务暂不可用", "service unavailable")
+		if spec.isDandanProxy {
+			detail = pickLocaleText(zh, "网关未配置上游弹弹play AppID/AppSecret", "gateway missing upstream Dandanplay AppID/AppSecret")
+		}
+		return connectionProbeOutcome{
+			ok:      false,
+			summary: fmt.Sprintf("%s: %s (HTTP 503, %dms)", spec.label, detail, ms),
+		}
+	default:
+		return connectionProbeOutcome{
+			ok:      false,
+			summary: fmt.Sprintf("%s: %s (HTTP %d, %dms)", spec.label, pickLocaleText(zh, "连接失败", "failed"), resp.StatusCode, ms),
+		}
+	}
+}
+
 // ExecuteAdminAction handles Admin quick actions (clear_cache / test_connection).
 func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest) AdminActionResult {
+	zh := isZhLocale(req.Locale)
 	switch req.ActionID {
 	case "clear_cache":
 		if svc := e.svc(); svc != nil {
@@ -871,7 +985,7 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 		})
 		return AdminActionResult{
 			OK:            true,
-			Message:       "已清空本地弹幕与 Bangumi 缓存并重新触发归属",
+			Message:       pickLocaleText(zh, "已清空本地弹幕与 Bangumi 缓存并重新触发归属", "Cleared local danmaku & Bangumi caches and refreshed matching"),
 			RefreshSchema: true,
 		}
 
@@ -886,11 +1000,14 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 				if strings.TrimSpace(rawProxy) != "" {
 					norm, valid := config.ValidateNetworkProxyURL(rawProxy)
 					if !valid {
+						msg := pickLocaleText(zh,
+							"代理地址必须为 http://host:port 或 socks5://host:port（禁止携带账号密码）",
+							"Proxy URL must be http://host:port or socks5://host:port (no embedded credentials)")
 						return AdminActionResult{
 							OK:      false,
-							Message: "全局代理格式错误",
+							Message: pickLocaleText(zh, "全局代理格式错误", "Invalid global network proxy URL"),
 							FieldErrors: map[string]string{
-								"networkProxyUrl": "代理地址必须为 http://host:port 或 socks5://host:port（禁止携带账号密码）",
+								"networkProxyUrl": msg,
 							},
 						}
 					}
@@ -917,108 +1034,222 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 			if dProxy, ok := req.DraftValues["dandanplayProxyUrl"].(string); ok {
 				draftCfg.DandanplayProxyURL = strings.TrimSpace(dProxy)
 			}
+			if dProxyKey, ok := req.DraftValues["dandanplayProxyApiKey"].(string); ok && strings.TrimSpace(dProxyKey) != "" {
+				draftCfg.DandanplayProxyAPIKey = strings.TrimSpace(dProxyKey)
+			}
+			if dBase, ok := req.DraftValues["dandanplayBaseUrl"].(string); ok && strings.TrimSpace(dBase) != "" {
+				draftCfg.DandanplayBaseURL = strings.TrimSpace(dBase)
+			}
+			if appID, ok := req.DraftValues["dandanplayAppId"].(string); ok {
+				draftCfg.DandanplayAppID = strings.TrimSpace(appID)
+			}
+			if appSecret, ok := req.DraftValues["dandanplayAppSecret"].(string); ok && strings.TrimSpace(appSecret) != "" {
+				draftCfg.DandanplayAppSecret = strings.TrimSpace(appSecret)
+			}
 			if allowInsec, ok := req.DraftValues["danmakuAllowInsecureHttpFallback"].(bool); ok {
 				draftCfg.DanmakuAllowInsecureHTTP = allowInsec
 			}
 		}
 
-		if draftCfg.DandanplayUseProxy && draftCfg.DandanplayProxyURL != "" {
-			if verr := dandan.ValidateEndpointURL(draftCfg.DandanplayProxyURL, draftCfg.DanmakuAllowInsecureHTTP); verr != nil {
-				return AdminActionResult{
-					OK:      false,
-					Message: fmt.Sprintf("弹弹play 代理地址不合法：%v", verr),
-					FieldErrors: map[string]string{
-						"dandanplayProxyUrl": fmt.Sprintf("弹弹play 代理地址不合法：%v", verr),
-					},
+		fieldErrors := map[string]string{}
+		var validationMsgs []string
+
+		// 1) Resolve DanDanPlay probe spec
+		dandanSpec := connectionProbeSpec{
+			label:       pickLocaleText(zh, "弹弹play", "Dandanplay"),
+			apiKeyField: "dandanplayProxyApiKey",
+		}
+		if draftCfg.DandanplayUseProxy {
+			dandanSpec.isGateway = true
+			dandanSpec.isDandanProxy = true
+			builtInProxy := security.DandanplayProxyURL()
+			customProxy := strings.TrimRight(strings.TrimSpace(draftCfg.DandanplayProxyURL), "/")
+			switch {
+			case customProxy != "":
+				if verr := dandan.ValidateEndpointURL(customProxy, draftCfg.DanmakuAllowInsecureHTTP); verr != nil {
+					msg := fmt.Sprintf(pickLocaleText(zh, "弹弹play 代理地址不合法：%v", "Invalid Dandanplay proxy URL: %v"), verr)
+					fieldErrors["dandanplayProxyUrl"] = msg
+					validationMsgs = append(validationMsgs, msg)
+				} else {
+					dandanSpec.targetURL = customProxy
+					if builtInProxy != "" && strings.EqualFold(customProxy, builtInProxy) {
+						dandanSpec.isBuiltIn = true
+					}
+					key := strings.TrimSpace(draftCfg.DandanplayProxyAPIKey)
+					if dandanSpec.isBuiltIn && key == "" {
+						key = security.GatewayAPIKey()
+					}
+					if key != "" {
+						dandanSpec.authHeader = "Authorization"
+						dandanSpec.authValue = "Bearer " + key
+					}
+				}
+			case builtInProxy != "":
+				if verr := dandan.ValidateEndpointURL(builtInProxy, draftCfg.DanmakuAllowInsecureHTTP); verr != nil {
+					msg := fmt.Sprintf(pickLocaleText(zh, "弹弹play 代理地址不合法：%v", "Invalid Dandanplay proxy URL: %v"), verr)
+					fieldErrors["dandanplayProxyUrl"] = msg
+					validationMsgs = append(validationMsgs, msg)
+				} else {
+					dandanSpec.targetURL = builtInProxy
+					dandanSpec.isBuiltIn = true
+					key := strings.TrimSpace(draftCfg.DandanplayProxyAPIKey)
+					if key == "" {
+						key = security.GatewayAPIKey()
+					}
+					if key != "" {
+						dandanSpec.authHeader = "Authorization"
+						dandanSpec.authValue = "Bearer " + key
+					}
+				}
+			default:
+				msg := pickLocaleText(zh,
+					"已开启弹弹play 代理但未配置代理地址（请填写自建 cfdanban 地址，例如 https://api.example.com/dandan）",
+					"Dandanplay proxy is enabled without a URL (enter your cfdanban /dandan endpoint)")
+				fieldErrors["dandanplayProxyUrl"] = msg
+				validationMsgs = append(validationMsgs, msg)
+			}
+		} else {
+			base := strings.TrimRight(strings.TrimSpace(draftCfg.DandanplayBaseURL), "/")
+			if base == "" {
+				base = config.DefaultDandanplayBaseURL
+			}
+			if verr := dandan.ValidateEndpointURL(base, draftCfg.DanmakuAllowInsecureHTTP); verr != nil {
+				msg := fmt.Sprintf(pickLocaleText(zh, "弹弹play 接口地址不合法：%v", "Invalid Dandanplay base URL: %v"), verr)
+				fieldErrors["dandanplayBaseUrl"] = msg
+				validationMsgs = append(validationMsgs, msg)
+			} else {
+				hasID := strings.TrimSpace(draftCfg.DandanplayAppID) != ""
+				hasSecret := strings.TrimSpace(draftCfg.DandanplayAppSecret) != ""
+				if strings.EqualFold(base, config.DefaultDandanplayBaseURL) {
+					switch {
+					case !hasID && !hasSecret:
+						dandanSpec.skipSummaryMsg = pickLocaleText(zh,
+							"弹弹play: 未配置凭证（本地 .xml 弹幕可用）",
+							"Dandanplay: no credentials configured (local .xml works)")
+					case !hasID:
+						msg := pickLocaleText(zh, "已填写 AppSecret 但缺少 AppID", "AppSecret is set, but AppID is missing")
+						fieldErrors["dandanplayAppId"] = msg
+						validationMsgs = append(validationMsgs, msg)
+					case !hasSecret:
+						msg := pickLocaleText(zh, "已填写 AppID 但缺少 AppSecret", "AppID is set, but AppSecret is missing")
+						fieldErrors["dandanplayAppSecret"] = msg
+						validationMsgs = append(validationMsgs, msg)
+					default:
+						dandanSpec.targetURL = base
+					}
+				} else {
+					dandanSpec.targetURL = base
 				}
 			}
 		}
 
-		var targetURL string
-		var targetField string
-		var useBuiltInGateway bool
-		var gatewayAPIKey string
+		// 2) Resolve Bangumi probe spec
+		bgmSpec := connectionProbeSpec{
+			label:       "Bangumi",
+			apiKeyField: "bangumiGatewayApiKey",
+		}
 		preset := strings.ToUpper(strings.TrimSpace(draftCfg.BangumiSourcePreset))
+		var bgmField string
 		if preset == "GATEWAY" {
 			builtInBase := security.BangumiGatewayAPIBaseURL()
 			gw := strings.TrimRight(strings.TrimSpace(draftCfg.BangumiGatewayURL), "/")
 			if gw != "" {
-				targetURL = gw
-				targetField = "bangumiGatewayUrl"
+				bgmSpec.targetURL = gw
+				bgmSpec.isGateway = true
+				bgmField = "bangumiGatewayUrl"
 				if builtInBase != "" && strings.EqualFold(gw, builtInBase) {
-					useBuiltInGateway = true
+					bgmSpec.isBuiltIn = true
 				}
-				gatewayAPIKey = strings.TrimSpace(draftCfg.BangumiGatewayAPIKey)
-				if useBuiltInGateway && gatewayAPIKey == "" {
-					gatewayAPIKey = security.GatewayAPIKey()
+				key := strings.TrimSpace(draftCfg.BangumiGatewayAPIKey)
+				if bgmSpec.isBuiltIn && key == "" {
+					key = security.GatewayAPIKey()
+				}
+				if key != "" {
+					bgmSpec.authHeader = "X-API-Key"
+					bgmSpec.authValue = key
 				}
 			} else if builtInBase != "" {
-				targetURL = builtInBase
-				useBuiltInGateway = true
-				gatewayAPIKey = strings.TrimSpace(draftCfg.BangumiGatewayAPIKey)
-				if gatewayAPIKey == "" {
-					gatewayAPIKey = security.GatewayAPIKey()
+				bgmSpec.targetURL = builtInBase
+				bgmSpec.isGateway = true
+				bgmSpec.isBuiltIn = true
+				key := strings.TrimSpace(draftCfg.BangumiGatewayAPIKey)
+				if key == "" {
+					key = security.GatewayAPIKey()
+				}
+				if key != "" {
+					bgmSpec.authHeader = "X-API-Key"
+					bgmSpec.authValue = key
 				}
 			} else {
-				// No custom or built-in gateway configured: probe official Bangumi API.
-				targetURL = strings.TrimRight(strings.TrimSpace(draftCfg.BangumiOfficialBaseURL), "/")
-				if targetURL == "" {
-					targetURL = config.DefaultBangumiOfficialBase
+				bgmSpec.targetURL = strings.TrimRight(strings.TrimSpace(draftCfg.BangumiOfficialBaseURL), "/")
+				if bgmSpec.targetURL == "" {
+					bgmSpec.targetURL = config.DefaultBangumiOfficialBase
 				}
-				targetField = "bangumiOfficialBaseUrl"
+				bgmField = "bangumiOfficialBaseUrl"
 			}
 		} else {
-			targetURL = strings.TrimRight(strings.TrimSpace(draftCfg.BangumiOfficialBaseURL), "/")
-			if targetURL == "" {
-				targetURL = config.DefaultBangumiOfficialBase
+			bgmSpec.targetURL = strings.TrimRight(strings.TrimSpace(draftCfg.BangumiOfficialBaseURL), "/")
+			if bgmSpec.targetURL == "" {
+				bgmSpec.targetURL = config.DefaultBangumiOfficialBase
 			}
-			targetField = "bangumiOfficialBaseUrl"
+			bgmField = "bangumiOfficialBaseUrl"
+		}
+		if verr := dandan.ValidateEndpointURL(bgmSpec.targetURL, draftCfg.DanmakuAllowInsecureHTTP); verr != nil {
+			msg := fmt.Sprintf(pickLocaleText(zh, "Bangumi 目标地址不合法：%v", "Invalid Bangumi URL: %v"), verr)
+			if bgmField != "" {
+				fieldErrors[bgmField] = msg
+			}
+			validationMsgs = append(validationMsgs, msg)
 		}
 
-		if verr := dandan.ValidateEndpointURL(targetURL, draftCfg.DanmakuAllowInsecureHTTP); verr != nil {
+		if len(validationMsgs) > 0 {
 			res := AdminActionResult{
 				OK:      false,
-				Message: fmt.Sprintf("目标地址不合法：%v", verr),
+				Message: strings.Join(validationMsgs, " | "),
 			}
-			if targetField != "" {
-				res.FieldErrors = map[string]string{targetField: fmt.Sprintf("地址不合法：%v", verr)}
+			if len(fieldErrors) > 0 {
+				res.FieldErrors = fieldErrors
 			}
 			return res
 		}
 
+		// 3) Run DanDanPlay & Bangumi probes concurrently (4s shared timeout)
 		client := config.BuildHTTPClient(4*time.Second, draftCfg.NetworkProxyURL)
 		tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
-		httpReq, rerr := http.NewRequestWithContext(tctx, http.MethodHead, targetURL, nil)
-		if rerr != nil {
-			return AdminActionResult{OK: false, Message: fmt.Sprintf("无效目标地址：%v", rerr)}
+
+		var dandanRes, bgmRes connectionProbeOutcome
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			dandanRes = runConnectionProbe(tctx, client, dandanSpec, zh)
+		}()
+		go func() {
+			defer wg.Done()
+			bgmRes = runConnectionProbe(tctx, client, bgmSpec, zh)
+		}()
+		wg.Wait()
+
+		if dandanRes.fieldKey != "" && dandanRes.fieldError != "" {
+			fieldErrors[dandanRes.fieldKey] = dandanRes.fieldError
 		}
-		httpReq.Header.Set("User-Agent", security.UserAgent())
-		if gatewayAPIKey != "" {
-			httpReq.Header.Set("X-API-Key", gatewayAPIKey)
+		if bgmRes.fieldKey != "" && bgmRes.fieldError != "" {
+			fieldErrors[bgmRes.fieldKey] = bgmRes.fieldError
 		}
-		start := time.Now()
-		resp, derr := client.Do(httpReq)
-		if derr != nil {
-			return AdminActionResult{OK: false, Message: fmt.Sprintf("连接 %s 失败：%v", targetURL, derr)}
+		res := AdminActionResult{
+			OK:      dandanRes.ok && bgmRes.ok,
+			Message: dandanRes.summary + " | " + bgmRes.summary,
 		}
-		_ = resp.Body.Close()
-		ms := time.Since(start).Milliseconds()
-		if resp.StatusCode < 200 || resp.StatusCode >= 400 {
-			return AdminActionResult{
-				OK:      false,
-				Message: fmt.Sprintf("连接失败：%s（HTTP %d，%dms）", targetURL, resp.StatusCode, ms),
-			}
+		if len(fieldErrors) > 0 {
+			res.FieldErrors = fieldErrors
 		}
-		return AdminActionResult{
-			OK:      true,
-			Message: fmt.Sprintf("连接成功：%s（HTTP %d，%dms）", targetURL, resp.StatusCode, ms),
-		}
+		return res
 
 	default:
 		return AdminActionResult{
 			OK:      false,
-			Message: fmt.Sprintf("未知动作：%s", req.ActionID),
+			Message: fmt.Sprintf(pickLocaleText(zh, "未知动作：%s", "Unknown action: %s"), req.ActionID),
 		}
 	}
 }

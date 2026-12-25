@@ -275,17 +275,13 @@ func NewHTTPCommentClient(cfg config.Config) *HTTPCommentClient {
 		customGwURL := strings.TrimRight(strings.TrimSpace(cfg.BangumiGatewayURL), "/")
 		if customGwURL != "" {
 			officialBase = customGwURL
-			nextBase = customGwURL
+			nextBase = customGwURL + "/p1"
 			if builtInBase != "" && strings.EqualFold(customGwURL, builtInBase) {
 				useBuiltInGateway = true
-				imageBase = security.BangumiGatewayImageBaseURL()
-			} else {
-				imageBase = customGwURL + "/i"
 			}
 		} else if builtInBase != "" {
 			officialBase = builtInBase
-			nextBase = officialBase
-			imageBase = security.BangumiGatewayImageBaseURL()
+			nextBase = officialBase + "/p1"
 			useBuiltInGateway = true
 		} else {
 			// No custom gateway URL and no built-in official gateway slot: gracefully use OFFICIAL API.
@@ -300,6 +296,8 @@ func NewHTTPCommentClient(cfg config.Config) *HTTPCommentClient {
 			}
 		}
 	}
+	// Images ALWAYS stay on cfg.BangumiImageBaseURL (https://lain.bgm.tv) to avoid breaking
+	// Companion mobile browsers (Sec-Fetch-Dest: image) and preserve Cloudflare free-tier quota.
 	return &HTTPCommentClient{
 		officialBase:         officialBase,
 		nextBase:             nextBase,
@@ -341,7 +339,7 @@ func (c *HTTPCommentClient) SetFallbackURLsForTest(officialBase, nextBase string
 
 func (c *HTTPCommentClient) SetGatewayBaseURLForTest(url, apiKey string) {
 	c.officialBase = strings.TrimRight(url, "/")
-	c.nextBase = c.officialBase
+	c.nextBase = c.officialBase + "/p1"
 	c.gatewayMode = true
 	c.gatewayAPIKey = apiKey
 }
@@ -466,14 +464,14 @@ func (c *HTTPCommentClient) markNextEpisodesPreferred() {
 }
 
 func (c *HTTPCommentClient) fetchEpisodesPage(loadCtx context.Context, subjectID int64, offset int, preferNext bool) ([]byte, bool, error) {
-	nextBase := c.fallbackNextBase
+	offNextURL := fmt.Sprintf("%s/subjects/%d/episodes?limit=100&offset=%d", c.fallbackNextBase, subjectID, offset)
 	if !c.gatewayMode {
-		nextBase = c.nextBase
+		offNextURL = fmt.Sprintf("%s/subjects/%d/episodes?limit=100&offset=%d", c.nextBase, subjectID, offset)
 	}
-	nextURL := fmt.Sprintf("%s/subjects/%d/episodes?limit=100&offset=%d", nextBase, subjectID, offset)
+	gwNextURL := fmt.Sprintf("%s/subjects/%d/episodes?limit=100&offset=%d", c.nextBase, subjectID, offset)
 
 	if preferNext {
-		raw, err := c.getJSON(loadCtx, false, nextURL, 2*1024*1024)
+		raw, _, err := c.getWithFallback(loadCtx, gwNextURL, offNextURL, 2*1024*1024)
 		return raw, true, err
 	}
 
@@ -481,10 +479,9 @@ func (c *HTTPCommentClient) fetchEpisodesPage(loadCtx context.Context, subjectID
 	if !c.gatewayMode {
 		offURL = fmt.Sprintf("%s/v0/episodes?subject_id=%d&limit=200&offset=%d", c.officialBase, subjectID, offset)
 	}
-	gwURL := fmt.Sprintf("%s/e/%d?type=-1&limit=100&offset=%d", c.officialBase, subjectID, offset)
+	gwURL := fmt.Sprintf("%s/v0/episodes?subject_id=%d&limit=200&offset=%d", c.officialBase, subjectID, offset)
 
-	// Bound primary /e and /v0/episodes attempts so a hanging api.bgm.tv/v0/episodes outage
-	// fails over promptly to next.bgm.tv/p1/subjects/{id}/episodes instead of burning the full 25s budget.
+	// Bound primary /v0/episodes attempts so a hanging upstream fails over promptly to /p1/subjects/{id}/episodes.
 	var raw []byte
 	var err error
 	if c.gatewayMode {
@@ -515,8 +512,8 @@ func (c *HTTPCommentClient) fetchEpisodesPage(loadCtx context.Context, subjectID
 	}
 
 	// Final resilient fallback: Bangumi Next API /p1/subjects/{id}/episodes
-	if loadCtx.Err() == nil && nextBase != "" {
-		if nextRaw, nerr := c.getJSON(loadCtx, false, nextURL, 2*1024*1024); nerr == nil {
+	if loadCtx.Err() == nil && offNextURL != "" {
+		if nextRaw, _, nerr := c.getWithFallback(loadCtx, gwNextURL, offNextURL, 2*1024*1024); nerr == nil {
 			c.markNextEpisodesPreferred()
 			return nextRaw, true, nil
 		}
@@ -614,7 +611,7 @@ func (c *HTTPCommentClient) GetEpisodeComments(ctx context.Context, episodeID in
 		if !c.gatewayMode {
 			offURL = fmt.Sprintf("%s/episodes/%d/comments", c.nextBase, episodeID)
 		}
-		gwURL := fmt.Sprintf("%s/ec/%d", c.officialBase, episodeID)
+		gwURL := fmt.Sprintf("%s/episodes/%d/comments", c.nextBase, episodeID)
 		raw, usedFallback, err := c.getWithFallback(loadCtx, gwURL, offURL, 4*1024*1024)
 		if err != nil {
 			return nil, err
@@ -701,7 +698,7 @@ func (c *HTTPCommentClient) GetSubjectReviews(ctx context.Context, subjectID int
 		if !c.gatewayMode {
 			offURL = fmt.Sprintf("%s/subjects/%d/reviews?limit=%d&offset=%d", c.nextBase, subjectID, limit, offset)
 		}
-		gwURL := fmt.Sprintf("%s/rv/%d?limit=%d&offset=%d", c.officialBase, subjectID, limit, offset)
+		gwURL := fmt.Sprintf("%s/subjects/%d/reviews?limit=%d&offset=%d", c.nextBase, subjectID, limit, offset)
 		raw, _, err := c.getWithFallback(loadCtx, gwURL, offURL, 2*1024*1024)
 		if err != nil {
 			return reviewPageResult{}, err
@@ -757,7 +754,7 @@ func (c *HTTPCommentClient) GetReviewDetail(ctx context.Context, blogID int64) (
 		if !c.gatewayMode {
 			offURL = fmt.Sprintf("%s/blogs/%d", c.nextBase, blogID)
 		}
-		gwURL := fmt.Sprintf("%s/rd/%d", c.officialBase, blogID)
+		gwURL := fmt.Sprintf("%s/blogs/%d", c.nextBase, blogID)
 		raw, usedFallback, err := c.getWithFallback(loadCtx, gwURL, offURL, 2*1024*1024)
 		if err != nil {
 			return nil, err
@@ -781,7 +778,7 @@ func (c *HTTPCommentClient) GetReviewDetail(ctx context.Context, blogID int64) (
 		if !c.gatewayMode {
 			offCommentsURL = fmt.Sprintf("%s/blogs/%d/comments", c.nextBase, blogID)
 		}
-		gwCommentsURL := fmt.Sprintf("%s/rdc/%d", c.officialBase, blogID)
+		gwCommentsURL := fmt.Sprintf("%s/blogs/%d/comments", c.nextBase, blogID)
 		commentsRaw, _, cerr := c.getWithFallback(loadCtx, gwCommentsURL, offCommentsURL, 2*1024*1024)
 		if cerr == nil {
 			var cdtos []struct {

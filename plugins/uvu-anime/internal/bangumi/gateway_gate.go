@@ -34,18 +34,17 @@ func (e *RateLimitError) Unwrap() error {
 	return ErrRateLimited
 }
 
-// GatewayRequestGate mirrors Kotlin BangumiGatewayRequestGate:
+// GatewayRequestGate paces gateway traffic and enforces automatic failover:
 // - pacingDeadline enforces 275ms spacing between normal requests (blocking sleep)
 // - rateLimitDeadline causes immediate fail-fast RateLimitError instead of hanging 30-60s
-// - dual independent 5-min circuit breakers: gatewayCircuitOpenUntil & officialBridgeCooldownUntil.
+// - gatewayCircuitOpenUntil opens a 5-min circuit breaker to fall back to OFFICIAL.
 type GatewayRequestGate struct {
-	mu                          sync.Mutex
-	nowFunc                     func() time.Time
-	pacingDeadline              time.Time
-	rateLimitDeadline           time.Time
-	consecutiveGatewayFailures  int
-	gatewayCircuitOpenUntil     time.Time
-	officialBridgeCooldownUntil time.Time
+	mu                         sync.Mutex
+	nowFunc                    func() time.Time
+	pacingDeadline             time.Time
+	rateLimitDeadline          time.Time
+	consecutiveGatewayFailures int
+	gatewayCircuitOpenUntil    time.Time
 }
 
 var sharedGatewayGate = &GatewayRequestGate{nowFunc: time.Now}
@@ -155,21 +154,6 @@ func (g *GatewayRequestGate) IsGatewayCircuitOpen() bool {
 	return g.now().Before(g.gatewayCircuitOpenUntil)
 }
 
-func (g *GatewayRequestGate) RecordOfficialBridgeFailure() {
-	g.mu.Lock()
-	openUntil := g.now().Add(gatewayCircuitOpenDuration)
-	if openUntil.After(g.officialBridgeCooldownUntil) {
-		g.officialBridgeCooldownUntil = openUntil
-	}
-	g.mu.Unlock()
-}
-
-func (g *GatewayRequestGate) IsOfficialBridgeOnCooldown() bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.now().Before(g.officialBridgeCooldownUntil)
-}
-
 func ResetSharedGatewayGateForTest(nowFn func() time.Time) {
 	sharedGatewayGate.mu.Lock()
 	defer sharedGatewayGate.mu.Unlock()
@@ -182,7 +166,6 @@ func ResetSharedGatewayGateForTest(nowFn func() time.Time) {
 	sharedGatewayGate.rateLimitDeadline = time.Time{}
 	sharedGatewayGate.consecutiveGatewayFailures = 0
 	sharedGatewayGate.gatewayCircuitOpenUntil = time.Time{}
-	sharedGatewayGate.officialBridgeCooldownUntil = time.Time{}
 }
 
 func SharedGatewayGate() *GatewayRequestGate {

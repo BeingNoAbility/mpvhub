@@ -83,12 +83,11 @@ func DefaultFontNameForOS() string {
 	}
 }
 
-// DefaultBangumiSourcePreset returns "GATEWAY" only when a build-time official
-// Bangumi gateway slot is configured; otherwise it defaults to "OFFICIAL".
+// DefaultBangumiSourcePreset unconditionally returns "OFFICIAL" so public Bangumi
+// traffic goes directly to official endpoints by default (saving 65%+ Cloudflare
+// Workers free-tier quota and avoiding unnecessary relay hops). Users whose network
+// cannot reach bgm.tv directly can opt into "GATEWAY" in Studio in one click.
 func DefaultBangumiSourcePreset() string {
-	if security.HasOfficialBangumiGateway() {
-		return "GATEWAY"
-	}
 	return "OFFICIAL"
 }
 

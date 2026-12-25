@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -386,6 +385,21 @@ func (s *RPCServer) handleAdminSchema(w http.ResponseWriter, r *http.Request) {
 	if matchText == "" {
 		matchText = pickLoc(zh, "未匹配", "Unmatched")
 	}
+	ddSrc := pickLoc(zh, "直连/本地 .xml", "Direct / Local .xml")
+	if snap.Config.DandanplayUseProxy {
+		if strings.TrimSpace(snap.Config.DandanplayProxyURL) != "" {
+			ddSrc = pickLoc(zh, "自定义弹幕网关", "Custom Danmaku Relay")
+		} else if security.HasOfficialDandanplayProxy() {
+			ddSrc = pickLoc(zh, "官方弹幕网关 (cfdanban)", "Official Relay (cfdanban)")
+		}
+	} else if strings.TrimSpace(snap.Config.DandanplayAppID) != "" {
+		ddSrc = pickLoc(zh, "自备弹弹play 凭证", "Own Dandanplay AppID")
+	}
+	bgmSrc := pickLoc(zh, "Bangumi 官方直连", "Bangumi Direct")
+	if strings.EqualFold(snap.Config.BangumiSourcePreset, "GATEWAY") &&
+		(strings.TrimSpace(snap.Config.BangumiGatewayURL) != "" || security.HasOfficialBangumiGateway()) {
+		bgmSrc = pickLoc(zh, "Bangumi 网关 (cfdanban)", "Bangumi Relay (cfdanban)")
+	}
 	writeRPCJSON(w, http.StatusOK, map[string]any{
 		"protocolVersion": runtimehub.ProtocolVersionV1,
 		"schemaVersion":   1,
@@ -394,6 +408,7 @@ func (s *RPCServer) handleAdminSchema(w http.ResponseWriter, r *http.Request) {
 		"configFile":      "script-opts/uvu_plugin.json",
 		"configMode":      "0600",
 		"statusItems": []map[string]any{
+			{"label": pickLoc(zh, "数据源", "Data Sources"), "value": ddSrc + " · " + bgmSrc},
 			{"label": pickLoc(zh, "渲染模式", "Render Mode"), "value": snap.RenderMode},
 			{"label": pickLoc(zh, "已载入弹幕", "Danmaku Loaded"), "value": fmt.Sprintf("%d", snap.DanmakuCount)},
 			{"label": pickLoc(zh, "当前匹配", "Matched"), "value": matchText},
@@ -437,18 +452,17 @@ func (s *RPCServer) handleAdminSchema(w http.ResponseWriter, r *http.Request) {
 			{"key": "danmakuBlockedSources", "group": "danmaku-filter", "label": pickLoc(zh, "屏蔽弹幕来源", "Blocked Sources"), "description": pickLoc(zh, "逗号或换行分隔，如 BiliBili, AcFun", "Comma/newline separated, e.g. BiliBili, AcFun"), "placeholder": "BiliBili, AcFun", "type": "tags", "live": true},
 			{"key": "commentsAutoPause", "group": "danmaku-filter", "label": pickLoc(zh, "打开评论 HUD 时自动暂停", "Auto-Pause on Comments HUD"), "type": "bool", "default": false, "live": true},
 
-			{"key": "dandanplayUseProxy", "group": "network-sources", "label": pickLoc(zh, "使用弹弹play 代理", "Use Dandanplay Proxy"), "type": "bool", "default": security.HasOfficialDandanplayProxy(), "description": pickLoc(zh, "开启后将弹弹play 请求转发至下方代理地址（未填且无内置官方代理时自动回退直连）", "Forward Dandanplay requests through the proxy URL below (falls back to direct if unset)")},
-			{"key": "dandanplayProxyUrl", "group": "network-sources", "label": pickLoc(zh, "弹弹play 代理地址", "Dandanplay Proxy URL"), "type": "string", "placeholder": "https://..."},
-			{"key": "dandanplayProxyApiKey", "group": "network-sources", "label": pickLoc(zh, "弹弹play 代理 API Key", "Dandanplay Proxy API Key"), "type": "secret", "description": pickLoc(zh, "0600 落盘保护；留空保留磁盘原值", "Protected with 0600; leave blank to keep existing")},
-			{"key": "dandanplayAppId", "group": "network-sources", "label": pickLoc(zh, "弹弹play AppID", "Dandanplay AppID"), "type": "string", "placeholder": pickLoc(zh, "在线弹幕需填官方凭证或代理（本地 .xml 离线可用）", "Official API AppID (local .xml works offline)")},
-			{"key": "dandanplayAppSecret", "group": "network-sources", "label": pickLoc(zh, "弹弹play AppSecret", "Dandanplay AppSecret"), "type": "secret", "description": pickLoc(zh, "0600 落盘保护；环境变量与构建内置凭证绝不落盘", "Protected with 0600; env and built-in secrets are never written to disk")},
-			{"key": "bangumiSourcePreset", "group": "network-sources", "label": pickLoc(zh, "Bangumi 数据源预设", "Bangumi Source Preset"), "type": "select", "default": config.DefaultBangumiSourcePreset(), "description": pickLoc(zh, "默认直连 Bangumi 官方接口（OFFICIAL）；如需自建中转可切为 GATEWAY", "Defaults to direct official Bangumi API (OFFICIAL); switch to GATEWAY for a self-hosted relay"), "options": []map[string]any{
-				{"value": "OFFICIAL", "label": pickLoc(zh, "官方接口 (OFFICIAL)", "Official (OFFICIAL)")},
-				{"value": "GATEWAY", "label": pickLoc(zh, "自建网关 (GATEWAY)", "Self-Hosted Gateway (GATEWAY)")},
-				{"value": "CUSTOM", "label": pickLoc(zh, "自定义 (CUSTOM)", "Custom (CUSTOM)")},
+			{"key": "dandanplayUseProxy", "group": "network-sources", "label": pickLoc(zh, "使用弹弹play 网关代理", "Use DanDanPlay Relay Proxy"), "type": "bool", "default": security.HasOfficialDandanplayProxy(), "description": pickLoc(zh, "通过只读 cfdanban 网关代签以保护 AppSecret（仅发送视频前 16MB 哈希与文件名，不记录观影历史）；留空下方地址即用内置官方网关，关闭后可改填自有 AppID 或仅用本地 .xml", "Routes DanDanPlay through a read-only cfdanban relay to protect AppSecret (sends only 16 MiB prefix MD5 & filename; zero tracking). Leave URL blank for built-in relay, or disable to use your own AppID / local .xml")},
+			{"key": "dandanplayProxyUrl", "group": "network-sources", "label": pickLoc(zh, "弹弹play 网关地址", "DanDanPlay Relay URL"), "type": "string", "placeholder": pickLoc(zh, "留空使用内置官方网关；自建填 https://api.example.com/dandan", "Blank = built-in relay; self-hosted: https://api.example.com/dandan")},
+			{"key": "dandanplayProxyApiKey", "group": "network-sources", "label": pickLoc(zh, "弹弹play 网关 API Key", "DanDanPlay Relay API Key"), "type": "secret", "description": pickLoc(zh, "0600 落盘保护；留空保留磁盘原值或使用内置官方网关 Key", "Protected with 0600; leave blank to keep disk value or use built-in key")},
+			{"key": "dandanplayAppId", "group": "network-sources", "label": pickLoc(zh, "弹弹play AppID", "DanDanPlay AppID"), "type": "string", "placeholder": pickLoc(zh, "关闭网关代理直连官方接口时填写（本地 .xml 离线可用）", "Used only when relay is disabled (local .xml works offline)")},
+			{"key": "dandanplayAppSecret", "group": "network-sources", "label": pickLoc(zh, "弹弹play AppSecret", "DanDanPlay AppSecret"), "type": "secret", "description": pickLoc(zh, "0600 落盘保护；环境变量注入凭证绝不落盘", "Protected with 0600; env secrets are never written to disk")},
+			{"key": "bangumiSourcePreset", "group": "network-sources", "label": pickLoc(zh, "Bangumi 数据源", "Bangumi Data Source"), "type": "select", "default": config.DefaultBangumiSourcePreset(), "description": pickLoc(zh, "默认直连官方接口（OFFICIAL，省配额且无中转）；若直连 bgm.tv 不稳可切为 GATEWAY 走官方或自建 cfdanban 网关", "Defaults to direct official Bangumi API (OFFICIAL); switch to GATEWAY to relay through official or self-hosted cfdanban"), "options": []map[string]any{
+				{"value": "OFFICIAL", "label": pickLoc(zh, "官方直连 (OFFICIAL · 推荐)", "Official Direct (OFFICIAL · Recommended)")},
+				{"value": "GATEWAY", "label": pickLoc(zh, "网关代理 (GATEWAY · 官方/自建 cfdanban)", "Relay Gateway (GATEWAY · Official/Self-Hosted cfdanban)")},
 			}},
-			{"key": "bangumiGatewayUrl", "group": "network-sources", "label": pickLoc(zh, "Bangumi 网关地址", "Bangumi Gateway URL"), "type": "string", "placeholder": "https://..."},
-			{"key": "bangumiGatewayApiKey", "group": "network-sources", "label": pickLoc(zh, "Bangumi 网关 API Key", "Bangumi Gateway API Key"), "type": "secret", "description": pickLoc(zh, "0600 落盘保护；留空保留磁盘原值", "Protected with 0600; leave blank to keep existing")},
+			{"key": "bangumiGatewayUrl", "group": "network-sources", "label": pickLoc(zh, "Bangumi 网关地址", "Bangumi Gateway URL"), "type": "string", "placeholder": pickLoc(zh, "留空使用内置官方网关；自建填 https://api.example.com/bgm", "Blank = built-in relay; self-hosted: https://api.example.com/bgm")},
+			{"key": "bangumiGatewayApiKey", "group": "network-sources", "label": pickLoc(zh, "Bangumi 网关 API Key", "Bangumi Gateway API Key"), "type": "secret", "description": pickLoc(zh, "0600 落盘保护；留空保留磁盘原值或使用内置官方网关 Key", "Protected with 0600; leave blank to keep disk value or use built-in key")},
 			{"key": "networkProxyUrl", "group": "network-sources", "label": pickLoc(zh, "全局 HTTP/SOCKS5 代理", "Global HTTP/SOCKS5 Proxy"), "type": "string", "placeholder": "http://127.0.0.1:7890"},
 		},
 	})
@@ -524,6 +538,7 @@ func (s *RPCServer) handleAdminAction(w http.ResponseWriter, r *http.Request) {
 		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_json", "error": "invalid_json"})
 		return
 	}
+	req.Locale = r.Header.Get("X-Mpvhub-Locale")
 	res := s.engine.ExecuteAdminAction(r.Context(), req)
 	if req.ActionID == "clear_cache" && res.OK {
 		s.bumpRevisionAndNotify(nil, []string{"comments", "reviews"})
@@ -989,12 +1004,12 @@ func (s *RPCServer) handleBrowse(w http.ResponseWriter, r *http.Request) {
 		}
 		title, eps, err := s.engine.ListMatchEpisodes(r.Context(), animeID)
 		if err != nil {
-			if errors.Is(err, dandan.ErrDandanplayCredentialsRequired) {
+			if friendly, ok := dandan.FormatUserError(err, zh); ok {
 				writeRPCJSON(w, http.StatusOK, map[string]any{
 					"status": "empty",
 					"emptyState": map[string]any{
 						"kind":    "unconfigured",
-						"message": dandan.CredentialsRequiredMessage(zh),
+						"message": friendly,
 					},
 					"items": []any{},
 				})
@@ -1026,12 +1041,12 @@ func (s *RPCServer) handleBrowse(w http.ResponseWriter, r *http.Request) {
 
 	items, err := s.engine.SearchMatch(r.Context(), target, q)
 	if err != nil {
-		if errors.Is(err, dandan.ErrDandanplayCredentialsRequired) {
+		if friendly, ok := dandan.FormatUserError(err, zh); ok {
 			writeRPCJSON(w, http.StatusOK, map[string]any{
 				"status": "empty",
 				"emptyState": map[string]any{
 					"kind":    "unconfigured",
-					"message": dandan.CredentialsRequiredMessage(zh),
+					"message": friendly,
 				},
 				"items": []any{},
 			})

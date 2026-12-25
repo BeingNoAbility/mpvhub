@@ -76,7 +76,7 @@ All 12 first-party plugins are maintained independently under [`plugins/`](plugi
 | Plugin | Guide | What It Does |
 | --- | --- | --- |
 | **All Official Plugins** | [plugins/README.md](plugins/README.md) *(Chinese)* | Full index of first-party plugins & quick `ext-v1` overview |
-| **`uvu-anime`** | [plugins/uvu-anime/README.md](plugins/uvu-anime/README.md) *(Chinese)* | Bangumi episode comments & reviews (direct official API out of the box), offline `.xml` danmaku, and Dandanplay online danmaku (via official credentials or proxy) with phone remote controls |
+| **`uvu-anime`** | [plugins/uvu-anime/README.md](plugins/uvu-anime/README.md) *(Chinese)* | Bangumi episode comments & reviews (direct official API by default, optional `cfdanban` gateway fallback), offline `.xml` danmaku, and Dandanplay online danmaku (via read-only `cfdanban` relay, self-hosted gateway, or your own API credentials; no tracking/storage, no SLA on shared free tier) with phone remote controls |
 | **`hold-speed`** | [plugins/hold-speed/README.md](plugins/hold-speed/README.md) | Hold a key for temporary 2×/3× fast-forward, release to return to normal speed |
 | **`smart-pause`** | [plugins/smart-pause/README.md](plugins/smart-pause/README.md) | Automatically pauses when minimized and resumes when restored (skips audio-only playback) |
 | **`stream-reload`** | [plugins/stream-reload/README.md](plugins/stream-reload/README.md) | Automatically reconnects stalled NAS / WebDAV / online streams and resumes at the same spot |
@@ -234,7 +234,7 @@ python3 scripts/test-v1-plugins-e2e.py
 
 ## Security & Support
 
-- **Security Policy**: See [SECURITY.md](SECURITY.md) for threat model details and private vulnerability reporting.
+- **Privacy & Security Policy**: `mpvhub` core performs **zero telemetry** and makes no network requests unless you browse/install plugins. Optional `uvu-anime` online danmaku relay details (`cfdanban`, zero tracking/storage, one-click disable) and private vulnerability reporting are documented in [SECURITY.md](SECURITY.md) and [plugins/uvu-anime/README.md](plugins/uvu-anime/README.md).
 - If `mpvhub` makes watching with `mpv` more enjoyable, consider buying me a coffee or supporting ongoing maintenance:
   - **Ko-fi**: [ko-fi.com/beingnoability](https://ko-fi.com/beingnoability)
   - **爱发电 (Afdian)**: [afdian.com/a/BeingNoAbility](https://afdian.com/a/BeingNoAbility)

@@ -26,18 +26,88 @@ const (
 	maxJSONBytes             = 16 * 1024 * 1024
 	danmakuDiskCacheTTL      = 7 * 24 * time.Hour
 	danmakuDiskCacheMaxFiles = 60
+	maxDandanFileNameRunes   = 512
+	maxDandanKeywordRunes    = 120
 )
 
 // ErrDandanplayCredentialsRequired is returned when targeting the official Dandanplay API
-// without either user-configured credentials/proxy or build-time official API slots.
+// without either user-configured credentials/proxy or a built-in official cfdanban proxy.
 var ErrDandanplayCredentialsRequired = errors.New("dandanplay API credentials or proxy required")
+
+// GatewayHTTPError carries structured status details for localized OSD/Companion/Studio guidance.
+type GatewayHTTPError struct {
+	StatusCode     int
+	Body           string
+	UseProxy       bool
+	BuiltInGateway bool
+	RetryAfterSec  int
+}
+
+func (e *GatewayHTTPError) Error() string {
+	if e.Body != "" {
+		return fmt.Sprintf("dandanplay HTTP %d: %s", e.StatusCode, e.Body)
+	}
+	return fmt.Sprintf("dandanplay HTTP %d", e.StatusCode)
+}
 
 // CredentialsRequiredMessage returns a localized, actionable hint for OSD and Companion UI.
 func CredentialsRequiredMessage(zh bool) string {
 	if zh {
-		return "在线弹幕尚未配置凭证：请在 mpvhub 控制中心填入弹弹play AppID/AppSecret 或自建代理（本地同名 .xml 弹幕与 Bangumi 评论可直接使用）"
+		return "在线弹幕尚未配置凭证：请在 mpvhub 控制中心填入弹弹play AppID/AppSecret 或自建 cfdanban 代理（本地同名 .xml 弹幕与 Bangumi 评论可直接使用）"
 	}
-	return "Online danmaku requires Dandanplay AppID/AppSecret or a proxy in mpvhub Studio (local .xml danmaku and Bangumi comments work out of the box)"
+	return "Online danmaku requires Dandanplay AppID/AppSecret or a cfdanban proxy in mpvhub Studio (local .xml danmaku and Bangumi comments work out of the box)"
+}
+
+// FormatUserError translates credential or gateway HTTP errors (401/403/429/503) into clear bilingual guidance.
+func FormatUserError(err error, zh bool) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	if errors.Is(err, ErrDandanplayCredentialsRequired) {
+		return CredentialsRequiredMessage(zh), true
+	}
+	var gerr *GatewayHTTPError
+	if !errors.As(err, &gerr) {
+		return err.Error(), false
+	}
+	switch gerr.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		if gerr.BuiltInGateway {
+			if zh {
+				return "官方中转网关密钥已轮换或失效：请在 mpvhub 插件商店升级 uvu-anime，或改填自有凭证/自建网关（本地 .xml 弹幕与 Bangumi 评论不受影响）", true
+			}
+			return "Official relay key rotated or expired: update uvu-anime in mpvhub Store or configure your own credentials/proxy (local .xml and Bangumi comments still work)", true
+		}
+		if zh {
+			return "弹弹play 鉴权失败（HTTP 401/403）：请检查控制中心内的代理 API Key 或 AppID/AppSecret", true
+		}
+		return "Dandanplay authentication failed (HTTP 401/403): check your proxy API key or AppID/AppSecret in mpvhub Studio", true
+	case http.StatusTooManyRequests:
+		sec := gerr.RetryAfterSec
+		if sec <= 0 {
+			sec = 5
+		}
+		if zh {
+			return fmt.Sprintf("弹幕网关触发限流，请约 %d 秒后重试（本地 .xml 弹幕与 Bangumi 评论不受影响）", sec), true
+		}
+		return fmt.Sprintf("Danmaku gateway rate-limited; retry in ~%ds (local .xml and Bangumi comments still work)", sec), true
+	case http.StatusServiceUnavailable:
+		if gerr.UseProxy {
+			if zh {
+				return "弹幕网关服务端尚未配置弹弹play AppID/AppSecret 或暂时不可用（本地 .xml 弹幕与 Bangumi 评论不受影响）", true
+			}
+			return "Danmaku gateway is missing upstream AppID/AppSecret or temporarily unavailable (local .xml and Bangumi comments still work)", true
+		}
+	}
+	return gerr.Error(), false
+}
+
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
 }
 
 type cachedBangumiAnime struct {
@@ -164,15 +234,6 @@ func NewClient(cfg config.Config) *Client {
 	}
 	appID := strings.TrimSpace(cfg.DandanplayAppID)
 	appSecret := strings.TrimSpace(cfg.DandanplayAppSecret)
-	// Security: ONLY fall back to build-time official Dandanplay credentials when targeting
-	// the official Dandanplay endpoint (never leak built-in credentials to custom URLs) and
-	// never write them back to config/disk.
-	if !useProxy && appID == "" && appSecret == "" &&
-		strings.EqualFold(baseURL, config.DefaultDandanplayBaseURL) &&
-		security.HasOfficialDandanplayApp() {
-		appID = security.DandanplayAppID()
-		appSecret = security.DandanplayAppSecret()
-	}
 	chConvert := cfg.DanmakuChConvert
 	if chConvert < 0 || chConvert > 2 {
 		chConvert = 1
@@ -280,84 +341,70 @@ func (c *Client) doRequest(ctx context.Context, method, path, query string, body
 	if query != "" {
 		fullURL += "?" + query
 	}
-	maxAttempts := 1
-	if c.useProxy {
-		maxAttempts = 2
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
 	}
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		var reader io.Reader
-		if body != nil {
-			reader = bytes.NewReader(body)
-		}
-		req, err := http.NewRequestWithContext(ctx, method, fullURL, reader)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", security.UserAgent())
-		if body != nil {
-			req.Header.Set("Content-Type", "application/json")
-		}
-		if c.useProxy && c.proxyURL != "" && c.proxyAPIKey != "" {
-			req.Header.Set("Authorization", "Bearer "+c.proxyAPIKey)
-		} else if c.appID != "" && c.appSecret != "" {
-			ts := time.Now().Unix()
-			req.Header.Set("X-AppId", c.appID)
-			req.Header.Set("X-Timestamp", strconv.FormatInt(ts, 10))
-			req.Header.Set("X-Signature", Signature(c.appID, ts, path, c.appSecret))
-		}
+	req, err := http.NewRequestWithContext(ctx, method, fullURL, reader)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", security.UserAgent())
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.useProxy && c.proxyURL != "" && c.proxyAPIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.proxyAPIKey)
+	} else if c.appID != "" && c.appSecret != "" {
+		ts := time.Now().Unix()
+		req.Header.Set("X-AppId", c.appID)
+		req.Header.Set("X-Timestamp", strconv.FormatInt(ts, 10))
+		req.Header.Set("X-Signature", Signature(c.appID, ts, path, c.appSecret))
+	}
 
-		resp, err := c.httpClient.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		if resp.StatusCode == http.StatusTooManyRequests && attempt < maxAttempts {
-			retryAfter := strings.TrimSpace(resp.Header.Get("Retry-After"))
-			errPayload, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-			resp.Body.Close()
-			waitSec := 1
-			if sec, convErr := strconv.Atoi(retryAfter); convErr == nil && sec >= 1 {
-				waitSec = sec
-			} else {
-				var rl struct {
-					Error struct {
-						RetryAfterSeconds int `json:"retryAfterSeconds"`
-					} `json:"error"`
-				}
-				if json.Unmarshal(errPayload, &rl) == nil && rl.Error.RetryAfterSeconds >= 1 {
-					waitSec = rl.Error.RetryAfterSeconds
-				}
-			}
-			if waitSec > 3 {
-				waitSec = 3
-			}
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(time.Duration(waitSec) * time.Second):
-			}
-			continue
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			errPayload, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-			return nil, fmt.Errorf("dandanplay HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(errPayload)))
-		}
-		data, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONBytes+1))
-		if err != nil {
-			return nil, err
-		}
-		if len(data) > maxJSONBytes {
-			return nil, fmt.Errorf("dandanplay response exceeded %d bytes", maxJSONBytes)
-		}
-		return data, nil
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("dandanplay request exhausted")
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errPayload, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		retrySec := 0
+		if sec, convErr := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); convErr == nil && sec > 0 {
+			retrySec = sec
+		} else {
+			var rl struct {
+				Error struct {
+					RetryAfterSeconds int `json:"retryAfterSeconds"`
+				} `json:"error"`
+			}
+			if json.Unmarshal(errPayload, &rl) == nil && rl.Error.RetryAfterSeconds > 0 {
+				retrySec = rl.Error.RetryAfterSeconds
+			}
+		}
+		// Never retry 400/401/403/429/503 — avoids double-burning Cloudflare Workers free quota.
+		return nil, &GatewayHTTPError{
+			StatusCode:     resp.StatusCode,
+			Body:           strings.TrimSpace(string(errPayload)),
+			UseProxy:       c.useProxy,
+			BuiltInGateway: c.useBuiltInGateway,
+			RetryAfterSec:  retrySec,
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxJSONBytes {
+		return nil, fmt.Errorf("dandanplay response exceeded %d bytes", maxJSONBytes)
+	}
+	return data, nil
 }
 
 func (c *Client) Match(ctx context.Context, fileName, fileHash string, fileSize int64) (*MatchResponse, error) {
 	reqBody, err := json.Marshal(MatchRequest{
-		FileName:  fileName,
+		FileName:  truncateRunes(strings.TrimSpace(fileName), maxDandanFileNameRunes),
 		FileHash:  fileHash,
 		FileSize:  fileSize,
 		MatchMode: "hashAndFileName",
@@ -403,7 +450,8 @@ func (c *Client) diskCachePath(episodeID int64, withRelated bool) string {
 	if withRelated {
 		rel = 1
 	}
-	return filepath.Join(c.diskCacheDir, fmt.Sprintf("ep_%d_ch%d_rel%d.json", episodeID, c.ChConvert(), rel))
+	// Always store original chConvert=0 entries; local zhconv converts on the fly at render time.
+	return filepath.Join(c.diskCacheDir, fmt.Sprintf("ep_%d_ch0_rel%d.json", episodeID, rel))
 }
 
 func (c *Client) loadDiskCache(episodeID int64, withRelated bool) ([]CommentEntry, bool) {
@@ -497,7 +545,9 @@ func (c *Client) Comments(ctx context.Context, episodeID int64, withRelated bool
 }
 
 func (c *Client) CommentsFresh(ctx context.Context, episodeID int64, withRelated bool) ([]CommentEntry, error) {
-	q := fmt.Sprintf("withRelated=%t&chConvert=%d", withRelated, c.ChConvert())
+	// Always request chConvert=0 so Original/Simplified/Traditional users share a single
+	// cfdanban 6h edge cache entry; local zhconv.go performs lossless conversion at render time.
+	q := fmt.Sprintf("withRelated=%t&chConvert=0", withRelated)
 	raw, err := c.doRequest(ctx, http.MethodGet, fmt.Sprintf("/api/v2/comment/%d", episodeID), q, nil)
 	if err != nil {
 		return nil, err
@@ -539,7 +589,7 @@ func (c *Client) CommentsFresh(ctx context.Context, episodeID int64, withRelated
 }
 
 func (c *Client) SearchAnime(ctx context.Context, keyword string) ([]AnimeSummary, error) {
-	q := "keyword=" + url.QueryEscape(keyword)
+	q := "keyword=" + url.QueryEscape(truncateRunes(strings.TrimSpace(keyword), maxDandanKeywordRunes))
 	raw, err := c.doRequest(ctx, http.MethodGet, "/api/v2/search/anime", q, nil)
 	if err != nil {
 		return nil, err

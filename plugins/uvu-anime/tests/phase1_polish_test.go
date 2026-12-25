@@ -180,21 +180,22 @@ func TestPhase1DanmakuDiskCacheSourceParsingAndChConvert(t *testing.T) {
 	if err != nil || len(first) != 2 {
 		t.Fatalf("first fetch failed: len=%d err=%v", len(first), err)
 	}
-	if q, _ := seenQuery.Load().(string); !strings.Contains(q, "chConvert=2") {
-		t.Fatalf("expected chConvert=2 query param, got %q", q)
+	if q, _ := seenQuery.Load().(string); !strings.Contains(q, "chConvert=0") {
+		t.Fatalf("expected canonical chConvert=0 query param for shared edge cache, got %q", q)
 	}
 	if first[0].Source != "BiliBili" || first[1].Source != "Gamer" {
 		t.Fatalf("expected parsed sources BiliBili/Gamer, got %q / %q", first[0].Source, first[1].Source)
 	}
 
-	// Second call (even from a brand new Client instance) MUST hit disk cache with zero HTTP!
+	// Second call (even from a brand new Client with a different DanmakuChConvert mode) MUST hit the same ep_*_ch0 disk cache with zero HTTP!
+	cfg.DanmakuChConvert = 1
 	cli2 := dandan.NewClient(cfg)
 	second, err := cli2.Comments(context.Background(), 778899, true)
 	if err != nil || len(second) != 2 {
 		t.Fatalf("disk cache fetch failed: len=%d err=%v", len(second), err)
 	}
 	if hits.Load() != 1 {
-		t.Fatalf("expected disk cache hit (HTTP hits=1), got %d", hits.Load())
+		t.Fatalf("expected disk cache hit across chConvert modes (HTTP hits=1), got %d", hits.Load())
 	}
 }
 
@@ -474,7 +475,7 @@ func TestPhase1ResolveEpisodesFallsBackToNextP1CamelCase(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/e/"), strings.HasPrefix(r.URL.Path, "/v0/episodes"):
+		case strings.HasPrefix(r.URL.Path, "/v0/episodes"):
 			http.Error(w, "v0 episodes down", http.StatusGatewayTimeout)
 		case r.URL.Path == "/p1/subjects/3166/episodes":
 			_, _ = w.Write([]byte(`{"data":[{"id":22670,"subjectID":3166,"type":0,"sort":13,"name":"Ep13","nameCN":"第13话","comment":12},{"id":22671,"subjectID":3166,"type":0,"sort":14,"name":"Ep14","nameCN":"倒计时","comment":26}],"total":2}`))

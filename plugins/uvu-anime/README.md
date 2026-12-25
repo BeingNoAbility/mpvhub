@@ -70,10 +70,14 @@ mpv --script=./plugins/uvu-anime/uvu_plugin.lua /path/to/video.mkv
 JSON 配置默认从 `mpv` 活动配置根目录加载（`~~/script-opts/uvu_plugin.json`）：
 
 - **弹幕外观与过滤**：`danmakuFontName`、`hudFontName`、`danmakuFontSize`、`danmakuOpacity`、`danmakuDurationSec`、`danmakuMaxLines`、`danmakuAreaRatio`（`0.25..1.0`）、`danmakuChConvert`（`0` 原文 / `1` 简体 / `2` 繁体，内置零依赖本地双向繁简转换）、`danmakuBlockedKeywords`（支持 `re:<regex>`）、`danmakuBlockedSources`、`danmakuDiskCacheEnabled`、`hashTimeoutMillis`
-- **数据源说明**：
-  - **Bangumi 单集评论与条目长评**：默认直连官方接口（`OFFICIAL`），开箱即用；
-  - **本地弹幕**：支持同目录同名 `.xml`（B站格式）离线加载，开箱即用；
-  - **弹弹play 在线弹幕**：源码默认不含内置第三方中转，请在 `mpvhub` 控制中心填写你的弹弹play 官方 `AppID` / `AppSecret` 或自建代理地址（同时已在 `internal/security/defaults.go` 与 `.github/workflows/release.yml` 预留构建期官方 API 注入槽位，官方 API 审核通过后即可支持开箱直连；构建期注入凭证仅驻留内存，绝不回写落盘）。
+- **数据源与隐私透明说明**：
+  - **Bangumi 单集评论与条目长评**：默认**直连官方接口（`OFFICIAL`）**，评论图片直连 `lain.bgm.tv`，不经过中转；若直连 `bgm.tv` 网络受限，可在控制中心一键切换为 `GATEWAY` 走官方或自建 `cfdanban` 网关（标准 `/v0/*` + `/p1/*` 路径，异常自动熔断回退官方）。
+  - **本地离线弹幕**：支持同目录同名 `.xml`（B站格式）离线加载，全程零联网。
+  - **弹弹play 在线弹幕（`cfdanban` 只读签名中转）**：
+    1. **架构与目的**：源码不含任何混淆凭证；为满足弹弹play 开放平台对 `AppSecret` 不得硬编码进开源客户端二进制的要求，正式发行版预留了构建期 `cfdanban`（Cloudflare Workers 开源只读签名网关）接入槽位，采用诚实请求头 `mpvhub-uvu-anime/<ver> (+https://github.com/BeingNoAbility/mpvhub)`。
+    2. **最小请求载荷与零追踪**：仅在匹配弹幕时发送视频前 16 MiB MD5 哈希、文件名与文件大小；无账号、无设备指纹、无追踪、不记录日志也不落库。
+    3. **无 SLA 与主程序零遥测**：公共网关运行于 Cloudflare Workers 免费额度（10 万次/天，无 SLA 保障）；`mpvhub` 主程序本身始终保持 **0 遥测**。
+    4. **完全自主可控**：随时可在 `mpvhub` 控制中心一键关闭代理、改填你自己的弹弹play `AppID`/`AppSecret`、仅用本地 `.xml`，或自行部署同款 `cfdanban` 网关（填写 `/dandan` 与 `/bgm` 地址即可）；构建期注入的网关地址与密钥仅驻留内存，绝不落盘，也绝不发送给第三方自定义地址。
 - **评论 HUD**：`bangumiCommentsEnabled`、`commentsAutoPause`
 - **Lua 选项（`~~/script-opts/uvu_plugin.conf`）**：`osd_language=auto`（自动跟随 `user-data/mpvhub-locale`）、`prefer_external_prompt=yes`、`key_comments`、`key_manual`、`key_danmaku`、`key_studio`、`key_offset_minus`、`key_offset_plus`、`key_sub_next`、`key_sub_prev`、`key_sec_sub_next`、`key_sec_sub_prev`
 - **常用环境变量覆盖**：

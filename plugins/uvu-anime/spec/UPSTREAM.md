@@ -34,10 +34,10 @@ When inspecting `UvU-Player` releases or commits (look for `feat(anime):`, `fix(
 
 ---
 
-## 3. Data Sources, Pacing & Build-Time Official API Slots
+## 3. Data Sources, Pacing & `cfdanban` Gateway Architecture
 
-The deprecated legacy third-party gateway has been completely removed:
+The deprecated legacy third-party gateway and its custom short routes have been completely purged:
 
-1. **Direct Official Defaults**: Bangumi episode comments and reviews connect directly to official Bangumi endpoints (`OFFICIAL` preset) out of the box; local `.xml` danmaku sidecars work fully offline.
-2. **Optional Build-Time Official API Slots (`internal/security/defaults.go`)**: Empty by default in source builds; release builds may inject approved official Dandanplay proxy or credential variables via `-ldflags` without modifying source code (built-in values are kept strictly in memory and never written to `script-opts/uvu_plugin.json`).
-3. **Preserve Pacing & Circuit Breakers (`internal/bangumi/gateway_gate.go`)**: Keep the `275ms` serial request pacing, instant HTTP 429 fast-fail (`Retry-After`), lazy Bangumi attribution when danmaku already matched, and user-configurable self-hosted gateway/proxy rotation (`bangumiGatewayUrl`, `dandanplayProxyUrl`).
+1. **Direct Official Defaults**: Bangumi episode comments and reviews connect directly to official Bangumi endpoints (`OFFICIAL` preset, images direct from `lain.bgm.tv`) out of the box; local `.xml` danmaku sidecars work fully offline.
+2. **Standard 1:1 `cfdanban` Relay (`internal/security/defaults.go`)**: Source builds ship with empty gateway slots. Release builds inject `OfficialGatewayBaseURL` (auto-deriving `/dandan` and `/bgm` standard paths), `OfficialGatewayAPIKey`, and `OfficialPluginVersion` via `-ldflags` so Dandanplay `AppSecret` stays strictly server-side on Cloudflare Workers. Built-in gateway values stay strictly in memory, are never persisted to `script-opts/uvu_plugin.json`, and are never sent to user-supplied custom URLs.
+3. **Preserve Pacing, Cache Sharing & Circuit Breakers**: Keep the `275ms` serial Bangumi pacing, `chConvert=0` canonical upstream comment requests (3× edge cache hit rate with local `zhconv.go` rendering), zero retries on `400/401/403/429/503`, instant HTTP 429 fast-fail (`Retry-After`), 5-minute `GATEWAY -> OFFICIAL` circuit breaker, and user-configurable self-hosted `cfdanban` endpoints (`dandanplayProxyUrl`, `bangumiGatewayUrl`).

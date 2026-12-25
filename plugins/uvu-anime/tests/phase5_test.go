@@ -23,7 +23,7 @@ import (
 
 func TestPhase5GatewayConfigAndProxyValidation(t *testing.T) {
 	// Source builds ship with empty official API slots and honest direct defaults.
-	if security.HasOfficialDandanplayApp() || security.HasOfficialDandanplayProxy() || security.HasOfficialBangumiGateway() {
+	if security.HasOfficialDandanplayProxy() || security.HasOfficialBangumiGateway() {
 		t.Fatalf("expected source build official API slots empty by default")
 	}
 	if u := security.DandanplayProxyURL(); u != "" {
@@ -31,9 +31,6 @@ func TestPhase5GatewayConfigAndProxyValidation(t *testing.T) {
 	}
 	if u := security.BangumiGatewayAPIBaseURL(); u != "" {
 		t.Fatalf("expected empty default bgm gateway api url, got %q", u)
-	}
-	if u := security.BangumiGatewayImageBaseURL(); u != "" {
-		t.Fatalf("expected empty default bgm gateway image url, got %q", u)
 	}
 	if k := security.GatewayAPIKey(); k != "" {
 		t.Fatalf("expected empty default gateway api key, got %q", k)
@@ -94,11 +91,9 @@ func TestPhase5DesensitizeLogicalPathAndBangumiURLBridge(t *testing.T) {
 }
 
 type fakeExtCatalog struct {
-	supportsRelated bool
-	relatedCalls    int
+	relatedCalls int
 }
 
-func (f *fakeExtCatalog) SupportsRelatedSubjects() bool { return f.supportsRelated }
 func (f *fakeExtCatalog) Search(ctx context.Context, keyword string, limit int) ([]bangumi.Candidate, error) {
 	return f.SearchWithTypes(ctx, keyword, limit, []int{2})
 }
@@ -163,30 +158,42 @@ func (fakeEpComments) GetReviewDetail(context.Context, int64) (*bangumi.ReviewDe
 	return nil, nil
 }
 
-func TestPhase5SequelGraphOfficialAndGatewaySkip(t *testing.T) {
+type plainOnlyCatalog struct {
+	inner *fakeExtCatalog
+}
+
+func (p *plainOnlyCatalog) Search(ctx context.Context, keyword string, limit int) ([]bangumi.Candidate, error) {
+	return p.inner.Search(ctx, keyword, limit)
+}
+
+func (p *plainOnlyCatalog) GetSubject(ctx context.Context, id int64) (*bangumi.Candidate, error) {
+	return p.inner.GetSubject(ctx, id)
+}
+
+func TestPhase5SequelGraphExtendedAndPlainCatalogSkip(t *testing.T) {
 	sig := extract.ParseMediaIdentitySignals("24.mkv", "动画/3月的狮子/24.mkv", []string{"01.mkv", "24.mkv"})
 
-	// OFFICIAL mode walks sequel graph for overflowing ep 24 -> subject 200, ep 2002
-	offCat := &fakeExtCatalog{supportsRelated: true}
-	offRes := bangumi.NewStandaloneResolver(offCat, fakeEpComments{}, nil).Resolve(context.Background(), bangumi.AttributionRequest{
+	// ExtendedCatalog (used by both OFFICIAL and standard cfdanban GATEWAY) walks sequel graph for overflowing ep 24 -> subject 200, ep 2002
+	extCat := &fakeExtCatalog{}
+	extRes := bangumi.NewStandaloneResolver(extCat, fakeEpComments{}, nil).Resolve(context.Background(), bangumi.AttributionRequest{
 		FileName: "24.mkv",
 		Signals:  &sig,
 	})
-	if offRes.SubjectID == nil || *offRes.SubjectID != 200 || offRes.EpisodeID == nil || *offRes.EpisodeID != 2002 {
-		t.Fatalf("expected sequel walk to subject=200 ep=2002, got %+v", offRes)
+	if extRes.SubjectID == nil || *extRes.SubjectID != 200 || extRes.EpisodeID == nil || *extRes.EpisodeID != 2002 {
+		t.Fatalf("expected sequel walk to subject=200 ep=2002, got %+v", extRes)
 	}
-	if offCat.relatedCalls == 0 {
-		t.Fatalf("expected GetRelatedSubjects call in OFFICIAL mode")
+	if extCat.relatedCalls == 0 {
+		t.Fatalf("expected GetRelatedSubjects call for ExtendedCatalog")
 	}
 
-	// GATEWAY mode skips GetRelatedSubjects gracefully
-	gwCat := &fakeExtCatalog{supportsRelated: false}
-	gwRes := bangumi.NewStandaloneResolver(gwCat, fakeEpComments{}, nil).Resolve(context.Background(), bangumi.AttributionRequest{
+	// Plain Catalog (without ExtendedCatalog) gracefully skips sequel walk
+	plainInner := &fakeExtCatalog{}
+	plainRes := bangumi.NewStandaloneResolver(&plainOnlyCatalog{inner: plainInner}, fakeEpComments{}, nil).Resolve(context.Background(), bangumi.AttributionRequest{
 		FileName: "24.mkv",
 		Signals:  &sig,
 	})
-	if gwRes.SubjectID == nil || *gwRes.SubjectID != 100 || gwCat.relatedCalls != 0 {
-		t.Fatalf("expected gateway graceful skip (subject=100, relatedCalls=0), got res=%+v calls=%d", gwRes, gwCat.relatedCalls)
+	if plainRes.SubjectID == nil || *plainRes.SubjectID != 100 || plainInner.relatedCalls != 0 {
+		t.Fatalf("expected plain catalog graceful skip (subject=100, relatedCalls=0), got res=%+v calls=%d", plainRes, plainInner.relatedCalls)
 	}
 }
 
@@ -227,7 +234,6 @@ type fakeFolderAndBridgeCatalog struct {
 	subjects     map[int64]bangumi.Candidate
 }
 
-func (f *fakeFolderAndBridgeCatalog) SupportsRelatedSubjects() bool { return true }
 func (f *fakeFolderAndBridgeCatalog) Search(ctx context.Context, kw string, limit int) ([]bangumi.Candidate, error) {
 	return f.SearchWithTypes(ctx, kw, limit, []int{2})
 }
@@ -352,7 +358,6 @@ type sloppyAndCountingCatalog struct {
 	unfiltered      []bangumi.Candidate
 }
 
-func (c *sloppyAndCountingCatalog) SupportsRelatedSubjects() bool { return false }
 func (c *sloppyAndCountingCatalog) Search(ctx context.Context, kw string, limit int) ([]bangumi.Candidate, error) {
 	return c.unfiltered, nil
 }
@@ -726,17 +731,27 @@ func TestLocalCacheAutoTTLAndManualPreservation(t *testing.T) {
 
 func TestBangumiGatewayOverrideConfig(t *testing.T) {
 	var seenKey string
-	var seenCatalog, seenComments bool
+	var seenCatalog, seenRelated, seenEpisodes, seenEpComments bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seenKey = r.Header.Get("X-API-Key")
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/s/400602":
+		case "/v0/subjects/400602":
 			seenCatalog = true
 			_, _ = w.Write([]byte(`{"id":400602,"type":2,"name":"Sousou no Frieren","name_cn":"葬送的芙莉莲"}`))
-		case "/e/400602":
-			seenComments = true
+		case "/v0/subjects/400602/subjects":
+			seenRelated = true
+			_, _ = w.Write([]byte(`[{"id":515759,"type":2,"name":"Sousou no Frieren 2nd Season","name_cn":"葬送的芙莉莲 第二季","relation":"续集"}]`))
+		case "/v0/episodes":
+			if r.URL.Query().Get("subject_id") != "400602" {
+				http.Error(w, "missing subject_id", http.StatusBadRequest)
+				return
+			}
+			seenEpisodes = true
 			_, _ = w.Write([]byte(`{"data":[{"id":1670640,"subject_id":400602,"type":0,"ep":1,"sort":1,"name":"Ep1"}],"total":1}`))
+		case "/p1/episodes/1670640/comments":
+			seenEpComments = true
+			_, _ = w.Write([]byte(`[{"id":9001,"content":"神回","createdAt":1700000000,"user":{"nickname":"Tester"}}]`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -752,27 +767,35 @@ func TestBangumiGatewayOverrideConfig(t *testing.T) {
 	cat := bangumi.NewHTTPCatalog(cfg)
 	subj, err := cat.GetSubject(context.Background(), 400602)
 	if err != nil || subj == nil || subj.SubjectID != 400602 {
-		t.Fatalf("expected custom gateway catalog hit, got subj=%+v err=%v", subj, err)
+		t.Fatalf("expected custom cfdanban gateway catalog hit, got subj=%+v err=%v", subj, err)
+	}
+	rel, err := cat.GetRelatedSubjects(context.Background(), 400602)
+	if err != nil || len(rel) != 1 || rel[0].ID != 515759 {
+		t.Fatalf("expected custom cfdanban gateway related subjects hit, got rel=%+v err=%v", rel, err)
 	}
 	cc := bangumi.NewHTTPCommentClient(cfg)
 	eps, err := cc.ResolveEpisodes(context.Background(), 400602)
 	if err != nil || len(eps) != 1 || eps[0].ID != 1670640 {
-		t.Fatalf("expected custom gateway episodes hit, got eps=%+v err=%v", eps, err)
+		t.Fatalf("expected custom cfdanban gateway episodes hit, got eps=%+v err=%v", eps, err)
 	}
-	if !seenCatalog || !seenComments || seenKey != "team-rotated-key" {
-		t.Fatalf("expected both catalog & comments to use rotated key, catalog=%v comments=%v key=%q", seenCatalog, seenComments, seenKey)
+	threads, err := cc.GetEpisodeComments(context.Background(), 1670640)
+	if err != nil || len(threads) != 1 || threads[0].ID != 9001 {
+		t.Fatalf("expected custom cfdanban gateway /p1 episode comments hit, got threads=%+v err=%v", threads, err)
+	}
+	if !seenCatalog || !seenRelated || !seenEpisodes || !seenEpComments || seenKey != "team-rotated-key" {
+		t.Fatalf("expected all standard cfdanban routes to use rotated key, catalog=%v rel=%v eps=%v comments=%v key=%q", seenCatalog, seenRelated, seenEpisodes, seenEpComments, seenKey)
 	}
 }
 
 func TestBuildTimeOfficialAPISlotsInjectAndNeverPersist(t *testing.T) {
-	origID, origSecret := security.OfficialDandanplayAppID, security.OfficialDandanplayAppSecret
-	origProxy, origGw, origKey := security.OfficialDandanplayProxyURL, security.OfficialBangumiGatewayURL, security.OfficialGatewayAPIKey
+	origBase := security.OfficialGatewayBaseURL
+	origProxy, origGw, origKey, origVer := security.OfficialDandanplayProxyURL, security.OfficialBangumiGatewayURL, security.OfficialGatewayAPIKey, security.OfficialPluginVersion
 	defer func() {
-		security.OfficialDandanplayAppID = origID
-		security.OfficialDandanplayAppSecret = origSecret
+		security.OfficialGatewayBaseURL = origBase
 		security.OfficialDandanplayProxyURL = origProxy
 		security.OfficialBangumiGatewayURL = origGw
 		security.OfficialGatewayAPIKey = origKey
+		security.OfficialPluginVersion = origVer
 	}()
 
 	var gotBearer, gotXAPIKey, gotUA string
@@ -780,10 +803,10 @@ func TestBuildTimeOfficialAPISlotsInjectAndNeverPersist(t *testing.T) {
 		gotUA = r.Header.Get("User-Agent")
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/api/v2/search/anime"):
+		case r.URL.Path == "/dandan/api/v2/search/anime":
 			gotBearer = r.Header.Get("Authorization")
 			_, _ = w.Write([]byte(`{"animes":[{"animeId":1,"animeTitle":"Frieren","type":"tvseries"}]}`))
-		case r.URL.Path == "/s/400602":
+		case r.URL.Path == "/bgm/v0/subjects/400602":
 			gotXAPIKey = r.Header.Get("X-API-Key")
 			_, _ = w.Write([]byte(`{"id":400602,"type":2,"name":"Frieren","name_cn":"葬送的芙莉莲"}`))
 		default:
@@ -792,23 +815,32 @@ func TestBuildTimeOfficialAPISlotsInjectAndNeverPersist(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// Simulate -ldflags injection of official proxy + gateway slots
-	security.OfficialDandanplayAppID = "official-app-id"
-	security.OfficialDandanplayAppSecret = "official-app-secret"
-	security.OfficialDandanplayProxyURL = srv.URL
-	security.OfficialBangumiGatewayURL = srv.URL
+	// Simulate -ldflags injection of single cfdanban base URL (derives /dandan + /bgm) + key + version
+	security.OfficialGatewayBaseURL = srv.URL + "/"
+	security.OfficialDandanplayProxyURL = ""
+	security.OfficialBangumiGatewayURL = ""
 	security.OfficialGatewayAPIKey = "official-gw-key"
+	security.OfficialPluginVersion = "0.2.2"
 
+	if got := security.DandanplayProxyURL(); got != srv.URL+"/dandan" {
+		t.Fatalf("expected derived /dandan URL, got %q", got)
+	}
+	if got := security.BangumiGatewayAPIBaseURL(); got != srv.URL+"/bgm" {
+		t.Fatalf("expected derived /bgm URL, got %q", got)
+	}
+
+	// Regression guard: injecting OfficialGatewayBaseURL enables Dandanplay proxy out of the box,
+	// while Bangumi MUST remain OFFICIAL by default (never silently burn CF Workers quota).
 	def := config.DefaultConfig()
-	if !def.DandanplayUseProxy || def.BangumiSourcePreset != "GATEWAY" {
-		t.Fatalf("expected injected official slots to auto-enable out of the box, got useProxy=%v preset=%q", def.DandanplayUseProxy, def.BangumiSourcePreset)
+	if !def.DandanplayUseProxy || def.BangumiSourcePreset != "OFFICIAL" {
+		t.Fatalf("expected DandanplayUseProxy=true and BangumiSourcePreset=OFFICIAL, got useProxy=%v preset=%q", def.DandanplayUseProxy, def.BangumiSourcePreset)
 	}
 	// Built-in slots must NEVER appear in Config struct or serialized JSON!
 	rawCfg, err := json.Marshal(def)
 	if err != nil {
 		t.Fatalf("marshal config: %v", err)
 	}
-	for _, secret := range []string{"official-app-id", "official-app-secret", "official-gw-key", srv.URL} {
+	for _, secret := range []string{"official-gw-key", srv.URL} {
 		if strings.Contains(string(rawCfg), secret) {
 			t.Fatalf("built-in slot value %q leaked into serialized config: %s", secret, string(rawCfg))
 		}
@@ -821,13 +853,56 @@ func TestBuildTimeOfficialAPISlotsInjectAndNeverPersist(t *testing.T) {
 	if gotBearer != "Bearer official-gw-key" {
 		t.Fatalf("expected injected bearer key on official proxy, got %q", gotBearer)
 	}
+	// Opting in to GATEWAY routes standard /bgm/v0/* with built-in X-API-Key
+	def.BangumiSourcePreset = "GATEWAY"
 	if subj, err := bangumi.NewHTTPCatalog(def).GetSubject(context.Background(), 400602); err != nil || subj == nil || subj.SubjectID != 400602 {
 		t.Fatalf("injected official bangumi gateway failed: subj=%+v err=%v", subj, err)
 	}
 	if gotXAPIKey != "official-gw-key" {
 		t.Fatalf("expected injected X-API-Key on official gateway, got %q", gotXAPIKey)
 	}
-	if !strings.HasPrefix(gotUA, "mpvhub-uvu-anime/") {
-		t.Fatalf("expected honest UA, got %q", gotUA)
+	if gotUA != "mpvhub-uvu-anime/0.2.2 (+https://github.com/BeingNoAbility/mpvhub)" {
+		t.Fatalf("expected honest formatted UA, got %q", gotUA)
+	}
+}
+
+func TestDandanGateway401And429NoRetryAndBilingualUserError(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var hits int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits++
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"error":"rejected"}`))
+			}))
+			defer srv.Close()
+
+			origBase, origKey := security.OfficialGatewayBaseURL, security.OfficialGatewayAPIKey
+			security.OfficialGatewayBaseURL = srv.URL
+			security.OfficialGatewayAPIKey = "rotated-key"
+			defer func() {
+				security.OfficialGatewayBaseURL = origBase
+				security.OfficialGatewayAPIKey = origKey
+			}()
+
+			cfg := config.DefaultConfig()
+			cfg.DanmakuAllowInsecureHTTP = true
+			_, err := dandan.NewClient(cfg).SearchAnime(context.Background(), "Frieren")
+			if err == nil {
+				t.Fatalf("expected error on HTTP %d", status)
+			}
+			if hits != 1 {
+				t.Fatalf("HTTP %d must fail fast with 0 retries (hits=1), got %d", status, hits)
+			}
+			zhMsg, okZh := dandan.FormatUserError(err, true)
+			enMsg, okEn := dandan.FormatUserError(err, false)
+			if !okZh || !okEn || zhMsg == "" || enMsg == "" || zhMsg == enMsg {
+				t.Fatalf("expected distinct bilingual user error for HTTP %d: zh=%q (%v) en=%q (%v)", status, zhMsg, okZh, enMsg, okEn)
+			}
+			if status == http.StatusUnauthorized && (!strings.Contains(zhMsg, "uvu-anime") || !strings.Contains(enMsg, "uvu-anime")) {
+				t.Fatalf("expected built-in 401 message to guide uvu-anime upgrade: zh=%q en=%q", zhMsg, enMsg)
+			}
+		})
 	}
 }

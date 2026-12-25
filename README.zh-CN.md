@@ -77,7 +77,7 @@
 | 插件 | 专属说明 | 解决什么问题 |
 | --- | --- | --- |
 | **官方插件总览** | [plugins/README.md](plugins/README.md) | 全部第一方插件索引与 `ext-v1` 极简速览 |
-| **`uvu-anime`** | [plugins/uvu-anime/README.md](plugins/uvu-anime/README.md) | Bangumi 单集评论与长评（默认直连官方接口开箱可用）、本地 `.xml` 离线弹幕，以及弹弹play 在线弹幕（支持官方凭证或代理；官方 API 审核通过后将内置开箱槽位）与手机副屏控制 |
+| **`uvu-anime`** | [plugins/uvu-anime/README.md](plugins/uvu-anime/README.md) | Bangumi 单集评论与长评（默认直连官方接口，可选切 `cfdanban` 网关备援）、本地 `.xml` 离线弹幕，以及弹弹play 在线弹幕（支持只读开源 `cfdanban` 中转保护 `AppSecret`、自建网关或填写自有凭证；仅传匹配所需 16 MiB 哈希/文件名，无追踪不落库，公共免费额度无 SLA，可一键关闭）与手机副屏控制 |
 | **`hold-speed`** | [plugins/hold-speed/README.md](plugins/hold-speed/README.md) | 长按临时 2x/3x 倍速快进，松手瞬间恢复原速 |
 | **`smart-pause`** | [plugins/smart-pause/README.md](plugins/smart-pause/README.md) | 窗口最小化自动暂停、切回自动续播（纯听歌时不误打断） |
 | **`stream-reload`** | [plugins/stream-reload/README.md](plugins/stream-reload/README.md) | NAS / WebDAV / 在线流卡顿断流后自动退避重连，并回到原进度继续播 |
@@ -235,7 +235,7 @@ python3 scripts/test-v1-plugins-e2e.py
 
 ## 安全与赞助支持
 
-- **安全策略与漏洞上报**：详见 [SECURITY.md](SECURITY.md)。
+- **隐私透明与安全策略**：`mpvhub` 主程序坚持 **0 遥测**，除你主动浏览/安装插件外不发起任何外网请求；可选 `uvu-anime` 在线弹幕中转（开源 `cfdanban`，仅传匹配哈希/文件名、无追踪不落库、可一键关闭）与漏洞上报详见 [SECURITY.md](SECURITY.md) 及 [plugins/uvu-anime/README.md](plugins/uvu-anime/README.md)。
 - 如果 `mpvhub` 让你的观影体验更省心愉快，欢迎请作者喝杯咖啡，支持项目持续维护与迭代：
   - **爱发电（Afdian）**：[afdian.com/a/BeingNoAbility](https://afdian.com/a/BeingNoAbility)
   - **Ko-fi**：[ko-fi.com/beingnoability](https://ko-fi.com/beingnoability)

@@ -248,19 +248,25 @@ func TestReloadConfigFromFileUpdatesDandanClientAfterLiveTuneAndRaceFree(t *test
 	if _, err := eng.ReloadConfigFromFile(ctx, cfgPath); err != nil {
 		t.Fatal(err)
 	}
-	// Trigger a Dandanplay Comments fetch via SelectMatch and verify chConvert=2 was sent!
-	if _, err := eng.SelectMatch(ctx, app.MatchSelectRequest{
+	// Trigger a Dandanplay Comments fetch via SelectMatch:
+	// upstream MUST always receive chConvert=0 (3x cfdanban edge cache sharing), while ReloadConfigFromFile
+	// persists DanmakuChConvert=2 for local zhconv conversion.
+	snapAfterReload, err := eng.SelectMatch(ctx, app.MatchSelectRequest{
 		Target:       "danmaku",
 		AnimeID:      10,
 		AnimeTitle:   "测试番",
 		EpisodeID:    1001,
 		EpisodeNum:   "1",
 		EpisodeTitle: "第1话",
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("SelectMatch failed: %v", err)
 	}
-	if got, _ := lastChQuery.Load().(string); got != "2" {
-		t.Fatalf("expected ReloadConfigFromFile to rebuild dandan.Client with chConvert=2, got %q", got)
+	if got, _ := lastChQuery.Load().(string); got != "0" {
+		t.Fatalf("expected upstream Dandanplay comment fetch to always send chConvert=0, got %q", got)
+	}
+	if snapAfterReload.Config.DanmakuChConvert != 2 {
+		t.Fatalf("expected ReloadConfigFromFile to preserve DanmakuChConvert=2, got %d", snapAfterReload.Config.DanmakuChConvert)
 	}
 
 	// Concurrent -race stress: ReloadConfigFromFile vs SearchMatch / SnapshotLiveState / ApplyLiveDanmakuTune
@@ -296,9 +302,9 @@ func TestGatewayAPIKeyZeroLeakToCustomThirdPartyURL(t *testing.T) {
 		switch {
 		case r.URL.Path == "/api/v2/search/anime":
 			_, _ = w.Write([]byte(`{"animes":[]}`))
-		case r.URL.Path == "/s/100":
+		case r.URL.Path == "/v0/subjects/100":
 			_, _ = w.Write([]byte(`{"id":100,"type":2,"name":"A","name_cn":"A"}`))
-		case r.URL.Path == "/e/100":
+		case r.URL.Path == "/v0/episodes":
 			_, _ = w.Write([]byte(`{"data":[],"total":0}`))
 		default:
 			_, _ = w.Write([]byte(`{}`))
@@ -316,11 +322,13 @@ func TestGatewayAPIKeyZeroLeakToCustomThirdPartyURL(t *testing.T) {
 	cfg.BangumiGatewayAPIKey = "" // Blank key with custom third-party gateway URL!
 
 	// Simulate build-time injected official gateway secrets to prove they NEVER leak to a user's custom third-party URL!
-	origProxy, origGw, origKey := security.OfficialDandanplayProxyURL, security.OfficialBangumiGatewayURL, security.OfficialGatewayAPIKey
-	security.OfficialDandanplayProxyURL = "https://official-built-in.example.invalid/dandan"
-	security.OfficialBangumiGatewayURL = "https://official-built-in.example.invalid/bgm"
+	origBase, origProxy, origGw, origKey := security.OfficialGatewayBaseURL, security.OfficialDandanplayProxyURL, security.OfficialBangumiGatewayURL, security.OfficialGatewayAPIKey
+	security.OfficialGatewayBaseURL = "https://official-built-in.example.invalid"
+	security.OfficialDandanplayProxyURL = ""
+	security.OfficialBangumiGatewayURL = ""
 	security.OfficialGatewayAPIKey = "BUILT_IN_SECRET_NEVER_LEAK"
 	defer func() {
+		security.OfficialGatewayBaseURL = origBase
 		security.OfficialDandanplayProxyURL = origProxy
 		security.OfficialBangumiGatewayURL = origGw
 		security.OfficialGatewayAPIKey = origKey
@@ -405,7 +413,7 @@ func TestClearCacheDiskAndMemoryAndTestConnectionValidation(t *testing.T) {
 	if _, err := cli.Comments(context.Background(), 42, true); err != nil {
 		t.Fatal(err)
 	}
-	diskFile := filepath.Join(cacheDir, "danmaku_cache", "ep_42_ch1_rel1.json")
+	diskFile := filepath.Join(cacheDir, "danmaku_cache", "ep_42_ch0_rel1.json")
 	if _, err := os.Stat(diskFile); err != nil {
 		t.Fatalf("expected disk cache file %s to exist: %v", diskFile, err)
 	}
@@ -505,6 +513,128 @@ func TestClearCacheDiskAndMemoryAndTestConnectionValidation(t *testing.T) {
 	})
 	if !okRes.OK {
 		t.Fatalf("expected HTTP 200 to pass test_connection, got %+v", okRes)
+	}
+
+	// test_connection: concurrent dual-path cfdanban HEAD /dandan + HEAD /bgm probes
+	var dandanHeadStatus atomic.Int32
+	var bgmHeadStatus atomic.Int32
+	var seenDandanAuth, seenBgmKey atomic.Value
+	dandanHeadStatus.Store(http.StatusNoContent)
+	bgmHeadStatus.Store(http.StatusNoContent)
+	cfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodHead {
+			http.NotFound(w, r)
+			return
+		}
+		switch r.URL.Path {
+		case "/dandan":
+			seenDandanAuth.Store(r.Header.Get("Authorization"))
+			w.WriteHeader(int(dandanHeadStatus.Load()))
+		case "/bgm":
+			seenBgmKey.Store(r.Header.Get("X-API-Key"))
+			w.WriteHeader(int(bgmHeadStatus.Load()))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer cfSrv.Close()
+
+	origBase, origKey := security.OfficialGatewayBaseURL, security.OfficialGatewayAPIKey
+	security.OfficialGatewayBaseURL = cfSrv.URL
+	security.OfficialGatewayAPIKey = "cf-built-in-key"
+	defer func() {
+		security.OfficialGatewayBaseURL = origBase
+		security.OfficialGatewayAPIKey = origKey
+	}()
+
+	dualOK := eng.ExecuteAdminAction(ctx, app.AdminActionRequest{
+		ActionID: "test_connection",
+		Locale:   "en",
+		DraftValues: map[string]any{
+			"dandanplayUseProxy":               true,
+			"dandanplayProxyUrl":               "",
+			"bangumiSourcePreset":              "GATEWAY",
+			"bangumiGatewayUrl":                "",
+			"danmakuAllowInsecureHttpFallback": true,
+		},
+	})
+	if !dualOK.OK || !strings.Contains(dualOK.Message, "Dandanplay: OK (HTTP 204") || !strings.Contains(dualOK.Message, "Bangumi: OK (HTTP 204") {
+		t.Fatalf("expected dual cfdanban HEAD 204 probe to pass in English, got %+v", dualOK)
+	}
+	if auth, _ := seenDandanAuth.Load().(string); auth != "Bearer cf-built-in-key" {
+		t.Fatalf("expected built-in Bearer auth on HEAD /dandan, got %q", auth)
+	}
+	if key, _ := seenBgmKey.Load().(string); key != "cf-built-in-key" {
+		t.Fatalf("expected built-in X-API-Key on HEAD /bgm, got %q", key)
+	}
+
+	// HEAD /dandan 401 -> fieldError on dandanplayProxyApiKey with upgrade guidance
+	dandanHeadStatus.Store(http.StatusUnauthorized)
+	dual401 := eng.ExecuteAdminAction(ctx, app.AdminActionRequest{
+		ActionID: "test_connection",
+		Locale:   "en",
+		DraftValues: map[string]any{
+			"dandanplayUseProxy":               true,
+			"dandanplayProxyUrl":               "",
+			"bangumiSourcePreset":              "GATEWAY",
+			"bangumiGatewayUrl":                "",
+			"danmakuAllowInsecureHttpFallback": true,
+		},
+	})
+	if dual401.OK || !strings.Contains(dual401.FieldErrors["dandanplayProxyApiKey"], "uvu-anime") {
+		t.Fatalf("expected 401 fieldError with upgrade guidance, got %+v", dual401)
+	}
+
+	// HEAD /dandan 503 -> explains gateway missing upstream AppID/AppSecret
+	dandanHeadStatus.Store(http.StatusServiceUnavailable)
+	dual503 := eng.ExecuteAdminAction(ctx, app.AdminActionRequest{
+		ActionID: "test_connection",
+		Locale:   "zh-CN",
+		DraftValues: map[string]any{
+			"dandanplayUseProxy":               true,
+			"dandanplayProxyUrl":               "",
+			"bangumiSourcePreset":              "GATEWAY",
+			"bangumiGatewayUrl":                "",
+			"danmakuAllowInsecureHttpFallback": true,
+		},
+	})
+	if dual503.OK || !strings.Contains(dual503.Message, "503") || !strings.Contains(dual503.Message, "AppID") {
+		t.Fatalf("expected 503 upstream AppID/AppSecret hint, got %+v", dual503)
+	}
+
+	// HEAD /bgm 401 -> fieldError on bangumiGatewayApiKey
+	dandanHeadStatus.Store(http.StatusNoContent)
+	bgmHeadStatus.Store(http.StatusUnauthorized)
+	bgm401 := eng.ExecuteAdminAction(ctx, app.AdminActionRequest{
+		ActionID: "test_connection",
+		Locale:   "en",
+		DraftValues: map[string]any{
+			"dandanplayUseProxy":               true,
+			"dandanplayProxyUrl":               "",
+			"bangumiSourcePreset":              "GATEWAY",
+			"bangumiGatewayUrl":                "",
+			"danmakuAllowInsecureHttpFallback": true,
+		},
+	})
+	if bgm401.OK || bgm401.FieldErrors["bangumiGatewayApiKey"] == "" {
+		t.Fatalf("expected bangumiGatewayApiKey fieldError on HEAD /bgm 401, got %+v", bgm401)
+	}
+
+	// Direct unconfigured Dandanplay + healthy Bangumi OFFICIAL -> non-blocking OK with .xml note
+	directNoCreds := eng.ExecuteAdminAction(ctx, app.AdminActionRequest{
+		ActionID: "test_connection",
+		Locale:   "en",
+		DraftValues: map[string]any{
+			"dandanplayUseProxy":               false,
+			"dandanplayBaseUrl":                config.DefaultDandanplayBaseURL,
+			"dandanplayAppId":                  "",
+			"bangumiSourcePreset":              "OFFICIAL",
+			"bangumiOfficialBaseUrl":           srv.URL,
+			"danmakuAllowInsecureHttpFallback": true,
+		},
+	})
+	if !directNoCreds.OK || !strings.Contains(directNoCreds.Message, ".xml") {
+		t.Fatalf("expected direct unconfigured Dandanplay + healthy Bangumi to pass with .xml hint, got %+v", directNoCreds)
 	}
 }
 

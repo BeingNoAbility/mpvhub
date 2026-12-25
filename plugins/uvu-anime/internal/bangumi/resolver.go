@@ -107,10 +107,8 @@ func (b *httpBudget) markErr(err error) {
 }
 
 func (r *StandaloneResolver) supportsRelated() bool {
-	if ext, ok := r.catalog.(ExtendedCatalog); ok {
-		return ext.SupportsRelatedSubjects()
-	}
-	return false
+	_, ok := r.catalog.(ExtendedCatalog)
+	return ok
 }
 
 func (r *StandaloneResolver) searchCatalog(ctx context.Context, keyword string, limit int, types []int) ([]Candidate, error) {

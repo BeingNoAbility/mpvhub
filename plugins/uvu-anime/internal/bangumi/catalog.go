@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -20,9 +19,8 @@ import (
 )
 
 const (
-	bangumiJSONLimit          = 2 * 1024 * 1024
-	officialBridgeDialTimeout = 2 * time.Second
-	officialBridgeTotalTimout = 3 * time.Second
+	bangumiJSONLimit   = 2 * 1024 * 1024
+	maxBangumiQueryLen = 120
 )
 
 var ErrRateLimited = errors.New("bangumi HTTP 429")
@@ -42,7 +40,6 @@ type Catalog interface {
 // ExtendedCatalog exposes server-side type filtering and /v0/subjects/{id}/subjects sequel graph.
 type ExtendedCatalog interface {
 	Catalog
-	SupportsRelatedSubjects() bool
 	SearchWithTypes(ctx context.Context, keyword string, limit int, types []int) ([]Candidate, error)
 	GetRelatedSubjects(ctx context.Context, subjectID int64) ([]RelatedSubject, error)
 }
@@ -55,20 +52,18 @@ type HTTPCatalog struct {
 	gatewayAPIKey       string
 	allowInsecure       bool
 	httpClient          *http.Client
-	officialBridgeHTTP  *http.Client
 
 	relMu    sync.Mutex
 	relCache map[int64][]RelatedSubject
 	relOrder []int64
 }
 
-func buildShortBridgeHTTPClient(proxyURL string) *http.Client {
-	client := config.BuildHTTPClient(officialBridgeTotalTimout, proxyURL)
-	if tr, ok := client.Transport.(*http.Transport); ok {
-		tr.DialContext = (&net.Dialer{Timeout: officialBridgeDialTimeout, KeepAlive: 15 * time.Second}).DialContext
-		tr.TLSHandshakeTimeout = officialBridgeDialTimeout
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
 	}
-	return client
+	return string(r[:max])
 }
 
 func NewHTTPCatalog(cfg config.Config) *HTTPCatalog {
@@ -117,7 +112,6 @@ func NewHTTPCatalog(cfg config.Config) *HTTPCatalog {
 		gatewayAPIKey:       apiKey,
 		allowInsecure:       cfg.DanmakuAllowInsecureHTTP,
 		httpClient:          config.BuildHTTPClient(timeout, cfg.NetworkProxyURL),
-		officialBridgeHTTP:  buildShortBridgeHTTPClient(cfg.NetworkProxyURL),
 		relCache:            make(map[int64][]RelatedSubject),
 	}
 }
@@ -137,13 +131,6 @@ func (c *HTTPCatalog) SetGatewayBaseURLForTest(url, apiKey string) {
 	c.baseURL = strings.TrimRight(url, "/")
 	c.gatewayMode = true
 	c.gatewayAPIKey = apiKey
-}
-
-func (c *HTTPCatalog) SupportsRelatedSubjects() bool {
-	if !c.gatewayMode {
-		return true
-	}
-	return !sharedGatewayGate.IsOfficialBridgeOnCooldown()
 }
 
 type bangumiSubjectDTO struct {
@@ -297,43 +284,36 @@ func shouldFallbackFromGatewayErr(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, errBangumiResponseTooLarge) {
 		return false
 	}
-	circuitOpen := sharedGatewayGate.IsGatewayCircuitOpen()
-	var triggerable bool
 	if errors.Is(err, ErrRateLimited) {
-		triggerable = circuitOpen
-	} else {
-		var st *httpStatusError
-		if errors.As(err, &st) {
-			triggerable = st.statusCode >= 500 || st.statusCode == http.StatusUnauthorized || st.statusCode == http.StatusForbidden
-		} else {
-			triggerable = true
-		}
+		return sharedGatewayGate.IsGatewayCircuitOpen()
 	}
-	if !triggerable {
-		return false
-	}
-	if !circuitOpen && sharedGatewayGate.IsOfficialBridgeOnCooldown() {
-		return false
+	var st *httpStatusError
+	if errors.As(err, &st) {
+		return st.statusCode >= 500 || st.statusCode == http.StatusUnauthorized || st.statusCode == http.StatusForbidden
 	}
 	return true
+}
+
+func (c *HTTPCatalog) doStandardV0(ctx context.Context, method, path string, body []byte, allowNotFound bool) ([]byte, error) {
+	if !c.gatewayMode {
+		return c.doJSON(ctx, c.httpClient, false, method, c.baseURL+path, body, allowNotFound)
+	}
+	if sharedGatewayGate.IsGatewayCircuitOpen() {
+		return c.doJSON(ctx, c.httpClient, false, method, c.officialFallbackURL+path, body, allowNotFound)
+	}
+	raw, err := c.doJSON(ctx, c.httpClient, true, method, c.baseURL+path, body, allowNotFound)
+	if err != nil && shouldFallbackFromGatewayErr(err) {
+		return c.doJSON(ctx, c.httpClient, false, method, c.officialFallbackURL+path, body, allowNotFound)
+	}
+	return raw, err
 }
 
 func (c *HTTPCatalog) Search(ctx context.Context, keyword string, limit int) ([]Candidate, error) {
 	return c.SearchWithTypes(ctx, keyword, limit, []int{2})
 }
 
-func (c *HTTPCatalog) searchDirect(ctx context.Context, client *http.Client, baseURL, trimmed string, limit int, allowed []int) ([]byte, error) {
-	payload, _ := json.Marshal(map[string]any{
-		"keyword": trimmed,
-		"sort":    "match",
-		"filter":  map[string]any{"type": allowed},
-	})
-	url := fmt.Sprintf("%s/v0/search/subjects?limit=%d&offset=0", baseURL, limit)
-	return c.doJSON(ctx, client, false, http.MethodPost, url, payload, false)
-}
-
 func (c *HTTPCatalog) SearchWithTypes(ctx context.Context, keyword string, limit int, types []int) ([]Candidate, error) {
-	trimmed := strings.TrimSpace(keyword)
+	trimmed := truncateRunes(strings.TrimSpace(keyword), maxBangumiQueryLen)
 	if trimmed == "" {
 		return nil, nil
 	}
@@ -346,38 +326,13 @@ func (c *HTTPCatalog) SearchWithTypes(ctx context.Context, keyword string, limit
 		allowedSet[t] = struct{}{}
 	}
 
-	var raw []byte
-	var err error
-	if c.gatewayMode {
-		// Gateway POST /q injects type=2 only; bridge pure type=6 real drama via short-timeout OFFICIAL client.
-		if _, ok := allowedSet[2]; !ok {
-			if sharedGatewayGate.IsOfficialBridgeOnCooldown() {
-				return nil, nil
-			}
-			raw, err = c.searchDirect(ctx, c.officialBridgeHTTP, c.officialFallbackURL, trimmed, limit, allowed)
-			if err != nil {
-				if !errors.Is(err, context.Canceled) {
-					sharedGatewayGate.RecordOfficialBridgeFailure()
-				}
-				return nil, nil
-			}
-		} else if sharedGatewayGate.IsGatewayCircuitOpen() {
-			raw, err = c.searchDirect(ctx, c.httpClient, c.officialFallbackURL, trimmed, limit, allowed)
-		} else {
-			payload, _ := json.Marshal(map[string]any{
-				"k":      trimmed,
-				"limit":  limit,
-				"offset": 0,
-				"sort":   "match",
-			})
-			raw, err = c.doJSON(ctx, c.httpClient, true, http.MethodPost, c.baseURL+"/q", payload, false)
-			if err != nil && shouldFallbackFromGatewayErr(err) {
-				raw, err = c.searchDirect(ctx, c.httpClient, c.officialFallbackURL, trimmed, limit, allowed)
-			}
-		}
-	} else {
-		raw, err = c.searchDirect(ctx, c.httpClient, c.baseURL, trimmed, limit, allowed)
-	}
+	payload, _ := json.Marshal(map[string]any{
+		"keyword": trimmed,
+		"sort":    "match",
+		"filter":  map[string]any{"type": allowed},
+	})
+	path := fmt.Sprintf("/v0/search/subjects?limit=%d&offset=0", limit)
+	raw, err := c.doStandardV0(ctx, http.MethodPost, path, payload, false)
 	if err != nil {
 		return nil, err
 	}
@@ -403,20 +358,7 @@ func (c *HTTPCatalog) GetSubject(ctx context.Context, subjectID int64) (*Candida
 	if subjectID <= 0 {
 		return nil, nil
 	}
-	var raw []byte
-	var err error
-	if c.gatewayMode {
-		if sharedGatewayGate.IsGatewayCircuitOpen() {
-			raw, err = c.doJSON(ctx, c.httpClient, false, http.MethodGet, fmt.Sprintf("%s/v0/subjects/%d", c.officialFallbackURL, subjectID), nil, true)
-		} else {
-			raw, err = c.doJSON(ctx, c.httpClient, true, http.MethodGet, fmt.Sprintf("%s/s/%d", c.baseURL, subjectID), nil, true)
-			if err != nil && shouldFallbackFromGatewayErr(err) {
-				raw, err = c.doJSON(ctx, c.httpClient, false, http.MethodGet, fmt.Sprintf("%s/v0/subjects/%d", c.officialFallbackURL, subjectID), nil, true)
-			}
-		}
-	} else {
-		raw, err = c.doJSON(ctx, c.httpClient, false, http.MethodGet, fmt.Sprintf("%s/v0/subjects/%d", c.baseURL, subjectID), nil, true)
-	}
+	raw, err := c.doStandardV0(ctx, http.MethodGet, fmt.Sprintf("/v0/subjects/%d", subjectID), nil, true)
 	if err != nil || len(raw) == 0 {
 		return nil, err
 	}
@@ -442,24 +384,7 @@ func (c *HTTPCatalog) GetRelatedSubjects(ctx context.Context, subjectID int64) (
 	}
 	c.relMu.Unlock()
 
-	var raw []byte
-	var err error
-	if c.gatewayMode {
-		if sharedGatewayGate.IsOfficialBridgeOnCooldown() {
-			return nil, nil
-		}
-		url := fmt.Sprintf("%s/v0/subjects/%d/subjects", c.officialFallbackURL, subjectID)
-		raw, err = c.doJSON(ctx, c.officialBridgeHTTP, false, http.MethodGet, url, nil, true)
-		if err != nil {
-			if !errors.Is(err, context.Canceled) {
-				sharedGatewayGate.RecordOfficialBridgeFailure()
-			}
-			return nil, nil
-		}
-	} else {
-		url := fmt.Sprintf("%s/v0/subjects/%d/subjects", c.baseURL, subjectID)
-		raw, err = c.doJSON(ctx, c.httpClient, false, http.MethodGet, url, nil, true)
-	}
+	raw, err := c.doStandardV0(ctx, http.MethodGet, fmt.Sprintf("/v0/subjects/%d/subjects", subjectID), nil, true)
 	if err != nil || len(raw) == 0 {
 		return nil, err
 	}
