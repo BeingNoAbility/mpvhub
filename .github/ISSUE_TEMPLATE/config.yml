@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security Vulnerability (Private Report) / 安全漏洞私密上报
+    url: https://github.com/BeingNoAbility/mpvhub/security/advisories/new
+    about: Report security issues privately instead of opening a public issue.
+  - name: Official Plugin Registry / 官方插件源目录
+    url: https://github.com/BeingNoAbility/mpvhub-registry
+    about: Request a new community plugin or report a registry package issue.

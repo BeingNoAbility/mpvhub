@@ -9,7 +9,7 @@ l10n:
 category: script
 version: 4.2.1
 homepage: https://github.com/christoph-heinrich/mpv-quality-menu
-license: MIT
+license: GPL-2.0
 systemDeps:
 - yt-dlp
 scriptOptsName: quality-menu

@@ -15,23 +15,43 @@ import (
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/app"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/bangumi"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/config"
+	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/dandan"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/extract"
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvipc"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/security"
 )
 
 func TestPhase5GatewayConfigAndProxyValidation(t *testing.T) {
-	if u := security.DandanplayProxyURL(); !strings.HasPrefix(u, "https://") || !strings.HasSuffix(u, "/dandan") {
-		t.Fatalf("unexpected dandan proxy url: %q", u)
+	// Source builds ship with empty official API slots and honest direct defaults.
+	if security.HasOfficialDandanplayApp() || security.HasOfficialDandanplayProxy() || security.HasOfficialBangumiGateway() {
+		t.Fatalf("expected source build official API slots empty by default")
 	}
-	if u := security.BangumiGatewayAPIBaseURL(); !strings.HasPrefix(u, "https://") || !strings.HasSuffix(u, "/bgm") {
-		t.Fatalf("unexpected bgm gateway api url: %q", u)
+	if u := security.DandanplayProxyURL(); u != "" {
+		t.Fatalf("expected empty default dandan proxy url, got %q", u)
 	}
-	if u := security.BangumiGatewayImageBaseURL(); !strings.HasPrefix(u, "https://") || !strings.HasSuffix(u, "/bgm/i") {
-		t.Fatalf("unexpected bgm gateway image url: %q", u)
+	if u := security.BangumiGatewayAPIBaseURL(); u != "" {
+		t.Fatalf("expected empty default bgm gateway api url, got %q", u)
 	}
-	if k := security.GatewayAPIKey(); len(k) < 32 {
-		t.Fatalf("unexpected gateway api key len: %d", len(k))
+	if u := security.BangumiGatewayImageBaseURL(); u != "" {
+		t.Fatalf("expected empty default bgm gateway image url, got %q", u)
+	}
+	if k := security.GatewayAPIKey(); k != "" {
+		t.Fatalf("expected empty default gateway api key, got %q", k)
+	}
+	def := config.DefaultConfig()
+	if def.BangumiSourcePreset != "OFFICIAL" || def.DandanplayUseProxy {
+		t.Fatalf("expected OFFICIAL / useProxy=false defaults, got preset=%q useProxy=%v", def.BangumiSourcePreset, def.DandanplayUseProxy)
+	}
+	// Empty Dandanplay credentials against official endpoint must fail fast with friendly ErrDandanplayCredentialsRequired.
+	dCli := dandan.NewClient(def)
+	if _, err := dCli.SearchAnime(context.Background(), "Frieren"); err != dandan.ErrDandanplayCredentialsRequired {
+		t.Fatalf("expected ErrDandanplayCredentialsRequired, got %v", err)
+	}
+	if msg := dandan.CredentialsRequiredMessage(true); !strings.Contains(msg, ".xml") {
+		t.Fatalf("unexpected zh hint: %q", msg)
+	}
+	if msg := dandan.CredentialsRequiredMessage(false); !strings.Contains(msg, ".xml") {
+		t.Fatalf("unexpected en hint: %q", msg)
 	}
 
 	if norm, ok := config.ValidateNetworkProxyURL("  HTTP://127.0.0.1:7890/ "); !ok || norm != "http://127.0.0.1:7890" {
@@ -171,8 +191,8 @@ func TestPhase5SequelGraphOfficialAndGatewaySkip(t *testing.T) {
 }
 
 func TestGatewayUserAgentAndSeason1NoiseFiltering(t *testing.T) {
-	if ua := security.GatewayUserAgent(); !strings.HasPrefix(ua, "UnU-Player/") {
-		t.Fatalf("expected whitelisted gateway User-Agent, got %q", ua)
+	if ua := security.UserAgent(); !strings.HasPrefix(ua, "mpvhub-uvu-anime/") || strings.Contains(ua, "UnU-Player") {
+		t.Fatalf("expected honest mpvhub-uvu-anime User-Agent, got %q", ua)
 	}
 
 	sig := extract.ParseMediaIdentitySignals("S01E01.mkv", "电视剧/半泽直树/第一季/S01E01.mkv", []string{"S01E01.mkv", "S01E02.mkv"})
@@ -723,6 +743,7 @@ func TestBangumiGatewayOverrideConfig(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	t.Setenv("UVU_BANGUMI_SOURCE_PRESET", "GATEWAY")
 	t.Setenv("UVU_BANGUMI_GATEWAY_URL", srv.URL)
 	t.Setenv("UVU_BANGUMI_GATEWAY_API_KEY", "team-rotated-key")
 	cfg := config.Load("")
@@ -740,5 +761,73 @@ func TestBangumiGatewayOverrideConfig(t *testing.T) {
 	}
 	if !seenCatalog || !seenComments || seenKey != "team-rotated-key" {
 		t.Fatalf("expected both catalog & comments to use rotated key, catalog=%v comments=%v key=%q", seenCatalog, seenComments, seenKey)
+	}
+}
+
+func TestBuildTimeOfficialAPISlotsInjectAndNeverPersist(t *testing.T) {
+	origID, origSecret := security.OfficialDandanplayAppID, security.OfficialDandanplayAppSecret
+	origProxy, origGw, origKey := security.OfficialDandanplayProxyURL, security.OfficialBangumiGatewayURL, security.OfficialGatewayAPIKey
+	defer func() {
+		security.OfficialDandanplayAppID = origID
+		security.OfficialDandanplayAppSecret = origSecret
+		security.OfficialDandanplayProxyURL = origProxy
+		security.OfficialBangumiGatewayURL = origGw
+		security.OfficialGatewayAPIKey = origKey
+	}()
+
+	var gotBearer, gotXAPIKey, gotUA string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUA = r.Header.Get("User-Agent")
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/v2/search/anime"):
+			gotBearer = r.Header.Get("Authorization")
+			_, _ = w.Write([]byte(`{"animes":[{"animeId":1,"animeTitle":"Frieren","type":"tvseries"}]}`))
+		case r.URL.Path == "/s/400602":
+			gotXAPIKey = r.Header.Get("X-API-Key")
+			_, _ = w.Write([]byte(`{"id":400602,"type":2,"name":"Frieren","name_cn":"葬送的芙莉莲"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// Simulate -ldflags injection of official proxy + gateway slots
+	security.OfficialDandanplayAppID = "official-app-id"
+	security.OfficialDandanplayAppSecret = "official-app-secret"
+	security.OfficialDandanplayProxyURL = srv.URL
+	security.OfficialBangumiGatewayURL = srv.URL
+	security.OfficialGatewayAPIKey = "official-gw-key"
+
+	def := config.DefaultConfig()
+	if !def.DandanplayUseProxy || def.BangumiSourcePreset != "GATEWAY" {
+		t.Fatalf("expected injected official slots to auto-enable out of the box, got useProxy=%v preset=%q", def.DandanplayUseProxy, def.BangumiSourcePreset)
+	}
+	// Built-in slots must NEVER appear in Config struct or serialized JSON!
+	rawCfg, err := json.Marshal(def)
+	if err != nil {
+		t.Fatalf("marshal config: %v", err)
+	}
+	for _, secret := range []string{"official-app-id", "official-app-secret", "official-gw-key", srv.URL} {
+		if strings.Contains(string(rawCfg), secret) {
+			t.Fatalf("built-in slot value %q leaked into serialized config: %s", secret, string(rawCfg))
+		}
+	}
+
+	def.DanmakuAllowInsecureHTTP = true
+	if res, err := dandan.NewClient(def).SearchAnime(context.Background(), "Frieren"); err != nil || len(res) != 1 {
+		t.Fatalf("injected official proxy search failed: res=%+v err=%v", res, err)
+	}
+	if gotBearer != "Bearer official-gw-key" {
+		t.Fatalf("expected injected bearer key on official proxy, got %q", gotBearer)
+	}
+	if subj, err := bangumi.NewHTTPCatalog(def).GetSubject(context.Background(), 400602); err != nil || subj == nil || subj.SubjectID != 400602 {
+		t.Fatalf("injected official bangumi gateway failed: subj=%+v err=%v", subj, err)
+	}
+	if gotXAPIKey != "official-gw-key" {
+		t.Fatalf("expected injected X-API-Key on official gateway, got %q", gotXAPIKey)
+	}
+	if !strings.HasPrefix(gotUA, "mpvhub-uvu-anime/") {
+		t.Fatalf("expected honest UA, got %q", gotUA)
 	}
 }

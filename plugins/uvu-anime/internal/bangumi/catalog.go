@@ -77,24 +77,36 @@ func NewHTTPCatalog(cfg config.Config) *HTTPCatalog {
 		timeout = 12 * time.Second
 	}
 	baseURL := strings.TrimRight(cfg.BangumiOfficialBaseURL, "/")
+	if baseURL == "" {
+		baseURL = config.DefaultBangumiOfficialBase
+	}
 	isGateway := strings.EqualFold(strings.TrimSpace(cfg.BangumiSourcePreset), "GATEWAY") &&
-		(baseURL == "" || baseURL == config.DefaultBangumiOfficialBase)
+		baseURL == config.DefaultBangumiOfficialBase
 	useBuiltInGateway := false
 	apiKey := ""
 	if isGateway {
 		builtInBase := security.BangumiGatewayAPIBaseURL()
-		baseURL = strings.TrimRight(strings.TrimSpace(cfg.BangumiGatewayURL), "/")
-		if baseURL == "" {
+		customGw := strings.TrimRight(strings.TrimSpace(cfg.BangumiGatewayURL), "/")
+		if customGw != "" {
+			baseURL = customGw
+			if builtInBase != "" && strings.EqualFold(customGw, builtInBase) {
+				useBuiltInGateway = true
+			}
+		} else if builtInBase != "" {
 			baseURL = builtInBase
 			useBuiltInGateway = true
-		} else if strings.EqualFold(baseURL, builtInBase) {
-			useBuiltInGateway = true
+		} else {
+			// No custom gateway URL and no built-in official gateway slot: gracefully use OFFICIAL API.
+			isGateway = false
+			baseURL = config.DefaultBangumiOfficialBase
 		}
-		apiKey = strings.TrimSpace(cfg.BangumiGatewayAPIKey)
-		// Security: ONLY inject built-in GatewayAPIKey for the built-in gateway;
-		// NEVER leak built-in credentials to a custom third-party gateway URL!
-		if useBuiltInGateway && apiKey == "" {
-			apiKey = security.GatewayAPIKey()
+		if isGateway {
+			apiKey = strings.TrimSpace(cfg.BangumiGatewayAPIKey)
+			// Security: ONLY inject built-in GatewayAPIKey for the built-in gateway;
+			// NEVER leak built-in credentials to a custom third-party gateway URL!
+			if useBuiltInGateway && apiKey == "" {
+				apiKey = security.GatewayAPIKey()
+			}
 		}
 	}
 	return &HTTPCatalog{
@@ -223,11 +235,7 @@ func (c *HTTPCatalog) doJSON(ctx context.Context, client *http.Client, useGatewa
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	if useGatewayAuth && c.useBuiltInGateway {
-		req.Header.Set("User-Agent", security.GatewayUserAgent())
-	} else {
-		req.Header.Set("User-Agent", config.DefaultUserAgent)
-	}
+	req.Header.Set("User-Agent", security.UserAgent())
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

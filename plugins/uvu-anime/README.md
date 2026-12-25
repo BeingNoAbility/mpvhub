@@ -70,12 +70,16 @@ mpv --script=./plugins/uvu-anime/uvu_plugin.lua /path/to/video.mkv
 JSON 配置默认从 `mpv` 活动配置根目录加载（`~~/script-opts/uvu_plugin.json`）：
 
 - **弹幕外观与过滤**：`danmakuFontName`、`hudFontName`、`danmakuFontSize`、`danmakuOpacity`、`danmakuDurationSec`、`danmakuMaxLines`、`danmakuAreaRatio`（`0.25..1.0`）、`danmakuChConvert`（`0` 原文 / `1` 简体 / `2` 繁体，内置零依赖本地双向繁简转换）、`danmakuBlockedKeywords`（支持 `re:<regex>`）、`danmakuBlockedSources`、`danmakuDiskCacheEnabled`、`hashTimeoutMillis`
+- **数据源说明**：
+  - **Bangumi 单集评论与条目长评**：默认直连官方接口（`OFFICIAL`），开箱即用；
+  - **本地弹幕**：支持同目录同名 `.xml`（B站格式）离线加载，开箱即用；
+  - **弹弹play 在线弹幕**：源码默认不含内置第三方中转，请在 `mpvhub` 控制中心填写你的弹弹play 官方 `AppID` / `AppSecret` 或自建代理地址（同时已在 `internal/security/defaults.go` 与 `.github/workflows/release.yml` 预留构建期官方 API 注入槽位，官方 API 审核通过后即可支持开箱直连；构建期注入凭证仅驻留内存，绝不回写落盘）。
 - **评论 HUD**：`bangumiCommentsEnabled`、`commentsAutoPause`
 - **Lua 选项（`~~/script-opts/uvu_plugin.conf`）**：`osd_language=auto`（自动跟随 `user-data/mpvhub-locale`）、`prefer_external_prompt=yes`、`key_comments`、`key_manual`、`key_danmaku`、`key_studio`、`key_offset_minus`、`key_offset_plus`、`key_sub_next`、`key_sub_prev`、`key_sec_sub_next`、`key_sec_sub_prev`
 - **常用环境变量覆盖**：
   - `UVU_DANMAKU_FONT` / `UVU_HUD_FONT` / `UVU_DANMAKU_CH_CONVERT` / `UVU_DANMAKU_DISK_CACHE` / `UVU_COMMENTS_AUTO_PAUSE`
   - `UVU_NETWORK_PROXY`（支持 `http://host:port` / `socks5://host:port`）
-  - `UVU_BANGUMI_SOURCE_PRESET`（`GATEWAY` / `OFFICIAL` / `CUSTOM`）与 `UVU_BANGUMI_GATEWAY_URL` / `UVU_BANGUMI_GATEWAY_API_KEY`
+  - `UVU_BANGUMI_SOURCE_PRESET`（默认 `OFFICIAL`，可选 `GATEWAY` / `CUSTOM`）与 `UVU_BANGUMI_GATEWAY_URL` / `UVU_BANGUMI_GATEWAY_API_KEY`
   - `UVU_DANDANPLAY_USE_PROXY` / `UVU_DANDANPLAY_PROXY_URL` / `UVU_DANDANPLAY_PROXY_API_KEY`
   - `UVU_DANDANPLAY_BASE_URL` / `UVU_DANDANPLAY_APP_ID` / `UVU_DANDANPLAY_APP_SECRET`
   - `UVU_BANGUMI_BASE_URL` / `UVU_BANGUMI_NEXT_URL` / `UVU_BANGUMI_IMAGE_URL`

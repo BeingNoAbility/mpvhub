@@ -418,6 +418,8 @@ const en = {
   'wizard.back': 'Back',
   'wizard.next': 'Continue',
   'wizard.finishLater': 'Enter Studio without applying',
+  'mpvconf.wizardNextStore': 'Next step: visit Plugin Store → Starter Packs to install modern UI, shaders, or extensions in one click.',
+  'mpvconf.wizardOpenStoreBtn': 'Open Plugin Store →',
   'wizard.reopenBtn': 'Run Setup Wizard',
   'wizard.safePreviewBadge': 'Diff + mpv Dry-run Protected',
   'wizard.s1.simpleTitle': 'Guided Setup (Simple Mode)',

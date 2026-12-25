@@ -420,6 +420,8 @@ const zhCN: MessageCatalog = {
   'wizard.back': '上一步',
   'wizard.next': '下一步',
   'wizard.finishLater': '暂不应用，先逛逛',
+  'mpvconf.wizardNextStore': '下一步：前往「插件商店 → 精选套装」，一键安装现代界面、画质着色器或实用插件。',
+  'mpvconf.wizardOpenStoreBtn': '前往插件商店 →',
   'wizard.reopenBtn': '重新运行引导向导',
   'wizard.safePreviewBadge': 'Diff + 实机 Dry-run 安全保护',
   'wizard.s1.simpleTitle': '省心看片（简易模式）',

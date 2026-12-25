@@ -693,6 +693,7 @@ export function App() {
                 telemetry={telemetry}
                 pendingFix={pendingFix}
                 onClearPendingFix={() => setPendingFix(null)}
+                onOpenStore={() => setActiveNav('store')}
               />
             )
             : <div class="card muted">{t('admin.loadingMpvConf')}</div>

@@ -1,0 +1,64 @@
+name: Bug Report / 问题反馈
+description: Report a bug or crash in mpvhub or a first-party plugin / 反馈 mpvhub 或官方插件的故障与异常
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please **never paste API keys, passwords, or `script-opts` secrets** into an issue. Use `mpvhub doctor --redact` to automatically strip your home directory path and username.
+        请**切勿粘贴任何 API 密钥、密码或 `script-opts` 私密配置**；执行 `mpvhub doctor --redact` 可自动隐藏本机用户名与家目录路径。
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System & Architecture / 操作系统与架构
+      options:
+        - Windows (x64 / amd64)
+        - Windows (ARM64)
+        - macOS (Apple Silicon / arm64)
+        - macOS (Intel / amd64)
+        - Linux (x64 / amd64)
+        - Linux (ARM64)
+    validations:
+      required: true
+
+  - type: input
+    id: mpvhub_version
+    attributes:
+      label: mpvhub Version / mpvhub 版本
+      description: Output of `mpvhub version` (or release tag such as `v1.2.2`)
+      placeholder: "mpvhub 1.2.2 (embeddedWebUI=true)"
+    validations:
+      required: true
+
+  - type: input
+    id: mpv_version
+    attributes:
+      label: mpv Version / mpv 版本
+      description: Output of `mpv --version` (first line)
+      placeholder: "mpv 0.38.0"
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened? / 问题描述与复现步骤
+      description: Describe what you did, what you expected, and what happened instead.
+      placeholder: |
+        1. Opened mpvhub...
+        2. Clicked...
+        3. Observed error...
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Redacted Diagnostics / 脱敏诊断与报错日志 (Optional)
+      description: |
+        Paste output from `mpvhub doctor --redact`. On Windows GUI startup failures, check `<runtimeDir>/studio-last-error.log` (run `mpvhub print-runtime-dir` or check `%TEMP%\mpvhub-last-error.log`).
+      render: text
+    validations:
+      required: false

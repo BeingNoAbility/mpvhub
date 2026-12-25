@@ -7,7 +7,7 @@ l10n:
     name: UvU 弹幕与 Bangumi 评论
     summary: 三档无损弹幕渲染 + 本地繁简实时转换 + Bangumi 单集评论/长评 + 手机副屏联动扩展
 category: extension
-version: 0.2.1
+version: 0.2.2
 minMpvVersion: 0.37.0
 minMpvhubVersion: 0.2.0
 homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/uvu-anime

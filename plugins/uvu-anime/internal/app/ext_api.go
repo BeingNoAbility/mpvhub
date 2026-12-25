@@ -939,26 +939,33 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 		var useBuiltInGateway bool
 		var gatewayAPIKey string
 		preset := strings.ToUpper(strings.TrimSpace(draftCfg.BangumiSourcePreset))
-		if preset == "" || preset == "GATEWAY" {
+		if preset == "GATEWAY" {
 			builtInBase := security.BangumiGatewayAPIBaseURL()
 			gw := strings.TrimRight(strings.TrimSpace(draftCfg.BangumiGatewayURL), "/")
 			if gw != "" {
 				targetURL = gw
 				targetField = "bangumiGatewayUrl"
-				if strings.EqualFold(gw, builtInBase) {
+				if builtInBase != "" && strings.EqualFold(gw, builtInBase) {
 					useBuiltInGateway = true
 				}
 				gatewayAPIKey = strings.TrimSpace(draftCfg.BangumiGatewayAPIKey)
 				if useBuiltInGateway && gatewayAPIKey == "" {
 					gatewayAPIKey = security.GatewayAPIKey()
 				}
-			} else {
+			} else if builtInBase != "" {
 				targetURL = builtInBase
 				useBuiltInGateway = true
 				gatewayAPIKey = strings.TrimSpace(draftCfg.BangumiGatewayAPIKey)
 				if gatewayAPIKey == "" {
 					gatewayAPIKey = security.GatewayAPIKey()
 				}
+			} else {
+				// No custom or built-in gateway configured: probe official Bangumi API.
+				targetURL = strings.TrimRight(strings.TrimSpace(draftCfg.BangumiOfficialBaseURL), "/")
+				if targetURL == "" {
+					targetURL = config.DefaultBangumiOfficialBase
+				}
+				targetField = "bangumiOfficialBaseUrl"
 			}
 		} else {
 			targetURL = strings.TrimRight(strings.TrimSpace(draftCfg.BangumiOfficialBaseURL), "/")
@@ -986,11 +993,7 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 		if rerr != nil {
 			return AdminActionResult{OK: false, Message: fmt.Sprintf("无效目标地址：%v", rerr)}
 		}
-		if useBuiltInGateway {
-			httpReq.Header.Set("User-Agent", security.GatewayUserAgent())
-		} else {
-			httpReq.Header.Set("User-Agent", config.DefaultUserAgent)
-		}
+		httpReq.Header.Set("User-Agent", security.UserAgent())
 		if gatewayAPIKey != "" {
 			httpReq.Header.Set("X-API-Key", gatewayAPIKey)
 		}

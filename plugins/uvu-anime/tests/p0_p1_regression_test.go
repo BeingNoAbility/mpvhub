@@ -315,6 +315,17 @@ func TestGatewayAPIKeyZeroLeakToCustomThirdPartyURL(t *testing.T) {
 	cfg.BangumiGatewayURL = srv.URL
 	cfg.BangumiGatewayAPIKey = "" // Blank key with custom third-party gateway URL!
 
+	// Simulate build-time injected official gateway secrets to prove they NEVER leak to a user's custom third-party URL!
+	origProxy, origGw, origKey := security.OfficialDandanplayProxyURL, security.OfficialBangumiGatewayURL, security.OfficialGatewayAPIKey
+	security.OfficialDandanplayProxyURL = "https://official-built-in.example.invalid/dandan"
+	security.OfficialBangumiGatewayURL = "https://official-built-in.example.invalid/bgm"
+	security.OfficialGatewayAPIKey = "BUILT_IN_SECRET_NEVER_LEAK"
+	defer func() {
+		security.OfficialDandanplayProxyURL = origProxy
+		security.OfficialBangumiGatewayURL = origGw
+		security.OfficialGatewayAPIKey = origKey
+	}()
+
 	dCli := dandan.NewClient(cfg)
 	if _, err := dCli.SearchAnime(context.Background(), "test"); err != nil {
 		t.Fatalf("dandan SearchAnime failed: %v", err)
@@ -329,7 +340,6 @@ func TestGatewayAPIKeyZeroLeakToCustomThirdPartyURL(t *testing.T) {
 	}
 
 	builtInKey := security.GatewayAPIKey()
-	builtInUA := security.GatewayUserAgent()
 	mu.Lock()
 	defer mu.Unlock()
 	if len(gotAuth) != 3 {
@@ -342,8 +352,8 @@ func TestGatewayAPIKeyZeroLeakToCustomThirdPartyURL(t *testing.T) {
 		if gotAPIKey[i] != "" || strings.Contains(gotAPIKey[i], builtInKey) {
 			t.Fatalf("call #%d leaked X-API-Key header to custom URL: %q", i, gotAPIKey[i])
 		}
-		if gotUA[i] == builtInUA {
-			t.Fatalf("call #%d leaked built-in GatewayUserAgent to custom URL: %q", i, gotUA[i])
+		if !strings.HasPrefix(gotUA[i], "mpvhub-uvu-anime/") {
+			t.Fatalf("call #%d unexpected User-Agent: %q", i, gotUA[i])
 		}
 	}
 }

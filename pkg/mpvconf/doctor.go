@@ -423,3 +423,76 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 	rep.Findings = findings
 	return rep
 }
+
+// RedactDoctorReport returns a deep copy of rep with the user's home directory
+// (both slash and backslash forms) replaced by "~" and OS username segments
+// anonymized so the report can be safely shared in public bug reports.
+func RedactDoctorReport(rep DoctorReport) DoctorReport {
+	home, _ := os.UserHomeDir()
+	return redactDoctorReportWithHome(rep, home)
+}
+
+func redactDoctorReportWithHome(rep DoctorReport, home string) DoctorReport {
+	home = strings.TrimRight(strings.TrimSpace(home), `/\`)
+	var replacers []string
+	if home != "" {
+		slash := strings.ReplaceAll(home, `\`, `/`)
+		back := strings.ReplaceAll(home, `/`, `\`)
+		// Replace longer/exact forms first; support both separator styles.
+		seen := map[string]bool{}
+		for _, cand := range []string{home, slash, back} {
+			if cand != "" && !seen[cand] {
+				seen[cand] = true
+				replacers = append(replacers, cand, "~")
+			}
+		}
+		// Also redact bare OS username if embedded in standard profile path prefixes
+		// (e.g. /home/<user>, /Users/<user>, C:\Users\<user>) when casing differs.
+		base := filepath.Base(slash)
+		if base != "" && base != "/" && base != "." && base != "root" {
+			for _, prefix := range []string{"/home/", "/Users/", `C:\Users\`, `c:\Users\`} {
+				cand := prefix + base
+				if !seen[cand] {
+					seen[cand] = true
+					replacers = append(replacers, cand, "~")
+				}
+			}
+		}
+	}
+	r := strings.NewReplacer(replacers...)
+	clean := func(s string) string {
+		if len(replacers) == 0 || s == "" {
+			return s
+		}
+		return r.Replace(s)
+	}
+
+	out := rep
+	out.ConfigDir = clean(rep.ConfigDir)
+	if len(rep.Findings) > 0 {
+		out.Findings = make([]DoctorFinding, len(rep.Findings))
+		for i, f := range rep.Findings {
+			f.Title = clean(f.Title)
+			f.TitleEN = clean(f.TitleEN)
+			f.Detail = clean(f.Detail)
+			f.DetailEN = clean(f.DetailEN)
+			f.Source = clean(f.Source)
+			f.FixSummary = clean(f.FixSummary)
+			f.FixSummaryEN = clean(f.FixSummaryEN)
+			out.Findings[i] = f
+		}
+	}
+	if rep.DryRun != nil {
+		dr := *rep.DryRun
+		if len(rep.DryRun.Issues) > 0 {
+			dr.Issues = make([]mpvenv.DryRunIssue, len(rep.DryRun.Issues))
+			for i, iss := range rep.DryRun.Issues {
+				iss.File = clean(iss.File)
+				iss.Message = clean(iss.Message)
+				dr.Issues[i] = iss
+			}
+		}
+		out.DryRun = &dr
+	}
+	return out
+}

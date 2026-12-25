@@ -1,24 +1,67 @@
 ================================================================================
-UvU Desktop mpv Plugin — 第三方组件与许可证 (THIRD-PARTY LICENSES)
+mpvhub — Third-Party Software & Licenses (第三方组件与许可证)
 ================================================================================
 
-本项目衍生自开源项目 UvU-Player（https://github.com/BeingNoAbility/UvU-Player，GPLv3）
-及其上游 UnU-Player（https://github.com/weiyongzenqi/UnU-Player，GPLv3）。
-本程序作为独立桌面端原版 mpv 外挂插件分发，整体按 GNU GPLv3（见随附 LICENSE）授权。
+`mpvhub` core and the first-party `plugins/uvu-anime` plugin are licensed under
+the GNU General Public License v3.0 or later (GPL-3.0-or-later; see LICENSE).
+All other 11 first-party `mpvhub/*` plugins under `plugins/` are licensed under
+the MIT License (see each plugin directory's LICENSE file).
 
-依赖与外部服务声明：
+Upstream Provenance (`plugins/uvu-anime`):
+  `plugins/uvu-anime` is derived from UvU-Player
+  (https://github.com/BeingNoAbility/UvU-Player, GPLv3) and its upstream
+  UnU-Player (https://github.com/weiyongzenqi/UnU-Player, GPLv3).
 
-1. Go Standard Library（https://go.dev/）
-   - 用途：`uvu-mpv-daemon` 守护进程全部网络、IPC、加密哈希与 JSON 解析逻辑（纯标准库，零第三方 Go 模块依赖）。
-   - 许可证：BSD-3-Clause License。
+--------------------------------------------------------------------------------
+Third-Party Components & External Services
+--------------------------------------------------------------------------------
 
-2. mpv（https://mpv.io/）
-   - 用途：运行时外部宿主机播放器（通过官方 Lua 脚本 API 与 JSON IPC `--input-ipc-server` 通信，本仓库不打包、不修改任何 mpv 二进制）。
-   - 许可证：GPL-2.0-or-later / LGPL-2.1-or-later（视宿主机发行版构建配置而定）。
+1. Go Standard Library (https://go.dev/)
+   - Usage: All Go binaries (`mpvhub`, `mpvhub-regtool`, `uvu-anime`,
+     `mpvhub-bookmarks`) use only the Go standard library with zero external Go
+     module dependencies.
+   - License: BSD-3-Clause License.
 
-3. 弹弹play / Bangumi API
-   - 用途：在线弹幕与条目/评论数据来源（第三方在线 API 服务，非开源软件库）。
+2. Preact (^10.25.4, https://preactjs.com/)
+   - Usage: Embedded into the `mpvhub` production binary (`embed_webui` build)
+     to render the local Studio and Companion web interfaces.
+   - License: MIT License
 
-4. OpenCC 繁简转换词表（https://github.com/BYVoid/OpenCC）
-   - 用途：`plugins/uvu-anime/internal/danmaku/zhconv_table.go` 内嵌的零外部依赖本地繁简转换字表与词组表衍生自 OpenCC 公开词典数据。
-   - 许可证：Apache-2.0 License。
+   The MIT License (MIT)
+
+   Copyright (c) 2015-present Jason Miller
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.
+
+3. OpenCC Simplified/Traditional Conversion Tables (https://github.com/BYVoid/OpenCC)
+   - Usage: Embedded zero-dependency Chinese conversion tables in
+     `plugins/uvu-anime/internal/danmaku/zhconv_table.go` are derived from OpenCC
+     dictionary data.
+   - License: Apache-2.0 License.
+
+4. mpv (https://mpv.io/)
+   - Usage: External host media player controlled via official Lua script APIs
+     and JSON IPC (`--input-ipc-server`). `mpvhub` never bundles or modifies
+     upstream `mpv` binaries.
+   - License: GPL-2.0-or-later / LGPL-2.1-or-later (depending on host build).
+
+5. Optional External Online Services (`plugins/uvu-anime`)
+   - Bangumi API (https://api.bgm.tv) and Dandanplay API
+     (https://api.dandanplay.net) are external third-party online services
+     accessed optionally by `plugins/uvu-anime`, not bundled software libraries.

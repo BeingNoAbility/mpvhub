@@ -1,6 +1,7 @@
-# Official Homebrew Formula template for mpvhub (macOS & Linux).
-# Installing via Homebrew avoids browser com.apple.quarantine attributes on macOS
-# and places `mpvhub` directly on PATH alongside upstream `brew install mpv`.
+# Homebrew Formula template for the upcoming BeingNoAbility/homebrew-tap repository.
+# NOTE: Homebrew 4.x does NOT support `brew install <url-or-local-file>.rb` directly;
+# this file is rendered by Release CI for future tap publishing. Until the tap is live,
+# macOS users should download the darwin archive and run `xattr -dr com.apple.quarantine`.
 #
 # Release CI renders the release-specific SHA256 hashes into dist/archives/mpvhub.rb.
 class Mpvhub < Formula

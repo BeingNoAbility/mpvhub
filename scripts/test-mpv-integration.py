@@ -2,8 +2,8 @@
 """
 Portable End-to-End Integration Test against real vanilla mpv binaries (>= 0.37).
 Starts local Mock Dandanplay + Bangumi HTTP server, synthesizes 3 MP4/MKV streams via ffmpeg
-(plain / embedded SRT / embedded ASS), builds uvu-mpv-daemon on the fly into a temp dir if
-UVU_MPV_DAEMON is unset, and exercises uvu_plugin.lua + uvu-mpv-daemon over IPC (including keypresses).
+(plain / embedded SRT / embedded ASS), builds uvu-anime on the fly into a temp dir if
+UVU_MPV_DAEMON is unset, and exercises uvu_plugin.lua + uvu-anime over IPC (including keypresses).
 """
 import argparse
 import http.client

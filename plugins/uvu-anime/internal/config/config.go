@@ -11,10 +11,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/security"
 )
 
 const (
-	DefaultUserAgent           = "UvU-Player-Desktop-Plugin/1.0"
+	DefaultUserAgent           = "mpvhub-uvu-anime/0.2.2 (+https://github.com/BeingNoAbility/mpvhub)"
 	DefaultDandanplayBaseURL   = "https://api.dandanplay.net"
 	DefaultBangumiOfficialBase = "https://api.bgm.tv"
 	DefaultBangumiNextBase     = "https://next.bgm.tv/p1"
@@ -81,6 +83,15 @@ func DefaultFontNameForOS() string {
 	}
 }
 
+// DefaultBangumiSourcePreset returns "GATEWAY" only when a build-time official
+// Bangumi gateway slot is configured; otherwise it defaults to "OFFICIAL".
+func DefaultBangumiSourcePreset() string {
+	if security.HasOfficialBangumiGateway() {
+		return "GATEWAY"
+	}
+	return "OFFICIAL"
+}
+
 func DefaultConfig() Config {
 	cacheRoot, err := os.UserCacheDir()
 	if err != nil || strings.TrimSpace(cacheRoot) == "" {
@@ -108,8 +119,8 @@ func DefaultConfig() Config {
 		DanmakuOffsetSec:         0.0,
 		HashTimeoutMillis:        4000,
 		DandanplayBaseURL:        DefaultDandanplayBaseURL,
-		DandanplayUseProxy:       true,
-		BangumiSourcePreset:      "GATEWAY",
+		DandanplayUseProxy:       security.HasOfficialDandanplayProxy(),
+		BangumiSourcePreset:      DefaultBangumiSourcePreset(),
 		BangumiOfficialBaseURL:   DefaultBangumiOfficialBase,
 		BangumiNextBaseURL:       DefaultBangumiNextBase,
 		BangumiImageBaseURL:      DefaultBangumiImageBase,
@@ -289,7 +300,7 @@ func Load(explicitPath string) Config {
 	case "GATEWAY", "OFFICIAL", "CUSTOM":
 		cfg.BangumiSourcePreset = strings.ToUpper(strings.TrimSpace(cfg.BangumiSourcePreset))
 	default:
-		cfg.BangumiSourcePreset = "GATEWAY"
+		cfg.BangumiSourcePreset = DefaultBangumiSourcePreset()
 	}
 	if canonicalProxy, ok := ValidateNetworkProxyURL(cfg.NetworkProxyURL); ok {
 		cfg.NetworkProxyURL = canonicalProxy

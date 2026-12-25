@@ -255,10 +255,19 @@ func NewHTTPCommentClient(cfg config.Config) *HTTPCommentClient {
 		timeout = 12 * time.Second
 	}
 	officialBase := strings.TrimRight(cfg.BangumiOfficialBaseURL, "/")
+	if officialBase == "" {
+		officialBase = config.DefaultBangumiOfficialBase
+	}
 	nextBase := strings.TrimRight(cfg.BangumiNextBaseURL, "/")
+	if nextBase == "" {
+		nextBase = config.DefaultBangumiNextBase
+	}
 	imageBase := strings.TrimRight(cfg.BangumiImageBaseURL, "/")
+	if imageBase == "" {
+		imageBase = config.DefaultBangumiImageBase
+	}
 	isGateway := strings.EqualFold(strings.TrimSpace(cfg.BangumiSourcePreset), "GATEWAY") &&
-		(officialBase == "" || officialBase == config.DefaultBangumiOfficialBase)
+		officialBase == config.DefaultBangumiOfficialBase
 	useBuiltInGateway := false
 	apiKey := ""
 	if isGateway {
@@ -267,23 +276,28 @@ func NewHTTPCommentClient(cfg config.Config) *HTTPCommentClient {
 		if customGwURL != "" {
 			officialBase = customGwURL
 			nextBase = customGwURL
-			if strings.EqualFold(customGwURL, builtInBase) {
+			if builtInBase != "" && strings.EqualFold(customGwURL, builtInBase) {
 				useBuiltInGateway = true
 				imageBase = security.BangumiGatewayImageBaseURL()
 			} else {
 				imageBase = customGwURL + "/i"
 			}
-		} else {
+		} else if builtInBase != "" {
 			officialBase = builtInBase
 			nextBase = officialBase
 			imageBase = security.BangumiGatewayImageBaseURL()
 			useBuiltInGateway = true
+		} else {
+			// No custom gateway URL and no built-in official gateway slot: gracefully use OFFICIAL API.
+			isGateway = false
 		}
-		apiKey = strings.TrimSpace(cfg.BangumiGatewayAPIKey)
-		// Security: ONLY inject built-in GatewayAPIKey for the built-in gateway;
-		// NEVER send built-in credentials to a user-configured third-party gateway URL!
-		if useBuiltInGateway && apiKey == "" {
-			apiKey = security.GatewayAPIKey()
+		if isGateway {
+			apiKey = strings.TrimSpace(cfg.BangumiGatewayAPIKey)
+			// Security: ONLY inject built-in GatewayAPIKey for the built-in gateway;
+			// NEVER send built-in credentials to a user-configured third-party gateway URL!
+			if useBuiltInGateway && apiKey == "" {
+				apiKey = security.GatewayAPIKey()
+			}
 		}
 	}
 	return &HTTPCommentClient{
@@ -369,11 +383,7 @@ func (c *HTTPCommentClient) getJSON(ctx context.Context, useGatewayAuth bool, fu
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	if useGatewayAuth && c.useBuiltInGateway {
-		req.Header.Set("User-Agent", security.GatewayUserAgent())
-	} else {
-		req.Header.Set("User-Agent", config.DefaultUserAgent)
-	}
+	req.Header.Set("User-Agent", security.UserAgent())
 	if useGatewayAuth && c.gatewayAPIKey != "" {
 		req.Header.Set("X-API-Key", c.gatewayAPIKey)
 	}

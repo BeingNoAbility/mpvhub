@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -328,7 +329,18 @@ func (e *Engine) runManualSearch(ctx context.Context) {
 		} else {
 			res, err := svc.dandan.SearchAnime(fctx, kw)
 			if err != nil {
-				serr = err.Error()
+				if errors.Is(err, dandan.ErrDandanplayCredentialsRequired) {
+					zh := true
+					if rawLoc, lerr := e.ipc.GetPropertyRaw(fctx, "user-data/mpvhub-locale"); lerr == nil {
+						var loc string
+						if json.Unmarshal(rawLoc, &loc) == nil && loc != "" && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(loc)), "zh") {
+							zh = false
+						}
+					}
+					serr = dandan.CredentialsRequiredMessage(zh)
+				} else {
+					serr = err.Error()
+				}
 			} else {
 				for _, a := range res {
 					cands = append(cands, osd.SearchCandidate{ID: a.AnimeID, Title: a.AnimeTitle, Subtitle: a.Type})

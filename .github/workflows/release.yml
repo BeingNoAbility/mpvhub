@@ -89,6 +89,15 @@ jobs:
           OFFICIAL_PUBKEY_HEX: ${{ vars.MPVHUB_REGISTRY_PUBKEY_HEX }}
           OFFICIAL_PRIVKEY_HEX: ${{ secrets.MPVHUB_REGISTRY_PRIVKEY }}
           OFFICIAL_INDEX_SERIAL: ${{ vars.MPVHUB_REGISTRY_SERIAL }}
+          # Optional uvu-anime official API build-time injection slots (all empty by default).
+          # Security note: for public release binaries, prefer routing through a server-side proxy
+          # (UVU_DANDANPLAY_PROXY_URL) over embedding UVU_DANDANPLAY_APP_SECRET in client binaries.
+          UVU_DANDANPLAY_APP_ID: ${{ secrets.UVU_DANDANPLAY_APP_ID }}
+          UVU_DANDANPLAY_APP_SECRET: ${{ secrets.UVU_DANDANPLAY_APP_SECRET }}
+          UVU_GATEWAY_API_KEY: ${{ secrets.UVU_GATEWAY_API_KEY }}
+          UVU_DANDANPLAY_PROXY_URL: ${{ vars.UVU_DANDANPLAY_PROXY_URL }}
+          UVU_BANGUMI_GATEWAY_URL: ${{ vars.UVU_BANGUMI_GATEWAY_URL }}
+          UVU_BANGUMI_IMAGE_URL: ${{ vars.UVU_BANGUMI_IMAGE_URL }}
         run: |
           set -euo pipefail
           KEY_ID="$(printf '%s' "${OFFICIAL_KEY_ID:-}" | tr -d '[:space:]')"
@@ -125,6 +134,14 @@ jobs:
           if [[ -n "$KEY_ID" && -n "$PUB_HEX" ]]; then
             KEY_LDFLAGS="${KEY_LDFLAGS} -X github.com/BeingNoAbility/mpvhub/pkg/registry.OfficialPublicKeyID=${KEY_ID} -X github.com/BeingNoAbility/mpvhub/pkg/registry.OfficialPublicKeyHex=${PUB_HEX}"
           fi
+          UVU_SEC_PKG="github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/security"
+          UVU_EXTRA_LDFLAGS=""
+          [[ -n "${UVU_DANDANPLAY_APP_ID:-}" ]] && UVU_EXTRA_LDFLAGS="${UVU_EXTRA_LDFLAGS} -X ${UVU_SEC_PKG}.OfficialDandanplayAppID=${UVU_DANDANPLAY_APP_ID}"
+          [[ -n "${UVU_DANDANPLAY_APP_SECRET:-}" ]] && UVU_EXTRA_LDFLAGS="${UVU_EXTRA_LDFLAGS} -X ${UVU_SEC_PKG}.OfficialDandanplayAppSecret=${UVU_DANDANPLAY_APP_SECRET}"
+          [[ -n "${UVU_DANDANPLAY_PROXY_URL:-}" ]] && UVU_EXTRA_LDFLAGS="${UVU_EXTRA_LDFLAGS} -X ${UVU_SEC_PKG}.OfficialDandanplayProxyURL=${UVU_DANDANPLAY_PROXY_URL}"
+          [[ -n "${UVU_BANGUMI_GATEWAY_URL:-}" ]] && UVU_EXTRA_LDFLAGS="${UVU_EXTRA_LDFLAGS} -X ${UVU_SEC_PKG}.OfficialBangumiGatewayURL=${UVU_BANGUMI_GATEWAY_URL}"
+          [[ -n "${UVU_BANGUMI_IMAGE_URL:-}" ]] && UVU_EXTRA_LDFLAGS="${UVU_EXTRA_LDFLAGS} -X ${UVU_SEC_PKG}.OfficialBangumiImageBaseURL=${UVU_BANGUMI_IMAGE_URL}"
+          [[ -n "${UVU_GATEWAY_API_KEY:-}" ]] && UVU_EXTRA_LDFLAGS="${UVU_EXTRA_LDFLAGS} -X ${UVU_SEC_PKG}.OfficialGatewayAPIKey=${UVU_GATEWAY_API_KEY}"
 
           build_target() {
             local goos="$1"
@@ -157,7 +174,7 @@ jobs:
             local uvu_dir="dist/pkg-uvu-anime-$label"
             rm -rf "$uvu_dir"
             mkdir -p "$uvu_dir/uvu"
-            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="$bin_ldflags" -o "$uvu_dir/uvu/uvu-anime${ext}" ./plugins/uvu-anime/cmd/uvu-anime
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="${bin_ldflags}${UVU_EXTRA_LDFLAGS}" -o "$uvu_dir/uvu/uvu-anime${ext}" ./plugins/uvu-anime/cmd/uvu-anime
             cp plugins/uvu-anime/uvu_plugin.lua "$uvu_dir/uvu/main.lua"
             cp plugins/uvu-anime/README.md "$uvu_dir/README.md"
             cp LICENSE THIRD-PARTY-LICENSES.txt "$uvu_dir/"

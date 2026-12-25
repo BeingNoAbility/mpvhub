@@ -102,6 +102,7 @@ func main() {
 		exe := resolveBridgeBinaryPath()
 		st, err := mpvconf.InitBridge(env.ConfigDir, exe, key, luabridge.MpvhubLua)
 		if err != nil {
+			recordFatalError("", "init", err)
 			fmt.Fprintf(os.Stderr, "mpvhub init failed: %v\n", err)
 			os.Exit(1)
 		}
@@ -207,6 +208,7 @@ func main() {
 		mpvConfigDir := fs.String("mpv-config-dir", "", "mpv config root (expanded ~~/)")
 		mpvBin := fs.String("mpv-bin", "", "optional explicit mpv executable path")
 		asJSON := fs.Bool("json", false, "output JSON report")
+		redact := fs.Bool("redact", false, "redact home directory and username from output for safe sharing")
 		_ = fs.Parse(args)
 
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -217,6 +219,9 @@ func main() {
 			caps, _ = mpvenv.Introspect(ctx, env.MpvBin)
 		}
 		rep := mpvconf.RunDoctor(ctx, env, caps)
+		if *redact {
+			rep = mpvconf.RedactDoctorReport(rep)
+		}
 		if *asJSON {
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
@@ -531,6 +536,7 @@ func main() {
 	case "studio":
 		if handled, derr := maybeDelegateStudioToGUI(args); handled {
 			if derr != nil {
+				recordFatalError("", "studio", derr)
 				fmt.Fprintf(os.Stderr, "mpvhub studio: %v\n", derr)
 				os.Exit(1)
 			}
@@ -560,6 +566,7 @@ func main() {
 			NoBrowser:    *noBrowser,
 			NoIdleExit:   *noIdleExit,
 		}); err != nil {
+			recordFatalError(*runtimeDir, "studio", err)
 			fmt.Fprintf(os.Stderr, "mpvhub studio: %v\n", err)
 			os.Exit(1)
 		}
@@ -590,6 +597,7 @@ func main() {
 			MpvConfigDir:  *mpvConfigDir,
 			CompanionAddr: bindAddr,
 		}); err != nil {
+			recordFatalError(*runtimeDir, "companion", err)
 			fmt.Fprintf(os.Stderr, "mpvhub companion: %v\n", err)
 			os.Exit(1)
 		}
@@ -599,6 +607,54 @@ func main() {
 		fmt.Fprintf(os.Stderr, "mpvhub: unknown subcommand %q (usage: mpvhub [studio|stop|companion|init|doctor|list|install|upgrade|remove|enable|disable|share|ext-serve|ext-check|print-runtime-dir|version])\n", sub)
 		os.Exit(2)
 	}
+}
+
+func recordFatalError(runtimeDir, subcmd string, err error) string {
+	if err == nil {
+		return ""
+	}
+	dir := strings.TrimSpace(runtimeDir)
+	filename := "studio-last-error.log"
+	if dir == "" {
+		if ens, rerr := runtimehub.EnsureRuntimeDir(); rerr == nil && ens != "" {
+			dir = ens
+		}
+	}
+	if dir == "" {
+		dir = os.TempDir()
+		filename = "mpvhub-last-error.log"
+	}
+	if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
+		dir = os.TempDir()
+		filename = "mpvhub-last-error.log"
+	}
+	target := filepath.Join(dir, filename)
+	payload := fmt.Sprintf("timestamp=%s\nversion=%s\nos=%s/%s\nsubcmd=%s\nerror=%s\n",
+		time.Now().UTC().Format(time.RFC3339),
+		registry.AppVersion,
+		runtime.GOOS,
+		runtime.GOARCH,
+		subcmd,
+		err.Error(),
+	)
+	tmp, terr := os.CreateTemp(dir, ".studio-last-error-*.tmp")
+	if terr != nil {
+		_ = os.WriteFile(target, []byte(payload), 0o600)
+		return target
+	}
+	tmpName := tmp.Name()
+	_ = tmp.Chmod(0o600)
+	_, werr := tmp.WriteString(payload)
+	cerr := tmp.Close()
+	if werr != nil || cerr != nil {
+		_ = os.Remove(tmpName)
+		return ""
+	}
+	if rerr := os.Rename(tmpName, target); rerr != nil {
+		_ = os.Remove(tmpName)
+		_ = os.WriteFile(target, []byte(payload), 0o600)
+	}
+	return target
 }
 
 var validUnifiedFieldTypes = map[string]bool{

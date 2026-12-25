@@ -15,8 +15,8 @@
         "preset": {
           "type": "string",
           "enum": ["GATEWAY", "OFFICIAL", "CUSTOM"],
-          "default": "GATEWAY",
-          "description": "Defaults to authorized built-in GATEWAY preset; OFFICIAL and CUSTOM remain available."
+          "default": "OFFICIAL",
+          "description": "Defaults to direct official Bangumi API (OFFICIAL); GATEWAY (self-hosted or build-time official relay) and CUSTOM remain available."
         },
         "apiBaseUrl": { "type": "string", "pattern": "^https://", "default": "https://api.bgm.tv" },
         "nextApiBaseUrl": { "type": "string", "pattern": "^https://", "default": "https://next.bgm.tv/p1" },
@@ -30,8 +30,8 @@
       "properties": {
         "useProxy": {
           "type": "boolean",
-          "default": true,
-          "description": "Defaults to authorized built-in UnU-Gateway Dandanplay proxy; user credentials remain available when disabled."
+          "default": false,
+          "description": "Disabled by default unless a build-time official proxy or user-configured proxy URL is provided; direct official API credentials and local .xml danmaku remain available."
         },
         "baseUrl": { "type": "string", "pattern": "^https://", "default": "https://api.dandanplay.net" },
         "appId": { "type": "string", "default": "" },

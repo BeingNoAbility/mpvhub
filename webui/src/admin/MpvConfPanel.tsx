@@ -115,12 +115,14 @@ export default function MpvConfPanel({
   telemetry,
   pendingFix,
   onClearPendingFix,
+  onOpenStore,
 }: {
   instances: PublicInstance[];
   activeInstance?: PublicInstance | null;
   telemetry: PreviewStatus | null;
   pendingFix: { options: Record<string, string>; reason: string } | null;
   onClearPendingFix: () => void;
+  onOpenStore?: () => void;
 }) {
   const { t, locale } = useI18n();
   const { isSimple, isPro } = useUiMode();
@@ -143,6 +145,7 @@ export default function MpvConfPanel({
     diskDiffFromExpected?: string;
   }) | null>(null);
   const [showSnaps, setShowSnaps] = useState(false);
+  const [showStoreNext, setShowStoreNext] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -241,6 +244,7 @@ export default function MpvConfPanel({
       setData(next);
       setDraft({ ...(next.managedState?.globalOptions || {}) });
       setStaged(null);
+      setShowStoreNext(commitReason.startsWith('wizard-'));
       setMsg({ kind: 'ok', text: isPro ? t('mpvconf.commitOk') : t('mpvconf.simpleCommitOk') });
     } catch (e) {
       const err = e as Error & {
@@ -427,6 +431,21 @@ export default function MpvConfPanel({
       </div>
 
       {msg && <div class={msg.kind === 'err' ? 'banner err' : 'banner ok'}>{msg.text}</div>}
+
+      {showStoreNext && onOpenStore && (
+        <div class="card inset row between" style={{ padding: '10px 14px' }}>
+          <span class="small">{t('mpvconf.wizardNextStore')}</span>
+          <button
+            class="primary small"
+            onClick={() => {
+              setShowStoreNext(false);
+              onOpenStore();
+            }}
+          >
+            {t('mpvconf.wizardOpenStoreBtn')}
+          </button>
+        </div>
+      )}
 
       {/* Snapshot Rollback Drawer */}
       {isPro && showSnaps && (

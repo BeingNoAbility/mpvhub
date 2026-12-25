@@ -9,7 +9,7 @@ l10n:
 category: shader
 version: 1.0.0
 homepage: https://gist.github.com/igv
-license: MIT
+license: BSD-2-Clause
 shaders:
 - path: ~~/shaders/adaptive-sharpen.glsl
   stage: sharpen

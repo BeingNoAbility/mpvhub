@@ -9,5 +9,5 @@ l10n:
 category: script
 version: 2.3.0
 homepage: https://github.com/Eisa01/mpv-scripts
-license: MIT
+license: BSD-2-Clause
 artifacts: []

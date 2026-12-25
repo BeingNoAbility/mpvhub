@@ -9,7 +9,7 @@ l10n:
 category: shader
 version: 1.0.0
 homepage: https://gist.github.com/igv
-license: MIT
+license: LGPL-3.0-or-later
 shaders:
 - path: ~~/shaders/KrigBilateral.glsl
   stage: chroma-upscale

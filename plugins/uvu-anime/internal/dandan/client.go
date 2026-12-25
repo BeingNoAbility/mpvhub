@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,6 +27,18 @@ const (
 	danmakuDiskCacheTTL      = 7 * 24 * time.Hour
 	danmakuDiskCacheMaxFiles = 60
 )
+
+// ErrDandanplayCredentialsRequired is returned when targeting the official Dandanplay API
+// without either user-configured credentials/proxy or build-time official API slots.
+var ErrDandanplayCredentialsRequired = errors.New("dandanplay API credentials or proxy required")
+
+// CredentialsRequiredMessage returns a localized, actionable hint for OSD and Companion UI.
+func CredentialsRequiredMessage(zh bool) string {
+	if zh {
+		return "在线弹幕尚未配置凭证：请在 mpvhub 控制中心填入弹弹play AppID/AppSecret 或自建代理（本地同名 .xml 弹幕与 Bangumi 评论可直接使用）"
+	}
+	return "Online danmaku requires Dandanplay AppID/AppSecret or a proxy in mpvhub Studio (local .xml danmaku and Bangumi comments work out of the box)"
+}
 
 type cachedBangumiAnime struct {
 	anime     *BangumiAnime
@@ -119,20 +132,28 @@ func NewClient(cfg config.Config) *Client {
 		timeout = 12 * time.Second
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(cfg.DandanplayBaseURL), "/")
+	if baseURL == "" {
+		baseURL = config.DefaultDandanplayBaseURL
+	}
 	proxyURL := strings.TrimRight(strings.TrimSpace(cfg.DandanplayProxyURL), "/")
 	proxyKey := strings.TrimSpace(cfg.DandanplayProxyAPIKey)
 	useProxy := cfg.DandanplayUseProxy
 	// If caller explicitly overrode DandanplayBaseURL to a custom endpoint without setting ProxyURL, respect it.
-	if useProxy && proxyURL == "" && baseURL != "" && baseURL != config.DefaultDandanplayBaseURL {
+	if useProxy && proxyURL == "" && baseURL != config.DefaultDandanplayBaseURL {
 		useProxy = false
 	}
 	useBuiltInGateway := false
 	if useProxy {
 		builtInProxy := security.DandanplayProxyURL()
 		if proxyURL == "" {
-			proxyURL = builtInProxy
-			useBuiltInGateway = true
-		} else if strings.EqualFold(proxyURL, builtInProxy) {
+			if builtInProxy != "" {
+				proxyURL = builtInProxy
+				useBuiltInGateway = true
+			} else {
+				// No user proxy URL and no built-in official proxy slot: fall back cleanly to direct mode.
+				useProxy = false
+			}
+		} else if builtInProxy != "" && strings.EqualFold(proxyURL, builtInProxy) {
 			useBuiltInGateway = true
 		}
 		// Security: ONLY inject built-in GatewayAPIKey when targeting the built-in gateway;
@@ -140,6 +161,17 @@ func NewClient(cfg config.Config) *Client {
 		if useBuiltInGateway && proxyKey == "" {
 			proxyKey = security.GatewayAPIKey()
 		}
+	}
+	appID := strings.TrimSpace(cfg.DandanplayAppID)
+	appSecret := strings.TrimSpace(cfg.DandanplayAppSecret)
+	// Security: ONLY fall back to build-time official Dandanplay credentials when targeting
+	// the official Dandanplay endpoint (never leak built-in credentials to custom URLs) and
+	// never write them back to config/disk.
+	if !useProxy && appID == "" && appSecret == "" &&
+		strings.EqualFold(baseURL, config.DefaultDandanplayBaseURL) &&
+		security.HasOfficialDandanplayApp() {
+		appID = security.DandanplayAppID()
+		appSecret = security.DandanplayAppSecret()
 	}
 	chConvert := cfg.DanmakuChConvert
 	if chConvert < 0 || chConvert > 2 {
@@ -151,8 +183,8 @@ func NewClient(cfg config.Config) *Client {
 	}
 	cli := &Client{
 		baseURL:           baseURL,
-		appID:             cfg.DandanplayAppID,
-		appSecret:         cfg.DandanplayAppSecret,
+		appID:             appID,
+		appSecret:         appSecret,
 		useProxy:          useProxy,
 		useBuiltInGateway: useBuiltInGateway,
 		proxyURL:          proxyURL,
@@ -237,6 +269,9 @@ func ValidateEndpointURL(raw string, allowInsecure bool) error {
 }
 
 func (c *Client) doRequest(ctx context.Context, method, path, query string, body []byte) ([]byte, error) {
+	if !c.useProxy && strings.EqualFold(c.baseURL, config.DefaultDandanplayBaseURL) && (c.appID == "" || c.appSecret == "") {
+		return nil, ErrDandanplayCredentialsRequired
+	}
 	base, err := c.effectiveBaseURL()
 	if err != nil {
 		return nil, err
@@ -259,11 +294,7 @@ func (c *Client) doRequest(ctx context.Context, method, path, query string, body
 			return nil, err
 		}
 		req.Header.Set("Accept", "application/json")
-		if c.useBuiltInGateway {
-			req.Header.Set("User-Agent", security.GatewayUserAgent())
-		} else {
-			req.Header.Set("User-Agent", config.DefaultUserAgent)
-		}
+		req.Header.Set("User-Agent", security.UserAgent())
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
