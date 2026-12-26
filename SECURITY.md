@@ -22,7 +22,38 @@ Please **do not** open a public GitHub Issue for security vulnerabilities.
 
 ---
 
-## Security & Threat Model / 安全边界与威胁模型
+## Privacy & Safety at a Glance / 隐私与安全一图看懂
+
+### English
+
+- **Zero telemetry in `mpvhub` core**: `mpvhub` does not collect analytics, usage stats, or crash reports, and makes no network requests unless you explicitly browse the plugin store or check for updates.
+- **Local-only control panel**: The main web control panel only runs on your own device and is never exposed to the internet or other computers on your network.
+- **Opt-in phone remote (trusted home Wi-Fi only)**: The phone Companion remote is off by default, requires scanning a short-lived QR code / 6-digit PIN, and cannot edit your `mpv.conf` or install plugins. Because it uses plain HTTP over your local Wi-Fi, turn it on **only on trusted home/private Wi-Fi** — never on public or untrusted networks.
+- **Signed & verified downloads**: Every official plugin catalog and package download is cryptographically signed and checksum-verified on your machine before anything is unpacked.
+- **Plugins run directly in `mpv` (no OS sandbox)**: Just like installing scripts into stock `mpv` by hand, plugins run under your normal user account without an OS sandbox. Signature checks guarantee a package has not been tampered with, not that a script is sandboxed — always check each plugin's capability badges and source info before installing.
+- **Optional `uvu-anime` online danmaku relay (`cfdanban`)**:
+  - Bangumi episode comments and reviews connect directly to official Bangumi APIs by default, and local `.xml` danmaku works 100% offline.
+  - For optional online Dandanplay danmaku, release builds may connect to an open-source, read-only `cfdanban` relay strictly to keep the Dandanplay API secret out of client binaries.
+  - Only the 16 MiB file-prefix hash, filename, and file size needed to match an episode are sent — **zero accounts, zero tracking, and zero server-side storage**.
+  - The shared relay runs on Cloudflare Workers' free tier (no SLA). You can disable it in one click, supply your own Dandanplay credentials, self-host `cfdanban`, or use offline `.xml` files at any time.
+
+### 简体中文
+
+- **`mpvhub` 主程序坚持 0 遥测**：不收集使用统计、行为分析或崩溃日志；除非你主动浏览插件商店或检查更新，否则绝不发起任何外网请求。
+- **控制面板仅限本机访问**：可视化主面板只在本机回环地址运行，绝不会暴露给公网或局域网中的其他设备。
+- **手机副屏默认关闭，仅限受信任家庭 Wi-Fi**：手机遥控器需要你主动开启并通过短期有效的二维码 / 6 位配对码连接，且没有任何修改 `mpv.conf` 或安装插件的权限。由于局域网连接使用明文 HTTP，**请仅在受信任的家庭或私有 Wi-Fi 下开启**，切勿在公共或不信任网络中使用。
+- **端到端签名与校验和验证**：官方插件索引与所有安装包在解压前都会在本机强制完成数字签名与文件校验，防止下载途中被篡改。
+- **插件在 `mpv` 内直接运行（无系统级沙盒）**：与手动向原版 `mpv` 放脚本一致，插件会以你当前的系统用户权限运行，没有操作系统沙盒隔离。验签能确保包体完整与来源可信，但无法替代沙盒——安装插件（尤其是第三方插件）前请留意其能力徽章与来源信息。
+- **可选 `uvu-anime` 在线弹幕中转（`cfdanban`）透明说明**：
+  - Bangumi 单集评论与长评默认直连官方接口，本地 `.xml` 弹幕完全离线可用。
+  - 仅在开启在线弹弹play 弹幕时，正式发行版默认会经由开源、只读的 `cfdanban` 中转接口请求，目的仅仅是避免将弹弹play `AppSecret` 写进客户端程序。
+  - 请求仅发送匹配剧集所必需的文件前 16 MiB 哈希、文件名与文件大小——**无需账号、无追踪、不落库存储**。
+  - 公共中转运行于 Cloudflare Workers 免费额度（无 SLA 保证）；你随时可以一键关闭，改填自己的弹弹play 凭证、自建 `cfdanban`，或纯用离线 `.xml` 弹幕。
+
+---
+
+<details>
+<summary><strong>Technical Threat Model & Security Architecture / 技术安全边界与威胁模型</strong></summary>
 
 `mpvhub` is designed as a local companion control center and signed package manager for upstream `mpv`:
 
@@ -40,3 +71,5 @@ Please **do not** open a public GitHub Issue for security vulnerabilities.
 5. **Zero Core Telemetry & Optional `uvu-anime` Read-Only Relay (`cfdanban`)**
    - `mpvhub` core performs **zero telemetry** and makes no outbound network requests beyond user-initiated plugin store / update checks.
    - The optional first-party plugin `uvu-anime` connects directly to official Bangumi APIs (`OFFICIAL` preset) and `lain.bgm.tv` images by default, and supports fully offline `.xml` danmaku. For online Dandanplay danmaku, release builds may connect to an open-source read-only `cfdanban` Cloudflare Workers relay strictly to keep the Dandanplay `AppSecret` out of client binaries (zero obfuscation, honest `mpvhub-uvu-anime/<ver>` UA). Only the 16 MiB prefix MD5 hash, filename, and file size needed for episode matching are transmitted—no accounts, tracking, or server-side storage. The shared relay runs on Cloudflare Workers free quota (no SLA); users can disable it in one click, supply their own Dandanplay credentials, use local `.xml`, or self-host `cfdanban` at any time.
+
+</details>

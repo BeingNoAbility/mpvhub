@@ -29,9 +29,9 @@
 ## 常见疑问：`mpvhub` 和现有方案有什么不同？
 
 - **vs. IINA / mpv.net / Celluloid 等魔改套壳播放器**：`mpvhub` 绝不魔改或替换上游 `mpv`，你可以随时享受原版 `mpv` 的最新特性，仅在旁路提供可视化配置、插件商店与手机副屏。
-- **vs. 手写 `mpv.conf` / Dotfiles（GNU Stow / Nix / chezmoi）**：仅在 `mpv.conf` 挂载 1 行带 `[default]` 作用域复位的 `include="~~/.mpvhub/managed.mpv.conf"`，完整保留手写注释、自定义 Profile 与符号链接；落盘前经真实 `mpv` Dry-run 校验，并自动留存 30 份回滚快照。
-- **vs. 手动去 GitHub 找 `uosc` / `Anime4K` 拼装**：全部 32 款资产经 Ed25519 数字签名与 SHA-256 校验；着色器按 5 阶段确定性管线排序且支持多档预设 + 一键关闭（如 Anime4K 模式 A/B/C/关闭）；虚拟槽位自动防止双界面冲突，默认热键经 CI 零冲突门禁验证。
-- **vs. Electron 桌面控制面板**：单文件零外部 Go 依赖二进制 + `< 80 KiB` gzip 内嵌 Preact 界面，启动快、体积小，卸载零残留。
+- **vs. 手写 `mpv.conf` / Dotfiles（GNU Stow / Nix / chezmoi）**：只在 `mpv.conf` 中添加一行独立托管引入（自动与你原有的自定义 Profile 隔离），完整保留手写注释、排版与符号链接；保存前经本机真实 `mpv` 校验，并自动留存 30 份回滚快照。
+- **vs. 手动去 GitHub 找 `uosc` / `Anime4K` 拼装**：全部 32 款资产均经过加密数字签名与文件校验；画质着色器自动按正确顺序串联，支持多档预设与一键关闭（如 Anime4K 模式 A/B/C/关闭）；同类界面插件自动安全替换互不打架，默认快捷键也经过零冲突校验。
+- **vs. Electron 桌面控制面板**：单文件轻量原生程序 + 极简内嵌网页界面（`< 80 KiB` gzip），启动快、内存省，卸载零残留。
 
 ---
 
@@ -41,7 +41,7 @@
    - **Windows**（`x64` / `ARM64`）：解压后直接双击 **`mpvhub.exe`**，浏览器会自动打开控制面板，全程无黑框命令行窗口（同目录的 `mpvhub.com` 仅用于终端命令行）。
      - **首次拦截提示（SmartScreen）**：由于开源构建暂未购买商业代码签名证书，Windows 首次运行可能弹出蓝色 SmartScreen 提示——可先对照 `SHA256SUMS.txt` 核验哈希，再点击「**更多信息 → 仍要运行**」即可放行。
      - **还没装 `mpv`？** 也可直接打开 `mpvhub.exe`，欢迎向导内置一键 `winget` 安装或绿色便携版 `mpv` 路径定位。
-     - **国内网络加速提示**：如果下载 `uosc` / 字体包等较大资产较慢，可在左侧「**设置 → 网络与镜像**」填入任意 GitHub 加速镜像——`mpvhub` 本地强制执行端到端 Ed25519 + SHA-256 验签，镜像源无法篡改包体。
+     - **国内网络加速提示**：如果下载 `uosc` / 字体包等较大资产较慢，可在左侧「**设置 → 网络与镜像**」填入任意 GitHub 加速镜像——`mpvhub` 会在本地强制完成端到端数字签名与文件哈希验签，镜像源无法篡改包体。
    - **macOS（Beta）**（`Apple Silicon` / `Intel`）：解压后运行 `./mpvhub`。通过浏览器直接下载时，首次在终端执行一次放行命令即可：
      ```bash
      xattr -dr com.apple.quarantine /path/to/mpvhub
@@ -56,7 +56,7 @@
 
 ## 7 套精选开箱配方（一键套用）
 
-全部配方均通过 6 平台架构与默认热键零冲突校验（Linux 与 Windows 已实机验证，macOS 原生构建为公开 **Beta**）：
+全部配方均已通过 Linux、Windows 与 macOS（`x64` / `ARM64`）跨平台兼容与默认热键零冲突校验（Linux 与 Windows 已实机验证，macOS 原生构建为公开 **Beta**）：
 
 | 精选套装 | 适合场景 | 实际包含插件与优化 |
 | --- | --- | --- |
@@ -76,7 +76,7 @@
 
 | 插件 | 专属说明 | 解决什么问题 |
 | --- | --- | --- |
-| **官方插件总览** | [plugins/README.md](plugins/README.md) | 全部第一方插件索引与 `ext-v1` 极简速览 |
+| **官方插件总览** | [plugins/README.md](plugins/README.md) | 全部 12 款官方插件的中英双语目录与简介 |
 | **`uvu-anime`** | [plugins/uvu-anime/README.md](plugins/uvu-anime/README.md) | Bangumi 单集评论与长评（默认直连官方接口，可选切 `cfdanban` 网关备援）、本地 `.xml` 离线弹幕，以及弹弹play 在线弹幕（支持只读开源 `cfdanban` 中转保护 `AppSecret`、自建网关或填写自有凭证；仅传匹配所需 16 MiB 哈希/文件名，无追踪不落库，公共免费额度无 SLA，可一键关闭）与手机副屏控制 |
 | **`hold-speed`** | [plugins/hold-speed/README.md](plugins/hold-speed/README.md) | 长按临时 2x/3x 倍速快进，松手瞬间恢复原速 |
 | **`smart-pause`** | [plugins/smart-pause/README.md](plugins/smart-pause/README.md) | 窗口最小化自动暂停、切回自动续播（纯听歌时不误打断） |

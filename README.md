@@ -29,9 +29,9 @@ English | [简体中文](./README.zh-CN.md)
 ## Quick FAQ: How Is `mpvhub` Different?
 
 - **vs. IINA / mpv.net / Celluloid (mpv wrappers & forks)**: `mpvhub` never forks or replaces `mpv`. You keep stock upstream `mpv` (and all its latest releases) while getting a visual control center, signed plugin marketplace, and phone remote on the side.
-- **vs. Hand-written `mpv.conf` & Dotfiles (GNU Stow / Nix / chezmoi)**: `mpvhub` mounts a single `include="~~/.mpvhub/managed.mpv.conf"` line with a `[default]` scope reset, preserves comments, custom profiles, and symlinks, runs real `mpv` Dry-run before writing, and keeps 30 automatic rollback snapshots.
-- **vs. Manually installing `uosc` / `Anime4K` / scripts**: Every package is verified with Ed25519 signatures and SHA-256 checksums, shaders are ordered across a deterministic 5-stage pipeline with one-click preset switching (`Mode A/B/C` + `Off`), virtual slots prevent dual-OSC clashes, and default hotkeys are CI-checked for zero conflicts.
-- **vs. Electron desktop wrappers**: `mpvhub` is a single zero-dependency Go binary with an embedded `< 80 KiB` gzip Preact UI — fast startup, tiny footprint, and zero leftover files when removed.
+- **vs. Hand-written `mpv.conf` & Dotfiles (GNU Stow / Nix / chezmoi)**: `mpvhub` adds just one managed include line to your `mpv.conf` (safely isolated from your custom profiles), preserves comments, formatting, and symlinks, tests changes with real `mpv` before saving, and keeps 30 automatic rollback snapshots.
+- **vs. Manually installing `uosc` / `Anime4K` / scripts**: Every download is cryptographically signed and checksum-verified, shaders are stacked in the right order automatically with one-click preset switching (`Mode A/B/C` + `Off`), conflicting UI bars swap cleanly without clashing, and default hotkeys are checked automatically for zero conflicts.
+- **vs. Electron desktop wrappers**: `mpvhub` is a single lightweight native binary with a tiny built-in web UI (`< 80 KiB` gzip) — instant startup, minimal footprint, and zero leftover files when removed.
 
 ---
 
@@ -55,28 +55,28 @@ English | [简体中文](./README.zh-CN.md)
 
 ## Curated Starter Packs
 
-Apply a complete, hotkey-conflict-free setup in one click (schema- and hotkey-checked for all 6 targets; runtime-verified on Linux & Windows, native macOS builds in **Beta**):
+Apply a complete, hotkey-conflict-free setup in one click (checked for compatibility and zero hotkey conflicts across Linux, Windows, and macOS on `x64` & `ARM64`; runtime-verified on Linux & Windows, with native macOS builds in **Beta**):
 
 | Starter Pack | Best For | Included Plugins & Highlights |
 | --- | --- | --- |
-| **mpvhub Official Essentials** | Everyday first-party starter | `hold-speed`, `night-audio`, `chapter-skip`, `sub-pause`, `sharpen-lite`, `file-remote`, `bookmarks` (zero third-party deps) |
+| **mpvhub Official Essentials** | Everyday first-party starter | `hold-speed`, `night-audio`, `chapter-skip`, `sub-pause`, `sharpen-lite`, `file-remote`, `bookmarks` (official plugins only) |
 | **Minimal Modern** | Clean, all-purpose upgrade | `uosc` modern UI, `thumbfast` thumbnails, `autoload`, `memo` watch history, `hold-speed`, `smart-pause`, `stream-reload` |
 | **Anime 4K + Danmaku** | Anime fans | `uosc`, `thumbfast`, `autoload`, `Anime4K` (preset switching), `uvu-anime` (Bangumi comments + danmaku), `hold-speed`, `chapter-skip` + debanding |
 | **Cinema HDR** | 4K HDR movies & big screens | `uosc`, `thumbfast`, `SSimSuperRes`, `KrigBilateral`, `auto-crop` (21:9), `night-audio`, `stream-reload` + HDR tone mapping & large cache |
 | **Language Listening & Shadowing** | Studying with subtitles | `uosc`, `sub-pause` (auto-pause / replay / blind peek), `bookmarks` (A-B loop), `hold-speed` |
 | **Late-Night Cozy Bedside** | Dorms & bedtime viewing | `ModernZ` bar, `thumbfast`, `night-audio`, `sleep-timer` (gentle fade-out), `file-remote`, `smart-pause` |
-| **Low-Power Laptop** | Battery-first on the go | `ModernZ` bar, `thumbfast`, `autoload`, `smart-pause`, `sleep-timer`, `night-audio` + low-power hwdec defaults |
+| **Low-Power Laptop** | Battery-first on the go | `ModernZ` bar, `thumbfast`, `autoload`, `smart-pause`, `sleep-timer`, `night-audio` + low-power hardware decoding defaults |
 
 ---
 
 ## Official Plugins
 
-All 12 first-party plugins are maintained independently under [`plugins/`](plugins/README.md) *(Chinese)*, each with its own guide, license, and zero default hotkey conflicts:
+All 12 first-party plugins are maintained independently under [`plugins/`](plugins/README.md), each with its own guide, license, and zero default hotkey conflicts:
 
 | Plugin | Guide | What It Does |
 | --- | --- | --- |
-| **All Official Plugins** | [plugins/README.md](plugins/README.md) *(Chinese)* | Full index of first-party plugins & quick `ext-v1` overview |
-| **`uvu-anime`** | [plugins/uvu-anime/README.md](plugins/uvu-anime/README.md) *(Chinese)* | Bangumi episode comments & reviews (direct official API by default, optional `cfdanban` gateway fallback), offline `.xml` danmaku, and Dandanplay online danmaku (via read-only `cfdanban` relay, self-hosted gateway, or your own API credentials; no tracking/storage, no SLA on shared free tier) with phone remote controls |
+| **All Official Plugins** | [plugins/README.md](plugins/README.md) | Full bilingual directory of all 12 official plugins |
+| **`uvu-anime`** | [plugins/uvu-anime/README.md](plugins/uvu-anime/README.md) | Bangumi episode comments & reviews (direct official API by default, optional `cfdanban` gateway fallback), offline `.xml` danmaku, and Dandanplay online danmaku (via read-only `cfdanban` relay, self-hosted gateway, or your own API credentials; no tracking/storage, no SLA on shared free tier) with phone remote controls |
 | **`hold-speed`** | [plugins/hold-speed/README.md](plugins/hold-speed/README.md) | Hold a key for temporary 2×/3× fast-forward, release to return to normal speed |
 | **`smart-pause`** | [plugins/smart-pause/README.md](plugins/smart-pause/README.md) | Automatically pauses when minimized and resumes when restored (skips audio-only playback) |
 | **`stream-reload`** | [plugins/stream-reload/README.md](plugins/stream-reload/README.md) | Automatically reconnects stalled NAS / WebDAV / online streams and resumes at the same spot |
