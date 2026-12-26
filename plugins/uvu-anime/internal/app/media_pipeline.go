@@ -550,6 +550,17 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, cfg 
 		ensureCacheKey()
 	}
 
+	var dandanTerminalErr error
+	recordDandanErr := func(err error) bool {
+		if dandan.IsTerminalAvailabilityError(err) {
+			if dandanTerminalErr == nil {
+				dandanTerminalErr = err
+			}
+			return true
+		}
+		return false
+	}
+
 	// 2) Persisted manual / auto per-episode danmaku cache
 	if len(entries) == 0 && svc.cache != nil {
 		manual, ok := svc.cache.LoadManualDanmaku(cacheKey)
@@ -568,12 +579,14 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, cfg 
 				} else {
 					matchMethod = "MANUAL"
 				}
+			} else {
+				recordDandanErr(err)
 			}
 		}
 	}
 
 	// 2.5) FolderDanmakuBinding propagation (safe guarded folder-level danmaku reuse)
-	if len(entries) == 0 && svc.cache != nil && folderCacheKey != "" {
+	if len(entries) == 0 && dandanTerminalErr == nil && svc.cache != nil && folderCacheKey != "" {
 		if fb, ok := svc.cache.LoadFolderDanmaku(folderCacheKey); ok && bangumi.ShouldUseFolderDanmakuBinding(fb, &signals) {
 			if bgmAnime, err := svc.dandan.Bangumi(ctx, fb.AnimeID); err == nil && bgmAnime != nil {
 				eps := make([]match.Episode, len(bgmAnime.Episodes))
@@ -594,14 +607,18 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, cfg 
 						} else {
 							matchMethod = "DANDANPLAY_DATABASE"
 						}
+					} else {
+						recordDandanErr(cerr)
 					}
 				}
+			} else if err != nil {
+				recordDandanErr(err)
 			}
 		}
 	}
 
 	// 3) Dandanplay v2 Hash match (including safe disambiguation of !isMatched candidates)
-	if len(entries) == 0 && fileHash != "" {
+	if len(entries) == 0 && dandanTerminalErr == nil && fileHash != "" {
 		if mr, err := svc.dandan.Match(ctx, fileName, fileHash, fileSize); err == nil && len(mr.Matches) > 0 {
 			var best *dandan.MatchResult
 			if mr.IsMatched {
@@ -649,12 +666,19 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, cfg 
 							Manual:          false,
 						}, bangumi.DefaultAutoCacheTTL)
 					}
+				} else {
+					recordDandanErr(cerr)
 				}
 			}
+		} else if err != nil {
+			recordDandanErr(err)
 		}
 	}
 
 	searchDandanByKeywords := func(keywords []string, targetBangumiSubjectID int64) {
+		if dandanTerminalErr != nil {
+			return
+		}
 		// If targetBangumiSubjectID is provided, first attempt exact bangumiId bridge across searchAnime results
 		if targetBangumiSubjectID > 0 {
 			for _, kw := range keywords {
@@ -662,7 +686,13 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, cfg 
 					continue
 				}
 				animes, err := svc.dandan.SearchAnime(ctx, kw)
-				if err != nil || len(animes) == 0 {
+				if err != nil {
+					if recordDandanErr(err) {
+						return
+					}
+					continue
+				}
+				if len(animes) == 0 {
 					continue
 				}
 				var bridged []dandan.AnimeSummary
@@ -688,8 +718,12 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, cfg 
 								dandanBangumiURL = bgmAnime.BangumiURL
 								matchMethod = "BANGUMI_DATABASE"
 								return
+							} else if recordDandanErr(cerr) {
+								return
 							}
 						}
+					} else if recordDandanErr(berr) {
+						return
 					}
 				}
 			}
@@ -699,7 +733,13 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, cfg 
 				continue
 			}
 			animes, err := svc.dandan.SearchAnime(ctx, kw)
-			if err != nil || len(animes) == 0 {
+			if err != nil {
+				if recordDandanErr(err) {
+					return
+				}
+				continue
+			}
+			if len(animes) == 0 {
 				continue
 			}
 			converted := make([]match.Anime, len(animes))
@@ -711,7 +751,13 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, cfg 
 				continue
 			}
 			bgmAnime, err := svc.dandan.Bangumi(ctx, sel.Anime.AnimeID)
-			if err != nil || bgmAnime == nil {
+			if err != nil {
+				if recordDandanErr(err) {
+					return
+				}
+				continue
+			}
+			if bgmAnime == nil {
 				continue
 			}
 			eps := make([]match.Episode, len(bgmAnime.Episodes))
@@ -729,13 +775,15 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, cfg 
 					dandanBangumiURL = bgmAnime.BangumiURL
 					matchMethod = "FILENAME_SEARCH"
 					return
+				} else if recordDandanErr(cerr) {
+					return
 				}
 			}
 		}
 	}
 
 	// 4) Multi-query MediaIdentitySignals filename search fallback
-	if len(entries) == 0 {
+	if len(entries) == 0 && dandanTerminalErr == nil {
 		kws := append([]string{}, signals.QueryCandidates...)
 		if fallback := extract.CleanSearchKeyword(fileName); fallback != "" {
 			kws = append(kws, fallback)
@@ -787,7 +835,7 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, cfg 
 		})
 
 		// Reverse rescue: Bangumi subjectId exact bridge first, then official title fallback
-		if len(entries) == 0 && attrib.SubjectID != nil && !attrib.Conflict && strings.TrimSpace(attrib.SubjectTitle) != "" {
+		if len(entries) == 0 && dandanTerminalErr == nil && attrib.SubjectID != nil && !attrib.Conflict && strings.TrimSpace(attrib.SubjectTitle) != "" {
 			searchDandanByKeywords([]string{attrib.SubjectTitle}, *attrib.SubjectID)
 			if len(entries) > 0 {
 				pushDanmakuNow(cacheKey)
@@ -826,11 +874,24 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, cfg 
 
 	// Lightweight shortcut discovery OSD hint when auto-match finds no danmaku
 	if len(entries) == 0 && ctx.Err() == nil {
+		toastMsg := "未自动匹配到弹幕 · 按 M 手动匹配 / C 评论 / D 开关"
+		if dandanTerminalErr != nil {
+			zh := true
+			if rawLoc, lerr := e.ipc.GetPropertyRaw(ctx, "user-data/mpvhub-locale"); lerr == nil {
+				var loc string
+				if json.Unmarshal(rawLoc, &loc) == nil && loc != "" && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(loc)), "zh") {
+					zh = false
+				}
+			}
+			if friendly, ok := dandan.FormatUserError(dandanTerminalErr, zh); ok {
+				toastMsg = friendly
+			}
+		}
 		e.sendAsync(ctx, asyncMsg{
 			gen: gen,
 			fn: func() {
 				if e.manualDanmakuEpoch == startDmEpoch && len(e.entries) == 0 {
-					e.showToast(runCtx, "未自动匹配到弹幕 · 按 M 手动匹配 / C 评论 / D 开关")
+					e.showToast(runCtx, toastMsg)
 				}
 			},
 		})

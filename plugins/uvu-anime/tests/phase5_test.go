@@ -895,6 +895,9 @@ func TestDandanGateway401And429NoRetryAndBilingualUserError(t *testing.T) {
 			if hits != 1 {
 				t.Fatalf("HTTP %d must fail fast with 0 retries (hits=1), got %d", status, hits)
 			}
+			if !dandan.IsTerminalAvailabilityError(err) {
+				t.Fatalf("expected HTTP %d to be treated as terminal availability error", status)
+			}
 			zhMsg, okZh := dandan.FormatUserError(err, true)
 			enMsg, okEn := dandan.FormatUserError(err, false)
 			if !okZh || !okEn || zhMsg == "" || enMsg == "" || zhMsg == enMsg {
@@ -903,6 +906,88 @@ func TestDandanGateway401And429NoRetryAndBilingualUserError(t *testing.T) {
 			if status == http.StatusUnauthorized && (!strings.Contains(zhMsg, "uvu-anime") || !strings.Contains(enMsg, "uvu-anime")) {
 				t.Fatalf("expected built-in 401 message to guide uvu-anime upgrade: zh=%q en=%q", zhMsg, enMsg)
 			}
+			if status == http.StatusServiceUnavailable && (!strings.Contains(zhMsg, "自有凭证") || !strings.Contains(enMsg, "own credentials")) {
+				t.Fatalf("expected 503 message to guide disabling proxy / own credentials: zh=%q en=%q", zhMsg, enMsg)
+			}
 		})
+	}
+}
+
+func TestMediaPipelineShortCircuitsOnDandan503(t *testing.T) {
+	td := t.TempDir()
+	animeDir := filepath.Join(td, "Anime", "葬送的芙莉莲")
+	if err := os.MkdirAll(animeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	videoPath := filepath.Join(animeDir, "[LoliHouse] Sousou no Frieren - 01 [WebRip 1080p].mkv")
+	if err := os.WriteFile(videoPath, []byte("frieren-ep1-dummy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var dandanHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/dandan/"):
+			mu.Lock()
+			dandanHits++
+			mu.Unlock()
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"code":"dandanplay_not_configured","message":"missing credentials"}}`))
+		case r.URL.Path == "/v0/search/subjects":
+			_, _ = w.Write([]byte(`{"data":[{"id":400602,"type":2,"name":"Sousou no Frieren","name_cn":"葬送的芙莉莲","platform":"TV","rating":{"total":9000}}]}`))
+		case r.URL.Path == "/v0/episodes":
+			_, _ = w.Write([]byte(`{"data":[{"id":1227087,"subject_id":400602,"type":0,"ep":1,"sort":1,"name":"Ep1"}],"total":1}`))
+		case r.URL.Path == "/p1/episodes/1227087/comments":
+			_, _ = w.Write([]byte(`[{"id":1,"content":"神回","createdAt":1700000000,"user":{"nickname":"Tester"}}]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	origBase, origKey := security.OfficialGatewayBaseURL, security.OfficialGatewayAPIKey
+	security.OfficialGatewayBaseURL = srv.URL
+	security.OfficialGatewayAPIKey = "test-gw-key"
+	defer func() {
+		security.OfficialGatewayBaseURL = origBase
+		security.OfficialGatewayAPIKey = origKey
+	}()
+
+	sockPath := filepath.Join(td, "mpv.sock")
+	mpvMock := newMockMpvServer(t, sockPath, videoPath)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client, err := mpvipc.Connect(ctx, sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.DebugState = true
+	cfg.CacheDir = filepath.Join(td, "cache")
+	cfg.DanmakuAllowInsecureHTTP = true
+	cfg.BangumiSourcePreset = "OFFICIAL"
+	cfg.BangumiOfficialBaseURL = srv.URL
+	cfg.BangumiNextBaseURL = srv.URL + "/p1"
+	cfg.BangumiCommentsEnabled = true
+
+	eng := app.NewEngine(cfg, client)
+	go func() { _ = eng.Run(ctx) }()
+
+	// Wait for Bangumi attribution to complete (proving the full pipeline finished, including reverse-rescue guard)
+	_ = waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.BangumiSubjectID == 400602 && s.BangumiEpisodeID == 1227087
+	})
+	time.Sleep(150 * time.Millisecond)
+
+	mu.Lock()
+	gotHits := dandanHits
+	mu.Unlock()
+	if gotHits != 1 {
+		t.Fatalf("expected pipeline to short-circuit after first 503 (dandanHits=1), got %d", gotHits)
 	}
 }

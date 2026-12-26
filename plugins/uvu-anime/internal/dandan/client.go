@@ -58,6 +58,26 @@ func CredentialsRequiredMessage(zh bool) string {
 	return "Online danmaku requires Dandanplay AppID/AppSecret or a cfdanban proxy in mpvhub Studio (local .xml danmaku and Bangumi comments work out of the box)"
 }
 
+// IsTerminalAvailabilityError reports whether err indicates missing credentials,
+// rejected auth, rate limiting, or an unconfigured/unavailable gateway (HTTP 401/403/429/503),
+// meaning further DanDanPlay requests for the same playback item should short-circuit immediately.
+func IsTerminalAvailabilityError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrDandanplayCredentialsRequired) {
+		return true
+	}
+	var gerr *GatewayHTTPError
+	if errors.As(err, &gerr) {
+		switch gerr.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests, http.StatusServiceUnavailable:
+			return true
+		}
+	}
+	return false
+}
+
 // FormatUserError translates credential or gateway HTTP errors (401/403/429/503) into clear bilingual guidance.
 func FormatUserError(err error, zh bool) (string, bool) {
 	if err == nil {
@@ -94,9 +114,9 @@ func FormatUserError(err error, zh bool) (string, bool) {
 	case http.StatusServiceUnavailable:
 		if gerr.UseProxy {
 			if zh {
-				return "弹幕网关服务端尚未配置弹弹play AppID/AppSecret 或暂时不可用（本地 .xml 弹幕与 Bangumi 评论不受影响）", true
+				return "弹幕网关尚未配置弹弹play AppID/AppSecret 或暂不可用：可在 mpvhub 控制中心关闭代理改填自有凭证/自建网关（本地 .xml 弹幕与 Bangumi 评论不受影响）", true
 			}
-			return "Danmaku gateway is missing upstream AppID/AppSecret or temporarily unavailable (local .xml and Bangumi comments still work)", true
+			return "Danmaku gateway is missing upstream AppID/AppSecret or temporarily unavailable: disable proxy in mpvhub Studio to use your own credentials or self-hosted gateway (local .xml and Bangumi comments still work)", true
 		}
 	}
 	return gerr.Error(), false
