@@ -90,10 +90,11 @@ jobs:
           OFFICIAL_PRIVKEY_HEX: ${{ secrets.MPVHUB_REGISTRY_PRIVKEY }}
           OFFICIAL_INDEX_SERIAL: ${{ vars.MPVHUB_REGISTRY_SERIAL }}
           # Optional uvu-anime official cfdanban gateway injection slots (all empty by default).
+          # Accept URLs from either Variables (vars.*) or Secrets (secrets.*) for convenience.
           # DanDanPlay AppID/AppSecret live strictly inside Cloudflare Workers Secrets — NEVER embedded in binaries.
-          UVU_GATEWAY_BASE_URL: ${{ vars.UVU_GATEWAY_BASE_URL }}
-          UVU_DANDANPLAY_PROXY_URL: ${{ vars.UVU_DANDANPLAY_PROXY_URL }}
-          UVU_BANGUMI_GATEWAY_URL: ${{ vars.UVU_BANGUMI_GATEWAY_URL }}
+          UVU_GATEWAY_BASE_URL: ${{ vars.UVU_GATEWAY_BASE_URL || secrets.UVU_GATEWAY_BASE_URL }}
+          UVU_DANDANPLAY_PROXY_URL: ${{ vars.UVU_DANDANPLAY_PROXY_URL || secrets.UVU_DANDANPLAY_PROXY_URL }}
+          UVU_BANGUMI_GATEWAY_URL: ${{ vars.UVU_BANGUMI_GATEWAY_URL || secrets.UVU_BANGUMI_GATEWAY_URL }}
           UVU_GATEWAY_API_KEY: ${{ secrets.UVU_GATEWAY_API_KEY }}
         run: |
           set -euo pipefail
@@ -133,12 +134,17 @@ jobs:
           fi
           UVU_SEC_PKG="github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/security"
           UVU_PLUGIN_VER="$(awk '/^version:/{print $2; exit}' plugins/uvu-anime/manifest.yaml | tr -d '[:space:]')"
+          UVU_GW_BASE="$(printf '%s' "${UVU_GATEWAY_BASE_URL:-}" | tr -d '[:space:]')"
+          UVU_DD_PROXY="$(printf '%s' "${UVU_DANDANPLAY_PROXY_URL:-}" | tr -d '[:space:]')"
+          UVU_BGM_GW="$(printf '%s' "${UVU_BANGUMI_GATEWAY_URL:-}" | tr -d '[:space:]')"
+          UVU_GW_KEY="$(printf '%s' "${UVU_GATEWAY_API_KEY:-}" | tr -d '[:space:]')"
+          echo "uvu-anime gateway slots configured: base=$([[ -n "$UVU_GW_BASE" ]] && echo yes || echo no) dandan=$([[ -n "$UVU_DD_PROXY" ]] && echo yes || echo no) bgm=$([[ -n "$UVU_BGM_GW" ]] && echo yes || echo no) apiKey=$([[ -n "$UVU_GW_KEY" ]] && echo yes || echo no)"
           UVU_EXTRA_LDFLAGS=""
           [[ -n "${UVU_PLUGIN_VER:-}" ]] && UVU_EXTRA_LDFLAGS="${UVU_EXTRA_LDFLAGS} -X ${UVU_SEC_PKG}.OfficialPluginVersion=${UVU_PLUGIN_VER}"
-          [[ -n "${UVU_GATEWAY_BASE_URL:-}" ]] && UVU_EXTRA_LDFLAGS="${UVU_EXTRA_LDFLAGS} -X ${UVU_SEC_PKG}.OfficialGatewayBaseURL=${UVU_GATEWAY_BASE_URL}"
-          [[ -n "${UVU_DANDANPLAY_PROXY_URL:-}" ]] && UVU_EXTRA_LDFLAGS="${UVU_EXTRA_LDFLAGS} -X ${UVU_SEC_PKG}.OfficialDandanplayProxyURL=${UVU_DANDANPLAY_PROXY_URL}"
-          [[ -n "${UVU_BANGUMI_GATEWAY_URL:-}" ]] && UVU_EXTRA_LDFLAGS="${UVU_EXTRA_LDFLAGS} -X ${UVU_SEC_PKG}.OfficialBangumiGatewayURL=${UVU_BANGUMI_GATEWAY_URL}"
-          [[ -n "${UVU_GATEWAY_API_KEY:-}" ]] && UVU_EXTRA_LDFLAGS="${UVU_EXTRA_LDFLAGS} -X ${UVU_SEC_PKG}.OfficialGatewayAPIKey=${UVU_GATEWAY_API_KEY}"
+          [[ -n "${UVU_GW_BASE:-}" ]] && UVU_EXTRA_LDFLAGS="${UVU_EXTRA_LDFLAGS} -X ${UVU_SEC_PKG}.OfficialGatewayBaseURL=${UVU_GW_BASE}"
+          [[ -n "${UVU_DD_PROXY:-}" ]] && UVU_EXTRA_LDFLAGS="${UVU_EXTRA_LDFLAGS} -X ${UVU_SEC_PKG}.OfficialDandanplayProxyURL=${UVU_DD_PROXY}"
+          [[ -n "${UVU_BGM_GW:-}" ]] && UVU_EXTRA_LDFLAGS="${UVU_EXTRA_LDFLAGS} -X ${UVU_SEC_PKG}.OfficialBangumiGatewayURL=${UVU_BGM_GW}"
+          [[ -n "${UVU_GW_KEY:-}" ]] && UVU_EXTRA_LDFLAGS="${UVU_EXTRA_LDFLAGS} -X ${UVU_SEC_PKG}.OfficialGatewayAPIKey=${UVU_GW_KEY}"
 
           build_target() {
             local goos="$1"
@@ -202,6 +208,10 @@ jobs:
               > "dist/meta/mpvhub-bookmarks-registry-${RELEASE_TAG}-${label}.meta.json"
           }
           build_target linux amd64 linux-amd64
+          if [[ -n "${UVU_GW_BASE:-}" || -n "${UVU_DD_PROXY:-}" ]]; then
+            dist/pkg-uvu-anime-linux-amd64/uvu/uvu-anime --dump-canonical-settings | grep -q '"useProxy": true' || { echo "ERROR: expected built-in cfdanban proxy useProxy=true in uvu-anime binary" >&2; exit 1; }
+            echo "PASS: verified built-in cfdanban proxy enabled (useProxy=true) in compiled uvu-anime binary"
+          fi
           build_target linux arm64 linux-arm64
           build_target darwin amd64 darwin-amd64
           build_target darwin arm64 darwin-arm64
