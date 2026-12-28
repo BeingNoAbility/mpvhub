@@ -55,6 +55,7 @@ mpvhub ext-serve \
      ```
      （可选附带 `"startedAt": <unix-ms>` 覆盖宿主生成的 `MPVHUB_STARTED_AT`）。
   3. `ext-serve` 调用 `GET /ext/v1/health` 验证身份（`instanceId`、`startedAt`）与 `extensions[]` 合法后，原子落盘 `0600` 注册文件 `<runtimeDir>/instances/<instanceId>.json`。
+- **离线管理模式（`MPVHUB_EXT_MODE=admin-only`，可选）**：若包清单声明了 `extension.adminEntry: { kind: "binary" | "python", path: "scripts/..." }`（无 `args`），用户未启动 `mpv` 而在 Studio 点击该插件设置时，Studio 经 4 重安全校验（已启用、归属 `lp.Files`、`EvalSymlinks` 位于 `scripts/` 内、非 `local-dev` 校验 SHA-256）后按需拉起子进程并传入 `MPVHUB_EXT_MODE=admin-only` 与 `--admin-only`（Python 强制 `-I -B`）。离线模式复用同一套 `MPVHUB_EXT_SECRET` + `MPVHUB_EXT_READY_FILE` 握手与 `/ext/v1/health` + `/ext/v1/admin/{schema,validate,reload,action}` 路由，**绝不写入 `instances/<id>.json`**、物理禁用 `/tune` 与全部 Companion 路由、由宿主按 LRU 上限与空闲时间自动回收，并在升级/停用/卸载或切换配置目录前强制回收。
   4. `ext-serve` 统一托管跨平台 **`mpv` IPC 冷启动重试（5s）+ 长连接 EOF 监听 + 父进程存活兜底**；Lua 桥拉起 `ext-serve` 时应使用 `detach = true`（让 `mpv` 退出时不强杀守护器，由 `ext-serve` 有序删注册文件并回收子进程树）；即便遭遇强杀，Linux 通过 `Pdeathsig: SIGTERM`、Windows 通过 Job Object（`KILL_ON_JOB_CLOSE`）、macOS 通过进程组与 `stdin` 管道 EOF 彻底杜绝僵尸进程。
 
 ---

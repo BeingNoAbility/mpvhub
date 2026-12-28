@@ -33,6 +33,13 @@ interface ExtSchemaResp {
   displayName: string;
   configFile?: string;
   configMode?: string;
+  offlineMode?: boolean;
+  capabilities?: {
+    adminSchema?: boolean;
+    adminTune?: boolean;
+    adminSave?: boolean;
+    adminAction?: boolean;
+  };
   statusItems?: StatusItemSpec[];
   actions?: ActionSpec[];
   values: Record<string, unknown>;
@@ -55,11 +62,21 @@ export interface ExtEventSignal {
 export default function ExtPanel({
   instanceId,
   ext,
+  mode = 'live',
+  embedded = false,
+  liveAvailable = false,
   extEvent,
+  onOpenBridgeSettings,
+  onSwitchToLive,
 }: {
   instanceId: string;
   ext: ExtensionDecl;
+  mode?: 'live' | 'offline';
+  embedded?: boolean;
+  liveAvailable?: boolean;
   extEvent?: ExtEventSignal | null;
+  onOpenBridgeSettings?: () => void;
+  onSwitchToLive?: () => void;
 }) {
   const { locale, t } = useI18n();
   const { isPro } = useUiMode();
@@ -75,11 +92,15 @@ export default function ExtPanel({
   const [saving, setSaving] = useState(false);
   const [runningAction, setRunningAction] = useState<string>('');
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [loadErrCode, setLoadErrCode] = useState<string>('');
   const [conflict, setConflict] = useState<CASConflictPayload | null>(null);
 
-  const canTune = Boolean(ext.capabilities?.adminTune);
-  const canSave = Boolean(ext.capabilities?.adminSave && ext.configFile);
-  const canAction = Boolean(ext.capabilities?.adminAction);
+  const isOffline = mode === 'offline' || instanceId === 'offline';
+  const effCaps = schema?.capabilities || ext.capabilities;
+  const effConfigFile = schema?.configFile || ext.configFile;
+  const canTune = !isOffline && Boolean(effCaps?.adminTune);
+  const canSave = Boolean(effCaps?.adminSave && effConfigFile);
+  const canAction = Boolean(effCaps?.adminAction);
 
   const secretKeys = useMemo(() => {
     const s = new Set<string>(Object.keys(schema?.secretState || {}));
@@ -99,8 +120,11 @@ export default function ExtPanel({
   const pendingPatchRef = useRef<Record<string, unknown>>({});
   const throttleTimerRef = useRef<number | null>(null);
   const inFlightRef = useRef(false);
+  const loadReqSeqRef = useRef(0);
 
-  const basePath = `/api/admin/ext/${encodeURIComponent(instanceId)}/${ext.pluginId}`;
+  const basePath = isOffline
+    ? `/api/admin/ext/offline/${ext.pluginId}`
+    : `/api/admin/ext/${encodeURIComponent(instanceId)}/${ext.pluginId}`;
 
   const hydrateFromSchema = (data: ExtSchemaResp) => {
     const nextVals: Record<string, unknown> = { ...(data.values || {}) };
@@ -117,36 +141,79 @@ export default function ExtPanel({
     setRev(data.fileRevision);
   };
 
-  const loadSchema = async () => {
-    setLoading(true);
-    setMsg(null);
-    setConflict(null);
-    try {
-      const data = await adminGet<ExtSchemaResp>(`${basePath}/schema`);
-      hydrateFromSchema(data);
-    } catch (e) {
-      setMsg({ kind: 'err', text: t('ext.loadErr', { msg: (e as Error).message }) });
-    } finally {
-      setLoading(false);
+  const formatOfflineLoadError = (code: string, rawMsg: string): string => {
+    switch (code) {
+      case 'offline_unsupported':
+        return t('ext.offlineErrUnsupported');
+      case 'package_disabled':
+        return t('ext.offlineErrDisabled');
+      case 'missing_runtime':
+        return t('ext.offlineErrMissingPython');
+      case 'hash_mismatch':
+        return t('ext.offlineErrHashMismatch');
+      case 'quarantine_blocked':
+        return t('ext.offlineErrQuarantine');
+      case 'start_timeout':
+        return t('ext.offlineErrTimeout');
+      case 'package_busy':
+        return t('ext.offlineErrBusy');
+      default:
+        return t('ext.offlineErrGeneric', { msg: rawMsg });
     }
   };
 
-  // Re-fetch automatically on window/plugin switch OR UI locale change (X-Mpvhub-Locale)
+  const loadSchema = async () => {
+    const reqSeq = ++loadReqSeqRef.current;
+    setLoading(true);
+    setMsg(null);
+    setLoadErrCode('');
+    setConflict(null);
+    try {
+      const data = await adminGet<ExtSchemaResp>(`${basePath}/schema`);
+      if (reqSeq !== loadReqSeqRef.current) return;
+      hydrateFromSchema(data);
+    } catch (e) {
+      if (reqSeq !== loadReqSeqRef.current) return;
+      const err = e as Error & { body?: { code?: string; error?: string } };
+      const code = err.body?.code || '';
+      setLoadErrCode(code);
+      setSchema(null);
+      if (isOffline) {
+        setMsg({ kind: 'err', text: formatOfflineLoadError(code, err.body?.error || err.message) });
+      } else {
+        setMsg({ kind: 'err', text: t('ext.loadErr', { msg: err.message }) });
+      }
+    } finally {
+      if (reqSeq === loadReqSeqRef.current) {
+        setLoading(false);
+      }
+    }
+  };
+
+  // Re-fetch automatically on window/plugin/mode switch OR UI locale change (X-Mpvhub-Locale)
   useEffect(() => {
     stateRevRef.current = 0;
     void loadSchema();
     return () => {
+      loadReqSeqRef.current++;
       if (throttleTimerRef.current !== null) {
         window.clearTimeout(throttleTimerRef.current);
         throttleTimerRef.current = null;
       }
       pendingPatchRef.current = {};
     };
-  }, [instanceId, ext.pluginId, locale]);
+  }, [instanceId, ext.pluginId, mode, locale]);
+
+  // Auto-upgrade from offline -> live when mpv starts and user has no unsaved edits
+  useEffect(() => {
+    if (isOffline && liveAvailable && !isDirty && onSwitchToLive) {
+      onSwitchToLive();
+    }
+  }, [isOffline, liveAvailable, isDirty]);
 
   // React to multiplexed upstream SSE events (`ext.schema` / `ext.state`)
   useEffect(() => {
-    if (!extEvent) return;
+    if (isOffline || !extEvent) return;
     if (extEvent.windowId !== instanceId || extEvent.pluginId !== ext.pluginId) return;
     if (extEvent.kind === 'schema') {
       if (!isDirty) void loadSchema();
@@ -282,12 +349,22 @@ export default function ExtPanel({
         clearSecrets: clearList.length > 0 ? clearList : undefined,
         expectedRevision: overrideRev ?? rev,
       });
-      const reloadInfo = resp.reloadErrors?.length
-        ? t('ext.reloadWarn', { errs: resp.reloadErrors.join('; ') })
-        : t('ext.reloadOk', { count: resp.reloadedCount ?? 1 });
       await loadSchema();
       setRev(resp.fileRevision);
-      setMsg({ kind: 'ok', text: t('ext.saveOk', { path: resp.path, info: reloadInfo }) });
+      if (isOffline) {
+        const synced = resp.reloadedCount ?? 0;
+        setMsg({
+          kind: 'ok',
+          text: synced > 0
+            ? t('ext.saveOkOfflineReloaded', { path: resp.path, count: synced })
+            : t('ext.saveOkOffline', { path: resp.path }),
+        });
+      } else {
+        const reloadInfo = resp.reloadErrors?.length
+          ? t('ext.reloadWarn', { errs: resp.reloadErrors.join('; ') })
+          : t('ext.reloadOk', { count: resp.reloadedCount ?? 1 });
+        setMsg({ kind: 'ok', text: t('ext.saveOk', { path: resp.path, info: reloadInfo }) });
+      }
     } catch (e) {
       const err = e as Error & {
         status?: number;
@@ -341,35 +418,100 @@ export default function ExtPanel({
     }
   };
 
-  if (loading) return <div class="card muted">{t('ext.loading', { name: ext.displayName })}</div>;
-  if (!schema) return <div class="card banner err">{msg?.text || t('ext.loadEmpty')}</div>;
+  if (loading) {
+    return (
+      <div class={embedded ? 'small muted' : 'card muted'}>
+        {isOffline ? t('ext.offlineLoading', { name: ext.displayName }) : t('ext.loading', { name: ext.displayName })}
+      </div>
+    );
+  }
+  if (!schema) {
+    return (
+      <div class={embedded ? 'banner err stack small' : 'card banner err stack'} style={{ gap: '8px' }}>
+        <div>{msg?.text || t('ext.loadEmpty')}</div>
+        <div class="row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+          {loadErrCode !== 'offline_unsupported' && loadErrCode !== 'package_disabled' && (
+            <button type="button" onClick={() => void loadSchema()}>{t('common.retry')}</button>
+          )}
+          {onOpenBridgeSettings && (
+            <button type="button" class="primary" onClick={onOpenBridgeSettings}>
+              {t('store.tabBridgeAndShortcuts')}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   const hasAnySecret = secretKeys.size > 0 || schema.configMode === '0600';
 
   return (
     <div class="stack">
-      <div class="card stack">
-        <div class="row between">
-          <div>
-            <h2 style={{ margin: '0 0 4px' }}>{schema.displayName}</h2>
-            <div class="small muted">
-              <code>{schema.pluginId}</code>
-              {schema.resolvedConfigPath || schema.configFile
-                ? ` · ${schema.resolvedConfigPath || schema.configFile}`
-                : t('ext.liveOnly')}
-              {hasAnySecret && t('ext.secretProtect')}
-            </div>
+      <div class={embedded ? 'stack' : 'card stack'} style={embedded ? { gap: '10px' } : undefined}>
+        <div class="row between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+          <div class="stack" style={{ gap: '4px' }}>
+            {!embedded && (
+              <div class="row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                <h2 style={{ margin: 0 }}>{schema.displayName}</h2>
+                <span class={isOffline ? 'badge' : 'badge ok'}>
+                  {isOffline ? t('ext.modeOfflineBadge') : t('ext.modeLiveBadge')}
+                </span>
+              </div>
+            )}
+            {embedded && (
+              <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                <span class={isOffline ? 'badge' : 'badge ok'}>
+                  {isOffline ? t('ext.modeOfflineBadge') : t('ext.modeLiveBadge')}
+                </span>
+                {isPro && (
+                  <span class="small muted">
+                    {schema.resolvedConfigPath || schema.configFile || t('ext.liveOnly')}
+                    {hasAnySecret && t('ext.secretProtect')}
+                  </span>
+                )}
+              </div>
+            )}
+            {!embedded && isPro && (
+              <div class="small muted">
+                <code>{schema.pluginId}</code>
+                {schema.resolvedConfigPath || schema.configFile
+                  ? ` · ${schema.resolvedConfigPath || schema.configFile}`
+                  : t('ext.liveOnly')}
+                {hasAnySecret && t('ext.secretProtect')}
+              </div>
+            )}
           </div>
-          <div class="row">
+          <div class="row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            {!embedded && onOpenBridgeSettings && (
+              <div class="seg" role="tablist">
+                <button type="button" class="seg-btn active">
+                  {t('store.tabDetailedSettings')}
+                </button>
+                <button type="button" class="seg-btn" onClick={onOpenBridgeSettings}>
+                  {t('store.tabBridgeAndShortcuts')}
+                </button>
+              </div>
+            )}
             {isDirty && <span class="badge warn">{t('ext.dirty')}</span>}
             <button onClick={() => void resetDraft()} disabled={saving || !isDirty}>{t('ext.resetDraft')}</button>
             {canSave && (
               <button class="primary" onClick={() => void saveConfig()} disabled={saving}>
-                {saving ? t('common.saving') : t('ext.saveBtn')}
+                {saving ? t('common.saving') : (isPro ? t('ext.saveBtn') : t('store.simpleOptSaveBtn'))}
               </button>
             )}
           </div>
         </div>
+
+        {isOffline && liveAvailable && isDirty && onSwitchToLive && (
+          <div class="banner info row between small" style={{ flexWrap: 'wrap', gap: '8px' }}>
+            <span>{t('ext.modeLiveSwitchedBanner')}</span>
+            <button type="button" class="small" onClick={onSwitchToLive}>{t('ext.switchLiveBtn')}</button>
+          </div>
+        )}
+
+        {isOffline && !(liveAvailable && isDirty) && (
+          <div class="small muted">{t('ext.modeOfflineHint')}</div>
+        )}
 
         {schema.schemaVersion && schema.schemaVersion > 1 && (
           <div class="banner small">

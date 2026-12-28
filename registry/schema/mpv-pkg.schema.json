@@ -333,7 +333,36 @@
           "pattern": "^script-opts/[A-Za-z0-9._/-]+$",
           "not": { "pattern": "(^|/)\\.\\.(/|$)" }
         },
-        "configMode": { "type": "string", "enum": ["0600", "0644"] }
+        "configMode": { "type": "string", "enum": ["0600", "0644"] },
+        "adminEntry": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "path"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["binary", "python"] },
+            "path": {
+              "type": "string",
+              "pattern": "^scripts/[A-Za-z0-9._/-]+$",
+              "not": { "pattern": "(^|/)\\.\\.(/|$)" }
+            }
+          },
+          "if": {
+            "properties": { "kind": { "const": "python" } },
+            "required": ["kind"]
+          },
+          "then": {
+            "properties": {
+              "path": { "pattern": "\\.py$" }
+            }
+          },
+          "else": {
+            "properties": {
+              "path": {
+                "not": { "pattern": "\\.([eE][xX][eE]|[sS][hH]|[bB][aA][tT]|[cC][mM][dD]|[pP][sS]1|[vV][bB][sS]|[jJ][sS]|[mM][jJ][sS]|[lL][uU][aA]|[pP][yY])$" }
+              }
+            }
+          }
+        }
       }
     },
     "mpvConfPatches": {

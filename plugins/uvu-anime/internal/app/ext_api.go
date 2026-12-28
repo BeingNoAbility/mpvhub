@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"reflect"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,6 +25,9 @@ import (
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/osd"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/security"
 )
+
+// ErrOfflineAdminOnly is returned when a playback-dependent RPC is called in --admin-only mode.
+var ErrOfflineAdminOnly = errors.New("unavailable in offline admin-only mode")
 
 // SecretFieldState reports write-only credential status without ever exposing plaintext values.
 type SecretFieldState struct {
@@ -209,6 +214,7 @@ type DanmakuTunePatch struct {
 type ExtensionActionRequest struct {
 	ActionID string  `json:"actionId"` // toggle_danmaku | offset_delta
 	Value    float64 `json:"value,omitempty"`
+	Locale   string  `json:"-"`
 }
 
 // AdminActionRequest triggers plugin-owned Admin actions via POST /ext/v1/admin/action.
@@ -229,6 +235,7 @@ type AdminValidateRequest struct {
 	Values          json.RawMessage `json:"values"`
 	CurrentDiskText string          `json:"currentDiskText"`
 	ClearSecrets    []string        `json:"clearSecrets,omitempty"`
+	Locale          string          `json:"-"`
 }
 
 type AdminValidateResult struct {
@@ -318,9 +325,18 @@ type MatchSelectRequest struct {
 	EpisodeTitle string `json:"episodeTitle,omitempty"`
 }
 
-// runSync executes fn on the Engine's single event-loop goroutine and never deadlocks
-// even if ctx cancels, mpv IPC closes, or Engine.Run exits simultaneously.
+// runSync executes fn on the Engine's single event-loop goroutine (or directly under offlineMu
+// in --admin-only mode) and never deadlocks even if ctx cancels, mpv IPC closes, or Engine.Run exits.
 func (e *Engine) runSync(ctx context.Context, fn func()) error {
+	if e.offline {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		e.offlineMu.Lock()
+		defer e.offlineMu.Unlock()
+		fn()
+		return nil
+	}
 	done := make(chan struct{})
 	msg := asyncMsg{
 		gen: 0,
@@ -348,6 +364,21 @@ func (e *Engine) runSync(ctx context.Context, fn func()) error {
 	case <-e.stoppedCh:
 		return errors.New("engine stopped")
 	}
+}
+
+// CacheSummary returns read-only cache statistics for Studio status badges without blocking playback.
+func (e *Engine) CacheSummary(_ context.Context) (danmakuFiles int, matchEntries int, diskEnabled bool) {
+	svc := e.svc()
+	if svc == nil {
+		return 0, 0, false
+	}
+	if svc.dandan != nil {
+		danmakuFiles, diskEnabled = svc.dandan.CacheStats()
+	}
+	if svc.cache != nil {
+		matchEntries = svc.cache.EntryCount()
+	}
+	return danmakuFiles, matchEntries, diskEnabled
 }
 
 func (e *Engine) buildLiveStateLocked() LiveStateSnapshot {
@@ -409,6 +440,9 @@ func (e *Engine) SnapshotLiveState(ctx context.Context) (LiveStateSnapshot, erro
 
 // ApplyLiveDanmakuTune updates in-memory danmaku settings and triggers live ASS/OSD refresh (zero disk writes).
 func (e *Engine) ApplyLiveDanmakuTune(ctx context.Context, patch DanmakuTunePatch) (LiveStateSnapshot, error) {
+	if e.offline {
+		return LiveStateSnapshot{}, ErrOfflineAdminOnly
+	}
 	var snap LiveStateSnapshot
 	err := e.runSync(ctx, func() {
 		runCtx := e.runCtx
@@ -557,10 +591,7 @@ func (e *Engine) ReloadConfigFromFile(ctx context.Context, configPath string) (L
 	newCfg := config.Load(configPath)
 	var snap LiveStateSnapshot
 	err := e.runSync(ctx, func() {
-		runCtx := e.runCtx
-		if runCtx == nil {
-			runCtx = ctx
-		}
+		prevSvcCfg := e.servicesCfg
 		newCfg.DebugState = e.cfg.DebugState
 		if e.cfg.CacheDir != "" && newCfg.CacheDir == "" {
 			newCfg.CacheDir = e.cfg.CacheDir
@@ -576,6 +607,15 @@ func (e *Engine) ReloadConfigFromFile(ctx context.Context, configPath string) (L
 			e.servicesCfg = newCfg
 		}
 		e.cfg = newCfg
+		if e.offline {
+			e.sessionOffsetSec = config.ClampOffsetSec(newCfg.DanmakuOffsetSec)
+			snap = e.buildLiveStateLocked()
+			return
+		}
+		runCtx := e.runCtx
+		if runCtx == nil {
+			runCtx = ctx
+		}
 		e.sessionOffsetSec = config.ClampOffsetSec(newCfg.DanmakuOffsetSec + e.officialShiftSec)
 		e.prepared = nil
 		e.assDirty = true
@@ -583,8 +623,19 @@ func (e *Engine) ReloadConfigFromFile(ctx context.Context, configPath string) (L
 		if e.hudMode != osd.HUDNone {
 			e.renderHUD(runCtx)
 		}
+		// If the user just configured credentials/gateway/proxy while watching an unmatched video,
+		// automatically re-run matching so danmaku appears right away without restarting mpv.
+		if dataSourceCredentialsChanged(prevSvcCfg, newCfg) &&
+			e.currentPath != "" && !e.fileTransitioning && len(e.entries) == 0 && e.manualDanmakuEpoch == 0 {
+			e.cancelActiveFile()
+			fileCtx, cancel := context.WithCancel(runCtx)
+			e.fileCtx = fileCtx
+			e.fileCancel = cancel
+			cfgSnap := e.cfg
+			go e.loadPluginPipeline(runCtx, fileCtx, e.fileGen, cfgSnap, e.currentPath, e.mediaTitle, e.manualDanmakuEpoch, e.manualAttrEpoch)
+		}
 		e.syncDebugState(runCtx, true)
-		e.notifyObserver("anime.state")
+		e.notifyObserver("anime.schema")
 		snap = e.buildLiveStateLocked()
 	})
 	return snap, err
@@ -671,6 +722,7 @@ func ValidateAndRenderConfig(req AdminValidateRequest) AdminValidateResult {
 		def.set(&base, diskSecrets[def.jsonKey])
 	}
 
+	zh := isZhLocale(req.Locale)
 	fieldErrors := map[string]string{}
 	var errs []string
 	addErr := func(field, msg string) {
@@ -679,32 +731,65 @@ func ValidateAndRenderConfig(req AdminValidateRequest) AdminValidateResult {
 	}
 
 	if base.DanmakuOpacity <= 0 || base.DanmakuOpacity > 1 {
-		addErr("danmakuOpacity", "不透明度必须在 0.05 到 1.0 之间（必须大于 0）")
+		addErr("danmakuOpacity", pickLocaleText(zh,
+			"不透明度必须在 0.05 到 1.0 之间（必须大于 0）",
+			"Opacity must be greater than 0 and at most 1.0"))
 	}
 	if base.DanmakuFontSize < 12 || base.DanmakuFontSize > 96 {
-		addErr("danmakuFontSize", "字号必须在 12 到 96 之间")
+		addErr("danmakuFontSize", pickLocaleText(zh,
+			"字号必须在 12 到 96 px 之间",
+			"Font size must be between 12 and 96 px"))
 	}
 	if base.DanmakuStrokeWidth < 0 || base.DanmakuStrokeWidth > 8 {
-		addErr("danmakuStrokeWidth", "描边宽度必须在 0 到 8 之间")
+		addErr("danmakuStrokeWidth", pickLocaleText(zh,
+			"描边宽度必须在 0 到 8 px 之间",
+			"Stroke width must be between 0 and 8 px"))
 	}
 	if base.DanmakuDurationSec < 2 || base.DanmakuDurationSec > 20 {
-		addErr("danmakuDurationSec", "滚动时长必须在 2 到 20 秒之间")
+		addErr("danmakuDurationSec", pickLocaleText(zh,
+			"滚动时长必须在 2 到 20 秒之间",
+			"Scroll duration must be between 2 and 20 seconds"))
 	}
 	if base.DanmakuMaxLines < 1 || base.DanmakuMaxLines > 30 {
-		addErr("danmakuMaxLines", "最大同屏行数必须在 1 到 30 之间")
+		addErr("danmakuMaxLines", pickLocaleText(zh,
+			"最大同屏行数必须在 1 到 30 之间",
+			"Max lines must be between 1 and 30"))
 	}
 	if base.DanmakuAreaRatio < 0.25 || base.DanmakuAreaRatio > 1.0 {
-		addErr("danmakuAreaRatio", "显示区域占比必须在 0.25 到 1.0 之间")
+		addErr("danmakuAreaRatio", pickLocaleText(zh,
+			"显示区域占比必须在 0.25 到 1.0 之间",
+			"Screen area ratio must be between 0.25 and 1.0"))
 	}
 	if base.DanmakuOffsetSec < -60 || base.DanmakuOffsetSec > 60 {
-		addErr("danmakuOffsetSec", "时间偏移必须在 -60 到 60 秒之间")
+		addErr("danmakuOffsetSec", pickLocaleText(zh,
+			"时间偏移必须在 -60 到 60 秒之间",
+			"Time offset must be between -60 and 60 seconds"))
 	}
 	if base.DanmakuChConvert < 0 || base.DanmakuChConvert > 2 {
-		addErr("danmakuChConvert", "简繁转换仅支持 0、1 或 2")
+		addErr("danmakuChConvert", pickLocaleText(zh,
+			"简繁转换仅支持 0（不转换）、1（转简体）或 2（转繁体）",
+			"Chinese conversion must be 0 (Off), 1 (Simplified), or 2 (Traditional)"))
+	}
+	for _, kw := range base.DanmakuBlockedKeywords {
+		trimmed := strings.TrimSpace(kw)
+		if len(trimmed) > 3 && strings.EqualFold(trimmed[:3], "re:") {
+			pat := strings.TrimSpace(trimmed[3:])
+			if pat == "" {
+				continue
+			}
+			if _, rerr := regexp.Compile("(?i)" + pat); rerr != nil {
+				addErr("danmakuBlockedKeywords", fmt.Sprintf(pickLocaleText(zh,
+					"屏蔽正则 %q 语法无效：%v",
+					"Invalid regex %q in blocked keywords: %v"), trimmed, rerr))
+				break
+			}
+		}
 	}
 	if strings.TrimSpace(base.NetworkProxyURL) != "" {
 		if norm, ok := config.ValidateNetworkProxyURL(base.NetworkProxyURL); !ok {
-			addErr("networkProxyUrl", "代理地址必须为 http://host:port 或 socks5://host:port（禁止携带账号密码）")
+			addErr("networkProxyUrl", pickLocaleText(zh,
+				"代理地址必须为 http://host:port 或 socks5://host:port（禁止携带账号密码）",
+				"Proxy URL must be http://host:port or socks5://host:port (without credentials)"))
 		} else {
 			base.NetworkProxyURL = norm
 		}
@@ -712,19 +797,25 @@ func ValidateAndRenderConfig(req AdminValidateRequest) AdminValidateResult {
 	base.DandanplayProxyURL = strings.TrimSpace(base.DandanplayProxyURL)
 	if base.DandanplayProxyURL != "" {
 		if err := dandan.ValidateEndpointURL(base.DandanplayProxyURL, base.DanmakuAllowInsecureHTTP); err != nil {
-			addErr("dandanplayProxyUrl", fmt.Sprintf("弹弹play 代理地址不合法：%v", err))
+			addErr("dandanplayProxyUrl", fmt.Sprintf(pickLocaleText(zh,
+				"弹弹play 代理地址不合法：%v",
+				"Invalid DanDanPlay relay URL: %v"), err))
 		}
 	}
 	base.BangumiGatewayURL = strings.TrimSpace(base.BangumiGatewayURL)
 	if base.BangumiGatewayURL != "" {
 		if err := dandan.ValidateEndpointURL(base.BangumiGatewayURL, base.DanmakuAllowInsecureHTTP); err != nil {
-			addErr("bangumiGatewayUrl", fmt.Sprintf("Bangumi 网关地址不合法：%v", err))
+			addErr("bangumiGatewayUrl", fmt.Sprintf(pickLocaleText(zh,
+				"Bangumi 网关地址不合法：%v",
+				"Invalid Bangumi gateway URL: %v"), err))
 		}
 	}
 	base.DandanplayBaseURL = strings.TrimSpace(base.DandanplayBaseURL)
 	if base.DandanplayBaseURL != "" {
 		if err := dandan.ValidateEndpointURL(base.DandanplayBaseURL, base.DanmakuAllowInsecureHTTP); err != nil {
-			addErr("dandanplayBaseUrl", fmt.Sprintf("弹弹play 接口地址不合法：%v", err))
+			addErr("dandanplayBaseUrl", fmt.Sprintf(pickLocaleText(zh,
+				"弹弹play 接口地址不合法：%v",
+				"Invalid DanDanPlay API URL: %v"), err))
 		}
 	}
 	switch strings.ToUpper(strings.TrimSpace(base.BangumiSourcePreset)) {
@@ -735,14 +826,17 @@ func ValidateAndRenderConfig(req AdminValidateRequest) AdminValidateResult {
 			base.BangumiSourcePreset = strings.ToUpper(strings.TrimSpace(base.BangumiSourcePreset))
 		}
 	default:
-		addErr("bangumiSourcePreset", "Bangumi 预设必须为 GATEWAY、OFFICIAL 或 CUSTOM")
+		addErr("bangumiSourcePreset", pickLocaleText(zh,
+			"Bangumi 预设必须为 GATEWAY、OFFICIAL 或 CUSTOM",
+			"Bangumi source preset must be GATEWAY, OFFICIAL, or CUSTOM"))
 	}
 
 	if len(errs) > 0 {
+		sep := pickLocaleText(zh, "；", "; ")
 		return AdminValidateResult{
 			Valid:       false,
 			Code:        "validation_failed",
-			Error:       strings.Join(errs, "；"),
+			Error:       strings.Join(errs, sep),
 			FieldErrors: fieldErrors,
 			Errors:      errs,
 		}
@@ -810,6 +904,10 @@ func structJSONKeys(t reflect.Type) map[string]struct{} {
 
 // ExecuteExtensionAction executes plugin-owned Companion actions (NOT mpv window playback).
 func (e *Engine) ExecuteExtensionAction(ctx context.Context, act ExtensionActionRequest) (LiveStateSnapshot, string, error) {
+	if e.offline {
+		return LiveStateSnapshot{}, "", ErrOfflineAdminOnly
+	}
+	zh := isZhLocale(act.Locale)
 	var snap LiveStateSnapshot
 	var msg string
 	var actErr error
@@ -822,19 +920,19 @@ func (e *Engine) ExecuteExtensionAction(ctx context.Context, act ExtensionAction
 		case "offset_delta":
 			delta := math.Max(-10, math.Min(10, act.Value))
 			e.applyOffsetDelta(runCtx, delta)
-			msg = fmt.Sprintf("时间偏移 %.1fs", config.ClampOffsetSec(e.sessionOffsetSec))
+			msg = fmt.Sprintf(pickLocaleText(zh, "时间偏移 %+.1fs", "Offset %+.1fs"), config.ClampOffsetSec(e.sessionOffsetSec))
 		case "toggle_danmaku":
 			e.dispatchCommand(runCtx, "toggle_danmaku", "")
 			if e.cfg.DanmakuEnabled {
-				msg = "弹幕已开启"
+				msg = pickLocaleText(zh, "弹幕已开启", "Danmaku enabled")
 			} else {
-				msg = "弹幕已关闭"
+				msg = pickLocaleText(zh, "弹幕已关闭", "Danmaku disabled")
 			}
 		default:
 			actErr = fmt.Errorf("unsupported extension action %q", act.ActionID)
 			return
 		}
-		e.notifyObserver("anime.state")
+		e.notifyObserver("anime.schema")
 		snap = e.buildLiveStateLocked()
 	})
 	if err != nil {
@@ -862,6 +960,7 @@ type connectionProbeSpec struct {
 	authValue      string
 	isGateway      bool
 	isBuiltIn      bool
+	hasProxy       bool
 	apiKeyField    string
 	isDandanProxy  bool
 	skipSummaryMsg string
@@ -872,6 +971,55 @@ type connectionProbeOutcome struct {
 	summary    string
 	fieldKey   string
 	fieldError string
+}
+
+// formatNetworkErrorText translates cryptic Go net/http transport errors into actionable bilingual advice.
+func formatNetworkErrorText(err error, hasProxy bool, zh bool) string {
+	if err == nil {
+		return ""
+	}
+	raw := err.Error()
+	low := strings.ToLower(raw)
+
+	var netErr net.Error
+	isTimeout := errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) || strings.Contains(low, "timeout")
+	if isTimeout {
+		if hasProxy {
+			return pickLocaleText(zh,
+				"连接超时（请确认本地代理软件已启动，或清空代理后重试）",
+				"connection timed out (check if your proxy client is running, or clear proxy URL)")
+		}
+		return pickLocaleText(zh,
+			"连接超时（当前网络直连较慢或受限，可尝试开启代理或切换数据源）",
+			"connection timed out (direct network slow or blocked; try a proxy or relay)")
+	}
+	if strings.Contains(low, "connection refused") || strings.Contains(low, "actively refused") {
+		if hasProxy {
+			return pickLocaleText(zh,
+				"代理连接被拒绝（请确认代理软件已运行且端口填写正确）",
+				"proxy connection refused (ensure your proxy client is running on that port)")
+		}
+		return pickLocaleText(zh,
+			"服务器拒绝连接（请检查地址与端口是否正确）",
+			"connection refused by server (verify URL and port)")
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) || strings.Contains(low, "no such host") || strings.Contains(low, "temporary failure in name resolution") {
+		return pickLocaleText(zh,
+			"域名解析失败（请检查网络连接或地址拼写）",
+			"DNS lookup failed (check internet connection or URL spelling)")
+	}
+	if strings.Contains(low, "x509:") || strings.Contains(low, "tls:") || strings.Contains(low, "certificate") {
+		return pickLocaleText(zh,
+			"TLS 证书校验失败（请检查系统时间、代理 HTTPS 设置或网关地址）",
+			"TLS certificate verification failed (check system clock, proxy, or gateway URL)")
+	}
+	if strings.Contains(low, "eof") || strings.Contains(low, "connection reset") {
+		return pickLocaleText(zh,
+			"连接被对端中断（可能是网络波动或直连被阻断，建议尝试代理/网关）",
+			"connection reset by peer (network issue or blocked; try a proxy or relay)")
+	}
+	return pickLocaleText(zh, "连接失败", "connection failed") + " (" + raw + ")"
 }
 
 func runConnectionProbe(ctx context.Context, client *http.Client, spec connectionProbeSpec, zh bool) connectionProbeOutcome {
@@ -894,7 +1042,7 @@ func runConnectionProbe(ctx context.Context, client *http.Client, spec connectio
 	if derr != nil {
 		return connectionProbeOutcome{
 			ok:      false,
-			summary: fmt.Sprintf("%s: %s (%v)", spec.label, pickLocaleText(zh, "连接失败", "connection failed"), derr),
+			summary: fmt.Sprintf("%s: %s", spec.label, formatNetworkErrorText(derr, spec.hasProxy, zh)),
 		}
 	}
 	_ = resp.Body.Close()
@@ -973,19 +1121,26 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 				clearer.ClearCache()
 			}
 		}
-		_ = e.runSync(ctx, func() {
-			runCtx := e.runCtx
-			if runCtx == nil {
-				runCtx = ctx
+		if !e.offline {
+			_ = e.runSync(ctx, func() {
+				runCtx := e.runCtx
+				if runCtx == nil {
+					runCtx = ctx
+				}
+				e.resetCommentsStateForAutoClearLocked()
+				if e.currentPath != "" && e.cfg.BangumiCommentsEnabled {
+					e.reloadCommentsAttribution(runCtx)
+				}
+			})
+			return AdminActionResult{
+				OK:            true,
+				Message:       pickLocaleText(zh, "已清空本地弹幕与 Bangumi 缓存并重新触发归属", "Cleared local danmaku & Bangumi caches and refreshed matching"),
+				RefreshSchema: true,
 			}
-			e.resetCommentsStateForAutoClearLocked()
-			if e.currentPath != "" && e.cfg.BangumiCommentsEnabled {
-				e.reloadCommentsAttribution(runCtx)
-			}
-		})
+		}
 		return AdminActionResult{
 			OK:            true,
-			Message:       pickLocaleText(zh, "已清空本地弹幕与 Bangumi 缓存并重新触发归属", "Cleared local danmaku & Bangumi caches and refreshed matching"),
+			Message:       pickLocaleText(zh, "已清空本地弹幕与 Bangumi 匹配缓存", "Cleared local danmaku & Bangumi match caches"),
 			RefreshSchema: true,
 		}
 
@@ -1054,10 +1209,13 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 		fieldErrors := map[string]string{}
 		var validationMsgs []string
 
+		hasNetProxy := strings.TrimSpace(draftCfg.NetworkProxyURL) != ""
+
 		// 1) Resolve DanDanPlay probe spec
 		dandanSpec := connectionProbeSpec{
 			label:       pickLocaleText(zh, "弹弹play", "Dandanplay"),
 			apiKeyField: "dandanplayProxyApiKey",
+			hasProxy:    hasNetProxy,
 		}
 		if draftCfg.DandanplayUseProxy {
 			dandanSpec.isGateway = true
@@ -1147,6 +1305,7 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 		bgmSpec := connectionProbeSpec{
 			label:       "Bangumi",
 			apiKeyField: "bangumiGatewayApiKey",
+			hasProxy:    hasNetProxy,
 		}
 		preset := strings.ToUpper(strings.TrimSpace(draftCfg.BangumiSourcePreset))
 		var bgmField string
@@ -1181,6 +1340,7 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 					bgmSpec.authValue = key
 				}
 			} else {
+				bgmSpec.label = pickLocaleText(zh, "Bangumi（未配网关，已测官方直连）", "Bangumi (no relay URL; tested Official Direct)")
 				bgmSpec.targetURL = strings.TrimRight(strings.TrimSpace(draftCfg.BangumiOfficialBaseURL), "/")
 				if bgmSpec.targetURL == "" {
 					bgmSpec.targetURL = config.DefaultBangumiOfficialBase
@@ -1247,6 +1407,14 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 		return res
 
 	default:
+		if e.offline {
+			return AdminActionResult{
+				OK: false,
+				Message: fmt.Sprintf(pickLocaleText(zh,
+					"动作 %q 仅在 mpv 播放视频时可用（当前为离线设置模式）",
+					"Action %q is only available while mpv is playing (currently in offline settings mode)"), req.ActionID),
+			}
+		}
 		return AdminActionResult{
 			OK:      false,
 			Message: fmt.Sprintf(pickLocaleText(zh, "未知动作：%s", "Unknown action: %s"), req.ActionID),
@@ -1290,6 +1458,9 @@ func sortThreadsCopy(in []bangumi.EpisodeCommentThread, mode string) []bangumi.E
 // GetCommentsOrTriggerLazyLoad explicitly triggers Bangumi lazy attribution if needed
 // and returns a 5-state snapshot with typed RichText ASTs and string IDs.
 func (e *Engine) GetCommentsOrTriggerLazyLoad(ctx context.Context, sortMode string, forceRefresh bool) (CommentsSnapshot, error) {
+	if e.offline {
+		return CommentsSnapshot{}, ErrOfflineAdminOnly
+	}
 	if sortMode != "hot" && sortMode != "latest" {
 		sortMode = "default"
 	}
@@ -1359,6 +1530,9 @@ func (e *Engine) GetCommentsOrTriggerLazyLoad(ctx context.Context, sortMode stri
 
 // GetReviewsPage implements stateless cursor-based pagination safe for multiple concurrent Companion devices.
 func (e *Engine) GetReviewsPage(ctx context.Context, cursor string) (ReviewsSnapshot, error) {
+	if e.offline {
+		return ReviewsSnapshot{}, ErrOfflineAdminOnly
+	}
 	const pageSize = 20
 	offset := 0
 	if c := strings.TrimSpace(cursor); c != "" {
@@ -1468,6 +1642,9 @@ func (e *Engine) GetReviewsPage(ctx context.Context, cursor string) (ReviewsSnap
 }
 
 func (e *Engine) GetReviewDetailByID(ctx context.Context, blogID int64) (*ReviewDetailPayload, error) {
+	if e.offline {
+		return nil, ErrOfflineAdminOnly
+	}
 	if blogID <= 0 {
 		return nil, errors.New("invalid blogId")
 	}
@@ -1490,6 +1667,9 @@ func (e *Engine) GetReviewDetailByID(ctx context.Context, blogID int64) (*Review
 
 // SearchMatch searches Bangumi subjects or Dandanplay anime entries for Companion browser drill-down.
 func (e *Engine) SearchMatch(ctx context.Context, target, keyword string) ([]MatchSearchItem, error) {
+	if e.offline {
+		return nil, ErrOfflineAdminOnly
+	}
 	kw := strings.TrimSpace(keyword)
 	if kw == "" {
 		return nil, errors.New("empty search keyword")
@@ -1535,6 +1715,9 @@ func (e *Engine) SearchMatch(ctx context.Context, target, keyword string) ([]Mat
 
 // ListMatchEpisodes returns episodes for a Dandanplay anime entry (level 2 of browser drill-down).
 func (e *Engine) ListMatchEpisodes(ctx context.Context, animeID int64) (string, []MatchEpisodeItem, error) {
+	if e.offline {
+		return "", nil, ErrOfflineAdminOnly
+	}
 	if animeID <= 0 {
 		return "", nil, errors.New("invalid animeId")
 	}
@@ -1559,6 +1742,9 @@ func (e *Engine) ListMatchEpisodes(ctx context.Context, animeID int64) (string, 
 
 // SelectMatch binds either a Bangumi subject or a Dandanplay anime/episode (updates match cache only; zero config writes).
 func (e *Engine) SelectMatch(ctx context.Context, req MatchSelectRequest) (LiveStateSnapshot, error) {
+	if e.offline {
+		return LiveStateSnapshot{}, ErrOfflineAdminOnly
+	}
 	var mediaPath, mediaTitle, ck string
 	var hashTimeout int
 	var gen int64

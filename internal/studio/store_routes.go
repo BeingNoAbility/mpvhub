@@ -383,6 +383,26 @@ func (s *Server) handleStoreApply(w http.ResponseWriter, r *http.Request) {
 		expired = eff.Expired
 	}
 
+	// Pause new offline launches AND terminate any cached/inflight offline admin helper for targeted packages
+	// BEFORE touching files on disk (prevents Windows ERROR_SHARING_VIOLATION during upgrade/disable/remove).
+	if s.offlineExt != nil {
+		var offlineTargets []string
+		for _, act := range plan.Actions {
+			offlineTargets = append(offlineTargets, act.PackageID)
+		}
+		if req.RemovePackageID != "" {
+			offlineTargets = append(offlineTargets, strings.TrimSpace(req.RemovePackageID))
+		}
+		if req.TogglePackageID != "" {
+			offlineTargets = append(offlineTargets, strings.TrimSpace(req.TogglePackageID))
+		}
+		resumeOffline := s.offlineExt.Pause(offlineTargets)
+		defer resumeOffline()
+		for _, id := range offlineTargets {
+			s.offlineExt.Stop(id)
+		}
+	}
+
 	nextLock, err := registry.ApplyChangePlan(r.Context(), registry.ApplyOptions{
 		MpvConfigDir:           env.ConfigDir,
 		MpvBin:                 env.MpvBin,

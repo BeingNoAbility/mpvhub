@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -92,7 +94,7 @@ type App struct {
 	lastSeq      int64
 }
 
-func newApp(ipc *mpvipc.Client, cfgPath, cacheDir string) *App {
+func newApp(ipc *mpvipc.Client, cfgPath, cacheDir string, readOnlyCache bool) *App {
 	if cacheDir == "" {
 		base, _ := os.UserCacheDir()
 		if base == "" {
@@ -100,7 +102,9 @@ func newApp(ipc *mpvipc.Client, cfgPath, cacheDir string) *App {
 		}
 		cacheDir = filepath.Join(base, "mpvhub-bookmarks")
 	}
-	_ = os.MkdirAll(cacheDir, 0o700)
+	if !readOnlyCache {
+		_ = os.MkdirAll(cacheDir, 0o700)
+	}
 	sp := filepath.Join(cacheDir, "bookmarks.json")
 	byFile := map[string][]Bookmark{}
 	if raw, err := os.ReadFile(sp); err == nil {
@@ -115,6 +119,18 @@ func newApp(ipc *mpvipc.Client, cfgPath, cacheDir string) *App {
 		byFile:     byFile,
 		revision:   1,
 	}
+}
+
+func (a *App) savedBookmarkSummary() (total int, files int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, list := range a.byFile {
+		if len(list) > 0 {
+			files++
+			total += len(list)
+		}
+	}
+	return total, files
 }
 
 func isZhLocale(r *http.Request) bool {
@@ -414,105 +430,32 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func main() {
-	if len(os.Args) > 1 && os.Args[1] == "print-runtime-dir" {
-		dir, err := runtimehub.EnsureRuntimeDir()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "mpvhub-bookmarks: %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Println(dir)
-		return
-	}
+type readyFilePayload struct {
+	RPCNetwork string `json:"rpcNetwork"`
+	RPCAddr    string `json:"rpcAddr"`
+	StartedAt  int64  `json:"startedAt"`
+}
 
-	socketPath := flag.String("socket", "", "mpv IPC socket/pipe")
-	parentPID := flag.Int("parent-pid", 0, "mpv parent PID")
-	configPath := flag.String("config", "", "JSON config path")
-	mpvConfigDir := flag.String("mpv-config-dir", "", "mpv config dir")
-	cacheDir := flag.String("cache-dir", "", "cache dir")
-	runtimeDir := flag.String("runtime-dir", "", "optional runtime dir")
-	flag.Parse()
-
-	if *socketPath == "" {
-		fmt.Fprintln(os.Stderr, "mpvhub-bookmarks: --socket is required")
-		os.Exit(2)
-	}
-	rtDir := *runtimeDir
-	if rtDir == "" {
-		var err error
-		rtDir, err = runtimehub.EnsureRuntimeDir()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "mpvhub-bookmarks: %v\n", err)
-			os.Exit(1)
-		}
-	}
-
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-
-	// Cold-start mpv IPC retry (up to 5s exponential backoff) so startup races never abort cleanly.
-	var ipc *mpvipc.Client
-	var err error
-	ipcDeadline := time.Now().Add(5 * time.Second)
-	backoff := 100 * time.Millisecond
-	for {
-		cctx, ccancel := context.WithTimeout(ctx, 1200*time.Millisecond)
-		ipc, err = mpvipc.Connect(cctx, *socketPath)
-		ccancel()
-		if err == nil || time.Now().After(ipcDeadline) || ctx.Err() != nil {
-			break
-		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(backoff):
-		}
-		if backoff < 500*time.Millisecond {
-			backoff *= 2
-		}
-	}
+func writeReadyFileAtomic(readyPath string, payload readyFilePayload) error {
+	raw, err := json.Marshal(payload)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "mpvhub-bookmarks: ipc connect failed after retry: %v\n", err)
-		os.Exit(1)
+		return err
 	}
-	defer ipc.Close()
-	go watchdog.Monitor(ctx, cancel, ipc.Done(), *parentPID, 250*time.Millisecond)
-
-	app := newApp(ipc, *configPath, *cacheDir)
-	go app.runIPCWatcher(ctx)
-
-	instID := runtimehub.NewID(4)
-	startedAt := time.Now().UnixMilli()
-	rpcSecret := runtimehub.NewID(32)
-	var ln net.Listener
-	var rpcNet, rpcAddr string
-	if runtime.GOOS == "windows" {
-		rpcNet = "tcp"
-		ln, err = net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			os.Exit(1)
-		}
-		rpcAddr = ln.Addr().String()
-	} else {
-		rpcNet = "unix"
-		rpcAddr, err = runtimehub.SocketPath(rtDir, "b-"+instID+".sock")
-		if err != nil {
-			os.Exit(1)
-		}
-		_ = os.Remove(rpcAddr)
-		ln, err = net.Listen("unix", rpcAddr)
-		if err != nil {
-			os.Exit(1)
-		}
-		if err := os.Chmod(rpcAddr, 0o600); err != nil {
-			fmt.Fprintf(os.Stderr, "mpvhub-bookmarks: chmod rpc socket failed: %v\n", err)
-			_ = ln.Close()
-			os.Exit(1)
-		}
+	tmp := readyPath + "." + runtimehub.NewID(4) + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
 	}
+	if err := runtimehub.AtomicReplaceFile(tmp, readyPath); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
 
+func buildHTTPHandler(app *App, instID string, startedAt int64, rpcSecret string, adminOnly bool) http.Handler {
 	authMethod := func(method string, next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+rpcSecret)) != 1 {
+			if rpcSecret == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+rpcSecret)) != 1 {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "unauthorized", "error": "unauthorized"})
 				return
 			}
@@ -534,16 +477,31 @@ func main() {
 		ConfigFile:      configRel,
 		ConfigMode:      "0600",
 		Capabilities: runtimehub.ExtensionCapabilities{
-			AdminSchema: true, AdminTune: true, AdminSave: true, AdminAction: true,
-			CompanionManifest: true, CompanionState: true, CompanionTune: true, CompanionAction: true,
+			AdminSchema:       true,
+			AdminTune:         !adminOnly,
+			AdminSave:         true,
+			AdminAction:       true,
+			CompanionManifest: !adminOnly,
+			CompanionState:    !adminOnly,
+			CompanionTune:     !adminOnly,
+			CompanionAction:   !adminOnly,
 		},
-		AllowedCompanionRoutes: []string{
+	}
+	if !adminOnly {
+		extDecl.AllowedCompanionRoutes = []string{
 			"GET /ext/v1/companion/browse",
 			"POST /ext/v1/companion/select",
-		},
+		}
 	}
 
 	applyTune := func(w http.ResponseWriter, r *http.Request) {
+		if adminOnly {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"code":  "offline_tune_unsupported",
+				"error": "live tuning is disabled in offline admin-only mode",
+			})
+			return
+		}
 		var patch struct {
 			ClientSeq  int64    `json:"clientSeq"`
 			LeadInSec  *float64 `json:"leadInSec"`
@@ -593,7 +551,15 @@ func main() {
 	}))
 	mux.HandleFunc("/ext/v1/admin/schema", authMethod(http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
 		zh := isZhLocale(r)
-		_ = app.refreshABState(r.Context())
+		pick := func(z, e string) string {
+			if zh {
+				return z
+			}
+			return e
+		}
+		if !adminOnly && app.ipc != nil {
+			_ = app.refreshABState(r.Context())
+		}
 		app.mu.Lock()
 		vals := map[string]any{
 			"leadInSec":    app.cfg.LeadInSec,
@@ -608,34 +574,63 @@ func main() {
 		}
 		cnt := len(app.byFile[key])
 		abSt := app.abState
+		cfgPath := app.configPath
 		app.mu.Unlock()
-		pick := func(z, e string) string {
-			if zh {
-				return z
+
+		var statusItems []map[string]any
+		var actions []map[string]any
+		if adminOnly {
+			totalBM, fileCnt := app.savedBookmarkSummary()
+			savedVal := "0"
+			if totalBM > 0 {
+				if zh {
+					savedVal = fmt.Sprintf("%d 条（%d 个视频）", totalBM, fileCnt)
+				} else {
+					unit := "videos"
+					if fileCnt == 1 {
+						unit = "video"
+					}
+					savedVal = fmt.Sprintf("%d (%d %s)", totalBM, fileCnt, unit)
+				}
 			}
-			return e
+			cfgDisplay := cfgPath
+			if cfgDisplay == "" {
+				cfgDisplay = configRel
+			}
+			statusItems = []map[string]any{
+				{"label": pick("已保存书签", "Saved Bookmarks"), "value": savedVal},
+				{"label": pick("配置文件", "Config File"), "value": cfgDisplay},
+			}
+			actions = []map[string]any{
+				{"id": "validate_sync", "label": pick("校验同步地址格式", "Validate Sync URL"), "passDraftValues": true},
+			}
+		} else {
+			statusItems = []map[string]any{
+				{"label": pick("当前文件书签数", "Bookmarks"), "value": fmt.Sprintf("%d", cnt)},
+				{"label": pick("A-B 循环状态", "A-B Loop"), "value": abSt},
+			}
+			actions = []map[string]any{
+				{"id": "validate_sync", "label": pick("校验同步地址格式", "Validate Sync URL"), "passDraftValues": true},
+				{"id": "clear_bookmarks", "label": pick("清空当前文件书签", "Clear Current File Bookmarks"), "variant": "danger"},
+			}
 		}
+
+		liveFlag := !adminOnly
 		writeJSON(w, 200, map[string]any{
 			"protocolVersion": "ext-v1", "schemaVersion": 1, "pluginId": pluginID,
 			"displayName": pick(displayName, "Time Bookmarks & A-B Loop"),
 			"configFile":  configRel, "configMode": "0600",
-			"statusItems": []map[string]any{
-				{"label": pick("当前文件书签数", "Bookmarks"), "value": fmt.Sprintf("%d", cnt)},
-				{"label": pick("A-B 循环状态", "A-B Loop"), "value": abSt},
-			},
-			"actions": []map[string]any{
-				{"id": "validate_sync", "label": pick("校验同步地址格式", "Validate Sync URL"), "passDraftValues": true},
-				{"id": "clear_bookmarks", "label": pick("清空当前文件书签", "Clear Current File Bookmarks"), "variant": "danger"},
-			},
+			"statusItems": statusItems,
+			"actions":     actions,
 			"values":      vals,
 			"secretState": app.secretState(),
 			"groups": []map[string]any{
-				{"id": "bm-main", "label": pick("书签跳转与同步凭证（0600 写只保护）", "Bookmarks & Sync Credentials (0600)")},
+				{"id": "bm-main", "label": pick("书签跳转与同步凭证（0600 只写保护）", "Bookmarks & Sync Credentials (0600)")},
 			},
 			"fields": []map[string]any{
-				{"key": "leadInSec", "group": "bm-main", "label": pick("跳转提前回退", "Jump Lead-In"), "type": "range", "min": -5, "max": 5, "step": 0.5, "unit": "s", "live": true},
-				{"key": "autoResume", "group": "bm-main", "label": pick("跳转后自动续播", "Auto-Resume on Jump"), "type": "bool", "live": true},
-				{"key": "sortOrder", "group": "bm-main", "label": pick("书签排序", "Sort Order"), "type": "select", "live": true, "options": []map[string]any{
+				{"key": "leadInSec", "group": "bm-main", "label": pick("跳转提前回退", "Jump Lead-In"), "type": "range", "min": -5, "max": 5, "step": 0.5, "unit": "s", "live": liveFlag},
+				{"key": "autoResume", "group": "bm-main", "label": pick("跳转后自动续播", "Auto-Resume on Jump"), "type": "bool", "live": liveFlag},
+				{"key": "sortOrder", "group": "bm-main", "label": pick("书签排序", "Sort Order"), "type": "select", "live": liveFlag, "options": []map[string]any{
 					{"value": "time", "label": pick("按时间轴升序", "By Timestamp")},
 					{"value": "recent", "label": pick("按最近添加倒序", "Newest First")},
 				}},
@@ -646,6 +641,13 @@ func main() {
 	}))
 	mux.HandleFunc("/ext/v1/admin/tune", authMethod(http.MethodPost, applyTune))
 	mux.HandleFunc("/ext/v1/admin/validate", authMethod(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
+		zh := isZhLocale(r)
+		pick := func(z, e string) string {
+			if zh {
+				return z
+			}
+			return e
+		}
 		var req struct {
 			Values          map[string]any `json:"values"`
 			CurrentDiskText string         `json:"currentDiskText"`
@@ -704,10 +706,13 @@ func main() {
 
 		fieldErrs := map[string]string{}
 		if base.LeadInSec < -5 || base.LeadInSec > 5 {
-			fieldErrs["leadInSec"] = "leadInSec must be between -5 and 5"
+			fieldErrs["leadInSec"] = pick("跳转提前回退必须在 -5 到 5 秒之间", "leadInSec must be between -5 and 5")
+		}
+		if base.SortOrder != "time" && base.SortOrder != "recent" {
+			fieldErrs["sortOrder"] = pick("排序方式仅支持 time 或 recent", "sortOrder must be time or recent")
 		}
 		if base.SyncEndpoint != "" && !strings.HasPrefix(base.SyncEndpoint, "https://") {
-			fieldErrs["syncEndpoint"] = "syncEndpoint must use https://"
+			fieldErrs["syncEndpoint"] = pick("同步地址必须以 https:// 开头", "syncEndpoint must use https://")
 		}
 		if len(fieldErrs) > 0 {
 			writeJSON(w, 400, map[string]any{"valid": false, "code": "validation_failed", "error": "validation_failed", "fieldErrors": fieldErrs})
@@ -737,10 +742,12 @@ func main() {
 		var req struct{ ConfigPath string `json:"configPath"` }
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		p := strings.TrimSpace(req.ConfigPath)
+		app.mu.Lock()
 		if p == "" {
 			p = app.configPath
+		} else if app.configPath == "" {
+			app.configPath = p
 		}
-		app.mu.Lock()
 		app.cfg = loadConfig(p)
 		app.revision++
 		app.mu.Unlock()
@@ -748,6 +755,13 @@ func main() {
 		writeJSON(w, 200, map[string]any{"ok": true, "revision": rev, "state": st})
 	}))
 	mux.HandleFunc("/ext/v1/admin/action", authMethod(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
+		zh := isZhLocale(r)
+		pick := func(z, e string) string {
+			if zh {
+				return z
+			}
+			return e
+		}
 		var req struct {
 			ActionID    string         `json:"actionId"`
 			DraftValues map[string]any `json:"draftValues"`
@@ -761,11 +775,22 @@ func main() {
 			ep, _ := req.DraftValues["syncEndpoint"].(string)
 			ep = strings.TrimSpace(ep)
 			if ep != "" && !strings.HasPrefix(ep, "https://") {
-				writeJSON(w, 200, map[string]any{"ok": false, "message": "Invalid sync URL", "fieldErrors": map[string]string{"syncEndpoint": "Must start with https://"}})
+				writeJSON(w, 200, map[string]any{
+					"ok":          false,
+					"message":     pick("同步地址格式无效", "Invalid sync URL"),
+					"fieldErrors": map[string]string{"syncEndpoint": pick("必须以 https:// 开头", "Must start with https://")},
+				})
 				return
 			}
-			writeJSON(w, 200, map[string]any{"ok": true, "message": "Sync endpoint format valid"})
+			writeJSON(w, 200, map[string]any{"ok": true, "message": pick("同步地址格式有效", "Sync endpoint format valid")})
 		case "clear_bookmarks":
+			if adminOnly {
+				writeJSON(w, 200, map[string]any{
+					"ok":      false,
+					"message": pick("当前为离线设置模式，未连接正在播放的 mpv 窗口；请启动 mpv 后再清空当前视频书签。", "Offline settings mode is not connected to a running mpv window; launch mpv to clear bookmarks for the active video."),
+				})
+				return
+			}
 			app.mu.Lock()
 			key := app.currentFile
 			if key == "" {
@@ -775,142 +800,360 @@ func main() {
 			app.persistLocked()
 			app.revision++
 			app.mu.Unlock()
-			writeJSON(w, 200, map[string]any{"ok": true, "message": "Cleared bookmarks for current file", "refreshSchema": true})
+			writeJSON(w, 200, map[string]any{"ok": true, "message": pick("已清空当前文件书签", "Cleared bookmarks for current file"), "refreshSchema": true})
 		default:
 			writeJSON(w, 400, map[string]string{"code": "unknown_action", "error": "unknown_action"})
 		}
-	}))
-	mux.HandleFunc("/ext/v1/companion/manifest", authMethod(http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
-		zh := isZhLocale(r)
-		pick := func(z, e string) string {
-			if zh {
-				return z
-			}
-			return e
-		}
-		writeJSON(w, 200, map[string]any{
-			"protocolVersion": "ext-v1", "schemaVersion": 1, "pluginId": pluginID,
-			"displayName":  pick(displayName, "Bookmarks & A-B Loop"),
-			"statusMetric": map[string]any{"key": "bookmarkCount", "label": pick("书签", "Bookmarks")},
-			"quickActions": []map[string]any{{"actionId": "add_bookmark", "onLabel": pick("+书签", "+Mark")}},
-			"tabs": []map[string]any{
-				{
-					"id": "list", "label": pick("书签列表", "Bookmarks"), "primitive": "browser",
-					"searchable": false, "initialLoad": true,
-					"browseEndpoint": "/ext/v1/companion/browse", "selectEndpoint": "/ext/v1/companion/select",
-				},
-				{
-					"id": "ctrl", "label": pick("A-B 与微调", "A-B & Controls"), "primitive": "controls",
-					"title": pick("书签跳转与 A-B 循环控制", "Bookmark Jump & A-B Loop"),
-					"metrics": []map[string]any{
-						{"key": "bookmarkCount", "label": pick("当前书签", "Bookmarks")},
-						{"key": "abStatus", "label": pick("A-B 状态", "A-B Loop")},
-					},
-					"toggles": []map[string]any{{"key": "autoResume", "onLabel": pick("跳转后续播：开", "Auto-Resume: On"), "offLabel": pick("跳转后续播：关", "Auto-Resume: Off")}},
-					"sliders": []map[string]any{{"key": "leadInSec", "label": pick("提前回退", "Lead-In"), "min": -5, "max": 5, "step": 0.5, "unit": "s"}},
-					"selects": []map[string]any{{"key": "sortOrder", "label": pick("排序方式", "Sort"), "options": []map[string]any{
-						{"value": "time", "label": pick("按时间轴", "Timestamp")}, {"value": "recent", "label": pick("按最近添加", "Recent")},
-					}}},
-					"steppers": []map[string]any{{"key": "leadInSec", "label": pick("回退步进", "Lead-In Step"), "actionId": "lead_in_delta", "step": 0.5, "unit": "s"}},
-					"actions": []map[string]any{
-						{"actionId": "add_bookmark", "label": pick("标记当前时间点", "Add Bookmark Here"), "variant": "primary"},
-						{"actionId": "toggle_ab_loop", "label": pick("设置/切换 A-B 点", "Cycle A-B Loop")},
-					},
-				},
-			},
-		})
-	}))
-	mux.HandleFunc("/ext/v1/companion/state", authMethod(http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
-		_ = app.refreshABState(r.Context())
-		rev, st := app.extStateEnvelope()
-		writeJSON(w, 200, map[string]any{"revision": rev, "state": st})
-	}))
-	mux.HandleFunc("/ext/v1/companion/tune", authMethod(http.MethodPost, applyTune))
-	mux.HandleFunc("/ext/v1/companion/action", authMethod(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			ActionID string  `json:"actionId"`
-			Value    float64 `json:"value"`
-			ItemID   string  `json:"itemId"`
-		}
-		if json.NewDecoder(r.Body).Decode(&req) != nil {
-			writeJSON(w, 400, map[string]string{"code": "invalid_json", "error": "invalid_json"})
-			return
-		}
-		switch req.ActionID {
-		case "add_bookmark":
-			_, msg := app.addCurrentBookmark(r.Context())
-			app.mu.Lock()
-			app.revision++
-			app.mu.Unlock()
-			rev, st := app.extStateEnvelope()
-			writeJSON(w, 200, map[string]any{"ok": true, "message": msg, "refreshView": true, "revision": rev, "state": st})
-		case "delete_bookmark":
-			if strings.TrimSpace(req.ItemID) == "" || !app.deleteBookmark(strings.TrimSpace(req.ItemID)) {
-				writeJSON(w, 400, map[string]string{"code": "bookmark_not_found", "error": "bookmark not found"})
-				return
-			}
-			app.mu.Lock()
-			app.revision++
-			app.mu.Unlock()
-			rev, st := app.extStateEnvelope()
-			writeJSON(w, 200, map[string]any{"ok": true, "message": "Bookmark deleted", "refreshView": true, "revision": rev, "state": st})
-		case "lead_in_delta":
-			app.mu.Lock()
-			app.cfg.LeadInSec = math.Max(-5, math.Min(5, math.Round((app.cfg.LeadInSec+req.Value)*10)/10))
-			cur := app.cfg.LeadInSec
-			app.revision++
-			app.mu.Unlock()
-			rev, st := app.extStateEnvelope()
-			writeJSON(w, 200, map[string]any{"ok": true, "message": fmt.Sprintf("Lead-in %.1fs", cur), "revision": rev, "state": st})
-		case "toggle_ab_loop":
-			_, _ = app.ipc.Command(r.Context(), []any{"ab-loop"})
-			stLabel := app.refreshABState(r.Context())
-			app.mu.Lock()
-			app.revision++
-			app.mu.Unlock()
-			rev, st := app.extStateEnvelope()
-			writeJSON(w, 200, map[string]any{"ok": true, "message": "A-B loop: " + stLabel, "revision": rev, "state": st})
-		default:
-			writeJSON(w, 400, map[string]string{"code": "unknown_action", "error": "unknown_action"})
-		}
-	}))
-	mux.HandleFunc("/ext/v1/companion/browse", authMethod(http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
-		nodes := app.listNodes()
-		if len(nodes) == 0 {
-			msg := "No bookmarks yet for this video"
-			actLabel := "Add Bookmark Here"
-			if isZhLocale(r) {
-				msg = "当前视频暂无时间书签"
-				actLabel = "标记当前时间点"
-			}
-			writeJSON(w, 200, map[string]any{
-				"status": "empty",
-				"items":  nodes,
-				"emptyState": map[string]any{
-					"kind":    "empty",
-					"message": msg,
-					"action":  map[string]any{"label": actLabel, "actionId": "add_bookmark"},
-				},
-			})
-			return
-		}
-		writeJSON(w, 200, map[string]any{"status": "ready", "items": nodes})
-	}))
-	mux.HandleFunc("/ext/v1/companion/select", authMethod(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
-		var req struct{ ID string `json:"id"` }
-		if json.NewDecoder(r.Body).Decode(&req) != nil {
-			writeJSON(w, 400, map[string]string{"code": "invalid_json", "error": "invalid_json"})
-			return
-		}
-		msg, jerr := app.jumpBookmark(r.Context(), req.ID)
-		if jerr != nil {
-			writeJSON(w, 400, map[string]string{"code": "jump_failed", "error": jerr.Error()})
-			return
-		}
-		rev, st := app.extStateEnvelope()
-		writeJSON(w, 200, map[string]any{"ok": true, "message": msg, "revision": rev, "state": st})
 	}))
 
+	if !adminOnly {
+		mux.HandleFunc("/ext/v1/companion/manifest", authMethod(http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
+			zh := isZhLocale(r)
+			pick := func(z, e string) string {
+				if zh {
+					return z
+				}
+				return e
+			}
+			writeJSON(w, 200, map[string]any{
+				"protocolVersion": "ext-v1", "schemaVersion": 1, "pluginId": pluginID,
+				"displayName":  pick(displayName, "Bookmarks & A-B Loop"),
+				"statusMetric": map[string]any{"key": "bookmarkCount", "label": pick("书签", "Bookmarks")},
+				"quickActions": []map[string]any{{"actionId": "add_bookmark", "onLabel": pick("+书签", "+Mark")}},
+				"tabs": []map[string]any{
+					{
+						"id": "list", "label": pick("书签列表", "Bookmarks"), "primitive": "browser",
+						"searchable": false, "initialLoad": true,
+						"browseEndpoint": "/ext/v1/companion/browse", "selectEndpoint": "/ext/v1/companion/select",
+					},
+					{
+						"id": "ctrl", "label": pick("A-B 与微调", "A-B & Controls"), "primitive": "controls",
+						"title": pick("书签跳转与 A-B 循环控制", "Bookmark Jump & A-B Loop"),
+						"metrics": []map[string]any{
+							{"key": "bookmarkCount", "label": pick("当前书签", "Bookmarks")},
+							{"key": "abStatus", "label": pick("A-B 状态", "A-B Loop")},
+						},
+						"toggles": []map[string]any{{"key": "autoResume", "onLabel": pick("跳转后续播：开", "Auto-Resume: On"), "offLabel": pick("跳转后续播：关", "Auto-Resume: Off")}},
+						"sliders": []map[string]any{{"key": "leadInSec", "label": pick("提前回退", "Lead-In"), "min": -5, "max": 5, "step": 0.5, "unit": "s"}},
+						"selects": []map[string]any{{"key": "sortOrder", "label": pick("排序方式", "Sort"), "options": []map[string]any{
+							{"value": "time", "label": pick("按时间轴", "Timestamp")}, {"value": "recent", "label": pick("按最近添加", "Recent")},
+						}}},
+						"steppers": []map[string]any{{"key": "leadInSec", "label": pick("回退步进", "Lead-In Step"), "actionId": "lead_in_delta", "step": 0.5, "unit": "s"}},
+						"actions": []map[string]any{
+							{"actionId": "add_bookmark", "label": pick("标记当前时间点", "Add Bookmark Here"), "variant": "primary"},
+							{"actionId": "toggle_ab_loop", "label": pick("设置/切换 A-B 点", "Cycle A-B Loop")},
+						},
+					},
+				},
+			})
+		}))
+		mux.HandleFunc("/ext/v1/companion/state", authMethod(http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
+			_ = app.refreshABState(r.Context())
+			rev, st := app.extStateEnvelope()
+			writeJSON(w, 200, map[string]any{"revision": rev, "state": st})
+		}))
+		mux.HandleFunc("/ext/v1/companion/tune", authMethod(http.MethodPost, applyTune))
+		mux.HandleFunc("/ext/v1/companion/action", authMethod(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ActionID string  `json:"actionId"`
+				Value    float64 `json:"value"`
+				ItemID   string  `json:"itemId"`
+			}
+			if json.NewDecoder(r.Body).Decode(&req) != nil {
+				writeJSON(w, 400, map[string]string{"code": "invalid_json", "error": "invalid_json"})
+				return
+			}
+			switch req.ActionID {
+			case "add_bookmark":
+				_, msg := app.addCurrentBookmark(r.Context())
+				app.mu.Lock()
+				app.revision++
+				app.mu.Unlock()
+				rev, st := app.extStateEnvelope()
+				writeJSON(w, 200, map[string]any{"ok": true, "message": msg, "refreshView": true, "revision": rev, "state": st})
+			case "delete_bookmark":
+				if strings.TrimSpace(req.ItemID) == "" || !app.deleteBookmark(strings.TrimSpace(req.ItemID)) {
+					writeJSON(w, 400, map[string]string{"code": "bookmark_not_found", "error": "bookmark not found"})
+					return
+				}
+				app.mu.Lock()
+				app.revision++
+				app.mu.Unlock()
+				rev, st := app.extStateEnvelope()
+				writeJSON(w, 200, map[string]any{"ok": true, "message": "Bookmark deleted", "refreshView": true, "revision": rev, "state": st})
+			case "lead_in_delta":
+				app.mu.Lock()
+				app.cfg.LeadInSec = math.Max(-5, math.Min(5, math.Round((app.cfg.LeadInSec+req.Value)*10)/10))
+				cur := app.cfg.LeadInSec
+				app.revision++
+				app.mu.Unlock()
+				rev, st := app.extStateEnvelope()
+				writeJSON(w, 200, map[string]any{"ok": true, "message": fmt.Sprintf("Lead-in %.1fs", cur), "revision": rev, "state": st})
+			case "toggle_ab_loop":
+				_, _ = app.ipc.Command(r.Context(), []any{"ab-loop"})
+				stLabel := app.refreshABState(r.Context())
+				app.mu.Lock()
+				app.revision++
+				app.mu.Unlock()
+				rev, st := app.extStateEnvelope()
+				writeJSON(w, 200, map[string]any{"ok": true, "message": "A-B loop: " + stLabel, "revision": rev, "state": st})
+			default:
+				writeJSON(w, 400, map[string]string{"code": "unknown_action", "error": "unknown_action"})
+			}
+		}))
+		mux.HandleFunc("/ext/v1/companion/browse", authMethod(http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
+			nodes := app.listNodes()
+			if len(nodes) == 0 {
+				msg := "No bookmarks yet for this video"
+				actLabel := "Add Bookmark Here"
+				if isZhLocale(r) {
+					msg = "当前视频暂无时间书签"
+					actLabel = "标记当前时间点"
+				}
+				writeJSON(w, 200, map[string]any{
+					"status": "empty",
+					"items":  nodes,
+					"emptyState": map[string]any{
+						"kind":    "empty",
+						"message": msg,
+						"action":  map[string]any{"label": actLabel, "actionId": "add_bookmark"},
+					},
+				})
+				return
+			}
+			writeJSON(w, 200, map[string]any{"status": "ready", "items": nodes})
+		}))
+		mux.HandleFunc("/ext/v1/companion/select", authMethod(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
+			var req struct{ ID string `json:"id"` }
+			if json.NewDecoder(r.Body).Decode(&req) != nil {
+				writeJSON(w, 400, map[string]string{"code": "invalid_json", "error": "invalid_json"})
+				return
+			}
+			msg, jerr := app.jumpBookmark(r.Context(), req.ID)
+			if jerr != nil {
+				writeJSON(w, 400, map[string]string{"code": "jump_failed", "error": jerr.Error()})
+				return
+			}
+			rev, st := app.extStateEnvelope()
+			writeJSON(w, 200, map[string]any{"ok": true, "message": msg, "revision": rev, "state": st})
+		}))
+	}
+
+	return mux
+}
+
+type adminOnlyOptions struct {
+	ConfigPath   string
+	MpvConfigDir string
+	CacheDir     string
+	RPCSecret    string
+	ReadyFile    string
+	InstanceID   string
+	StartedAt    int64
+}
+
+func runAdminOnly(ctx context.Context, opts adminOnlyOptions, stdin io.Reader) error {
+	if strings.TrimSpace(opts.RPCSecret) == "" {
+		return fmt.Errorf("MPVHUB_EXT_SECRET is required in --admin-only mode")
+	}
+	if strings.TrimSpace(opts.ReadyFile) == "" {
+		return fmt.Errorf("MPVHUB_EXT_READY_FILE is required in --admin-only mode")
+	}
+	cfgPath := strings.TrimSpace(opts.ConfigPath)
+	if cfgPath == "" && strings.TrimSpace(opts.MpvConfigDir) != "" {
+		cfgPath = filepath.Join(strings.TrimSpace(opts.MpvConfigDir), filepath.FromSlash(configRel))
+	}
+	instID := strings.TrimSpace(opts.InstanceID)
+	if instID == "" {
+		instID = "offline-" + runtimehub.NewID(6)
+	}
+	startedAt := opts.StartedAt
+	if startedAt <= 0 {
+		startedAt = time.Now().UnixMilli()
+	}
+
+	app := newApp(nil, cfgPath, opts.CacheDir, true)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return fmt.Errorf("listen loopback tcp failed: %w", err)
+	}
+	rpcAddr := ln.Addr().String()
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	mux := buildHTTPHandler(app, instID, startedAt, opts.RPCSecret, true)
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	serveErr := make(chan error, 1)
+	go func() {
+		if serr := srv.Serve(ln); serr != nil && serr != http.ErrServerClosed {
+			serveErr <- serr
+		}
+		close(serveErr)
+	}()
+
+	if err := writeReadyFileAtomic(opts.ReadyFile, readyFilePayload{
+		RPCNetwork: "tcp",
+		RPCAddr:    rpcAddr,
+		StartedAt:  startedAt,
+	}); err != nil {
+		_ = ln.Close()
+		sctx, scancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		_ = srv.Shutdown(sctx)
+		scancel()
+		return fmt.Errorf("write ready file failed: %w", err)
+	}
+
+	if stdin != nil {
+		go func() {
+			_, _ = io.Copy(io.Discard, stdin)
+			cancel()
+		}()
+	}
+
+	var retErr error
+	select {
+	case <-runCtx.Done():
+	case serr := <-serveErr:
+		if serr != nil {
+			retErr = serr
+		}
+	}
+
+	sctx, scancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	_ = srv.Shutdown(sctx)
+	scancel()
+	_ = ln.Close()
+	return retErr
+}
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "print-runtime-dir" {
+		dir, err := runtimehub.EnsureRuntimeDir()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "mpvhub-bookmarks: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println(dir)
+		return
+	}
+
+	socketPath := flag.String("socket", "", "mpv IPC socket/pipe")
+	parentPID := flag.Int("parent-pid", 0, "mpv parent PID")
+	configPath := flag.String("config", "", "JSON config path")
+	mpvConfigDir := flag.String("mpv-config-dir", "", "mpv config dir")
+	cacheDir := flag.String("cache-dir", "", "cache dir")
+	runtimeDir := flag.String("runtime-dir", "", "optional runtime dir")
+	adminOnlyFlag := flag.Bool("admin-only", false, "run offline admin-only settings RPC server without connecting to mpv")
+	flag.Parse()
+
+	adminOnly := *adminOnlyFlag || strings.EqualFold(strings.TrimSpace(os.Getenv("MPVHUB_EXT_MODE")), "admin-only")
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	if adminOnly {
+		cfgDir := strings.TrimSpace(*mpvConfigDir)
+		if cfgDir == "" {
+			cfgDir = strings.TrimSpace(os.Getenv("MPVHUB_MPV_CONFIG_DIR"))
+		}
+		var startedAt int64
+		if raw := strings.TrimSpace(os.Getenv("MPVHUB_STARTED_AT")); raw != "" {
+			if parsed, perr := strconv.ParseInt(raw, 10, 64); perr == nil && parsed > 0 {
+				startedAt = parsed
+			}
+		}
+		if err := runAdminOnly(ctx, adminOnlyOptions{
+			ConfigPath:   *configPath,
+			MpvConfigDir: cfgDir,
+			CacheDir:     *cacheDir,
+			RPCSecret:    strings.TrimSpace(os.Getenv("MPVHUB_EXT_SECRET")),
+			ReadyFile:    strings.TrimSpace(os.Getenv("MPVHUB_EXT_READY_FILE")),
+			InstanceID:   strings.TrimSpace(os.Getenv("MPVHUB_INSTANCE_ID")),
+			StartedAt:    startedAt,
+		}, os.Stdin); err != nil {
+			fmt.Fprintf(os.Stderr, "mpvhub-bookmarks: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *socketPath == "" {
+		fmt.Fprintln(os.Stderr, "mpvhub-bookmarks: --socket is required")
+		os.Exit(2)
+	}
+	rtDir := *runtimeDir
+	if rtDir == "" {
+		var err error
+		rtDir, err = runtimehub.EnsureRuntimeDir()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "mpvhub-bookmarks: %v\n", err)
+			os.Exit(1)
+		}
+	}
+
+	// Cold-start mpv IPC retry (up to 5s exponential backoff) so startup races never abort cleanly.
+	var ipc *mpvipc.Client
+	var err error
+	ipcDeadline := time.Now().Add(5 * time.Second)
+	backoff := 100 * time.Millisecond
+	for {
+		cctx, ccancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+		ipc, err = mpvipc.Connect(cctx, *socketPath)
+		ccancel()
+		if err == nil || time.Now().After(ipcDeadline) || ctx.Err() != nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(backoff):
+		}
+		if backoff < 500*time.Millisecond {
+			backoff *= 2
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mpvhub-bookmarks: ipc connect failed after retry: %v\n", err)
+		os.Exit(1)
+	}
+	defer ipc.Close()
+	go watchdog.Monitor(ctx, cancel, ipc.Done(), *parentPID, 250*time.Millisecond)
+
+	app := newApp(ipc, *configPath, *cacheDir, false)
+	go app.runIPCWatcher(ctx)
+
+	instID := runtimehub.NewID(4)
+	startedAt := time.Now().UnixMilli()
+	rpcSecret := runtimehub.NewID(32)
+	var ln net.Listener
+	var rpcNet, rpcAddr string
+	if runtime.GOOS == "windows" {
+		rpcNet = "tcp"
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			os.Exit(1)
+		}
+		rpcAddr = ln.Addr().String()
+	} else {
+		rpcNet = "unix"
+		rpcAddr, err = runtimehub.SocketPath(rtDir, "b-"+instID+".sock")
+		if err != nil {
+			os.Exit(1)
+		}
+		_ = os.Remove(rpcAddr)
+		ln, err = net.Listen("unix", rpcAddr)
+		if err != nil {
+			os.Exit(1)
+		}
+		if err := os.Chmod(rpcAddr, 0o600); err != nil {
+			fmt.Fprintf(os.Stderr, "mpvhub-bookmarks: chmod rpc socket failed: %v\n", err)
+			_ = ln.Close()
+			os.Exit(1)
+		}
+	}
+
+	mux := buildHTTPHandler(app, instID, startedAt, rpcSecret, false)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
 

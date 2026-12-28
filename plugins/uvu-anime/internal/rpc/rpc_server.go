@@ -25,9 +25,10 @@ import (
 const PluginID = "uvu/uvu-anime"
 
 // RPCServer exposes a strictly local-only, zero-config-write endgame ext-v1 RPC server
-// for one 1:1 anime engine attached to an mpv window.
+// for one 1:1 anime engine attached to an mpv window (or isolated --admin-only offline mode).
 type RPCServer struct {
 	engine       *app.Engine
+	adminOnly    bool
 	runtimeDir   string
 	configPath   string
 	mpvConfigDir string
@@ -52,19 +53,46 @@ type RPCServer struct {
 
 type ServerOptions struct {
 	Engine       *app.Engine
+	AdminOnly    bool
 	RuntimeDir   string
 	ConfigPath   string
 	MpvConfigDir string
 	MpvSocket    string
 	MpvPID       int
+	InstanceID   string
+	StartedAt    int64
+	RPCSecret    string
+	ReadyFile    string
+}
+
+func writeReadyFileAtomic(readyPath, rpcNet, rpcAddr string, startedAt int64) error {
+	payload := map[string]any{
+		"rpcNetwork": rpcNet,
+		"rpcAddr":    rpcAddr,
+		"startedAt":  startedAt,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	tmp := readyPath + ".tmp." + runtimehub.NewID(4)
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	if err := runtimehub.AtomicReplaceFile(tmp, readyPath); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func StartRPCServer(opts ServerOptions) (*RPCServer, error) {
 	if opts.Engine == nil {
 		return nil, fmt.Errorf("anime rpc: nil engine")
 	}
-	rtDir := opts.RuntimeDir
-	if rtDir == "" {
+	adminOnly := opts.AdminOnly || opts.Engine.IsOffline()
+	rtDir := strings.TrimSpace(opts.RuntimeDir)
+	if rtDir == "" && !adminOnly {
 		var err error
 		rtDir, err = runtimehub.EnsureRuntimeDir()
 		if err != nil {
@@ -72,14 +100,29 @@ func StartRPCServer(opts ServerOptions) (*RPCServer, error) {
 		}
 	}
 
-	id := runtimehub.NewID(4) // 8 hex chars -> keeps unix socket filename short (r-xxxxxxxx.sock)
-	startedAt := time.Now().UnixMilli()
-	rpcSecret := runtimehub.NewID(32) // 64 hex chars (32 bytes)
+	id := strings.TrimSpace(opts.InstanceID)
+	if id == "" {
+		if adminOnly {
+			id = "offline-" + runtimehub.NewID(6)
+		} else {
+			id = runtimehub.NewID(4) // 8 hex chars -> keeps unix socket filename short (r-xxxxxxxx.sock)
+		}
+	}
+	startedAt := opts.StartedAt
+	if startedAt <= 0 {
+		startedAt = time.Now().UnixMilli()
+	}
+	rpcSecret := strings.TrimSpace(opts.RPCSecret)
+	if rpcSecret == "" {
+		rpcSecret = runtimehub.NewID(32) // 64 hex chars (32 bytes)
+	}
 
 	var ln net.Listener
 	var rpcNet, rpcAddr string
 	var err error
-	if runtime.GOOS == "windows" {
+	if adminOnly || runtime.GOOS == "windows" {
+		// In --admin-only mode always bind loopback TCP 127.0.0.1:0 with 64-hex Bearer auth:
+		// works identically across Linux/macOS/Windows, avoids 100-byte Unix path limits, and leaves zero socket files.
 		rpcNet = "tcp"
 		ln, err = net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -106,6 +149,7 @@ func StartRPCServer(opts ServerOptions) (*RPCServer, error) {
 
 	s := &RPCServer{
 		engine:       opts.Engine,
+		adminOnly:    adminOnly,
 		runtimeDir:   rtDir,
 		configPath:   opts.ConfigPath,
 		mpvConfigDir: opts.MpvConfigDir,
@@ -122,24 +166,33 @@ func StartRPCServer(opts ServerOptions) (*RPCServer, error) {
 	}
 
 	mux := http.NewServeMux()
-	// Endgame canonical ext-v1 endpoints
+	// Endgame canonical ext-v1 Admin endpoints
 	mux.HandleFunc("/ext/v1/health", s.withAuth(s.handleHealth))
-	mux.HandleFunc("/ext/v1/events", s.withAuth(s.handleEvents))
 	mux.HandleFunc("/ext/v1/admin/schema", s.withAuth(s.handleAdminSchema))
-	mux.HandleFunc("/ext/v1/admin/tune", s.withAuth(s.handleAdminTune))
 	mux.HandleFunc("/ext/v1/admin/action", s.withAuth(s.handleAdminAction))
 	mux.HandleFunc("/ext/v1/admin/validate", s.withAuth(s.handleAdminValidate))
 	mux.HandleFunc("/ext/v1/admin/reload", s.withAuth(s.handleAdminReload))
-	mux.HandleFunc("/ext/v1/companion/manifest", s.withAuth(s.handleCompanionManifest))
-	mux.HandleFunc("/ext/v1/companion/state", s.withAuth(s.handleCompanionState))
-	mux.HandleFunc("/ext/v1/companion/tune", s.withAuth(s.handleCompanionTune))
-	mux.HandleFunc("/ext/v1/companion/action", s.withAuth(s.handleCompanionAction))
-	// Custom exact-matched Companion data routes
-	mux.HandleFunc("/ext/v1/companion/comments", s.withAuth(s.handleComments))
-	mux.HandleFunc("/ext/v1/companion/reviews", s.withAuth(s.handleReviews))
-	mux.HandleFunc("/ext/v1/companion/review-detail", s.withAuth(s.handleReviewDetail))
-	mux.HandleFunc("/ext/v1/companion/browse", s.withAuth(s.handleBrowse))
-	mux.HandleFunc("/ext/v1/companion/select", s.withAuth(s.handleSelect))
+	if adminOnly {
+		mux.HandleFunc("/ext/v1/admin/tune", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+			writeRPCJSON(w, http.StatusBadRequest, map[string]string{
+				"code":  "offline_tune_unsupported",
+				"error": "live tune is unavailable in offline admin-only mode",
+			})
+		}))
+	} else {
+		mux.HandleFunc("/ext/v1/events", s.withAuth(s.handleEvents))
+		mux.HandleFunc("/ext/v1/admin/tune", s.withAuth(s.handleAdminTune))
+		mux.HandleFunc("/ext/v1/companion/manifest", s.withAuth(s.handleCompanionManifest))
+		mux.HandleFunc("/ext/v1/companion/state", s.withAuth(s.handleCompanionState))
+		mux.HandleFunc("/ext/v1/companion/tune", s.withAuth(s.handleCompanionTune))
+		mux.HandleFunc("/ext/v1/companion/action", s.withAuth(s.handleCompanionAction))
+		// Custom exact-matched Companion data routes
+		mux.HandleFunc("/ext/v1/companion/comments", s.withAuth(s.handleComments))
+		mux.HandleFunc("/ext/v1/companion/reviews", s.withAuth(s.handleReviews))
+		mux.HandleFunc("/ext/v1/companion/review-detail", s.withAuth(s.handleReviewDetail))
+		mux.HandleFunc("/ext/v1/companion/browse", s.withAuth(s.handleBrowse))
+		mux.HandleFunc("/ext/v1/companion/select", s.withAuth(s.handleSelect))
+	}
 
 	s.server = &http.Server{
 		Handler:           mux,
@@ -148,6 +201,27 @@ func StartRPCServer(opts ServerOptions) (*RPCServer, error) {
 	go func() {
 		_ = s.server.Serve(ln)
 	}()
+
+	if adminOnly {
+		// NEVER write <runtimeDir>/instances/*.json in offline admin-only mode!
+		if readyPath := strings.TrimSpace(opts.ReadyFile); readyPath != "" {
+			if err := writeReadyFileAtomic(readyPath, s.rpcNetwork, s.rpcAddr, s.startedAt); err != nil {
+				s.Close()
+				return nil, fmt.Errorf("anime rpc: write ready file failed: %w", err)
+			}
+		}
+		return s, nil
+	}
+
+	// Hook lightweight non-blocking SSE notifications when hotkeys/matching mutate plugin state.
+	opts.Engine.SetStateObserver(func(event string) {
+		switch event {
+		case "anime.comments":
+			s.bumpRevisionAndNotify(nil, []string{"comments", "reviews"})
+		case "anime.schema":
+			s.emitSchemaInvalidated()
+		}
+	})
 
 	// Write transport-only registration ONCE on startup; delete ONCE on Close.
 	if err := s.registerOnce(); err != nil {
@@ -163,6 +237,21 @@ func (s *RPCServer) RPCNetwork() string { return s.rpcNetwork }
 func (s *RPCServer) RPCAddr() string    { return s.rpcAddr }
 
 func (s *RPCServer) extensionDecl() runtimehub.ExtensionDecl {
+	if s.adminOnly {
+		return runtimehub.ExtensionDecl{
+			ProtocolVersion: runtimehub.ProtocolVersionV1,
+			PluginID:        PluginID,
+			DisplayName:     "UvU Anime",
+			ConfigFile:      "script-opts/uvu_plugin.json",
+			ConfigMode:      "0600",
+			Capabilities: runtimehub.ExtensionCapabilities{
+				AdminSchema: true,
+				AdminTune:   false,
+				AdminSave:   true,
+				AdminAction: true,
+			},
+		}
+	}
 	return runtimehub.ExtensionDecl{
 		ProtocolVersion: runtimehub.ProtocolVersionV1,
 		PluginID:        PluginID,
@@ -220,11 +309,32 @@ func (s *RPCServer) Close() {
 	}
 	s.mu.Unlock()
 
-	runtimehub.Unregister(s.runtimeDir, s.instanceID, s.rpcNetwork, s.rpcAddr)
+	if !s.adminOnly {
+		if s.engine != nil {
+			s.engine.SetStateObserver(nil)
+		}
+		runtimehub.Unregister(s.runtimeDir, s.instanceID, s.rpcNetwork, s.rpcAddr)
+	}
 	_ = s.listener.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	_ = s.server.Shutdown(ctx)
+}
+
+func (s *RPCServer) emitSchemaInvalidated() {
+	raw, err := json.Marshal(map[string]any{"pluginId": PluginID})
+	if err != nil {
+		return
+	}
+	frame := "event: schema.invalidated\ndata: " + string(raw) + "\n\n"
+	s.mu.Lock()
+	for ch := range s.sseSubs {
+		select {
+		case ch <- frame:
+		default:
+		}
+	}
+	s.mu.Unlock()
 }
 
 func (s *RPCServer) bumpRevisionAndNotify(patch map[string]any, invalidateViews []string) int64 {
@@ -369,6 +479,82 @@ func (s *RPCServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func describeDandanSource(cfg config.Config, zh bool) string {
+	if cfg.DandanplayUseProxy {
+		if strings.TrimSpace(cfg.DandanplayProxyURL) != "" {
+			return pickLoc(zh, "自建弹幕网关", "Self-Hosted Relay")
+		}
+		if security.HasOfficialDandanplayProxy() {
+			return pickLoc(zh, "内置官方网关 (cfdanban)", "Built-in Relay (cfdanban)")
+		}
+		return pickLoc(zh, "网关地址未填（仅本地 .xml）", "Relay URL Missing (Local .xml)")
+	}
+	base := strings.TrimRight(strings.TrimSpace(cfg.DandanplayBaseURL), "/")
+	if base != "" && !strings.EqualFold(base, config.DefaultDandanplayBaseURL) {
+		return pickLoc(zh, "自定义弹幕接口", "Custom Danmaku API")
+	}
+	hasID := strings.TrimSpace(cfg.DandanplayAppID) != ""
+	hasSecret := strings.TrimSpace(cfg.DandanplayAppSecret) != "" || strings.TrimSpace(os.Getenv("UVU_DANDANPLAY_APP_SECRET")) != ""
+	switch {
+	case hasID && hasSecret:
+		return pickLoc(zh, "自备弹弹play 凭证", "Own Dandanplay Credentials")
+	case hasID || hasSecret:
+		return pickLoc(zh, "弹弹play 凭证不完整", "Incomplete Dandanplay Creds")
+	default:
+		return pickLoc(zh, "本地 .xml 离线模式（未配在线凭证）", "Local .xml Only (No Online Creds)")
+	}
+}
+
+func describeBangumiSource(cfg config.Config, zh bool) string {
+	if !cfg.BangumiCommentsEnabled {
+		return pickLoc(zh, "已关闭", "Disabled")
+	}
+	preset := strings.ToUpper(strings.TrimSpace(cfg.BangumiSourcePreset))
+	if preset == "GATEWAY" {
+		if strings.TrimSpace(cfg.BangumiGatewayURL) != "" {
+			return pickLoc(zh, "自建 Bangumi 网关", "Self-Hosted Relay")
+		}
+		if security.HasOfficialBangumiGateway() {
+			return pickLoc(zh, "内置官方网关 (cfdanban)", "Built-in Relay (cfdanban)")
+		}
+		return pickLoc(zh, "官方直连（网关未配自动回退）", "Official Direct (Fallback)")
+	}
+	if preset == "CUSTOM" {
+		return pickLoc(zh, "自定义接口", "Custom API")
+	}
+	return pickLoc(zh, "官方直连", "Official Direct")
+}
+
+func describeChConvert(mode int, zh bool) string {
+	switch mode {
+	case 0:
+		return pickLoc(zh, "保持原样", "Off (Original)")
+	case 2:
+		return pickLoc(zh, "自动转繁体", "To Traditional")
+	default:
+		return pickLoc(zh, "自动转简体", "To Simplified")
+	}
+}
+
+func describeCacheStatus(danmakuFiles, matchEntries int, diskEnabled, zh bool) string {
+	if !diskEnabled {
+		if matchEntries > 0 {
+			return fmt.Sprintf(pickLoc(zh, "磁盘缓存已关 · %d 条匹配记录", "Disk Cache Off · %d match records"), matchEntries)
+		}
+		return pickLoc(zh, "磁盘缓存已关", "Disk Cache Off")
+	}
+	switch {
+	case danmakuFiles > 0 && matchEntries > 0:
+		return fmt.Sprintf(pickLoc(zh, "%d 集弹幕 · %d 条匹配记录", "%d cached eps · %d matches"), danmakuFiles, matchEntries)
+	case danmakuFiles > 0:
+		return fmt.Sprintf(pickLoc(zh, "已缓存 %d 集弹幕", "%d cached episodes"), danmakuFiles)
+	case matchEntries > 0:
+		return fmt.Sprintf(pickLoc(zh, "%d 条匹配记录", "%d match records"), matchEntries)
+	default:
+		return pickLoc(zh, "已启用 · 暂无缓存", "Enabled · Empty")
+	}
+}
+
 // handleAdminSchema returns the endgame flat fields[] + groups[] schema respecting X-Mpvhub-Locale.
 func (s *RPCServer) handleAdminSchema(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -381,25 +567,63 @@ func (s *RPCServer) handleAdminSchema(w http.ResponseWriter, r *http.Request) {
 		writeRPCJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "engine_unavailable", "error": err.Error()})
 		return
 	}
-	matchText := snap.MatchTitle
-	if matchText == "" {
-		matchText = pickLoc(zh, "未匹配", "Unmatched")
-	}
-	ddSrc := pickLoc(zh, "直连/本地 .xml", "Direct / Local .xml")
-	if snap.Config.DandanplayUseProxy {
-		if strings.TrimSpace(snap.Config.DandanplayProxyURL) != "" {
-			ddSrc = pickLoc(zh, "自定义弹幕网关", "Custom Danmaku Relay")
-		} else if security.HasOfficialDandanplayProxy() {
-			ddSrc = pickLoc(zh, "官方弹幕网关 (cfdanban)", "Official Relay (cfdanban)")
+	ddSrc := describeDandanSource(snap.Config, zh)
+	bgmSrc := describeBangumiSource(snap.Config, zh)
+
+	var statusItems []map[string]any
+	if s.adminOnly {
+		dmFiles, matchEntries, diskEnabled := s.engine.CacheSummary(r.Context())
+		statusItems = []map[string]any{
+			{"label": pickLoc(zh, "弹幕数据源", "Danmaku Source"), "value": ddSrc},
+			{"label": pickLoc(zh, "Bangumi 评论", "Bangumi Comments"), "value": bgmSrc},
+			{"label": pickLoc(zh, "繁简转换", "Chinese Conversion"), "value": describeChConvert(snap.Config.DanmakuChConvert, zh)},
+			{"label": pickLoc(zh, "本地缓存", "Local Cache"), "value": describeCacheStatus(dmFiles, matchEntries, diskEnabled, zh)},
 		}
-	} else if strings.TrimSpace(snap.Config.DandanplayAppID) != "" {
-		ddSrc = pickLoc(zh, "自备弹弹play 凭证", "Own Dandanplay AppID")
+	} else {
+		matchText := snap.MatchTitle
+		if matchText == "" {
+			matchText = pickLoc(zh, "未匹配", "Unmatched")
+		}
+		statusItems = []map[string]any{
+			{"label": pickLoc(zh, "数据源", "Data Sources"), "value": ddSrc + " · " + bgmSrc},
+			{"label": pickLoc(zh, "渲染模式", "Render Mode"), "value": snap.RenderMode},
+			{"label": pickLoc(zh, "已载入弹幕", "Danmaku Loaded"), "value": fmt.Sprintf("%d", snap.DanmakuCount)},
+			{"label": pickLoc(zh, "当前匹配", "Matched"), "value": matchText},
+			{"label": pickLoc(zh, "当前生效偏移", "Effective Offset"), "value": fmt.Sprintf("%+.1fs", snap.OffsetSec)},
+		}
 	}
-	bgmSrc := pickLoc(zh, "Bangumi 官方直连", "Bangumi Direct")
-	if strings.EqualFold(snap.Config.BangumiSourcePreset, "GATEWAY") &&
-		(strings.TrimSpace(snap.Config.BangumiGatewayURL) != "" || security.HasOfficialBangumiGateway()) {
-		bgmSrc = pickLoc(zh, "Bangumi 网关 (cfdanban)", "Bangumi Relay (cfdanban)")
+
+	canLive := !s.adminOnly
+	hasBuiltInRelay := security.HasOfficialDandanplayProxy() || security.HasOfficialBangumiGateway()
+	networkGroupDesc := pickLoc(zh,
+		"本地 .xml 弹幕与 Bangumi 评论免配置即用；如需在线弹幕，可展开填写自有弹弹play 凭证、自建 cfdanban 网关或全局代理",
+		"Local .xml danmaku and Bangumi comments work out of the box; expand to configure Dandanplay credentials, a self-hosted cfdanban relay, or a proxy")
+	if hasBuiltInRelay {
+		networkGroupDesc = pickLoc(zh,
+			"默认已配置好内置源，普通用户留空即可；进阶用户可展开改用自有凭证、自建 cfdanban 网关或全局代理",
+			"Built-in defaults are ready out of the box — leave blank for normal use; expand to configure custom credentials, a self-hosted relay, or a proxy")
 	}
+	basicGroupDesc := pickLoc(zh,
+		"调节弹幕显示、透明度、字号、速度与繁简转换，拖动即实时预览",
+		"Adjust visibility, opacity, size, speed, and Chinese conversion with live preview")
+	if s.adminOnly {
+		basicGroupDesc = pickLoc(zh,
+			"调节弹幕显示、透明度、字号、速度与繁简转换，保存后下次打开 mpv 自动生效",
+			"Adjust visibility, opacity, size, speed, and Chinese conversion; saved changes apply next time mpv starts")
+	}
+	clearCacheDesc := pickLoc(zh,
+		"清除本地弹幕与 Bangumi 缓存并重新匹配当前视频",
+		"Clear cached danmaku and Bangumi matches, then refresh current video")
+	if s.adminOnly {
+		clearCacheDesc = pickLoc(zh,
+			"清除本地磁盘弹幕缓存与番剧匹配记录（不影响你的插件设置）",
+			"Clear cached danmaku files and match records (keeps your settings intact)")
+	}
+	defaultFontHint := fmt.Sprintf(
+		pickLoc(zh, "留空使用系统默认（当前：%s）", "Blank = OS default (%s)"),
+		config.DefaultFontNameForOS(),
+	)
+
 	writeRPCJSON(w, http.StatusOK, map[string]any{
 		"protocolVersion": runtimehub.ProtocolVersionV1,
 		"schemaVersion":   1,
@@ -407,63 +631,268 @@ func (s *RPCServer) handleAdminSchema(w http.ResponseWriter, r *http.Request) {
 		"displayName":     pickLoc(zh, "UvU 弹幕与评论", "UvU Danmaku & Comments"),
 		"configFile":      "script-opts/uvu_plugin.json",
 		"configMode":      "0600",
-		"statusItems": []map[string]any{
-			{"label": pickLoc(zh, "数据源", "Data Sources"), "value": ddSrc + " · " + bgmSrc},
-			{"label": pickLoc(zh, "渲染模式", "Render Mode"), "value": snap.RenderMode},
-			{"label": pickLoc(zh, "已载入弹幕", "Danmaku Loaded"), "value": fmt.Sprintf("%d", snap.DanmakuCount)},
-			{"label": pickLoc(zh, "当前匹配", "Matched"), "value": matchText},
-			{"label": pickLoc(zh, "当前生效偏移", "Effective Offset"), "value": fmt.Sprintf("%+.1fs", snap.OffsetSec)},
-		},
+		"statusItems":     statusItems,
 		"actions": []map[string]any{
-			{"id": "test_connection", "label": pickLoc(zh, "测试接口连通性", "Test Connection"), "description": pickLoc(zh, "校验当前表单代理与数据源连通性", "Check proxy and data source reachability"), "passDraftValues": true},
-			{"id": "clear_cache", "label": pickLoc(zh, "清理本地匹配缓存", "Clear Local Cache"), "description": pickLoc(zh, "清除弹幕与 Bangumi 缓存并重新归属", "Clear cached danmaku and Bangumi matches"), "variant": "danger"},
+			{
+				"id":              "test_connection",
+				"label":           pickLoc(zh, "测试接口连通性", "Test Connection"),
+				"description":     pickLoc(zh, "使用当前表单草稿（无需先保存）检测弹幕源与 Bangumi 连通性", "Check DanDanPlay and Bangumi reachability using your current unsaved form values"),
+				"passDraftValues": true,
+			},
+			{
+				"id":          "clear_cache",
+				"label":       pickLoc(zh, "清理本地缓存", "Clear Local Cache"),
+				"description": clearCacheDesc,
+				"variant":     "danger",
+			},
 		},
 		"values":      app.SanitizedConfigMap(snap.Config),
 		"secretState": app.BuildSecretState(snap.Config),
 		"groups": []map[string]any{
-			{"id": "danmaku-appearance", "label": pickLoc(zh, "弹幕外观与排版", "Danmaku Appearance")},
-			{"id": "danmaku-filter", "label": pickLoc(zh, "过滤与显示开关", "Filters & Toggles")},
-			{"id": "network-sources", "label": pickLoc(zh, "数据源与凭证（写只保护）", "Data Sources & Credentials (0600)"), "collapsible": false},
+			{
+				"id":          "danmaku-basic",
+				"label":       pickLoc(zh, "弹幕外观与基础", "Danmaku Look & Feel"),
+				"description": basicGroupDesc,
+				"collapsible": false,
+			},
+			{
+				"id":          "danmaku-filter",
+				"label":       pickLoc(zh, "过滤防剧透与评论习惯", "Filters & Comments"),
+				"description": pickLoc(zh, "合并刷屏、按关键词/来源屏蔽弹幕，以及评论抽屉联动设置", "Reduce spam, block spoiler keywords/sources, and tune comments drawer behavior"),
+				"collapsible": false,
+			},
+			{
+				"id":          "network-sources",
+				"label":       pickLoc(zh, "数据源、网关与凭证（进阶 · 0600 保护）", "Data Sources, Relay & Credentials (Advanced · 0600)"),
+				"description": networkGroupDesc,
+				"collapsible": true,
+			},
+			{
+				"id":          "cache-advanced",
+				"label":       pickLoc(zh, "本地缓存与离线弹幕（进阶）", "Local Cache & Offline Sidecar (Advanced)"),
+				"description": pickLoc(zh, "控制本地 .xml 离线弹幕自动加载与磁盘缓存策略", "Control automatic local .xml loading and disk caching"),
+				"collapsible": true,
+			},
 		},
 		"fields": []map[string]any{
-			{"key": "danmakuEnabled", "group": "danmaku-appearance", "label": pickLoc(zh, "启用弹幕", "Enable Danmaku"), "type": "bool", "default": true, "live": true},
-			{"key": "danmakuOpacity", "group": "danmaku-appearance", "label": pickLoc(zh, "不透明度", "Opacity"), "type": "range", "default": 0.88, "min": 0.1, "max": 1.0, "step": 0.02, "live": true},
-			{"key": "danmakuFontSize", "group": "danmaku-appearance", "label": pickLoc(zh, "字号", "Font Size"), "type": "range", "default": 38, "min": 16, "max": 72, "step": 1, "unit": "px", "live": true},
-			{"key": "danmakuStrokeWidth", "group": "danmaku-appearance", "label": pickLoc(zh, "描边宽度", "Stroke Width"), "type": "range", "default": 2.2, "min": 0, "max": 6, "step": 0.2, "unit": "px", "live": true},
-			{"key": "danmakuBold", "group": "danmaku-appearance", "label": pickLoc(zh, "粗体字", "Bold"), "type": "bool", "default": true, "live": true},
-			{"key": "danmakuDurationSec", "group": "danmaku-appearance", "label": pickLoc(zh, "滚动时长", "Scroll Duration"), "type": "range", "default": 8, "min": 3, "max": 16, "step": 0.5, "unit": "s", "live": true},
-			{"key": "danmakuMaxLines", "group": "danmaku-appearance", "label": pickLoc(zh, "最大同屏行数", "Max Lines"), "type": "range", "default": 12, "min": 2, "max": 24, "step": 1, "live": true},
-			{"key": "danmakuAreaRatio", "group": "danmaku-appearance", "label": pickLoc(zh, "显示区域占比", "Screen Area Ratio"), "type": "range", "default": 0.78, "min": 0.25, "max": 1.0, "step": 0.05, "live": true},
-			{"key": "danmakuOffsetSec", "group": "danmaku-appearance", "label": pickLoc(zh, "时间偏移", "Time Offset"), "type": "range", "default": 0, "min": -30, "max": 30, "step": 0.5, "unit": "s", "live": true},
-			{"key": "danmakuFontName", "group": "danmaku-appearance", "label": pickLoc(zh, "弹幕字体", "Danmaku Font"), "type": "string", "placeholder": pickLoc(zh, "系统默认无衬线字体", "System default sans-serif"), "live": true},
-			{"key": "hudFontName", "group": "danmaku-appearance", "label": pickLoc(zh, "HUD 字体", "HUD Font"), "type": "string", "placeholder": pickLoc(zh, "留空跟随弹幕字体", "Follow danmaku font"), "live": true},
+			// --- Group 1: Danmaku Look & Feel (highest frequency first) ---
+			{
+				"key": "danmakuEnabled", "group": "danmaku-basic",
+				"label":       pickLoc(zh, "默认开启弹幕", "Enable Danmaku"),
+				"description": pickLoc(zh, "播放视频时自动加载并显示弹幕（播放中可按 Shift+D 随时开关）", "Show danmaku automatically during playback (press Shift+D anytime to toggle)"),
+				"type": "bool", "default": true, "live": canLive,
+			},
+			{
+				"key": "danmakuOpacity", "group": "danmaku-basic",
+				"label":       pickLoc(zh, "不透明度", "Opacity"),
+				"description": pickLoc(zh, "1.0 为完全不透明，调低更不挡画面（推荐 0.75–0.90）", "1.0 is fully opaque; lower values keep the video clearer (0.75–0.90 recommended)"),
+				"type": "range", "default": 0.88, "min": 0.1, "max": 1.0, "step": 0.05, "live": canLive,
+			},
+			{
+				"key": "danmakuFontSize", "group": "danmaku-basic",
+				"label":       pickLoc(zh, "弹幕字号", "Font Size"),
+				"description": pickLoc(zh, "基于 1080p 画布缩放，自动适配窗口大小（推荐 34–42 px）", "Scaled relative to a 1080p canvas (34–42 px recommended)"),
+				"type": "range", "default": 38, "min": 16, "max": 72, "step": 1, "unit": "px", "live": canLive,
+			},
+			{
+				"key": "danmakuDurationSec", "group": "danmaku-basic",
+				"label":       pickLoc(zh, "飘过屏幕时长", "Scroll Duration"),
+				"description": pickLoc(zh, "单条滚动弹幕横跨屏幕的秒数：越小越快，越大越慢", "Seconds for a scrolling comment to cross the screen: lower = faster, higher = slower"),
+				"type": "range", "default": 8, "min": 3, "max": 16, "step": 0.5, "unit": "s", "live": canLive,
+			},
+			{
+				"key": "danmakuAreaRatio", "group": "danmaku-basic",
+				"label":       pickLoc(zh, "显示区域占比", "Screen Area Ratio"),
+				"description": pickLoc(zh, "限制弹幕仅出现在画面上方，默认 0.78 自动避开底部字幕区", "Restrict danmaku to the top portion of the screen; 0.78 leaves room for bottom subtitles"),
+				"type": "range", "default": 0.78, "min": 0.25, "max": 1.0, "step": 0.05, "live": canLive,
+			},
+			{
+				"key": "danmakuMaxLines", "group": "danmaku-basic",
+				"label":       pickLoc(zh, "最大同屏行数", "Max Lines"),
+				"description": pickLoc(zh, "控制同屏弹幕密度上限，数值越小画面越清爽", "Caps simultaneous danmaku rows on screen; lower values reduce visual clutter"),
+				"type": "range", "default": 12, "min": 2, "max": 24, "step": 1, "live": canLive,
+			},
+			{
+				"key": "danmakuChConvert", "group": "danmaku-basic",
+				"label":       pickLoc(zh, "本地繁简转换", "Chinese Conversion"),
+				"description": pickLoc(zh, "纯本地离线转换，无损切换且对本地 .xml 与在线弹幕均生效", "Offline local converter; switches losslessly for both online danmaku and local .xml files"),
+				"type": "select", "default": 1, "live": canLive,
+				"options": []map[string]any{
+					{"value": 0, "label": pickLoc(zh, "保持原样（不转换）", "Off (Keep Original)")},
+					{"value": 1, "label": pickLoc(zh, "自动转为简体中文（推荐）", "Convert to Simplified Chinese (Recommended)")},
+					{"value": 2, "label": pickLoc(zh, "自动转为繁体中文", "Convert to Traditional Chinese")},
+				},
+			},
+			{
+				"key": "danmakuStrokeWidth", "group": "danmaku-basic",
+				"label":       pickLoc(zh, "描边粗细", "Outline Width"),
+				"description": pickLoc(zh, "黑色描边让浅色画面上的弹幕依然清晰易读", "Dark outline keeps text readable over bright scenes"),
+				"type": "range", "default": 2.2, "min": 0, "max": 6, "step": 0.2, "unit": "px", "live": canLive,
+			},
+			{
+				"key": "danmakuBold", "group": "danmaku-basic",
+				"label":       pickLoc(zh, "粗体显示", "Bold Text"),
+				"description": pickLoc(zh, "加粗弹幕字体以提升高速滚动时的辨识度", "Use bold strokes for better readability while scrolling"),
+				"type": "bool", "default": true, "live": canLive,
+			},
+			{
+				"key": "danmakuFontName", "group": "danmaku-basic",
+				"label":       pickLoc(zh, "弹幕字体", "Danmaku Font"),
+				"description": pickLoc(zh, "填写系统已安装的字体族名称，留空自动使用系统默认中文字体", "Installed font family name; leave blank to use the OS default CJK font"),
+				"type": "string", "placeholder": defaultFontHint, "live": canLive,
+			},
+			{
+				"key": "hudFontName", "group": "danmaku-basic",
+				"label":       pickLoc(zh, "评论与匹配面板字体", "Comments & Matcher HUD Font"),
+				"description": pickLoc(zh, "留空自动跟随上方弹幕字体", "Leave blank to follow the danmaku font above"),
+				"type": "string", "placeholder": pickLoc(zh, "留空跟随弹幕字体", "Follow danmaku font"), "live": canLive,
+			},
+			{
+				"key": "danmakuOffsetSec", "group": "danmaku-basic",
+				"label":       pickLoc(zh, "默认时间偏移", "Default Time Offset"),
+				"description": pickLoc(zh, "正数延后弹幕、负数提前弹幕（播放中可按 Alt+[ / Alt+] 临时微调）", "Positive delays danmaku, negative advances (use Alt+[ / Alt+] for temporary per-episode tweaks)"),
+				"type": "range", "default": 0, "min": -30, "max": 30, "step": 0.5, "unit": "s", "live": canLive,
+			},
 
-			{"key": "danmakuShowScroll", "group": "danmaku-filter", "label": pickLoc(zh, "滚动弹幕", "Scrolling Danmaku"), "type": "bool", "default": true, "live": true},
-			{"key": "danmakuShowTop", "group": "danmaku-filter", "label": pickLoc(zh, "顶部弹幕", "Top Danmaku"), "type": "bool", "default": true, "live": true},
-			{"key": "danmakuShowBottom", "group": "danmaku-filter", "label": pickLoc(zh, "底部弹幕", "Bottom Danmaku"), "type": "bool", "default": true, "live": true},
-			{"key": "danmakuShowColored", "group": "danmaku-filter", "label": pickLoc(zh, "彩色弹幕", "Colored Danmaku"), "type": "bool", "default": true, "live": true},
-			{"key": "danmakuMergeDuplicates", "group": "danmaku-filter", "label": pickLoc(zh, "合并重复弹幕", "Merge Duplicates"), "type": "bool", "default": true, "live": true},
-			{"key": "danmakuChConvert", "group": "danmaku-filter", "label": pickLoc(zh, "简繁转换", "Chinese Conversion"), "type": "select", "default": 1, "live": true, "options": []map[string]any{
-				{"value": 0, "label": pickLoc(zh, "不转换", "Off")},
-				{"value": 1, "label": pickLoc(zh, "转为简体", "To Simplified")},
-				{"value": 2, "label": pickLoc(zh, "转为繁体", "To Traditional")},
-			}},
-			{"key": "danmakuBlockedKeywords", "group": "danmaku-filter", "label": pickLoc(zh, "屏蔽关键词", "Blocked Keywords"), "description": pickLoc(zh, "逗号或换行分隔，支持 re: 前缀正则", "Comma/newline separated; supports re: regex"), "placeholder": pickLoc(zh, "剧透, re:^刷屏", "spoiler, re:^spam"), "type": "tags", "live": true},
-			{"key": "danmakuBlockedSources", "group": "danmaku-filter", "label": pickLoc(zh, "屏蔽弹幕来源", "Blocked Sources"), "description": pickLoc(zh, "逗号或换行分隔，如 BiliBili, AcFun", "Comma/newline separated, e.g. BiliBili, AcFun"), "placeholder": "BiliBili, AcFun", "type": "tags", "live": true},
-			{"key": "commentsAutoPause", "group": "danmaku-filter", "label": pickLoc(zh, "打开评论 HUD 时自动暂停", "Auto-Pause on Comments HUD"), "type": "bool", "default": false, "live": true},
+			// --- Group 2: Filters & Comments Behavior ---
+			{
+				"key": "danmakuMergeDuplicates", "group": "danmaku-filter",
+				"label":       pickLoc(zh, "合并重复刷屏弹幕", "Merge Duplicate Spam"),
+				"description": pickLoc(zh, "5 秒内相同内容自动合并为「原文 ×N」，大幅减少遮挡", "Collapses identical comments within 5 seconds into \"text ×N\""),
+				"type": "bool", "default": true, "live": canLive,
+			},
+			{
+				"key": "danmakuShowScroll", "group": "danmaku-filter",
+				"label": pickLoc(zh, "显示滚动弹幕", "Show Scrolling Danmaku"),
+				"type":  "bool", "default": true, "live": canLive,
+			},
+			{
+				"key": "danmakuShowTop", "group": "danmaku-filter",
+				"label": pickLoc(zh, "显示顶部弹幕", "Show Top Danmaku"),
+				"type":  "bool", "default": true, "live": canLive,
+			},
+			{
+				"key": "danmakuShowBottom", "group": "danmaku-filter",
+				"label":       pickLoc(zh, "显示底部弹幕", "Show Bottom Danmaku"),
+				"description": pickLoc(zh, "会自动堆叠在字幕区上方；若仍觉得挡视线可关闭", "Stacked above the subtitle safe zone; turn off if distracting"),
+				"type": "bool", "default": true, "live": canLive,
+			},
+			{
+				"key": "danmakuShowColored", "group": "danmaku-filter",
+				"label":       pickLoc(zh, "显示彩色弹幕", "Show Colored Danmaku"),
+				"description": pickLoc(zh, "关闭后仅保留白色弹幕，观感更统一柔和", "Turn off to hide non-white danmaku for a cleaner look"),
+				"type": "bool", "default": true, "live": canLive,
+			},
+			{
+				"key": "danmakuBlockedKeywords", "group": "danmaku-filter",
+				"label":       pickLoc(zh, "屏蔽关键词 / 正则", "Blocked Keywords / Regex"),
+				"description": pickLoc(zh, "逗号或换行分隔；自动兼容简繁体；以 re: 开头可写正则（如 re:^第一+$）", "Comma or newline separated; matches across Simplified/Traditional; prefix with re: for regex (e.g. re:^first+$)"),
+				"placeholder": pickLoc(zh, "剧透, 打卡, re:^第一+$", "spoiler, re:^spam$"),
+				"type": "tags", "live": canLive,
+			},
+			{
+				"key": "danmakuBlockedSources", "group": "danmaku-filter",
+				"label":       pickLoc(zh, "屏蔽弹幕来源平台", "Blocked Danmaku Sources"),
+				"description": pickLoc(zh, "逗号或换行分隔要过滤的弹幕来源，例如 BiliBili、AcFun、Gamer、QQ", "Comma or newline separated source tags to hide, e.g. BiliBili, AcFun, Gamer, QQ"),
+				"placeholder": "BiliBili, AcFun, Gamer",
+				"type": "tags", "live": canLive,
+			},
+			{
+				"key": "bangumiCommentsEnabled", "group": "danmaku-filter",
+				"label":       pickLoc(zh, "启用 Bangumi 单集评论与长评", "Enable Bangumi Comments & Reviews"),
+				"description": pickLoc(zh, "默认按需拉取（不打开评论抽屉不联网）；关闭后彻底停用 Bangumi 评论功能", "Fetched lazily on demand; turn off to disable Bangumi comments completely"),
+				"type": "bool", "default": true,
+			},
+			{
+				"key": "commentsAutoPause", "group": "danmaku-filter",
+				"label":       pickLoc(zh, "看评论时自动暂停视频", "Auto-Pause When Opening Comments"),
+				"description": pickLoc(zh, "按 Shift+C 打开评论抽屉时自动暂停，关闭抽屉后自动恢复播放", "Automatically pauses playback when pressing Shift+C and resumes on close"),
+				"type": "bool", "default": false, "live": canLive,
+			},
 
-			{"key": "dandanplayUseProxy", "group": "network-sources", "label": pickLoc(zh, "使用弹弹play 网关代理", "Use DanDanPlay Relay Proxy"), "type": "bool", "default": security.HasOfficialDandanplayProxy(), "description": pickLoc(zh, "通过只读 cfdanban 网关代签以保护 AppSecret（仅发送视频前 16MB 哈希与文件名，不记录观影历史）；留空下方地址即用内置官方网关，关闭后可改填自有 AppID 或仅用本地 .xml", "Routes DanDanPlay through a read-only cfdanban relay to protect AppSecret (sends only 16 MiB prefix MD5 & filename; zero tracking). Leave URL blank for built-in relay, or disable to use your own AppID / local .xml")},
-			{"key": "dandanplayProxyUrl", "group": "network-sources", "label": pickLoc(zh, "弹弹play 网关地址", "DanDanPlay Relay URL"), "type": "string", "placeholder": pickLoc(zh, "留空使用内置官方网关；自建填 https://api.example.com/dandan", "Blank = built-in relay; self-hosted: https://api.example.com/dandan")},
-			{"key": "dandanplayProxyApiKey", "group": "network-sources", "label": pickLoc(zh, "弹弹play 网关 API Key", "DanDanPlay Relay API Key"), "type": "secret", "description": pickLoc(zh, "0600 落盘保护；留空保留磁盘原值或使用内置官方网关 Key", "Protected with 0600; leave blank to keep disk value or use built-in key")},
-			{"key": "dandanplayAppId", "group": "network-sources", "label": pickLoc(zh, "弹弹play AppID", "DanDanPlay AppID"), "type": "string", "placeholder": pickLoc(zh, "关闭网关代理直连官方接口时填写（本地 .xml 离线可用）", "Used only when relay is disabled (local .xml works offline)")},
-			{"key": "dandanplayAppSecret", "group": "network-sources", "label": pickLoc(zh, "弹弹play AppSecret", "DanDanPlay AppSecret"), "type": "secret", "description": pickLoc(zh, "0600 落盘保护；环境变量注入凭证绝不落盘", "Protected with 0600; env secrets are never written to disk")},
-			{"key": "bangumiSourcePreset", "group": "network-sources", "label": pickLoc(zh, "Bangumi 数据源", "Bangumi Data Source"), "type": "select", "default": config.DefaultBangumiSourcePreset(), "description": pickLoc(zh, "默认直连官方接口（OFFICIAL，省配额且无中转）；若直连 bgm.tv 不稳可切为 GATEWAY 走官方或自建 cfdanban 网关", "Defaults to direct official Bangumi API (OFFICIAL); switch to GATEWAY to relay through official or self-hosted cfdanban"), "options": []map[string]any{
-				{"value": "OFFICIAL", "label": pickLoc(zh, "官方直连 (OFFICIAL · 推荐)", "Official Direct (OFFICIAL · Recommended)")},
-				{"value": "GATEWAY", "label": pickLoc(zh, "网关代理 (GATEWAY · 官方/自建 cfdanban)", "Relay Gateway (GATEWAY · Official/Self-Hosted cfdanban)")},
-			}},
-			{"key": "bangumiGatewayUrl", "group": "network-sources", "label": pickLoc(zh, "Bangumi 网关地址", "Bangumi Gateway URL"), "type": "string", "placeholder": pickLoc(zh, "留空使用内置官方网关；自建填 https://api.example.com/bgm", "Blank = built-in relay; self-hosted: https://api.example.com/bgm")},
-			{"key": "bangumiGatewayApiKey", "group": "network-sources", "label": pickLoc(zh, "Bangumi 网关 API Key", "Bangumi Gateway API Key"), "type": "secret", "description": pickLoc(zh, "0600 落盘保护；留空保留磁盘原值或使用内置官方网关 Key", "Protected with 0600; leave blank to keep disk value or use built-in key")},
-			{"key": "networkProxyUrl", "group": "network-sources", "label": pickLoc(zh, "全局 HTTP/SOCKS5 代理", "Global HTTP/SOCKS5 Proxy"), "type": "string", "placeholder": "http://127.0.0.1:7890"},
+			// --- Group 3: Data Sources, Relay & Credentials (Collapsed by default) ---
+			{
+				"key": "dandanplayUseProxy", "group": "network-sources",
+				"label":       pickLoc(zh, "通过 cfdanban 网关获取弹幕", "Use cfdanban Relay for Danmaku"),
+				"description": pickLoc(zh, "通过只读网关代签请求（仅发视频前 16MB 哈希与文件名，零追踪）。发行版开启后留空下方地址即自动用内置网关；关闭后可填自有弹弹play AppID/AppSecret，或仅用本地 .xml", "Routes Dandanplay through a read-only cfdanban relay (sends only 16 MiB prefix MD5 & filename; zero tracking). Leave URL blank for built-in relay, or disable to use your own AppID/AppSecret or local .xml"),
+				"type": "bool", "default": security.HasOfficialDandanplayProxy(),
+			},
+			{
+				"key": "dandanplayProxyUrl", "group": "network-sources",
+				"label":       pickLoc(zh, "自定义弹弹play 网关地址", "Custom DanDanPlay Relay URL"),
+				"description": pickLoc(zh, "一般留空即可（自动使用内置官方网关）；仅自建 cfdanban 时填写", "Usually leave blank to use the built-in relay; set only for a self-hosted cfdanban instance"),
+				"type":        "string",
+				"placeholder": pickLoc(zh, "留空使用内置网关；自建填 https://api.example.com/dandan", "Blank = built-in relay; self-hosted: https://api.example.com/dandan"),
+			},
+			{
+				"key": "dandanplayProxyApiKey", "group": "network-sources",
+				"label":       pickLoc(zh, "弹弹play 网关 API Key", "DanDanPlay Relay API Key"),
+				"description": pickLoc(zh, "0600 只写保护；一般留空即可（留空保留磁盘原值，或自动使用内置网关 Key）", "Saved with 0600 write-only protection; leave blank to keep existing value or use built-in key"),
+				"type": "secret",
+			},
+			{
+				"key": "dandanplayAppId", "group": "network-sources",
+				"label":       pickLoc(zh, "自备弹弹play AppID", "Own DanDanPlay AppID"),
+				"description": pickLoc(zh, "仅在关闭上方网关开关、直连弹弹play 官方接口时填写；留空时本地 .xml 离线弹幕仍可用", "Only needed when relay is disabled for direct official API access (local .xml works without credentials)"),
+				"type":        "string",
+				"placeholder": pickLoc(zh, "关闭网关直连时填写（可选）", "Optional: only for direct official API"),
+			},
+			{
+				"key": "dandanplayAppSecret", "group": "network-sources",
+				"label":       pickLoc(zh, "自备弹弹play AppSecret", "Own DanDanPlay AppSecret"),
+				"description": pickLoc(zh, "0600 只写保护；留空保留磁盘原值，环境变量凭证永不落盘", "Saved with 0600 write-only protection; leave blank to keep disk value (env secrets never written to disk)"),
+				"type": "secret",
+			},
+			{
+				"key": "bangumiSourcePreset", "group": "network-sources",
+				"label":       pickLoc(zh, "Bangumi 评论数据源", "Bangumi Data Source"),
+				"description": pickLoc(zh, "推荐保持「官方直连」无中转；若本地网络访问 bgm.tv 不稳，可一键切换为「网关代理」", "Recommended to keep Official Direct; switch to Relay Gateway if direct access to bgm.tv is unstable"),
+				"type": "select", "default": config.DefaultBangumiSourcePreset(),
+				"options": []map[string]any{
+					{"value": "OFFICIAL", "label": pickLoc(zh, "官方直连 (OFFICIAL · 推荐)", "Official Direct (OFFICIAL · Recommended)")},
+					{"value": "GATEWAY", "label": pickLoc(zh, "网关代理 (GATEWAY · 官方/自建 cfdanban)", "Relay Gateway (GATEWAY · Official/Self-Hosted cfdanban)")},
+				},
+			},
+			{
+				"key": "bangumiGatewayUrl", "group": "network-sources",
+				"label":       pickLoc(zh, "自定义 Bangumi 网关地址", "Custom Bangumi Gateway URL"),
+				"description": pickLoc(zh, "一般留空即可（选 GATEWAY 时自动使用内置官方网关）；仅自建时填写", "Usually leave blank to use built-in relay when GATEWAY is selected; set only for self-hosting"),
+				"type":        "string",
+				"placeholder": pickLoc(zh, "留空使用内置网关；自建填 https://api.example.com/bgm", "Blank = built-in relay; self-hosted: https://api.example.com/bgm"),
+			},
+			{
+				"key": "bangumiGatewayApiKey", "group": "network-sources",
+				"label":       pickLoc(zh, "Bangumi 网关 API Key", "Bangumi Gateway API Key"),
+				"description": pickLoc(zh, "0600 只写保护；一般留空即可（留空保留磁盘原值，或自动使用内置网关 Key）", "Saved with 0600 write-only protection; leave blank to keep disk value or use built-in key"),
+				"type": "secret",
+			},
+			{
+				"key": "networkProxyUrl", "group": "network-sources",
+				"label":       pickLoc(zh, "全局 HTTP / SOCKS5 代理", "Global HTTP / SOCKS5 Proxy"),
+				"description": pickLoc(zh, "可选：仅作用于本插件的网络请求，留空则自动跟随系统代理或直连（不支持含账号密码的代理地址）", "Optional plugin-scoped proxy; leave blank to follow system proxy or connect directly (no embedded user:pass)"),
+				"type":        "string",
+				"placeholder": "http://127.0.0.1:7890",
+			},
+
+			// --- Group 4: Local Cache & Offline Sidecar (Collapsed by default) ---
+			{
+				"key": "localBiliXmlSidecar", "group": "cache-advanced",
+				"label":       pickLoc(zh, "自动加载同目录 .xml 离线弹幕", "Auto-Load Local .xml Danmaku"),
+				"description": pickLoc(zh, "优先读取与视频同名的 .xml / .danmaku.xml 文件，完全离线零联网", "Automatically loads <video>.xml or <video>.danmaku.xml next to your video with zero network traffic"),
+				"type": "bool", "default": true,
+			},
+			{
+				"key": "danmakuDiskCacheEnabled", "group": "cache-advanced",
+				"label":       pickLoc(zh, "启用本地弹幕磁盘缓存", "Enable Danmaku Disk Cache"),
+				"description": pickLoc(zh, "将拉取过的弹幕在本地缓存 7 天，重看同集秒开且节省网络请求", "Caches fetched danmaku locally for 7 days for instant replay and fewer requests"),
+				"type": "bool", "default": true,
+			},
+			{
+				"key": "danmakuAllowInsecureHttpFallback", "group": "cache-advanced",
+				"label":       pickLoc(zh, "允许非本机明文 HTTP 网关", "Allow Non-Loopback Plain HTTP"),
+				"description": pickLoc(zh, "默认仅允许 HTTPS 与本机回环地址；仅在局域网内自建无 HTTPS 网关时才需要开启", "Defaults to HTTPS and loopback only; enable only for a plain HTTP relay on your trusted LAN"),
+				"type": "bool", "default": false,
+			},
 		},
 	})
 }
@@ -540,7 +969,7 @@ func (s *RPCServer) handleAdminAction(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Locale = r.Header.Get("X-Mpvhub-Locale")
 	res := s.engine.ExecuteAdminAction(r.Context(), req)
-	if req.ActionID == "clear_cache" && res.OK {
+	if !s.adminOnly && req.ActionID == "clear_cache" && res.OK {
 		s.bumpRevisionAndNotify(nil, []string{"comments", "reviews"})
 	}
 	writeRPCJSON(w, http.StatusOK, res)
@@ -556,6 +985,7 @@ func (s *RPCServer) handleAdminValidate(w http.ResponseWriter, r *http.Request) 
 		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_json", "error": "invalid_json"})
 		return
 	}
+	req.Locale = r.Header.Get("X-Mpvhub-Locale")
 	res := app.ValidateAndRenderConfig(req)
 	if !res.Valid {
 		writeRPCJSON(w, http.StatusBadRequest, res)
@@ -580,6 +1010,10 @@ func (s *RPCServer) handleAdminReload(w http.ResponseWriter, r *http.Request) {
 	snap, err := s.engine.ReloadConfigFromFile(r.Context(), cfgPath)
 	if err != nil {
 		writeRPCJSON(w, http.StatusInternalServerError, map[string]string{"code": "reload_failed", "error": err.Error()})
+		return
+	}
+	if s.adminOnly {
+		writeRPCJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
 	extSt := snap.ToExtensionState()
@@ -710,6 +1144,7 @@ func (s *RPCServer) handleCompanionAction(w http.ResponseWriter, r *http.Request
 		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_json", "error": "invalid_json"})
 		return
 	}
+	act.Locale = r.Header.Get("X-Mpvhub-Locale")
 	snap, msg, err := s.engine.ExecuteExtensionAction(r.Context(), act)
 	if err != nil {
 		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"code": "action_failed", "error": err.Error()})
@@ -1008,7 +1443,8 @@ func (s *RPCServer) handleBrowse(w http.ResponseWriter, r *http.Request) {
 				writeRPCJSON(w, http.StatusOK, map[string]any{
 					"status": "empty",
 					"emptyState": map[string]any{
-						"kind":    "unconfigured",
+						"kind":    "empty",
+						"title":   pickLoc(zh, "需要配置弹幕源", "Danmaku Source Unavailable"),
 						"message": friendly,
 					},
 					"items": []any{},
@@ -1045,7 +1481,8 @@ func (s *RPCServer) handleBrowse(w http.ResponseWriter, r *http.Request) {
 			writeRPCJSON(w, http.StatusOK, map[string]any{
 				"status": "empty",
 				"emptyState": map[string]any{
-					"kind":    "unconfigured",
+					"kind":    "empty",
+					"title":   pickLoc(zh, "需要配置弹幕源", "Danmaku Source Unavailable"),
 					"message": friendly,
 				},
 				"items": []any{},

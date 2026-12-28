@@ -417,6 +417,36 @@ func ValidatePackageManifest(pkg PackageManifest) error {
 		if pkg.Extension.ConfigMode != "" && pkg.Extension.ConfigMode != "0600" && pkg.Extension.ConfigMode != "0644" {
 			return fmt.Errorf("%w: %s has invalid extension.configMode %q", ErrIndexValidation, scope, pkg.Extension.ConfigMode)
 		}
+		if pkg.Extension.AdminEntry != nil {
+			ae := pkg.Extension.AdminEntry
+			if ae.Kind != "binary" && ae.Kind != "python" {
+				return fmt.Errorf("%w: %s has invalid extension.adminEntry.kind %q (expected binary or python)", ErrIndexValidation, scope, ae.Kind)
+			}
+			if strings.TrimSpace(ae.Path) == "" {
+				return fmt.Errorf("%w: %s extension.adminEntry.path is required", ErrIndexValidation, scope)
+			}
+			if err := validateSafeRelFragment(scope, "extension.adminEntry.path", ae.Path); err != nil {
+				return err
+			}
+			if !strings.HasPrefix(ae.Path, "scripts/") {
+				return fmt.Errorf("%w: %s extension.adminEntry.path %q must be inside scripts/", ErrIndexValidation, scope, ae.Path)
+			}
+			if strings.ContainsAny(ae.Path, " \t") {
+				return fmt.Errorf("%w: %s extension.adminEntry.path %q must not contain whitespace", ErrIndexValidation, scope, ae.Path)
+			}
+			lowPath := strings.ToLower(ae.Path)
+			if ae.Kind == "python" {
+				if !strings.HasSuffix(ae.Path, ".py") {
+					return fmt.Errorf("%w: %s extension.adminEntry.path %q must end with .py for kind=python", ErrIndexValidation, scope, ae.Path)
+				}
+			} else {
+				for _, badExt := range []string{".sh", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".mjs", ".lua", ".py", ".exe"} {
+					if strings.HasSuffix(lowPath, badExt) {
+						return fmt.Errorf("%w: %s extension.adminEntry.path %q must be an extensionless portable binary path (got %s)", ErrIndexValidation, scope, ae.Path, badExt)
+					}
+				}
+			}
+		}
 	}
 	allowLoopback := os.Getenv("MPVHUB_REGISTRY_ALLOW_LOOPBACK") == "1"
 	for _, art := range pkg.Artifacts {
@@ -753,6 +783,70 @@ func ValidateIndex(idx RegistryIndex) error {
 		if err := ValidateRecipeAgainstPackages(rec, byID); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// ValidateInstalledAdminEntry verifies at install time that an optional extension.adminEntry
+// matches an actually packaged owned file and aligns with static capability scan results.
+func ValidateInstalledAdminEntry(pkgID string, ext *ExtensionSpec, owned []OwnedFile, caps []string, findings []RiskFinding, goos string) error {
+	if ext == nil || ext.AdminEntry == nil {
+		return nil
+	}
+	ae := ext.AdminEntry
+	hasCap := func(want string) bool {
+		for _, c := range caps {
+			if c == want {
+				return true
+			}
+		}
+		return false
+	}
+	var matched *OwnedFile
+	for i := range owned {
+		f := &owned[i]
+		if ae.Kind == "binary" {
+			if f.Path == ae.Path || (goos == "windows" && f.Path == ae.Path+".exe") {
+				matched = f
+				break
+			}
+		} else if ae.Kind == "python" {
+			if f.Path == ae.Path {
+				matched = f
+				break
+			}
+		}
+	}
+	if matched == nil {
+		return fmt.Errorf("%w: %s extension.adminEntry.path %q was not found in installed package files", ErrIndexValidation, pkgID, ae.Path)
+	}
+	switch ae.Kind {
+	case "binary":
+		if !matched.Executable {
+			return fmt.Errorf("%w: %s extension.adminEntry.path %q is not a scanned compiled executable", ErrIndexValidation, pkgID, matched.Path)
+		}
+		if !hasCap("native-binary") {
+			return fmt.Errorf("%w: %s extension.adminEntry.kind=binary requires native-binary capability", ErrIndexValidation, pkgID)
+		}
+		hasCompiledFinding := false
+		for _, rf := range findings {
+			if rf.Rule == "compiled-binary" && path.Clean(strings.ReplaceAll(rf.File, "\\", "/")) == matched.Path {
+				hasCompiledFinding = true
+				break
+			}
+		}
+		if !hasCompiledFinding {
+			return fmt.Errorf("%w: %s extension.adminEntry.path %q did not match a compiled-binary scan finding", ErrIndexValidation, pkgID, matched.Path)
+		}
+	case "python":
+		if !strings.HasSuffix(matched.Path, ".py") {
+			return fmt.Errorf("%w: %s extension.adminEntry.path %q must end with .py", ErrIndexValidation, pkgID, matched.Path)
+		}
+		if !hasCap("subprocess") {
+			return fmt.Errorf("%w: %s extension.adminEntry.kind=python requires subprocess capability", ErrIndexValidation, pkgID)
+		}
+	default:
+		return fmt.Errorf("%w: %s has invalid extension.adminEntry.kind %q", ErrIndexValidation, pkgID, ae.Kind)
 	}
 	return nil
 }

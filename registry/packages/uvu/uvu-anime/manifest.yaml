@@ -7,7 +7,7 @@ l10n:
     name: UvU 弹幕与 Bangumi 评论
     summary: 三档无损弹幕渲染 + 本地繁简实时转换 + Bangumi 单集评论/长评 + 手机副屏联动扩展
 category: extension
-version: 0.2.2
+version: 0.2.3
 minMpvVersion: 0.37.0
 minMpvhubVersion: 0.2.0
 homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/uvu-anime
@@ -19,6 +19,9 @@ extension:
   protocol: ext-v1
   configFile: script-opts/uvu_plugin.json
   configMode: '0600'
+  adminEntry:
+    kind: binary
+    path: scripts/uvu/uvu-anime
 optionGroups:
 - id: general
   label: Lua Bridge Settings
@@ -72,7 +75,7 @@ optionsSchema:
   label: Comments HUD Key
   description: Keybinding to toggle the Bangumi comments & reviews OSD drawer
   type: keybinding
-  default: C
+  default: Shift+c
   l10n:
     zh-CN:
       label: 评论抽屉快捷键
@@ -82,7 +85,7 @@ optionsSchema:
   label: Manual Match Key
   description: Keybinding to open the manual Danmaku / Bangumi match selector
   type: keybinding
-  default: M
+  default: Shift+m
   l10n:
     zh-CN:
       label: 手动匹配快捷键
@@ -90,13 +93,13 @@ optionsSchema:
 - key: key_danmaku
   group: shortcuts
   label: Toggle Danmaku Key
-  description: Keybinding to toggle danmaku visibility (default D overrides mpv built-in cycle deband)
+  description: Keybinding to toggle danmaku visibility (default Shift+D overrides mpv built-in cycle deband)
   type: keybinding
-  default: D
+  default: Shift+d
   l10n:
     zh-CN:
       label: 弹幕开关快捷键
-      description: 开关弹幕显示（默认 D 会覆盖 mpv 原生 cycle deband，可按需修改或留空）
+      description: 开关弹幕显示（默认 Shift+D 会覆盖 mpv 原生 cycle deband，可按需修改或留空）
 - key: key_studio
   group: shortcuts
   label: Open Studio Key
@@ -144,7 +147,7 @@ optionsSchema:
   label: Previous Primary Subtitle Key
   description: Cycle to previous primary subtitle track while skipping the injected UvU danmaku track
   type: keybinding
-  default: J
+  default: Shift+j
   l10n:
     zh-CN:
       label: 上一主字幕轨快捷键
@@ -164,7 +167,7 @@ optionsSchema:
   label: Previous Secondary Subtitle Key
   description: Cycle to previous secondary subtitle track (mpv >= 0.39) while skipping the UvU danmaku track
   type: keybinding
-  default: Alt+J
+  default: Alt+Shift+j
   l10n:
     zh-CN:
       label: 上一副字幕轨快捷键

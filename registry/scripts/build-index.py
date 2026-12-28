@@ -41,12 +41,27 @@ def norm_key(k: str) -> str:
     raw = (k or "").strip()
     if not raw:
         return ""
-    parts = [seg.strip() for seg in raw.split("+") if seg.strip()]
-    if len(parts) <= 1:
-        return raw.lower()
-    mods = sorted(m.lower() for m in parts[:-1])
-    key = parts[-1].lower()
-    return "+".join(mods + [key])
+    if raw == "+":
+        return "+"
+    if raw.endswith("++"):
+        prefix = raw[:-2]
+        mod_parts = [seg.strip() for seg in prefix.split("+") if seg.strip()] if prefix else []
+        last = "+"
+    else:
+        parts = [seg.strip() for seg in raw.split("+")]
+        last = parts[-1] if parts else ""
+        if not last:
+            return raw.lower()
+        mod_parts = [seg for seg in parts[:-1] if seg]
+    mod_set = {m.lower() for m in mod_parts if m}
+    if len(last) == 1 and "A" <= last <= "Z":
+        mod_set.add("shift")
+        last = last.lower()
+    else:
+        last = last.lower()
+    if not mod_set:
+        return last
+    return "+".join(sorted(mod_set) + [last])
 
 
 def norm_command(cmd: str) -> str:
@@ -291,9 +306,20 @@ def main():
 
     # 3-platform (linux, darwin, windows) dual-track zero-hotkey-conflict CI gate:
     # Covers BOTH Track A (inputBindings merged with osOverrides[os].inputBindings) AND Track B (optionsSchema type == "keybinding").
+    # 0) No single package may declare two conflicting default hotkeys on the same platform.
     # 1) All first-party `mpvhub/*` packages must never collide on any platform.
     # 2) Every package inside the same Starter Recipe must never collide on any platform.
     for target_os in TARGET_OSES:
+        for pkg in packages:
+            pkg_keys = {}
+            for raw_k, nk, src in effective_keys_for_os(pkg, target_os):
+                if nk in pkg_keys:
+                    prev_raw, prev_src = pkg_keys[nk]
+                    raise ValueError(
+                        f"[{target_os}] Intra-package default key conflict in {pkg['id']}: {prev_raw!r} ({prev_src}) and {raw_k!r} ({src})"
+                    )
+                pkg_keys[nk] = (raw_k, src)
+
         fp_keys = {}
         for pkg in packages:
             if not pkg["id"].startswith("mpvhub/"):

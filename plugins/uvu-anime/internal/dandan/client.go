@@ -291,6 +291,26 @@ func (c *Client) SetChConvert(mode int) {
 	c.chConvert.Store(int32(mode))
 }
 
+// CacheStats returns the number of cached episode danmaku files on disk and whether disk caching is enabled.
+func (c *Client) CacheStats() (int, bool) {
+	if !c.diskCacheEnabled || c.diskCacheDir == "" {
+		return 0, c.diskCacheEnabled
+	}
+	c.diskMu.Lock()
+	defer c.diskMu.Unlock()
+	entries, err := os.ReadDir(c.diskCacheDir)
+	if err != nil {
+		return 0, true
+	}
+	count := 0
+	for _, de := range entries {
+		if !de.IsDir() && strings.HasSuffix(de.Name(), ".json") {
+			count++
+		}
+	}
+	return count, true
+}
+
 // ClearCache removes all cached danmaku disk JSON files and clears in-memory anime metadata cache.
 func (c *Client) ClearCache() {
 	c.bgmMu.Lock()

@@ -88,6 +88,21 @@ func (e *Engine) syncInitialProperties(ctx context.Context) {
 	if raw, err := e.ipc.GetPropertyRaw(ctx, "track-list"); err == nil {
 		e.applyTrackList(ctx, raw)
 	}
+	if raw, err := e.ipc.GetPropertyRaw(ctx, "user-data/uvu-locale"); err == nil {
+		var loc string
+		if json.Unmarshal(raw, &loc) == nil && strings.TrimSpace(loc) != "" {
+			e.locale = strings.TrimSpace(loc)
+			e.explicitUvuLocale = true
+		}
+	}
+	if !e.explicitUvuLocale {
+		if raw, err := e.ipc.GetPropertyRaw(ctx, "user-data/mpvhub-locale"); err == nil {
+			var loc string
+			if json.Unmarshal(raw, &loc) == nil && strings.TrimSpace(loc) != "" {
+				e.locale = strings.TrimSpace(loc)
+			}
+		}
+	}
 	if raw, err := e.ipc.GetPropertyRaw(ctx, "path"); err == nil {
 		var p string
 		if json.Unmarshal(raw, &p) == nil && p != "" {
@@ -273,6 +288,28 @@ func (e *Engine) handleIPCEvent(ctx context.Context, ev mpvipc.Event) {
 				e.renderHUD(ctx)
 			}
 			e.syncDebugState(ctx, true)
+		case "user-data/uvu-locale":
+			var loc string
+			if json.Unmarshal(ev.Data, &loc) == nil {
+				trimmed := strings.TrimSpace(loc)
+				if trimmed != "" {
+					e.locale = trimmed
+					e.explicitUvuLocale = true
+					if e.hudMode != osd.HUDNone {
+						e.renderHUD(ctx)
+					}
+				}
+			}
+		case "user-data/mpvhub-locale":
+			if !e.explicitUvuLocale {
+				var loc string
+				if json.Unmarshal(ev.Data, &loc) == nil && strings.TrimSpace(loc) != "" {
+					e.locale = strings.TrimSpace(loc)
+					if e.hudMode != osd.HUDNone {
+						e.renderHUD(ctx)
+					}
+				}
+			}
 		case "user-data/uvu-cmd":
 			e.handleUserCmd(ctx, ev.Data)
 		}

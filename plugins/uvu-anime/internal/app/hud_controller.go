@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -39,9 +40,26 @@ func (e *Engine) handleUserCmd(ctx context.Context, raw json.RawMessage) {
 	e.dispatchCommand(ctx, strings.TrimSpace(rawStr), "")
 }
 
+func formatBangumiUserError(err error, zh bool) string {
+	if err == nil {
+		return ""
+	}
+	var rl *bangumi.RateLimitError
+	if errors.As(err, &rl) {
+		if rl.RemainingSec > 0 {
+			return fmt.Sprintf(pickLocaleText(zh,
+				"Bangumi 请求过于频繁，请约 %d 秒后重试",
+				"Bangumi rate-limited; retry in ~%ds"), rl.RemainingSec)
+		}
+		return pickLocaleText(zh, "Bangumi 请求过于频繁，请稍后重试", "Bangumi rate-limited; retry shortly")
+	}
+	return formatNetworkErrorText(err, false, zh)
+}
+
 func (e *Engine) applyOffsetDelta(ctx context.Context, delta float64) {
 	e.sessionOffsetSec = config.ClampOffsetSec(e.sessionOffsetSec + delta)
-	e.showToast(ctx, fmt.Sprintf("弹幕时间偏移: %+.1fs", e.sessionOffsetSec))
+	e.showToast(ctx, fmt.Sprintf(pickLocaleText(e.isZh(), "弹幕时间偏移: %+.1fs", "Danmaku offset: %+.1fs"), e.sessionOffsetSec))
+	e.notifyObserver("anime.schema")
 	if e.renderMode == RenderModeOSDPos {
 		e.renderDanmakuOSDFrame(ctx)
 		return
@@ -58,10 +76,11 @@ func (e *Engine) dispatchCommand(ctx context.Context, cmd, arg string) {
 		e.cfg.DanmakuEnabled = !e.cfg.DanmakuEnabled
 		e.refreshRenderMode(ctx)
 		if e.cfg.DanmakuEnabled {
-			e.showToast(ctx, "弹幕已开启")
+			e.showToast(ctx, pickLocaleText(e.isZh(), "弹幕已开启", "Danmaku enabled"))
 		} else {
-			e.showToast(ctx, "弹幕已关闭")
+			e.showToast(ctx, pickLocaleText(e.isZh(), "弹幕已关闭", "Danmaku disabled"))
 		}
+		e.notifyObserver("anime.schema")
 	case "offset_minus":
 		e.applyOffsetDelta(ctx, -0.5)
 	case "offset_plus":
@@ -168,10 +187,12 @@ func (e *Engine) renderHUD(ctx context.Context) {
 	switch e.hudMode {
 	case osd.HUDComments:
 		e.commentsState.FontName = e.cfg.HUDFontName
+		e.commentsState.Locale = e.locale
 		r := osd.RenderCommentsHUDWithCanvas(e.commentsState, resX, resY)
 		_ = e.ipc.ShowOSDOverlay(ctx, osd.OverlayIDHud, r.Data, r.ResX, r.ResY)
 	case osd.HUDManualMatch:
 		e.searchState.FontName = e.cfg.HUDFontName
+		e.searchState.Locale = e.locale
 		r := osd.RenderManualSearchHUDWithCanvas(e.searchState, resX, resY)
 		_ = e.ipc.ShowOSDOverlay(ctx, osd.OverlayIDHud, r.Data, r.ResX, r.ResY)
 	default:
@@ -187,7 +208,7 @@ func (e *Engine) openCommentsHUD(ctx context.Context) {
 	}
 	e.setHudMode(ctx, osd.HUDComments)
 	e.renderHUD(ctx)
-	if e.commentsState.SubjectID == nil && !e.commentsState.Loading {
+	if e.commentsState.SubjectID == nil && !e.commentsState.Loading && strings.TrimSpace(e.currentPath) != "" {
 		e.reloadCommentsAttribution(ctx)
 	} else if e.commentsState.Tab == osd.TabSubjectReviews && len(e.commentsState.Reviews) == 0 {
 		e.loadReviewsAsync(ctx)
@@ -295,6 +316,7 @@ func (e *Engine) runManualSearch(ctx context.Context) {
 	e.searchEpoch++
 	epoch := e.searchEpoch
 	target := e.searchState.Target
+	zh := e.isZh()
 	fctx := e.activeFileCtx(ctx)
 	svc := e.svc()
 	go func() {
@@ -315,7 +337,7 @@ func (e *Engine) runManualSearch(ctx context.Context) {
 				res, err = svc.catalog.Search(fctx, kw, 20)
 			}
 			if err != nil {
-				serr = err.Error()
+				serr = formatBangumiUserError(err, zh)
 			} else {
 				for _, r := range res {
 					sub := fmt.Sprintf("bgm#%d", r.SubjectID)
@@ -328,17 +350,10 @@ func (e *Engine) runManualSearch(ctx context.Context) {
 		} else {
 			res, err := svc.dandan.SearchAnime(fctx, kw)
 			if err != nil {
-				zh := true
-				if rawLoc, lerr := e.ipc.GetPropertyRaw(fctx, "user-data/mpvhub-locale"); lerr == nil {
-					var loc string
-					if json.Unmarshal(rawLoc, &loc) == nil && loc != "" && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(loc)), "zh") {
-						zh = false
-					}
-				}
 				if friendly, ok := dandan.FormatUserError(err, zh); ok {
 					serr = friendly
 				} else {
-					serr = err.Error()
+					serr = formatNetworkErrorText(err, false, zh)
 				}
 			} else {
 				for _, a := range res {
@@ -379,14 +394,14 @@ func (e *Engine) openActiveBangumiInBrowser(ctx context.Context) {
 		targetURL = fmt.Sprintf("https://bgm.tv/subject/%d", *e.commentsState.SubjectID)
 	}
 	if targetURL == "" {
-		e.showToast(ctx, "当前尚未匹配 Bangumi 条目")
+		e.showToast(ctx, pickLocaleText(e.isZh(), "当前尚未匹配 Bangumi 条目", "No Bangumi entry matched yet"))
 		return
 	}
 	if err := osd.OpenExternalURL(targetURL); err != nil {
-		e.showToast(ctx, "打开浏览器失败: "+err.Error())
+		e.showToast(ctx, pickLocaleText(e.isZh(), "打开浏览器失败: ", "Failed to open browser: ")+err.Error())
 		return
 	}
-	e.showToast(ctx, "已在浏览器打开: "+targetURL)
+	e.showToast(ctx, pickLocaleText(e.isZh(), "已在浏览器打开: ", "Opened in browser: ")+targetURL)
 }
 
 func (e *Engine) routeHUDAction(ctx context.Context, cmd, arg string) {
@@ -498,7 +513,9 @@ func (e *Engine) routeHUDAction(ctx context.Context, cmd, arg string) {
 			if e.commentsState.Tab == osd.TabEpisodeComments {
 				e.switchCommentsToReviews(ctx)
 				return
-			} else if e.commentsState.SelectedReview == nil {
+			} else {
+				e.commentsState.SelectedReview = nil
+				e.commentsState.DetailScroll = 0
 				e.commentsState.Tab = osd.TabEpisodeComments
 				e.commentsState.SelectedIdx = 0
 			}
@@ -516,6 +533,7 @@ func (e *Engine) routeHUDAction(ctx context.Context, cmd, arg string) {
 				blogID := e.commentsState.Reviews[e.commentsState.SelectedIdx].BlogID
 				e.commentsState.Loading = true
 				gen := e.fileGen
+				zh := e.isZh()
 				fctx := e.activeFileCtx(ctx)
 				svc := e.svc()
 				go func() {
@@ -528,8 +546,11 @@ func (e *Engine) routeHUDAction(ctx context.Context, cmd, arg string) {
 						fn: func() {
 							e.commentsState.Loading = false
 							if err != nil {
-								e.commentsState.ErrorText = err.Error()
+								msg := formatBangumiUserError(err, zh)
+								e.commentsState.ErrorText = msg
+								e.showToast(ctx, pickLocaleText(e.isZh(), "打开长评失败: ", "Failed to load review: ")+msg)
 							} else {
+								e.commentsState.ErrorText = ""
 								e.commentsState.SelectedReview = detail
 								e.commentsState.DetailScroll = 0
 							}
@@ -547,7 +568,8 @@ func (e *Engine) routeHUDAction(ctx context.Context, cmd, arg string) {
 				e.commentsState.SortMode = e.commentsState.SortMode.Next()
 				e.applySortedThreads()
 				e.commentsState.SelectedIdx = 0
-				e.showToast(ctx, "评论排序: "+e.commentsState.SortMode.Label())
+				zh := e.isZh()
+				e.showToast(ctx, pickLocaleText(zh, "评论排序: ", "Comment sort: ")+e.commentsState.SortMode.LabelForLocale(zh))
 			}
 		case "open_browser":
 			e.openActiveBangumiInBrowser(ctx)
@@ -598,6 +620,11 @@ func (e *Engine) routeHUDAction(ctx context.Context, cmd, arg string) {
 		case "enter":
 			e.confirmManualSelection(ctx)
 			return
+		case "refresh":
+			if !e.searchState.PickingEpisodes {
+				e.runManualSearch(ctx)
+				return
+			}
 		case "prompt":
 			if strings.TrimSpace(arg) != "" {
 				e.searchState.Keyword = strings.TrimSpace(arg)
@@ -629,9 +656,10 @@ func (e *Engine) launchCustomPrompt(ctx context.Context) {
 	gen := e.fileGen
 	initial := e.searchState.Keyword
 	cmdOverride := e.cfg.CustomPromptCommand
+	zh := e.isZh()
 	fctx := e.activeFileCtx(ctx)
 	go func() {
-		kw, err := osd.PromptCustomKeyword(fctx, initial, cmdOverride)
+		kw, err := osd.PromptCustomKeywordLocalized(fctx, initial, cmdOverride, zh)
 		if fctx.Err() != nil {
 			return
 		}
@@ -640,7 +668,7 @@ func (e *Engine) launchCustomPrompt(ctx context.Context) {
 			fn: func() {
 				e.searchState.PromptActive = false
 				if err != nil {
-					e.showToast(ctx, "关键词输入框已取消或不可用")
+					e.showToast(ctx, pickLocaleText(e.isZh(), "关键词输入框已取消或不可用", "Keyword prompt cancelled or unavailable"))
 					return
 				}
 				if kw != "" {
@@ -867,8 +895,8 @@ func (e *Engine) rescueDanmakuFromBangumiAsync(runCtx, fctx context.Context, gen
 					e.dandanBangumiURL = bgmAnime.BangumiURL
 				}
 				e.refreshRenderMode(runCtx)
-				e.showToast(runCtx, fmt.Sprintf("已联动更新弹幕 (%d 条)", len(dmEntries)))
-				e.notifyObserver("anime.state")
+				e.showToast(runCtx, fmt.Sprintf(pickLocaleText(e.isZh(), "已联动更新弹幕 (%d 条)", "Synced danmaku (%d items)"), len(dmEntries)))
+				e.notifyObserver("anime.schema")
 			},
 		})
 	}()
@@ -885,6 +913,7 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 	safeMediaPath := SanitizeURLForStorage(mediaPath)
 	ck := e.cacheKey
 	hashTimeout := e.cfg.HashTimeoutMillis
+	zh := e.isZh()
 	fctx := e.activeFileCtx(ctx)
 	svc := e.svc()
 	e.searchEpoch++
@@ -916,7 +945,7 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 				var err error
 				th, err = svc.comments.GetEpisodeComments(fctx, *attrib.EpisodeID)
 				if err != nil {
-					lerr = err.Error()
+					lerr = formatBangumiUserError(err, zh)
 				}
 			}
 			if fctx.Err() != nil {
@@ -934,7 +963,8 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 					noConflict := false
 					e.applyAttributionState(attrib, th, lerr, true, &noConflict)
 					e.openCommentsHUD(ctx)
-					e.showToast(ctx, "已绑定 Bangumi: "+picked.Title)
+					e.showToast(ctx, pickLocaleText(e.isZh(), "已绑定 Bangumi: ", "Linked Bangumi: ")+picked.Title)
+					e.notifyObserver("anime.comments")
 
 					// Bidirectional linkage (Bangumi -> Dandanplay)
 					e.rescueDanmakuFromBangumiAsync(ctx, fctx, gen, mctx, subjectID, picked.Title)
@@ -968,11 +998,16 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 						return
 					}
 					if err != nil {
-						e.showToast(ctx, "弹幕拉取失败: "+err.Error())
+						errMsg := err.Error()
+						if friendly, ok := dandan.FormatUserError(err, e.isZh()); ok {
+							errMsg = friendly
+						}
+						e.showToast(ctx, pickLocaleText(e.isZh(), "弹幕拉取失败: ", "Failed to fetch danmaku: ")+errMsg)
 						return
 					}
 					e.applyManualDanmakuBindLocked(ctx, bindRes, safeMediaPath, ck)
-					e.showToast(ctx, fmt.Sprintf("手动切换弹幕成功 (%d 条)", len(bindRes.entries)))
+					e.showToast(ctx, fmt.Sprintf(pickLocaleText(e.isZh(), "手动切换弹幕成功 (%d 条)", "Switched danmaku (%d items)"), len(bindRes.entries)))
+					e.notifyObserver("anime.schema")
 				},
 			})
 		}()
@@ -994,6 +1029,14 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 			return
 		}
 		if err != nil || bgmAnime == nil {
+			errMsg := pickLocaleText(zh, "获取分集失败", "Failed to load episodes")
+			if err != nil {
+				if friendly, ok := dandan.FormatUserError(err, zh); ok {
+					errMsg = friendly
+				} else {
+					errMsg = fmt.Sprintf(pickLocaleText(zh, "获取分集失败: %s", "Failed to load episodes: %s"), formatNetworkErrorText(err, false, zh))
+				}
+			}
 			e.sendAsync(fctx, asyncMsg{
 				gen: gen,
 				fn: func() {
@@ -1001,7 +1044,7 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 						return
 					}
 					e.searchState.Loading = false
-					e.searchState.ErrorText = "获取分集失败"
+					e.searchState.ErrorText = errMsg
 					e.renderHUD(ctx)
 				},
 			})
@@ -1031,12 +1074,17 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 					}
 					e.searchState.Loading = false
 					if cerr != nil {
-						e.showToast(ctx, "弹幕拉取失败: "+cerr.Error())
+						errMsg := cerr.Error()
+						if friendly, ok := dandan.FormatUserError(cerr, e.isZh()); ok {
+							errMsg = friendly
+						}
+						e.showToast(ctx, pickLocaleText(e.isZh(), "弹幕拉取失败: ", "Failed to fetch danmaku: ")+errMsg)
 						return
 					}
 					e.closeHUD(ctx)
 					e.applyManualDanmakuBindLocked(ctx, bindRes, safeMediaPath, ck)
-					e.showToast(ctx, fmt.Sprintf("手动匹配成功 (%d 条弹幕)", len(bindRes.entries)))
+					e.showToast(ctx, fmt.Sprintf(pickLocaleText(e.isZh(), "手动匹配成功 (%d 条弹幕)", "Matched danmaku (%d items)"), len(bindRes.entries)))
+					e.notifyObserver("anime.schema")
 				},
 			})
 			return
@@ -1049,7 +1097,7 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 			epCopy := ep
 			epCands = append(epCands, osd.SearchCandidate{
 				ID:      ep.EpisodeID,
-				Title:   fmt.Sprintf("第%s话 %s", ep.EpisodeNumber, ep.EpisodeTitle),
+				Title:   fmt.Sprintf(pickLocaleText(zh, "第%s话 %s", "EP %s %s"), ep.EpisodeNumber, ep.EpisodeTitle),
 				Episode: &epCopy,
 			})
 		}

@@ -190,12 +190,21 @@ type OSOverrideBlock struct {
 	InputBindings  []mpvconf.InputBinding `json:"inputBindings,omitempty"`
 }
 
+// AdminEntrySpec declares an optional, strictly constrained entrypoint allowing mpvhub Studio
+// to launch an installed L3 ext-v1 extension on-demand in offline admin-only mode (without mpv).
+// Intentionally carries no `args` field to eliminate manifest-controlled command injection.
+type AdminEntrySpec struct {
+	Kind string `json:"kind"` // "binary" | "python"
+	Path string `json:"path"` // package-owned relative POSIX path under scripts/ (binary omits .exe)
+}
+
 // ExtensionSpec declares that a package ships a Studio/Companion L3 extension speaking ext-v1.
 // Its pluginId is always strictly equal to the package's id (<ns>/<slug>).
 type ExtensionSpec struct {
-	Protocol   string `json:"protocol"`             // "ext-v1"
-	ConfigFile string `json:"configFile,omitempty"` // e.g. "script-opts/my_plugin.json"
-	ConfigMode string `json:"configMode,omitempty"` // "0600" | "0644"
+	Protocol   string          `json:"protocol"`             // "ext-v1"
+	ConfigFile string          `json:"configFile,omitempty"` // e.g. "script-opts/my_plugin.json"
+	ConfigMode string          `json:"configMode,omitempty"` // "0600" | "0644"
+	AdminEntry *AdminEntrySpec `json:"adminEntry,omitempty"`
 }
 
 // ProvenanceSpec carries CI-generated supply-chain traceability metadata (zero author overhead).

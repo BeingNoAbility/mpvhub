@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvipc"
+	"github.com/BeingNoAbility/mpvhub/pkg/procguard"
 	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
 	"github.com/BeingNoAbility/mpvhub/pkg/watchdog"
 )
@@ -154,8 +155,9 @@ func executeExtServe(parentCtx context.Context, opts extServeOptions) error {
 		"MPVHUB_MPV_PID="+strconv.Itoa(opts.MpvPID),
 		"MPVHUB_MPV_SOCKET="+opts.MpvSocket,
 		"MPVHUB_MPV_CONFIG_DIR="+opts.MpvConfigDir,
+		"PYTHONDONTWRITEBYTECODE=1",
 	)
-	prepareChildProcess(cmd)
+	procguard.Prepare(cmd)
 
 	if err := cmd.Start(); err != nil {
 		if stdinR != nil {
@@ -177,7 +179,7 @@ func executeExtServe(parentCtx context.Context, opts extServeOptions) error {
 			_, _ = io.Copy(os.Stderr, stderrPipe)
 		}()
 	}
-	guard, _ := attachChildProcGuard(cmd)
+	guard, _ := procguard.Attach(cmd)
 	defer guard.Close()
 
 	childDone := make(chan error, 1)

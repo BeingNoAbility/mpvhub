@@ -189,6 +189,7 @@ func runLint(args []string) {
 		report["optionsSchemaCount"] = len(pkg.OptionsSchema)
 	} else {
 		// Check optional manifest.yaml / manifest.json inside dir
+		var lintPkg *registry.PackageManifest
 		for _, cand := range []string{"manifest.yaml", "manifest.json"} {
 			mp := filepath.Join(target, cand)
 			if _, serr := os.Stat(mp); serr == nil {
@@ -200,6 +201,8 @@ func runLint(args []string) {
 				} else {
 					report["manifest"] = cand
 					report["packageId"] = pkg.ID
+					cp := pkg
+					lintPkg = &cp
 				}
 				break
 			}
@@ -209,6 +212,7 @@ func runLint(args []string) {
 		cleanPrefix := strings.Trim(filepath.ToSlash(strings.TrimSpace(*prefix)), "/")
 		var layoutViolations []string
 		var l1Fields []registry.ScriptOptField
+		seenRelFiles := make(map[string]bool)
 		_ = filepath.WalkDir(target, func(p string, d fs.DirEntry, werr error) error {
 			if werr != nil {
 				return werr
@@ -237,6 +241,7 @@ func runLint(args []string) {
 			if cleanPrefix != "" {
 				checkPath = cleanPrefix + "/" + slashRel
 			}
+			seenRelFiles[checkPath] = true
 			if !registry.IsAllowedPackageInstallPath(checkPath) {
 				layoutViolations = append(layoutViolations, checkPath)
 			}
@@ -276,6 +281,33 @@ func runLint(args []string) {
 			}
 			for i := range riskRep.Warnings {
 				riskRep.Warnings[i].File = cleanPrefix + "/" + strings.TrimLeft(riskRep.Warnings[i].File, "/")
+			}
+		}
+		if lintPkg != nil && lintPkg.Extension != nil && lintPkg.Extension.AdminEntry != nil {
+			ae := lintPkg.Extension.AdminEntry
+			if ae.Kind == "python" {
+				if !seenRelFiles[ae.Path] {
+					errs = append(errs, fmt.Sprintf("extension.adminEntry.path %q not found in package directory", ae.Path))
+				}
+				if !riskRep.HasSubprocess {
+					errs = append(errs, fmt.Sprintf("extension.adminEntry.kind=python requires subprocess capability in scanned package files (for %q)", ae.Path))
+				}
+			} else if !*draft {
+				// Strict packaged-directory lint requires the compiled binary (POSIX or .exe) and a matching compiled-binary finding.
+				if !seenRelFiles[ae.Path] && !seenRelFiles[ae.Path+".exe"] {
+					errs = append(errs, fmt.Sprintf("extension.adminEntry.path %q (or .exe) not found in packaged directory", ae.Path))
+				}
+				hasCompiled := false
+				for _, rf := range riskRep.Findings {
+					norm := filepath.ToSlash(filepath.Clean(rf.File))
+					if rf.Rule == "compiled-binary" && (norm == ae.Path || norm == ae.Path+".exe") {
+						hasCompiled = true
+						break
+					}
+				}
+				if !hasCompiled {
+					errs = append(errs, fmt.Sprintf("extension.adminEntry.kind=binary requires a scanned compiled-binary executable at %q", ae.Path))
+				}
 			}
 		}
 		report["riskReport"] = riskRep

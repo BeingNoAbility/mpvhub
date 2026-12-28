@@ -20,12 +20,12 @@ Install in one click from the **`mpvhub` Plugin Store** (also included in the **
 
 | Key / 按键 | What Happens / 效果 |
 | --- | --- |
-| `Shift+C` (`C`) | Open or close the on-screen Bangumi episode comments & reviews drawer / 打开或关闭 Bangumi 单集评论与条目长评抽屉 |
-| `Shift+M` (`M`) | Open the manual matcher to pick the right anime or episode / 打开手动匹配选择器（切换弹幕或 Bangumi 对应番剧） |
-| `Shift+D` (`D`) | Show or hide danmaku *(replaces mpv's built-in `D` deband key; customizable anytime in `mpvhub`)* / 开启或关闭弹幕显示 *（默认覆盖 mpv 原生 `D` 去色带键，可在 `mpvhub` 随时改键或留空）* |
+| `Shift+C` (`Shift+c`) | Open or close the on-screen Bangumi episode comments & reviews drawer / 打开或关闭 Bangumi 单集评论与条目长评抽屉 |
+| `Shift+M` (`Shift+m`) | Open the manual matcher to pick the right anime or episode / 打开手动匹配选择器（切换弹幕或 Bangumi 对应番剧） |
+| `Shift+D` (`Shift+d`) | Show or hide danmaku *(replaces mpv's built-in `Shift+D` deband key; customizable anytime in `mpvhub`)* / 开启或关闭弹幕显示 *（默认覆盖 mpv 原生 `Shift+D` 去色带键，可在 `mpvhub` 随时改键或留空）* |
 | `Alt+[` / `Alt+]` | Shift danmaku timing `-0.5s` earlier or `+0.5s` later / 微调弹幕时间轴提前 `-0.5s` 或延后 `+0.5s` |
-| `j` / `J` | Switch primary subtitle tracks while automatically skipping the danmaku layer / 切换主字幕轨并自动跳过弹幕层 |
-| `Alt+j` / `Alt+J` | Switch secondary subtitle tracks while skipping the danmaku layer *(mpv 0.39+)* / 切换副字幕轨并跳过弹幕层 *（需 mpv 0.39+）* |
+| `j` / `Shift+J` (`Shift+j`) | Switch primary subtitle tracks while automatically skipping the danmaku layer / 切换主字幕轨并自动跳过弹幕层 |
+| `Alt+j` / `Alt+Shift+J` (`Alt+Shift+j`) | Switch secondary subtitle tracks while skipping the danmaku layer *(mpv 0.39+)* / 切换副字幕轨并跳过弹幕层 *（需 mpv 0.39+）* |
 
 **Inside the comments / matcher drawer / 评论与匹配抽屉内操作**：Use `↑`/`↓` or mouse wheel to scroll, `←`/`→` to switch tabs or pages, `Tab` to switch match target, `PgUp`/`PgDn` to flip pages, `1`–`8` for quick pick, `Enter` to open/confirm, `Backspace` to go back, `S` to sort comments (Default / Hot / Latest), `P` to toggle spoiler masks, `O` to open the Bangumi page in your browser, `B` to re-match Bangumi, `K` to search by keyword, `R` to refresh, and `Esc` to close.
 
@@ -41,12 +41,12 @@ Scan the QR code in **`mpvhub`** on your trusted home Wi-Fi to turn your phone i
 
 ## Easy Settings & Privacy Notes / 常用设置与隐私说明
 
-Tweak appearance, filters, shortcuts, and data sources visually inside **`mpvhub`** — no manual file editing needed:
-在 **`mpvhub`** 中可直接可视化调整外观、屏蔽词、快捷键与数据源，无需手改配置：
+Tweak appearance, filters, shortcuts, and data sources visually inside **`mpvhub` Studio** — **even without opening `mpv` first** (offline detailed settings work right from the Plugin Store, and live preview activates automatically while playing):
+在 **`mpvhub` 控制中心** 中可直接可视化调整外观、屏蔽词、快捷键与数据源，**无需先打开 `mpv` 播放视频**（未播放时即可离线修改详细设置、一键测试连通性与清理缓存；打开 `mpv` 后则自动切换为实时预览调参）：
 
-- **Look & feel / 弹幕外观**：Opacity, font size, font family, outline width, bold text, scroll speed, maximum lines, screen area coverage, and time offset (live preview while playing).
-- **Filters & language / 过滤与繁简转换**：Toggle scrolling, top, bottom, and colored danmaku; merge duplicate comments; block keywords or sources; convert between Simplified and Traditional Chinese locally offline; optionally auto-pause when opening comments.
-- **Shortcuts & diagnostics / 快捷键与诊断**：Rebind any shortcut, enable a native system search box for Chinese/Japanese/Korean input methods, test data-source connectivity in one click, or clear local match caches.
+- **Look & feel / 弹幕外观与繁简转换**：Opacity, font size, font family, outline width, bold text, scroll speed, maximum lines, screen area coverage, offline Simplified/Traditional Chinese conversion, and time offset (live preview while playing).
+- **Filters & comments / 屏蔽防剧透与评论习惯**：Toggle scrolling, top, bottom, and colored danmaku; merge duplicate spam; block keywords (including cross-script Simplified/Traditional & `re:` regex) or sources; enable/disable Bangumi comments or auto-pause when opening the drawer.
+- **Shortcuts & diagnostics / 快捷键与诊断**：Rebind any shortcut (explicit `Shift+` notation, 100% compatible with existing uppercase configs), enable a native system search box for CJK input methods, test unsaved data-source settings in one click, or clear local caches.
 
 ### Data Sources & Privacy Transparency / 数据源与隐私透明说明
 
@@ -73,7 +73,7 @@ We believe you should know exactly where your requests go — with full control 
 ### `ext-v1` Protocol & `mpvhub` Integration / 协议与共存机制
 
 - **Tier / Runtime**: L3 zero-dependency Go daemon (`uvu-anime`) + thin Lua bridge (`uvu_plugin.lua`) for vanilla `mpv >= 0.37`; declares `provides: ["slot:danmaku"]`.
-- **Local RPC & Security**: `ext-v1` over `0600` Unix socket (Linux/macOS) or loopback TCP `127.0.0.1:0` (Windows) with 64-hex Bearer secret, SSE `/ext/v1/events`, CAS atomic saves (`configMode: "0600"`), and write-only 3-state secrets.
+- **Local RPC & Security**: `ext-v1` over `0600` Unix socket (Linux/macOS) or loopback TCP `127.0.0.1:0` (Windows) with 64-hex Bearer secret, SSE `/ext/v1/events`, CAS atomic saves (`configMode: "0600"`), and write-only 3-state secrets. Also supports Studio offline management via `extension.adminEntry` (`--admin-only` / `MPVHUB_EXT_MODE=admin-only`), binding loopback TCP with `MPVHUB_EXT_READY_FILE` handshake, stdin-EOF graceful shutdown, zero `instances/*.json` pollution, and disabled `/tune` & Companion routes.
 - **Studio Invocation**: Exposes `script-message uvu-open-studio`. `key_studio` defaults to empty so `mpvhub.lua` owns `Ctrl+,` without hotkey conflicts; standalone users without `mpvhub.lua` can set `key_studio=Ctrl+,` in `script-opts/uvu_plugin.conf`.
 - **Companion Primitives**: Exposes 4 data-driven tabs across all 3 orthogonal primitives — `feed` (`comments`, `reviews`), `browser` (`match` for `bangumi` & `danmaku`), and `controls` (`tune`), plus header `quickActions`.
 - **Gateway Architecture**: Source builds leave built-in gateway slots empty (`internal/security/defaults.go`). Release builds inject `OfficialGatewayBaseURL` (deriving `/dandan` and `/bgm`) and `OfficialGatewayAPIKey` via `-ldflags` strictly in memory (never persisted to disk and never sent to custom user URLs), using honest User-Agent `mpvhub-uvu-anime/<ver> (+https://github.com/BeingNoAbility/mpvhub)` and a 5-minute `GATEWAY -> OFFICIAL` circuit breaker.
@@ -91,14 +91,14 @@ We believe you should know exactly where your requests go — with full control 
 | --- | --- | --- |
 | `osd_language` | `auto` | Follows `user-data/mpvhub-locale`, or force `zh-CN` / `en` |
 | `prefer_external_prompt` | `no` | Set `yes` to prefer native OS dialog (`zenity`/`kdialog`/`PowerShell`/`osascript`) over `mp.input` |
-| `key_comments` | `C` | Toggle Bangumi comments & reviews HUD |
-| `key_manual` | `M` | Toggle manual matcher HUD |
-| `key_danmaku` | `D` | Toggle danmaku visibility |
+| `key_comments` | `Shift+c` | Toggle Bangumi comments & reviews HUD (compatible with legacy `C`) |
+| `key_manual` | `Shift+m` | Toggle manual matcher HUD (compatible with legacy `M`) |
+| `key_danmaku` | `Shift+d` | Toggle danmaku visibility (compatible with legacy `D`) |
 | `key_studio` | *(empty)* | Optional standalone shortcut to launch `mpvhub` Studio (e.g. `Ctrl+,`) |
 | `key_offset_minus` | `Alt+[` | Shift danmaku offset `-0.5s` |
 | `key_offset_plus` | `Alt+]` | Shift danmaku offset `+0.5s` |
-| `key_sub_next` / `key_sub_prev` | `j` / `J` | Cycle primary subtitle skipping injected danmaku track |
-| `key_sec_sub_next` / `key_sec_sub_prev` | `Alt+j` / `Alt+J` | Cycle secondary subtitle (`mpv >= 0.39`) skipping danmaku track |
+| `key_sub_next` / `key_sub_prev` | `j` / `Shift+j` | Cycle primary subtitle skipping injected danmaku track (compatible with legacy `J`) |
+| `key_sec_sub_next` / `key_sec_sub_prev` | `Alt+j` / `Alt+Shift+j` | Cycle secondary subtitle (`mpv >= 0.39`) skipping danmaku track (compatible with legacy `Alt+J`) |
 | `daemon_path` / `config_path` / `cache_dir` / `debug_state` | *(empty / `no`)* | Optional runtime overrides |
 
 ### Environment Variables / 环境变量覆盖

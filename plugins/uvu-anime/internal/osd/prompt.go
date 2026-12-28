@@ -12,6 +12,11 @@ import (
 // PromptCustomKeyword launches a lightweight native OS entry dialog ONLY when the user
 // explicitly hits 'K' in the IME-free selector HUD. Supports UVU_PROMPT_CMD override for tests.
 func PromptCustomKeyword(ctx context.Context, initial string, customCmd string) (string, error) {
+	return PromptCustomKeywordLocalized(ctx, initial, customCmd, true)
+}
+
+// PromptCustomKeywordLocalized launches a localized native OS entry dialog for keyword search.
+func PromptCustomKeywordLocalized(ctx context.Context, initial string, customCmd string, zh bool) (string, error) {
 	if strings.TrimSpace(customCmd) != "" {
 		var cmd *exec.Cmd
 		if runtime.GOOS == "windows" {
@@ -28,13 +33,16 @@ func PromptCustomKeyword(ctx context.Context, initial string, customCmd string) 
 		return strings.TrimSpace(out.String()), nil
 	}
 
+	title := pickHUDLoc(zh, "UvU 手动搜番", "UvU Manual Search")
+	promptMsg := pickHUDLoc(zh, "请输入动画关键词（支持中文）：", "Enter anime search keyword:")
+
 	switch runtime.GOOS {
 	case "linux":
 		if path, err := exec.LookPath("zenity"); err == nil {
 			cmd := exec.CommandContext(ctx, path,
 				"--entry",
-				"--title=UvU 手动搜番",
-				"--text=请输入动画关键词（支持中文）：",
+				"--title="+title,
+				"--text="+promptMsg,
 				"--entry-text="+initial,
 			)
 			var out bytes.Buffer
@@ -46,8 +54,8 @@ func PromptCustomKeyword(ctx context.Context, initial string, customCmd string) 
 		}
 		if path, err := exec.LookPath("kdialog"); err == nil {
 			cmd := exec.CommandContext(ctx, path,
-				"--title", "UvU 手动搜番",
-				"--inputbox", "请输入动画关键词（支持中文）：", initial,
+				"--title", title,
+				"--inputbox", promptMsg, initial,
 			)
 			var out bytes.Buffer
 			cmd.Stdout = &out
@@ -56,13 +64,13 @@ func PromptCustomKeyword(ctx context.Context, initial string, customCmd string) 
 			}
 			return strings.TrimSpace(out.String()), nil
 		}
-		return "", errors.New("未找到 zenity 或 kdialog 输入框")
+		return "", errors.New(pickHUDLoc(zh, "未找到 zenity 或 kdialog 输入框", "neither zenity nor kdialog was found"))
 
 	case "darwin":
 		script := "on run argv\n" +
 			"set defVal to \"\"\n" +
 			"if (count of argv) > 0 then set defVal to item 1 of argv\n" +
-			"text returned of (display dialog \"请输入动画关键词（支持中文）：\" default answer defVal with title \"UvU 手动搜番\")\n" +
+			"text returned of (display dialog \"" + promptMsg + "\" default answer defVal with title \"" + title + "\")\n" +
 			"end run"
 		cmd := exec.CommandContext(ctx, "osascript", "-e", script, "--", initial)
 		var out bytes.Buffer
@@ -73,7 +81,7 @@ func PromptCustomKeyword(ctx context.Context, initial string, customCmd string) 
 		return strings.TrimSpace(out.String()), nil
 
 	case "windows":
-		psScript := `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.Interaction]::InputBox('请输入动画关键词（支持中文）：', 'UvU 手动搜番', $env:UVU_PROMPT_INITIAL)`
+		psScript := `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.Interaction]::InputBox('` + promptMsg + `', '` + title + `', $env:UVU_PROMPT_INITIAL)`
 		cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript)
 		cmd.Env = append(cmd.Environ(), "UVU_PROMPT_INITIAL="+initial)
 		var out bytes.Buffer
@@ -84,6 +92,6 @@ func PromptCustomKeyword(ctx context.Context, initial string, customCmd string) 
 		return strings.TrimSpace(out.String()), nil
 
 	default:
-		return "", errors.New("当前系统不支持轻量关键词输入弹窗")
+		return "", errors.New(pickHUDLoc(zh, "当前系统不支持轻量关键词输入弹窗", "native keyword prompt is unsupported on this OS"))
 	}
 }

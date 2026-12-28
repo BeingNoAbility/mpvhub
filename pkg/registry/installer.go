@@ -807,6 +807,10 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 		if !isLocalInstall && len(pkg.Capabilities) > 0 {
 			effCaps = append([]string(nil), pkg.Capabilities...)
 		}
+		if err := ValidateInstalledAdminEntry(pkg.ID, pkg.Extension, newOwned, effCaps, scanRep.Findings, runtime.GOOS); err != nil {
+			rollbackAll()
+			return lf, err
+		}
 		lp := LockedPackage{
 			ID:             pkg.ID,
 			Version:        pkg.Version,

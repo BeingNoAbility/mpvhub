@@ -105,6 +105,9 @@ func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.applySettings(saved)
+			if s.offlineExt != nil && strings.TrimSpace(saved.MpvConfigDir) != strings.TrimSpace(curSettings.MpvConfigDir) {
+				s.offlineExt.StopAll()
+			}
 			env, caps := s.resolveEnvAndCaps(r.Context())
 			bridge := mpvconf.InspectBridge(env.ConfigDir, luabridge.MpvhubLua)
 			p, _ := settings.Path()

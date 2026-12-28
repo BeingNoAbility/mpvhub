@@ -19,6 +19,7 @@ func RenderManualSearchHUDWithCanvas(st ManualSearchState, resX, resY int) HUDRe
 		resY = danmaku.CanonicalPlayResY
 	}
 	font := effectiveHUDFont(st.FontName)
+	zh := isZhHUD(st.Locale)
 	panelW := 1480.0
 	if maxW := float64(resX) - 80.0; maxW < panelW {
 		panelW = maxW
@@ -37,6 +38,13 @@ func RenderManualSearchHUDWithCanvas(st ManualSearchState, resX, resY int) HUDRe
 	if maxLineRunes > 68 {
 		maxLineRunes = 68
 	}
+	wrapUnits := int((panelW - 90.0) / 13.0)
+	if wrapUnits < 60 {
+		wrapUnits = 60
+	}
+	if wrapUnits > 106 {
+		wrapUnits = 106
+	}
 
 	var b strings.Builder
 	var visibleLines []string
@@ -51,16 +59,17 @@ func RenderManualSearchHUDWithCanvas(st ManualSearchState, resX, resY int) HUDRe
 		panelX, panelW, panelW,
 	))
 
-	modeLabel := "[1] 弹幕番剧匹配 (Dandanplay)"
-	altLabel := "[2] Bangumi 评论条目"
+	modeLabel := pickHUDLoc(zh, "[1] 弹幕番剧匹配 (Dandanplay)", "[1] Danmaku Source (Dandanplay)")
+	altLabel := pickHUDLoc(zh, "[2] Bangumi 评论条目", "[2] Bangumi Entry")
 	dmCol, bgmCol := "FFD48A", "9C948C"
 	if st.Target == SearchTargetBangumi {
 		dmCol, bgmCol = "9C948C", "FFD48A"
 	}
 
+	panelTitle := pickHUDLoc(zh, "UvU 无输入法快速选番", "UvU Quick Matcher")
 	b.WriteString(fmt.Sprintf(
-		`{\an7\pos(%.0f,138)\fn%s\fs28\b1\bord1\1c&HF6F2EC&}UvU 无输入法快速选番   {\fs22\1c&H%s&}%s   {\1c&H%s&}%s`+"\n",
-		panelX+36, font, dmCol, modeLabel, bgmCol, altLabel,
+		`{\an7\pos(%.0f,138)\fn%s\fs28\b1\bord1\1c&HF6F2EC&}%s   {\fs22\1c&H%s&}%s   {\1c&H%s&}%s`+"\n",
+		panelX+36, font, panelTitle, dmCol, modeLabel, bgmCol, altLabel,
 	))
 
 	totalItems := len(st.AllCandidates)
@@ -83,29 +92,44 @@ func RenderManualSearchHUDWithCanvas(st ManualSearchState, resX, resY int) HUDRe
 	}
 	pageTag := ""
 	if totalItems > 0 {
-		pageTag = fmt.Sprintf("  ·  第 %d/%d 页（共 %d 项）", curPage, totalPages, totalItems)
+		pageTag = fmt.Sprintf(pickHUDLoc(zh, "  ·  第 %d/%d 页（共 %d 项）", "  ·  Page %d/%d (%d items)"), curPage, totalPages, totalItems)
 	}
 
-	subHead := fmt.Sprintf("当前关键词: 「%s」%s", st.Keyword, pageTag)
+	subHead := fmt.Sprintf(pickHUDLoc(zh, "当前关键词: 「%s」%s", "Keyword: \"%s\"%s"), st.Keyword, pageTag)
 	if st.PickingEpisodes && st.PickedAnime != nil {
-		subHead = fmt.Sprintf("选择分集: 《%s》%s (BS/Esc 返回番剧)", st.PickedAnime.Title, pageTag)
+		subHead = fmt.Sprintf(pickHUDLoc(zh, "选择分集: 《%s》%s (BS/Esc 返回番剧)", "Pick Episode: %s%s (BS/Esc Back)"), st.PickedAnime.Title, pageTag)
 	}
 	b.WriteString(fmt.Sprintf(`{\an7\pos(%.0f,184)\fn%s\fs22\b0\bord1\1c&HCAC4BC&}%s`+"\n", panelX+36, font, danmaku.EscapeASSText(truncateDisplay(subHead, maxLineRunes))))
 	visibleLines = append(visibleLines, subHead)
 
 	y := 252.0
+	const contentMaxY = 860.0
 	if st.Loading {
-		msg := "正在检索候选列表..."
+		msg := pickHUDLoc(zh, "正在检索候选列表...", "Searching candidates...")
 		b.WriteString(fmt.Sprintf(`{\an7\pos(%.0f,%.0f)\fn%s\fs25\bord1\1c&HE6E2DC&}%s`+"\n", panelX+40, y, font, msg))
 		visibleLines = append(visibleLines, msg)
 	} else if st.ErrorText != "" {
-		msg := "检索提示: " + st.ErrorText
-		b.WriteString(fmt.Sprintf(`{\an7\pos(%.0f,%.0f)\fn%s\fs23\bord1\1c&H8E9AFF&}%s`+"\n", panelX+40, y, font, danmaku.EscapeASSText(msg)))
-		visibleLines = append(visibleLines, msg)
+		msg := pickHUDLoc(zh, "检索提示: ", "Notice: ") + st.ErrorText
+		for _, ln := range wrapRunes(msg, wrapUnits) {
+			if y+30 > contentMaxY {
+				break
+			}
+			b.WriteString(fmt.Sprintf(`{\an7\pos(%.0f,%.0f)\fn%s\fs23\bord1\1c&H8E9AFF&}%s`+"\n", panelX+40, y, font, danmaku.EscapeASSText(ln)))
+			visibleLines = append(visibleLines, ln)
+			y += 34
+		}
 	} else if len(st.Candidates) == 0 {
-		msg := "未找到候选条目；可按 K 弹出轻量关键词输入框，或 Tab 切换检索源"
-		b.WriteString(fmt.Sprintf(`{\an7\pos(%.0f,%.0f)\fn%s\fs23\bord1\1c&HB8B0A8&}%s`+"\n", panelX+40, y, font, msg))
-		visibleLines = append(visibleLines, msg)
+		msg := pickHUDLoc(zh,
+			"未找到候选条目；可按 K 输入关键词，Tab 切换检索源，或按 R 重试",
+			"No candidates found; press K to enter a keyword, Tab to switch source, or R to retry")
+		for _, ln := range wrapRunes(msg, wrapUnits) {
+			if y+30 > contentMaxY {
+				break
+			}
+			b.WriteString(fmt.Sprintf(`{\an7\pos(%.0f,%.0f)\fn%s\fs23\bord1\1c&HB8B0A8&}%s`+"\n", panelX+40, y, font, danmaku.EscapeASSText(ln)))
+			visibleLines = append(visibleLines, ln)
+			y += 34
+		}
 	} else {
 		rowHighlightW := panelW - 48
 		for idx, cand := range st.Candidates {
@@ -133,7 +157,9 @@ func RenderManualSearchHUDWithCanvas(st ManualSearchState, resX, resY int) HUDRe
 	}
 
 	b.WriteString(fmt.Sprintf(`{\an7\pos(%.0f,886)\p1\bord0\shad0\1c&H241E1A&\1a&H12&}m 0 0 l %.0f 0 l %.0f 74 l 0 74{\p0}`+"\n", panelX, panelW, panelW))
-	footer := "1-8 / ↑↓/滚轮+Enter 选择  |  ←→/PgUpDn 翻页  |  K: 输入关键词  |  Tab: 切换源  |  BS/Esc: 返回/关闭"
+	footer := pickHUDLoc(zh,
+		"1-8 / ↑↓/滚轮+Enter 选择  |  ←→/PgUpDn 翻页  |  K: 搜词  |  Tab: 换源  |  R: 重试  |  BS/Esc: 返回/关",
+		"1-8 / ↑↓+Enter Pick  |  ←→/PgUpDn Page  |  K: Search  |  Tab: Switch  |  R: Retry  |  BS/Esc: Back/Close")
 	b.WriteString(fmt.Sprintf(`{\an7\pos(%.0f,910)\fn%s\fs19\b0\bord1\1c&HC0C4CA&}%s`, panelX+36, font, danmaku.EscapeASSText(footer)))
 
 	return HUDRender{Data: b.String(), VisibleLines: visibleLines, ResX: resX, ResY: resY}
@@ -143,15 +169,68 @@ func RenderToast(text string) string {
 	return RenderToastWithFont(text, "")
 }
 
+func measureDisplayUnits(s string) int {
+	u := 0
+	for _, r := range s {
+		if r > 0x7f {
+			u += 2
+		} else {
+			u++
+		}
+	}
+	return u
+}
+
+// RenderToastWithFont renders a top-left OSD toast whose background box auto-sizes and wraps
+// up to 2 lines so long guidance messages never overflow their box or clip mid-hint.
 func RenderToastWithFont(text, fontName string) string {
-	if strings.TrimSpace(text) == "" {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
 		return ""
 	}
 	font := effectiveHUDFont(fontName)
-	return fmt.Sprintf(
-		`{\an7\pos(42,36)\p1\bord1\shad0\1c&H181412&\1a&H28&\3c&H605044&}m 0 0 l 760 0 l 760 54 l 0 54{\p0}`+"\n"+
-			`{\an7\pos(60,48)\fn%s\fs22\b1\bord1\1c&HFFF2DF&\3c&H000000&}%s`,
-		font,
-		danmaku.EscapeASSText(truncateDisplay(text, 48)),
-	)
+	const maxUnitsPerLine = 74
+	lines := wrapRunes(trimmed, maxUnitsPerLine)
+	if len(lines) > 2 {
+		r := []rune(lines[1])
+		if len(r) > 2 {
+			lines[1] = string(r[:len(r)-1]) + "…"
+		} else {
+			lines[1] += "…"
+		}
+		lines = lines[:2]
+	}
+	maxUnits := 0
+	for _, ln := range lines {
+		if u := measureDisplayUnits(ln); u > maxUnits {
+			maxUnits = u
+		}
+	}
+	boxW := maxUnits*12 + 44
+	if boxW < 340 {
+		boxW = 340
+	}
+	if boxW > 1120 {
+		boxW = 1120
+	}
+	boxH := 54
+	if len(lines) == 2 {
+		boxH = 86
+	}
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf(
+		`{\an7\pos(42,36)\p1\bord1\shad0\1c&H181412&\1a&H28&\3c&H605044&}m 0 0 l %d 0 l %d %d l 0 %d{\p0}`+"\n",
+		boxW, boxW, boxH, boxH,
+	))
+	for i, ln := range lines {
+		y := 48 + i*30
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(fmt.Sprintf(
+			`{\an7\pos(60,%d)\fn%s\fs22\b1\bord1\1c&HFFF2DF&\3c&H000000&}%s`,
+			y, font, danmaku.EscapeASSText(ln),
+		))
+	}
+	return b.String()
 }

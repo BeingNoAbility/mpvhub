@@ -17,15 +17,16 @@ const (
 	assWordJoiner      = "\u2060"
 )
 
-// EffectiveFontName resolves the configured danmaku font family safely for ASS tags.
+// EffectiveFontName resolves the configured danmaku font family safely for ASS tags,
+// falling back to the OS-appropriate CJK sans-serif default (matching HUD font fallback).
 func EffectiveFontName(cfg config.Config) string {
 	name := strings.TrimSpace(cfg.DanmakuFontName)
 	if name == "" {
-		return DefaultASSFontName
+		return config.DefaultFontNameForOS()
 	}
 	name = strings.NewReplacer("{", "", "}", "", "\\", "", "\r", "", "\n", "", ",", "").Replace(name)
 	if name == "" {
-		return DefaultASSFontName
+		return config.DefaultFontNameForOS()
 	}
 	return name
 }

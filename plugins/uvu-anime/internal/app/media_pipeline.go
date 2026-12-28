@@ -535,7 +535,8 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, cfg 
 					e.dandanBangumiURL = dandanBangumiURLSnap
 				}
 				e.refreshRenderMode(runCtx)
-				e.showToast(runCtx, fmt.Sprintf("已加载弹幕 %d 条 (%s)", len(entriesSnap), matchMethodSnap))
+				e.showToast(runCtx, fmt.Sprintf(pickLocaleText(e.isZh(), "已加载弹幕 %d 条 (%s)", "Loaded %d danmaku (%s)"), len(entriesSnap), matchMethodSnap))
+				e.notifyObserver("anime.schema")
 				if e.hudMode == osd.HUDComments && e.commentsState.SubjectID == nil && !e.commentsState.Loading {
 					e.reloadCommentsAttribution(runCtx)
 				}
@@ -874,23 +875,20 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, cfg 
 
 	// Lightweight shortcut discovery OSD hint when auto-match finds no danmaku
 	if len(entries) == 0 && ctx.Err() == nil {
-		toastMsg := "未自动匹配到弹幕 · 按 M 手动匹配 / C 评论 / D 开关"
-		if dandanTerminalErr != nil {
-			zh := true
-			if rawLoc, lerr := e.ipc.GetPropertyRaw(ctx, "user-data/mpvhub-locale"); lerr == nil {
-				var loc string
-				if json.Unmarshal(rawLoc, &loc) == nil && loc != "" && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(loc)), "zh") {
-					zh = false
-				}
-			}
-			if friendly, ok := dandan.FormatUserError(dandanTerminalErr, zh); ok {
-				toastMsg = friendly
-			}
-		}
+		termErr := dandanTerminalErr
 		e.sendAsync(ctx, asyncMsg{
 			gen: gen,
 			fn: func() {
 				if e.manualDanmakuEpoch == startDmEpoch && len(e.entries) == 0 {
+					zh := e.isZh()
+					toastMsg := pickLocaleText(zh,
+						"未自动匹配到弹幕 · 按 Shift+M 手动匹配 / Shift+C 评论 / Shift+D 开关",
+						"No auto-matched danmaku · Shift+M Match / Shift+C Comments / Shift+D Toggle")
+					if termErr != nil {
+						if friendly, ok := dandan.FormatUserError(termErr, zh); ok {
+							toastMsg = friendly
+						}
+					}
 					e.showToast(runCtx, toastMsg)
 				}
 			},
@@ -915,6 +913,7 @@ func (e *Engine) reloadCommentsAttribution(ctx context.Context) {
 	dAnimeID := e.dandanAnimeID
 	dBangumiURL := e.dandanBangumiURL
 	hashTimeout := e.cfg.HashTimeoutMillis
+	zh := e.isZh()
 	fctx := e.activeFileCtx(ctx)
 	svc := e.svc()
 	go func() {
@@ -944,7 +943,7 @@ func (e *Engine) reloadCommentsAttribution(ctx context.Context) {
 		if attrib.EpisodeID != nil && *attrib.EpisodeID > 0 {
 			loaded, err := svc.comments.GetEpisodeComments(fctx, *attrib.EpisodeID)
 			if err != nil {
-				lerr = err.Error()
+				lerr = formatBangumiUserError(err, zh)
 			} else {
 				th = loaded
 			}
@@ -966,6 +965,9 @@ func (e *Engine) reloadCommentsAttribution(ctx context.Context) {
 				e.notifyObserver("anime.comments")
 				if e.hudMode == osd.HUDComments {
 					e.renderHUD(ctx)
+					if lerr != "" && len(e.commentsState.Threads) > 0 {
+						e.showToast(ctx, pickLocaleText(e.isZh(), "评论刷新失败: ", "Refresh failed: ")+lerr)
+					}
 				}
 			},
 		})

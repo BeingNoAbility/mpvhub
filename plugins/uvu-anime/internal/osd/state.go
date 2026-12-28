@@ -41,6 +41,20 @@ const (
 )
 
 func (m CommentsSortMode) Label() string {
+	return m.LabelForLocale(true)
+}
+
+func (m CommentsSortMode) LabelForLocale(zh bool) string {
+	if !zh {
+		switch m {
+		case SortHot:
+			return "Hot"
+		case SortLatest:
+			return "Latest"
+		default:
+			return "Default"
+		}
+	}
 	switch m {
 	case SortHot:
 		return "热门"
@@ -49,6 +63,18 @@ func (m CommentsSortMode) Label() string {
 	default:
 		return "默认"
 	}
+}
+
+func isZhHUD(locale string) bool {
+	loc := strings.ToLower(strings.TrimSpace(locale))
+	return loc == "" || strings.HasPrefix(loc, "zh")
+}
+
+func pickHUDLoc(zh bool, zhText, enText string) string {
+	if zh {
+		return zhText
+	}
+	return enText
 }
 
 func (m CommentsSortMode) Next() CommentsSortMode {
@@ -80,6 +106,7 @@ type CommentsState struct {
 	Tab                CommentsTab
 	SortMode           CommentsSortMode
 	FontName           string
+	Locale             string
 	Loading            bool
 	ErrorText          string
 	SubjectID          *int64
@@ -105,6 +132,7 @@ type CommentsState struct {
 type ManualSearchState struct {
 	Target          SearchTarget
 	FontName        string
+	Locale          string
 	Keyword         string
 	Loading         bool
 	ErrorText       string

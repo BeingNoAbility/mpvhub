@@ -7,14 +7,20 @@ import { CategoryIcon, IconShield } from '../shared/Icons';
 import { FormRenderer } from '../shared/FormRenderer';
 import {
   eventToMpvKey,
+  formatMpvKeyDisplay,
   normalizeKeyToken,
   type CASConflictPayload,
+  type ExtensionDecl,
   type FieldGroupSpec,
   type FileRevision,
+  type PublicInstance,
   type ShaderEntry,
   type ShaderPreset,
   type UnifiedFieldSpec,
 } from '../shared/types';
+import type { ExtEventSignal } from './ExtPanel';
+
+type ExtPanelModule = typeof import('./ExtPanel');
 
 const CATEGORY_ORDER: Record<string, number> = {
   ui: 0,
@@ -130,6 +136,10 @@ interface ExtensionSpec {
   protocol: string;
   configFile?: string;
   configMode?: string;
+  adminEntry?: {
+    kind: 'binary' | 'python';
+    path: string;
+  };
 }
 
 interface ScanFinding {
@@ -403,11 +413,19 @@ function formatCacheAge(cachedAtSec?: number): string {
 export default function StorePanel({
   storeProgress,
   storeVersion,
+  instances = [],
+  lastExtEvent,
+  initialConfigPkg,
+  onClearInitialConfigPkg,
   onOpenSettings,
   onApplyOptions,
 }: {
   storeProgress?: StoreProgress | null;
   storeVersion?: number;
+  instances?: PublicInstance[];
+  lastExtEvent?: ExtEventSignal | null;
+  initialConfigPkg?: { pkgId: string; tab?: 'ext' | 'settings' | 'shortcuts'; seq: number } | null;
+  onClearInitialConfigPkg?: () => void;
   onOpenSettings?: () => void;
   onApplyOptions?: (opts: Record<string, string>, reason: string) => void;
 }) {
@@ -438,9 +456,11 @@ export default function StorePanel({
     title: string;
   } | null>(null);
 
-  // L1/L2 script-opts & keybindings editor
+  // Unified Plugin Settings editor (L3 live/offline ExtPanel + L1/L2 script-opts + managed shortcuts)
   const [optForm, setOptForm] = useState<ScriptOptsForm | null>(null);
-  const [optTab, setOptTab] = useState<'settings' | 'shortcuts'>('settings');
+  const [optTab, setOptTab] = useState<'ext' | 'settings' | 'shortcuts'>('settings');
+  const [extSessionMode, setExtSessionMode] = useState<'live' | 'offline'>('offline');
+  const [ExtPanelComp, setExtPanelComp] = useState<ExtPanelModule['default'] | null>(null);
   const [optDraft, setOptDraft] = useState<Record<string, string>>({});
   const [optClearSecrets, setOptClearSecrets] = useState<Record<string, boolean>>({});
   const [newOptKey, setNewOptKey] = useState('');
@@ -621,11 +641,23 @@ export default function StorePanel({
     }
   };
 
-  const togglePackage = (pkgId: string, enabled: boolean) => {
+  const togglePackage = (pkgId: string, enabled: boolean, displayLabel?: string) => {
+    const label = displayLabel || (!isPro && pkgById[pkgId] ? pickPkgText(pkgById[pkgId], locale).name : pkgId);
     void requestPlan(
       { togglePackageId: pkgId, toggleEnabled: enabled },
-      `${enabled ? t('store.actionEnable') : t('store.actionDisable')} ${pkgId}`,
+      label,
     );
+  };
+
+  const findLiveExtension = (pkgId: string): { instanceId: string; ext: ExtensionDecl } | null => {
+    for (const inst of instances) {
+      for (const e of inst.extensions || []) {
+        if (e.pluginId === pkgId && e.capabilities?.adminSchema) {
+          return { instanceId: inst.instanceId, ext: e };
+        }
+      }
+    }
+    return null;
   };
 
   const hydrateOptForm = (form: ScriptOptsForm) => {
@@ -650,12 +682,17 @@ export default function StorePanel({
     setKbPreviewDiff(null);
   };
 
-  const openScriptOpts = async (pkgId: string) => {
+  const openScriptOpts = async (pkgId: string, preferredTab?: 'ext' | 'settings' | 'shortcuts') => {
     setBusy(true);
     setErrMsg('');
     setOptConflict(null);
-    setOptTab('settings');
     setKbPreviewDiff(null);
+    setExtSessionMode(findLiveExtension(pkgId) ? 'live' : 'offline');
+    const lp = lockedMap[pkgId];
+    const hasExt = Boolean(lp?.extension);
+    if (hasExt && !ExtPanelComp) {
+      void import('./ExtPanel').then((mod) => setExtPanelComp(() => mod.default));
+    }
     try {
       const [form, kb] = await Promise.all([
         adminGet<ScriptOptsForm>(
@@ -668,12 +705,29 @@ export default function StorePanel({
       hydrateOptForm(form);
       if (kb) {
         hydrateKeybindings(kb);
-        if ((form.fields || []).length === 0 && (kb.bindings || []).length > 0) {
-          setOptTab('shortcuts');
-        }
       } else {
         setKbData(null);
         setKbDraft({});
+      }
+      const isSameExtConf = Boolean(
+        lp?.extension?.configFile
+        && form.scriptOptsName
+        && lp.extension.configFile === `script-opts/${form.scriptOptsName}.conf`,
+      );
+      const allowScriptOptsTab = (form.fields || []).length > 0 && (!hasExt || isPro || !isSameExtConf);
+      const hasKbTab = (kb?.bindings || []).length > 0;
+      if (preferredTab) {
+        if (preferredTab === 'settings' && !allowScriptOptsTab) {
+          setOptTab(hasKbTab ? 'shortcuts' : (hasExt ? 'ext' : 'settings'));
+        } else {
+          setOptTab(preferredTab);
+        }
+      } else if (hasExt) {
+        setOptTab('ext');
+      } else if (!allowScriptOptsTab && hasKbTab) {
+        setOptTab('shortcuts');
+      } else {
+        setOptTab('settings');
       }
       setSubTab('installed');
     } catch (e) {
@@ -682,6 +736,38 @@ export default function StorePanel({
       setBusy(false);
     }
   };
+
+  // Keep extSessionMode accurate when mpv exits so subsequent offline edits are NEVER wiped if mpv restarts.
+  useEffect(() => {
+    if (!optForm || extSessionMode !== 'live') return;
+    const lp = lockedMap[optForm.packageId];
+    if (!lp?.extension) return;
+    if (!findLiveExtension(optForm.packageId)) {
+      setExtSessionMode('offline');
+    }
+  }, [optForm?.packageId, extSessionMode, instances]);
+
+  // Guard against landing on a hidden same-.conf settings tab (e.g. toggling Pro -> Simple mode).
+  useEffect(() => {
+    if (!optForm || optTab !== 'settings') return;
+    const lp = lockedMap[optForm.packageId];
+    if (!lp?.extension) return;
+    const isSameExtConf = Boolean(
+      lp.extension.configFile
+      && optForm.scriptOptsName
+      && lp.extension.configFile === `script-opts/${optForm.scriptOptsName}.conf`,
+    );
+    const allowScriptOptsTab = (optForm.fields || []).length > 0 && (isPro || !isSameExtConf);
+    if (!allowScriptOptsTab) {
+      setOptTab('ext');
+    }
+  }, [optForm, optTab, isPro, lockedMap]);
+
+  useEffect(() => {
+    if (!initialConfigPkg || loading || !data) return;
+    void openScriptOpts(initialConfigPkg.pkgId, initialConfigPkg.tab);
+    onClearInitialConfigPkg?.();
+  }, [initialConfigPkg?.seq, loading, Boolean(data)]);
 
   useEffect(() => {
     if (!recordingCmd) return;
@@ -880,7 +966,7 @@ export default function StorePanel({
               <button
                 class="primary"
                 disabled={busy || Boolean(data?.expired)}
-                onClick={() => void requestPlan({ upgradeAll: true }, t('store.btnUpgradeAll', { count: upgradeableIds.length }))}
+                onClick={() => void requestPlan({ upgradeAll: true }, t('store.upgradeAllTarget', { count: upgradeableIds.length }))}
               >
                 {t('store.btnUpgradeAll', { count: upgradeableIds.length })}
               </button>
@@ -1076,14 +1162,16 @@ export default function StorePanel({
                       )}
                       <div class="row" style={{ gap: '6px' }}>
                         {locked && (
-                          <button disabled={busy} onClick={() => void openScriptOpts(pkg.id)}>{t('store.btnConfig')}</button>
+                          <button disabled={busy} onClick={() => void openScriptOpts(pkg.id)}>
+                            {isPro ? t('store.btnConfig') : t('store.simpleBtnConfig')}
+                          </button>
                         )}
                         {(!locked || canUpgrade) && (
                           installable ? (
                             <button
                               class="primary"
                               disabled={busy || Boolean(data?.expired)}
-                              onClick={() => void requestPlan({ packages: [pkg.id] }, `${canUpgrade ? t('store.btnUpgrade') : t('store.btnInstall')} ${loc.name}`)}
+                              onClick={() => void requestPlan({ packages: [pkg.id] }, loc.name)}
                             >
                               {canUpgrade ? t('store.btnUpgrade') : t('store.btnInstall')}
                             </button>
@@ -1294,7 +1382,7 @@ export default function StorePanel({
 
             {globalKb && (
               <div class="card inset stack" style={{ gap: '8px' }}>
-                <strong class="small">{t('store.kbGlobalTitle')}</strong>
+                <strong class="small">{isPro ? t('store.kbGlobalTitle') : t('store.simpleKbGlobalTitle')}</strong>
                 {(globalKb.bindings || []).length === 0 ? (
                   <div class="small muted">{t('store.kbEmpty')}</div>
                 ) : (
@@ -1305,13 +1393,24 @@ export default function StorePanel({
                       <div key={`${b.pluginId}:${b.command}:${idx}`} class="stack" style={{ padding: '6px 0', borderBottom: '1px solid var(--border)', gap: '4px' }}>
                         <div class="row between" style={{ gap: '8px', flexWrap: 'wrap' }}>
                           <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-                            <code class="badge" style={{ fontFamily: 'monospace' }}>{b.disabled ? '—' : b.effectiveKey}</code>
+                            <code class="badge" style={{ fontFamily: 'monospace' }}>
+                              {b.disabled ? '—' : formatMpvKeyDisplay(b.effectiveKey)}
+                            </code>
                             <strong>{cleanBindingLabel(b, locale)}</strong>
                             <span class="small muted">({ownerLabel})</span>
-                            <span class="badge">{b.source === 'script-opt' ? t('store.kbSourceOpt') : t('store.kbSourceInput')}</span>
+                            {isPro && (
+                              <span class="badge">{b.source === 'script-opt' ? t('store.kbSourceOpt') : t('store.kbSourceInput')}</span>
+                            )}
                             {b.mode === 'hold' && <span class="badge ok">{t('store.kbHoldBadge')}</span>}
                           </div>
-                          <button type="button" class="small" onClick={() => { setGlobalKb(null); void openScriptOpts(b.pluginId); }}>
+                          <button
+                            type="button"
+                            class="small"
+                            onClick={() => {
+                              setGlobalKb(null);
+                              void openScriptOpts(b.pluginId, b.source === 'script-opt' ? 'settings' : 'shortcuts');
+                            }}
+                          >
                             {t('store.kbEditPkg')}
                           </button>
                         </div>
@@ -1321,7 +1420,7 @@ export default function StorePanel({
                               <div key={ci}>
                                 {c.source === 'user-input-conf'
                                   ? t('store.kbConflictUser', { cmd: c.command || '' })
-                                  : t('store.kbConflictPlugin', { owner: c.owner })}
+                                  : t('store.kbConflictPlugin', { owner: !isPro && pkgById[c.owner] ? pickPkgText(pkgById[c.owner], locale).name : c.owner })}
                               </div>
                             ))}
                           </div>
@@ -1365,26 +1464,31 @@ export default function StorePanel({
                           {isPro && lp.extension && <span class="badge ok">L3 {lp.extension.protocol}</span>}
                           {isPro && (lp.provides || []).map((s) => <span key={s} class="badge">{s}</span>)}
                         </div>
-                        <div class="small muted">
-                          {isPro ? t('store.ownedFiles', { count: lp.files?.length || 0 }) : ''}
-                          {lp.requiredBy && lp.requiredBy.length > 0 ? t('store.requiredBy', { list: lp.requiredBy.join(', ') }) : ''}
-                          {lp.extension ? t('store.liveExtHint') : ''}
-                        </div>
+                        {(() => {
+                          const metaParts: string[] = [];
+                          if (isPro) metaParts.push(t('store.ownedFiles', { count: lp.files?.length || 0 }));
+                          if (lp.requiredBy && lp.requiredBy.length > 0) {
+                            const reqNames = lp.requiredBy.map((rid) => (!isPro && pkgById[rid] ? pickPkgText(pkgById[rid], locale).name : rid));
+                            metaParts.push(t('store.requiredBy', { list: reqNames.join(', ') }));
+                          }
+                          if (lp.extension) metaParts.push(t('store.liveExtHint'));
+                          return metaParts.length > 0 ? <div class="small muted">{metaParts.join(' · ')}</div> : null;
+                        })()}
                       </div>
                       <div class="row">
                         <button disabled={busy} onClick={() => void openScriptOpts(lp.id)}>
-                          {isPro ? t('store.btnL1L2') : t('store.simpleBtnConfig')}
+                          {isPro ? (lp.extension ? t('store.btnConfig') : t('store.btnL1L2')) : t('store.simpleBtnConfig')}
                         </button>
                         <button
                           disabled={busy}
-                          onClick={() => void togglePackage(lp.id, lp.status !== 'enabled')}
+                          onClick={() => void togglePackage(lp.id, lp.status !== 'enabled', displayLabel)}
                         >
                           {lp.status === 'enabled' ? t('store.actionDisable') : t('store.actionEnable')}
                         </button>
                         <button
                           class="danger"
                           disabled={busy}
-                          onClick={() => void requestPlan({ removePackageId: lp.id }, `${t('store.actionRemove')} ${displayLabel}`)}
+                          onClick={() => void requestPlan({ removePackageId: lp.id }, displayLabel)}
                         >
                           {t('store.actionRemove')}
                         </button>
@@ -1430,16 +1534,43 @@ export default function StorePanel({
             )}
           </div>
 
-          {optForm && (
+          {optForm && (() => {
+            const lockedPkg = lockedMap[optForm.packageId];
+            const pkgMeta = pkgById[optForm.packageId];
+            const hasExt = Boolean(lockedPkg?.extension);
+            const liveExt = hasExt ? findLiveExtension(optForm.packageId) : null;
+            const extDisplayName = pkgMeta ? pickPkgText(pkgMeta, locale).name : optForm.packageId;
+            const syntheticOfflineExt: ExtensionDecl | null = lockedPkg?.extension
+              ? {
+                protocolVersion: lockedPkg.extension.protocol || 'ext-v1',
+                pluginId: optForm.packageId,
+                displayName: extDisplayName,
+                configFile: lockedPkg.extension.configFile,
+                configMode: lockedPkg.extension.configMode === '0600' ? '0600' : '0644',
+                capabilities: { adminSchema: true, adminSave: Boolean(lockedPkg.extension.configFile), adminAction: true, adminTune: false },
+              }
+              : null;
+            const isSameExtConf = Boolean(
+              lockedPkg?.extension?.configFile
+              && optForm.scriptOptsName
+              && lockedPkg.extension.configFile === `script-opts/${optForm.scriptOptsName}.conf`,
+            );
+            const hasScriptOptsTab = (optForm.fields || []).length > 0 && (!hasExt || isPro || !isSameExtConf);
+            const hasKbTab = Boolean(kbData && (kbData.bindings || []).length > 0);
+            const showTabBar = (hasExt ? 1 : 0) + (hasScriptOptsTab ? 1 : 0) + (hasKbTab ? 1 : 0) > 1;
+            const useLiveMode = Boolean(liveExt && extSessionMode === 'live');
+            const activeExtDecl = (useLiveMode ? liveExt?.ext : null) || syntheticOfflineExt;
+
+            return (
             <div class="card stack">
-              <div class="row between">
+              <div class="row between" style={{ flexWrap: 'wrap', gap: '8px' }}>
                 <div>
                   <h3 style={{ margin: 0 }}>
                     {t('store.optTitle', {
-                      id: !isPro && pkgById[optForm.packageId] ? pickPkgText(pkgById[optForm.packageId], locale).name : optForm.packageId,
+                      id: !isPro && pkgMeta ? pickPkgText(pkgMeta, locale).name : optForm.packageId,
                     })}
                   </h3>
-                  {isPro && (
+                  {isPro && optTab !== 'ext' && (
                     <div class="small muted">
                       {t('store.optSub', {
                         name: optForm.scriptOptsName,
@@ -1448,36 +1579,67 @@ export default function StorePanel({
                     </div>
                   )}
                 </div>
-                <div class="row">
-                  {kbData && (kbData.bindings || []).length > 0 && (
+                <div class="row" style={{ flexWrap: 'wrap', gap: '6px' }}>
+                  {showTabBar && (
                     <div class="seg" role="tablist">
-                      <button
-                        type="button"
-                        class={`seg-btn ${optTab === 'settings' ? 'active' : ''}`}
-                        onClick={() => setOptTab('settings')}
-                      >
-                        {t('store.tabSettings')}
-                      </button>
-                      <button
-                        type="button"
-                        class={`seg-btn ${optTab === 'shortcuts' ? 'active' : ''}`}
-                        onClick={() => setOptTab('shortcuts')}
-                      >
-                        {t('store.tabShortcuts', { count: kbData.bindings.length })}
-                      </button>
+                      {hasExt && (
+                        <button
+                          type="button"
+                          class={`seg-btn ${optTab === 'ext' ? 'active' : ''}`}
+                          onClick={() => setOptTab('ext')}
+                        >
+                          {t('store.tabDetailedSettings')}
+                        </button>
+                      )}
+                      {hasScriptOptsTab && (
+                        <button
+                          type="button"
+                          class={`seg-btn ${optTab === 'settings' ? 'active' : ''}`}
+                          onClick={() => setOptTab('settings')}
+                        >
+                          {hasExt ? t('store.tabBridgeAndShortcuts') : t('store.tabSettings')}
+                        </button>
+                      )}
+                      {hasKbTab && kbData && (
+                        <button
+                          type="button"
+                          class={`seg-btn ${optTab === 'shortcuts' ? 'active' : ''}`}
+                          onClick={() => setOptTab('shortcuts')}
+                        >
+                          {t('store.tabShortcuts', { count: kbData.bindings.length })}
+                        </button>
+                      )}
                     </div>
                   )}
                   <button onClick={() => { setOptForm(null); setOptConflict(null); setKbData(null); setRecordingCmd(null); }}>{t('common.close')}</button>
                 </div>
               </div>
 
+              {optTab === 'ext' && activeExtDecl && (
+                ExtPanelComp ? (
+                  <ExtPanelComp
+                    instanceId={useLiveMode && liveExt ? liveExt.instanceId : 'offline'}
+                    ext={activeExtDecl}
+                    mode={useLiveMode && liveExt ? 'live' : 'offline'}
+                    embedded
+                    liveAvailable={Boolean(liveExt)}
+                    extEvent={lastExtEvent}
+                    onSwitchToLive={() => setExtSessionMode('live')}
+                    onOpenBridgeSettings={
+                      hasScriptOptsTab
+                        ? () => setOptTab('settings')
+                        : hasKbTab
+                          ? () => setOptTab('shortcuts')
+                          : undefined
+                    }
+                  />
+                ) : (
+                  <div class="small muted">{t('admin.loadingExt')}</div>
+                )
+              )}
+
               {optTab === 'settings' && (
                 <>
-                  {lockedMap[optForm.packageId]?.extension?.configFile && (
-                    <div class="banner small">
-                      {t('store.extConfigHint', { file: lockedMap[optForm.packageId].extension?.configFile || '' })}
-                    </div>
-                  )}
 
                   {optConflict && (
                     <div class="banner err stack">
@@ -1488,7 +1650,7 @@ export default function StorePanel({
                         <DiffView diff={optConflict.diskDiff} title={t('store.optCasDiff')} />
                       )}
                       <div class="row">
-                        <button onClick={() => void openScriptOpts(optForm.packageId)}>{t('store.optCasReload')}</button>
+                        <button onClick={() => void openScriptOpts(optForm.packageId, 'settings')}>{t('store.optCasReload')}</button>
                         <button class="primary" onClick={() => void saveScriptOpts(optConflict.actualRevision)}>
                           {t('store.optCasForce')}
                         </button>
@@ -1555,7 +1717,7 @@ export default function StorePanel({
                   <div class="row between">
                     <span class="small muted">{t('store.optFooterHint')}</span>
                     <button class="primary" disabled={busy} onClick={() => void saveScriptOpts()}>
-                      {t('store.optSaveBtn')}
+                      {isPro ? t('store.optSaveBtn') : t('store.simpleOptSaveBtn')}
                     </button>
                   </div>
                 </>
@@ -1591,19 +1753,24 @@ export default function StorePanel({
                             </div>
                             <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
                               {isPro ? (
-                                <input
-                                  type="text"
-                                  disabled={d.disabled}
-                                  style={{ width: '130px', fontFamily: 'monospace', fontSize: '12.5px' }}
-                                  value={d.disabled ? '' : d.key}
-                                  onInput={(e) => {
-                                    setKbDraft({ ...kbDraft, [b.command]: { key: (e.target as HTMLInputElement).value, disabled: false } });
-                                    setKbPreviewDiff(null);
-                                  }}
-                                />
+                                <>
+                                  <input
+                                    type="text"
+                                    disabled={d.disabled}
+                                    style={{ width: '130px', fontFamily: 'monospace', fontSize: '12.5px' }}
+                                    value={d.disabled ? '' : d.key}
+                                    onInput={(e) => {
+                                      setKbDraft({ ...kbDraft, [b.command]: { key: (e.target as HTMLInputElement).value, disabled: false } });
+                                      setKbPreviewDiff(null);
+                                    }}
+                                  />
+                                  {!d.disabled && formatMpvKeyDisplay(d.key) !== d.key && (
+                                    <span class="badge small" style={{ fontFamily: 'monospace' }}>{formatMpvKeyDisplay(d.key)}</span>
+                                  )}
+                                </>
                               ) : (
                                 <code class="badge" style={{ fontFamily: 'monospace', fontSize: '12.5px', padding: '5px 10px' }}>
-                                  {d.disabled ? '—' : d.key}
+                                  {d.disabled ? '—' : formatMpvKeyDisplay(d.key)}
                                 </code>
                               )}
                               <button
@@ -1704,7 +1871,8 @@ export default function StorePanel({
                 </div>
               )}
             </div>
-          )}
+            );
+          })()}
         </div>
       )}
 
@@ -1789,17 +1957,55 @@ export default function StorePanel({
       {/* Single-Confirmation Atomic ChangePlan Modal */}
       {pendingPlan && (() => {
         const plan = pendingPlan.resp.plan;
-        const isInstallOrUpgrade = plan.actions.some((a) => a.kind === 'install' || a.kind === 'upgrade');
+        const req = pendingPlan.req;
+        const isLocalOnly = Boolean(req.removePackageId || req.togglePackageId);
+        const modalKind: 'remove' | 'disable' | 'enable' | 'upgrade' | 'install' = req.removePackageId
+          ? 'remove'
+          : req.togglePackageId
+            ? (req.toggleEnabled ? 'enable' : 'disable')
+            : (req.upgradeAll || (!req.recipeId && !req.shareCode && plan.actions.length > 0 && plan.actions.every((a) => a.kind === 'upgrade')))
+              ? 'upgrade'
+              : 'install';
+        const isInstallOrUpgrade = modalKind === 'install' || modalKind === 'upgrade';
         const planCaps = plan.capabilities || [];
+        const modalTitleText = isPro
+          ? t('store.modalTitle', { title: pendingPlan.title })
+          : modalKind === 'remove'
+            ? t('store.modalTitleRemove', { title: pendingPlan.title })
+            : modalKind === 'disable'
+              ? t('store.modalTitleDisable', { title: pendingPlan.title })
+              : modalKind === 'enable'
+                ? t('store.modalTitleEnable', { title: pendingPlan.title })
+                : modalKind === 'upgrade'
+                  ? t('store.modalTitleUpgrade', { title: pendingPlan.title })
+                  : t('store.modalTitleInstall', { title: pendingPlan.title });
+        const modalFooterText = isPro
+          ? t('store.modalFooterHint')
+          : modalKind === 'remove'
+            ? t('store.simpleModalFooterRemove')
+            : modalKind === 'disable'
+              ? t('store.simpleModalFooterDisable')
+              : modalKind === 'enable'
+                ? t('store.simpleModalFooterEnable')
+                : modalKind === 'upgrade'
+                  ? t('store.simpleModalFooterUpgrade')
+                  : t('store.simpleModalFooterInstall');
+        const modalConfirmText = isPro
+          ? (modalKind === 'remove' ? t('store.modalConfirmRemove') : t('store.modalConfirm'))
+          : modalKind === 'remove'
+            ? t('store.modalConfirmRemove')
+            : modalKind === 'disable'
+              ? t('store.modalConfirmDisable')
+              : modalKind === 'enable'
+                ? t('store.modalConfirmEnable')
+                : modalKind === 'upgrade'
+                  ? t('store.modalConfirmUpgrade')
+                  : t('store.modalConfirmInstall');
         return (
           <div class="modal-backdrop">
             <div class="card modal-card stack" role="dialog" aria-modal="true">
               <div class="row between">
-                <h3 style={{ margin: 0 }}>
-                  {isPro
-                    ? t('store.modalTitle', { title: pendingPlan.title })
-                    : t('store.simpleModalTitle', { title: pendingPlan.title })}
-                </h3>
+                <h3 style={{ margin: 0 }}>{modalTitleText}</h3>
                 <button disabled={busy} onClick={() => { setPendingPlan(null); setErrMsg(''); }}>{t('common.cancel')}</button>
               </div>
 
@@ -1943,9 +2149,9 @@ export default function StorePanel({
                 )
               )}
 
-              {pendingPlan.resp.previewOnly && !pendingPlan.req.removePackageId && !pendingPlan.req.togglePackageId && (
+              {pendingPlan.resp.previewOnly && !isLocalOnly && (
                 <div class="banner small">
-                  {t('store.modalPreviewNotice')}
+                  {isPro ? t('store.modalPreviewNotice') : t('store.simpleModalPreviewNotice')}
                 </div>
               )}
 
@@ -1958,17 +2164,15 @@ export default function StorePanel({
               )}
 
               <div class="row between" style={{ paddingTop: '6px', borderTop: '1px solid var(--border)' }}>
-                <span class="small muted">
-                  {isPro ? t('store.modalFooterHint') : t('store.simpleModalFooter')}
-                </span>
+                <span class="small muted">{modalFooterText}</span>
                 <div class="row">
                   <button disabled={busy} onClick={() => { setPendingPlan(null); setErrMsg(''); }}>{t('common.cancel')}</button>
                   <button
-                    class="primary"
-                    disabled={busy || Boolean(pendingPlan.resp.expired) || (Boolean(pendingPlan.resp.previewOnly) && !pendingPlan.req.removePackageId && !pendingPlan.req.togglePackageId)}
+                    class={modalKind === 'remove' ? 'danger' : 'primary'}
+                    disabled={busy || (!isLocalOnly && (Boolean(pendingPlan.resp.expired) || Boolean(pendingPlan.resp.previewOnly)))}
                     onClick={() => void confirmApply()}
                   >
-                    {busy ? t('common.working') : (isPro ? t('store.modalConfirm') : t('store.simpleModalConfirm'))}
+                    {busy ? t('common.working') : modalConfirmText}
                   </button>
                 </div>
               </div>

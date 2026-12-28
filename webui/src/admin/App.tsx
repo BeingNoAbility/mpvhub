@@ -81,6 +81,8 @@ export function App() {
   } | null>(null);
   const extEvSeqRef = useRef(0);
   const [pendingFix, setPendingFix] = useState<{ options: Record<string, string>; reason: string } | null>(null);
+  const [pendingStorePkg, setPendingStorePkg] = useState<{ pkgId: string; tab?: 'ext' | 'settings' | 'shortcuts'; seq: number } | null>(null);
+  const [runningExtsExpanded, setRunningExtsExpanded] = useState(false);
   const [ExtPanelComp, setExtPanelComp] = useState<ExtPanelModule['default'] | null>(null);
   const [DoctorPanelComp, setDoctorPanelComp] = useState<DoctorPanelModule['default'] | null>(null);
   const [MpvConfPanelComp, setMpvConfPanelComp] = useState<MpvConfPanelModule['default'] | null>(null);
@@ -420,17 +422,45 @@ export function App() {
 
           {activeExtensions.length > 0 && (
             <div class="stack" style={{ gap: '4px', paddingTop: '10px', borderTop: '1px solid var(--border)' }}>
-              <div class="small muted" style={{ padding: '0 8px' }}>{t('admin.nav.extensions')}</div>
-              {activeExtensions.map((ext) => (
-                <button
-                  key={ext.pluginId}
-                  class={`nav-item ${activeNav === `ext:${ext.pluginId}` ? 'active' : ''}`}
-                  onClick={() => setActiveNav(`ext:${ext.pluginId}`)}
-                >
-                  <IconPuzzle />
-                  <span>{ext.displayName}</span>
-                </button>
-              ))}
+              {activeExtensions.length <= 3 ? (
+                <>
+                  <div class="small muted" style={{ padding: '0 8px' }}>{t('admin.nav.extensions')}</div>
+                  {activeExtensions.map((ext) => (
+                    <button
+                      key={ext.pluginId}
+                      class={`nav-item ${activeNav === `ext:${ext.pluginId}` ? 'active' : ''}`}
+                      onClick={() => setActiveNav(`ext:${ext.pluginId}`)}
+                    >
+                      <IconPuzzle />
+                      <span>{ext.displayName}</span>
+                      <span class="live-dot" style={{ marginLeft: 'auto' }} />
+                    </button>
+                  ))}
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    class="nav-item"
+                    onClick={() => setRunningExtsExpanded((v) => !v)}
+                  >
+                    <IconPuzzle />
+                    <span>{t('admin.nav.runningExtsCollapsed', { count: activeExtensions.length })}</span>
+                    <span class="small muted" style={{ marginLeft: 'auto' }}>{runningExtsExpanded ? '▾' : '▸'}</span>
+                  </button>
+                  {runningExtsExpanded && activeExtensions.map((ext) => (
+                    <button
+                      key={ext.pluginId}
+                      class={`nav-item ${activeNav === `ext:${ext.pluginId}` ? 'active' : ''}`}
+                      style={{ paddingLeft: '24px' }}
+                      onClick={() => setActiveNav(`ext:${ext.pluginId}`)}
+                    >
+                      <span>{ext.displayName}</span>
+                      <span class="live-dot" style={{ marginLeft: 'auto' }} />
+                    </button>
+                  ))}
+                </>
+              )}
             </div>
           )}
         </div>
@@ -705,6 +735,10 @@ export function App() {
               <StorePanelComp
                 storeProgress={storeProgress}
                 storeVersion={storeVersion}
+                instances={instances}
+                lastExtEvent={lastExtEvent}
+                initialConfigPkg={pendingStorePkg}
+                onClearInitialConfigPkg={() => setPendingStorePkg(null)}
                 onOpenSettings={() => setActiveNav('settings')}
                 onApplyOptions={(opts, reason) => {
                   setPendingFix({ options: opts, reason });
@@ -736,15 +770,37 @@ export function App() {
           activeInstance && selectedExt
             ? (
               ExtPanelComp
-                ? <ExtPanelComp instanceId={activeInstance.instanceId} ext={selectedExt} extEvent={lastExtEvent} />
+                ? (
+                  <ExtPanelComp
+                    instanceId={activeInstance.instanceId}
+                    ext={selectedExt}
+                    mode="live"
+                    extEvent={lastExtEvent}
+                    onOpenBridgeSettings={() => {
+                      setPendingStorePkg({ pkgId: selectedExt.pluginId, tab: 'settings', seq: Date.now() });
+                      setActiveNav('store');
+                    }}
+                  />
+                )
                 : <div class="card muted">{t('admin.loadingExt')}</div>
             )
             : (
               <div class="card stack">
                 <strong>{t('admin.extOfflineTitle')}</strong>
                 <div class="small muted">{t('admin.extOfflineDesc')}</div>
-                <div>
-                  <button class="primary" onClick={() => setActiveNav('overview')}>{t('admin.backOverview')}</button>
+                <div class="row">
+                  {selectedExtId && (
+                    <button
+                      class="primary"
+                      onClick={() => {
+                        setPendingStorePkg({ pkgId: selectedExtId, tab: 'ext', seq: Date.now() });
+                        setActiveNav('store');
+                      }}
+                    >
+                      {t('ext.modeOfflineBadge')}
+                    </button>
+                  )}
+                  <button onClick={() => setActiveNav('overview')}>{t('admin.backOverview')}</button>
                 </div>
               </div>
             )

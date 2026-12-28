@@ -3,6 +3,7 @@ import { pickLocalizedField, pickOptionChoiceLabel, useI18n } from '../i18n';
 import { ToggleSwitch } from './Controls';
 import {
   eventToMpvKey,
+  formatMpvKeyDisplay,
   normalizeKeyToken,
   normalizeOptionChoice,
   type FieldGroupSpec,
@@ -313,22 +314,28 @@ export function FormRenderer({
     if (f.type === 'keybinding') {
       const isRec = recordingKey === f.key;
       const nk = normalizeKeyToken(strVal);
+      const displayKey = formatMpvKeyDisplay(strVal);
       const hits = nk && occupiedKeys ? (occupiedKeys[nk] || []) : [];
       return (
         <div class="stack" style={{ gap: '5px' }}>
           <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
             {isPro ? (
-              <input
-                type="text"
-                readOnly={Boolean(f.readonly)}
-                style={{ width: '120px', fontFamily: 'monospace', fontSize: '12.5px' }}
-                placeholder={placeholderText || 'Ctrl+k'}
-                value={strVal}
-                onInput={(e) => onChange(f, (e.target as HTMLInputElement).value)}
-              />
+              <>
+                <input
+                  type="text"
+                  readOnly={Boolean(f.readonly)}
+                  style={{ width: '120px', fontFamily: 'monospace', fontSize: '12.5px' }}
+                  placeholder={placeholderText || 'Ctrl+k'}
+                  value={strVal}
+                  onInput={(e) => onChange(f, (e.target as HTMLInputElement).value)}
+                />
+                {displayKey && displayKey !== strVal && (
+                  <span class="badge small" style={{ fontFamily: 'monospace' }}>{displayKey}</span>
+                )}
+              </>
             ) : (
               <code class="badge" style={{ fontFamily: 'monospace', fontSize: '12.5px', padding: '5px 10px' }}>
-                {strVal || '—'}
+                {displayKey || '—'}
               </code>
             )}
             {!f.readonly && (

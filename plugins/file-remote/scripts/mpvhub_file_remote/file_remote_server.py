@@ -3,7 +3,7 @@
 Hosted via `mpvhub ext-serve` (zero OS-specific watchdog/registration boilerplate).
 Inspired by cogentredtester/file-browser (MIT).
 """
-import argparse, hmac, json, os, secrets, socket, sys, threading, time
+import argparse, hmac, json, os, secrets, signal, socket, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -12,8 +12,19 @@ CONFIG_REL = "script-opts/mpvhub_file_remote.conf"
 DEFAULT_EXTS = ["mkv", "mp4", "webm", "avi", "mov", "flac", "mp3", "m4a", "opus"]
 MAX_BODY_BYTES = 1024 * 1024
 
+
+def _parse_started_at(raw: str) -> int:
+    try:
+        val = int((raw or "").strip())
+        if val > 0:
+            return val
+    except ValueError:
+        pass
+    return int(time.time() * 1000)
+
+
 INSTANCE_ID = os.environ.get("MPVHUB_INSTANCE_ID") or secrets.token_hex(4)
-STARTED_AT = int(os.environ.get("MPVHUB_STARTED_AT") or int(time.time() * 1000))
+STARTED_AT = _parse_started_at(os.environ.get("MPVHUB_STARTED_AT", ""))
 RPC_SECRET = os.environ.get("MPVHUB_EXT_SECRET", "")
 
 
@@ -112,9 +123,10 @@ def default_media_root() -> str:
 
 
 class FileRemoteApp:
-    def __init__(self, mpv_socket: str, config_path: str, cli_root: str):
+    def __init__(self, mpv_socket: str, config_path: str, cli_root: str, admin_only: bool = False):
         self.lock = threading.Lock()
-        self.mpv_socket = mpv_socket
+        self.admin_only = bool(admin_only)
+        self.mpv_socket = "" if self.admin_only else mpv_socket
         self.config_path = config_path
         self.revision = 1
         self.last_seq = 0
@@ -132,10 +144,13 @@ class FileRemoteApp:
             self.cfg["rootDir"] = cli_root
 
     def reload_from_disk(self, path: str):
+        if path and not self.config_path:
+            self.config_path = path
         if not path or not os.path.isfile(path):
             return
         try:
-            kv = parse_conf_kv(open(path, encoding="utf-8").read())
+            with open(path, encoding="utf-8") as fh:
+                kv = parse_conf_kv(fh.read())
         except OSError:
             return
         with self.lock:
@@ -180,7 +195,7 @@ class FileRemoteApp:
                     "header": "未配置目录" if zh else "Folder Not Configured",
                     "items": [],
                     "emptyState": {
-                        "kind": "unconfigured",
+                        "kind": "empty",
                         "message": "尚未设置影视目录：请在电脑端 mpvhub 控制中心 → 手机远程选片设置中指定媒体文件夹。" if zh else "Media folder not configured: set Root Folder in mpvhub Studio -> Remote Media Browser settings.",
                     },
                 }
@@ -329,7 +344,7 @@ class FileRemoteApp:
         with self.lock:
             cur_cfg = dict(self.cfg)
         root_dir = os.path.expanduser(str(vals.get("rootDir", cur_cfg["rootDir"])).strip())
-        if not root_dir or not os.path.isdir(root_dir):
+        if not root_dir or not os.path.isdir(root_dir) or not os.access(root_dir, os.R_OK):
             field_errors["rootDir"] = "根目录不存在或不可访问" if zh else "Root directory does not exist or is unreadable"
         exts = vals.get("mediaExts", cur_cfg["mediaExts"])
         if not isinstance(exts, list) or not [e for e in exts if str(e).strip()]:
@@ -363,7 +378,7 @@ class FileRemoteApp:
         return 200, {"valid": True, "renderedText": rendered}
 
 
-def make_handler(app: FileRemoteApp):
+def make_handler(app: FileRemoteApp, instance_id: str = INSTANCE_ID, started_at: int = STARTED_AT, rpc_secret: str = RPC_SECRET):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -377,7 +392,7 @@ def make_handler(app: FileRemoteApp):
             self.wfile.write(raw)
 
         def _auth(self) -> bool:
-            if RPC_SECRET and hmac.compare_digest(self.headers.get("Authorization", ""), f"Bearer {RPC_SECRET}"):
+            if rpc_secret and hmac.compare_digest(self.headers.get("Authorization", ""), f"Bearer {rpc_secret}"):
                 return True
             self._send(401, {"code": "unauthorized", "error": "unauthorized"})
             return False
@@ -405,36 +420,53 @@ def make_handler(app: FileRemoteApp):
             zh = is_zh(loc)
 
             if u.path == "/ext/v1/health":
+                caps = {
+                    "adminSchema": True,
+                    "adminTune": not app.admin_only,
+                    "adminSave": True,
+                    "adminAction": True,
+                    "companionManifest": not app.admin_only,
+                    "companionState": not app.admin_only,
+                    "companionTune": not app.admin_only,
+                    "companionAction": not app.admin_only,
+                }
+                ext_decl = {
+                    "protocolVersion": "ext-v1",
+                    "pluginId": PLUGIN_ID,
+                    "displayName": "File Remote",
+                    "configFile": CONFIG_REL,
+                    "configMode": "0644",
+                    "capabilities": caps,
+                }
+                if not app.admin_only:
+                    ext_decl["allowedCompanionRoutes"] = [
+                        "GET /ext/v1/companion/browse",
+                        "POST /ext/v1/companion/select",
+                    ]
                 self._send(200, {
                     "ok": True,
                     "protocolVersion": "ext-v1",
-                    "instanceId": INSTANCE_ID,
-                    "startedAt": STARTED_AT,
-                    "extensions": [{
-                        "protocolVersion": "ext-v1",
-                        "pluginId": PLUGIN_ID,
-                        "displayName": "File Remote",
-                        "configFile": CONFIG_REL,
-                        "configMode": "0644",
-                        "capabilities": {
-                            "adminSchema": True, "adminTune": True, "adminSave": True, "adminAction": True,
-                            "companionManifest": True, "companionState": True, "companionTune": True, "companionAction": True,
-                        },
-                        "allowedCompanionRoutes": [
-                            "GET /ext/v1/companion/browse",
-                            "POST /ext/v1/companion/select",
-                        ],
-                    }],
+                    "instanceId": instance_id,
+                    "startedAt": started_at,
+                    "extensions": [ext_decl],
                 })
             elif u.path == "/ext/v1/admin/schema":
                 with app.lock:
                     vals = dict(app.cfg)
+                raw_root = str(vals.get("rootDir") or "").strip()
+                if not raw_root:
+                    root_status = "未配置" if zh else "Not configured"
+                elif os.path.isdir(raw_root) and os.access(raw_root, os.R_OK):
+                    root_status = f"{raw_root}（有效）" if zh else f"{raw_root} (Valid)"
+                else:
+                    root_status = f"{raw_root}（目录不存在或不可读）" if zh else f"{raw_root} (Not found or unreadable)"
+                live_flag = not app.admin_only
                 self._send(200, {
                     "protocolVersion": "ext-v1", "schemaVersion": 1, "pluginId": PLUGIN_ID,
                     "displayName": "手机远程选片" if zh else "Phone File Remote",
                     "configFile": CONFIG_REL, "configMode": "0644",
                     "statusItems": [
-                        {"label": "浏览根目录" if zh else "Root Folder", "value": vals["rootDir"] or ("未配置" if zh else "Not configured")},
+                        {"label": "浏览根目录" if zh else "Root Folder", "value": root_status},
                         {"label": "已支持扩展名" if zh else "Extensions", "value": f"{len(vals['mediaExts'])}" + (" 种" if zh else " types")},
                     ],
                     "actions": [{"id": "validate_root", "label": "检测根目录" if zh else "Check Root Folder", "passDraftValues": True}],
@@ -442,17 +474,17 @@ def make_handler(app: FileRemoteApp):
                     "groups": [{"id": "browser", "label": "远程文件浏览设置" if zh else "Remote Media Browser Settings"}],
                     "fields": [
                         {"key": "rootDir", "group": "browser", "label": "媒体浏览根目录" if zh else "Media Root Folder", "type": "string", "placeholder": "/path/to/videos"},
-                        {"key": "mediaExts", "group": "browser", "label": "显示媒体扩展名" if zh else "Media Extensions", "description": "逗号或换行分隔（如 mkv, mp4, flac）" if zh else "Comma or newline separated (e.g. mkv, mp4, flac)", "type": "tags", "live": True},
-                        {"key": "sortBy", "group": "browser", "label": "默认排序" if zh else "Default Sort", "type": "select", "live": True, "options": [
+                        {"key": "mediaExts", "group": "browser", "label": "显示媒体扩展名" if zh else "Media Extensions", "description": "逗号或换行分隔（如 mkv, mp4, flac）" if zh else "Comma or newline separated (e.g. mkv, mp4, flac)", "type": "tags", "live": live_flag},
+                        {"key": "sortBy", "group": "browser", "label": "默认排序" if zh else "Default Sort", "type": "select", "live": live_flag, "options": [
                             {"value": "name", "label": "按文件名排序" if zh else "Sort by Name"},
                             {"value": "mtime", "label": "按修改时间倒序" if zh else "Newest Modified First"},
                         ]},
-                        {"key": "showHidden", "group": "browser", "label": "显示隐藏文件/目录" if zh else "Show Hidden Entries", "type": "bool", "live": True},
-                        {"key": "loopFile", "group": "browser", "label": "单文件循环" if zh else "Loop Current File", "type": "bool", "live": True},
-                        {"key": "speed", "group": "browser", "label": "播放倍速" if zh else "Playback Speed", "type": "range", "min": 0.5, "max": 2.0, "step": 0.25, "unit": "x", "live": True},
+                        {"key": "showHidden", "group": "browser", "label": "显示隐藏文件/目录" if zh else "Show Hidden Entries", "type": "bool", "live": live_flag},
+                        {"key": "loopFile", "group": "browser", "label": "单文件循环" if zh else "Loop Current File", "type": "bool", "live": live_flag},
+                        {"key": "speed", "group": "browser", "label": "播放倍速" if zh else "Playback Speed", "type": "range", "min": 0.5, "max": 2.0, "step": 0.25, "unit": "x", "live": live_flag},
                     ],
                 })
-            elif u.path == "/ext/v1/companion/manifest":
+            elif not app.admin_only and u.path == "/ext/v1/companion/manifest":
                 self._send(200, {
                     "protocolVersion": "ext-v1", "schemaVersion": 1, "pluginId": PLUGIN_ID,
                     "displayName": "手机远程选片" if zh else "File Remote",
@@ -481,10 +513,10 @@ def make_handler(app: FileRemoteApp):
                         },
                     ],
                 })
-            elif u.path == "/ext/v1/companion/state":
+            elif not app.admin_only and u.path == "/ext/v1/companion/state":
                 rev, st = app.state_envelope()
                 self._send(200, {"revision": rev, "state": st})
-            elif u.path == "/ext/v1/companion/browse":
+            elif not app.admin_only and u.path == "/ext/v1/companion/browse":
                 qs = parse_qs(u.query)
                 try:
                     self._send(200, app.browse((qs.get("parentId") or [""])[0], (qs.get("q") or [""])[0], loc))
@@ -509,6 +541,12 @@ def make_handler(app: FileRemoteApp):
                 return
 
             if p in ("/ext/v1/admin/tune", "/ext/v1/companion/tune"):
+                if app.admin_only:
+                    if p == "/ext/v1/admin/tune":
+                        self._send(400, {"code": "offline_tune_unsupported", "error": "live tuning is disabled in offline admin-only mode"})
+                    else:
+                        self._send(404, {"code": "not_found", "error": "not_found"})
+                    return
                 try:
                     res = app.tune(body)
                 except ValueError as exc:
@@ -538,18 +576,26 @@ def make_handler(app: FileRemoteApp):
                             "fieldErrors": {"rootDir": "目录不存在或无权限访问" if zh else "Directory does not exist or cannot be read"},
                         })
                     else:
-                        cnt = len(os.listdir(rd))
-                        self._send(200, {"ok": True, "message": f"根目录有效：{rd}（顶层 {cnt} 项）" if zh else f"Valid root: {rd} ({cnt} entries)"})
+                        try:
+                            cnt = len(os.listdir(rd))
+                        except OSError:
+                            self._send(200, {
+                                "ok": False,
+                                "message": "根目录无法读取" if zh else "Root directory is unreadable",
+                                "fieldErrors": {"rootDir": "目录无权限访问" if zh else "Directory cannot be read"},
+                            })
+                        else:
+                            self._send(200, {"ok": True, "message": f"根目录有效：{rd}（顶层 {cnt} 项）" if zh else f"Valid root: {rd} ({cnt} entries)"})
                 else:
                     self._send(400, {"code": "unknown_action", "error": "unknown_action"})
-            elif p == "/ext/v1/companion/select":
+            elif not app.admin_only and p == "/ext/v1/companion/select":
                 try:
                     self._send(200, app.select_file(str(body.get("id", "")), str(body.get("title", "")), loc))
                 except ValueError as exc:
                     self._send(400, {"code": "select_failed", "error": str(exc)})
                 except (OSError, RuntimeError) as exc:
                     self._send(502, {"code": "mpv_ipc_failed", "error": str(exc)})
-            elif p == "/ext/v1/companion/action":
+            elif not app.admin_only and p == "/ext/v1/companion/action":
                 aid = body.get("actionId")
                 try:
                     if aid == "toggle_loop":
@@ -585,26 +631,86 @@ def main():
     ap.add_argument("--mpv-socket", default=os.environ.get("MPVHUB_MPV_SOCKET", ""))
     ap.add_argument("--config", default="")
     ap.add_argument("--root-dir", default="")
+    ap.add_argument("--admin-only", action="store_true", help="run offline admin-only settings RPC server without connecting to mpv")
     args = ap.parse_args()
 
-    ready_file = os.environ.get("MPVHUB_EXT_READY_FILE", "")
+    admin_only = bool(args.admin_only or os.environ.get("MPVHUB_EXT_MODE", "").strip().lower() == "admin-only")
+    ready_file = os.environ.get("MPVHUB_EXT_READY_FILE", "").strip()
+    rpc_secret = os.environ.get("MPVHUB_EXT_SECRET", "").strip()
+    instance_id = os.environ.get("MPVHUB_INSTANCE_ID", "").strip() or (
+        f"offline-{secrets.token_hex(6)}" if admin_only else secrets.token_hex(4)
+    )
+    started_at = _parse_started_at(os.environ.get("MPVHUB_STARTED_AT", ""))
+
     if not ready_file:
-        sys.stderr.write("mpvhub_file_remote: requires `mpvhub ext-serve` (MPVHUB_EXT_READY_FILE not set).\n")
+        sys.stderr.write("mpvhub_file_remote: MPVHUB_EXT_READY_FILE must be set.\n")
+        if admin_only:
+            sys.exit(1)
         return
-    if not RPC_SECRET:
-        sys.stderr.write("mpvhub_file_remote: MPVHUB_EXT_SECRET must be set when running under mpvhub ext-serve.\n")
+    if not rpc_secret:
+        sys.stderr.write("mpvhub_file_remote: MPVHUB_EXT_SECRET must be set.\n")
         sys.exit(1)
 
-    app = FileRemoteApp(args.mpv_socket, args.config, args.root_dir)
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
-    tmp = f"{ready_file}.tmp"
+    cfg_path = args.config.strip()
+    if not cfg_path:
+        mpv_cfg_dir = os.environ.get("MPVHUB_MPV_CONFIG_DIR", "").strip()
+        if mpv_cfg_dir:
+            cfg_path = os.path.join(mpv_cfg_dir, "script-opts", "mpvhub_file_remote.conf")
+
+    app = FileRemoteApp(
+        "" if admin_only else args.mpv_socket,
+        cfg_path,
+        args.root_dir,
+        admin_only=admin_only,
+    )
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app, instance_id, started_at, rpc_secret))
+
+    shutdown_once = threading.Event()
+
+    def trigger_shutdown():
+        if not shutdown_once.is_set():
+            shutdown_once.set()
+            threading.Thread(target=srv.shutdown, daemon=True).start()
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            signal.signal(sig, lambda *_args: trigger_shutdown())
+        except (ValueError, OSError):
+            pass
+
+    if admin_only:
+        def watch_stdin():
+            try:
+                sys.stdin.read()
+            except Exception:
+                pass
+            trigger_shutdown()
+
+        threading.Thread(target=watch_stdin, daemon=True).start()
+
+    tmp = f"{ready_file}.{secrets.token_hex(4)}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump({"rpcNetwork": "tcp", "rpcAddr": f"127.0.0.1:{srv.server_address[1]}"}, fh)
+        json.dump({
+            "rpcNetwork": "tcp",
+            "rpcAddr": f"127.0.0.1:{srv.server_address[1]}",
+            "startedAt": started_at,
+        }, fh)
     if os.name != "nt":
         os.chmod(tmp, 0o600)
-    os.replace(tmp, ready_file)
-    srv.serve_forever()
+    for attempt in range(6):
+        try:
+            os.replace(tmp, ready_file)
+            break
+        except PermissionError:
+            if attempt == 5:
+                raise
+            time.sleep(0.015)
+
+    try:
+        srv.serve_forever()
+    finally:
+        srv.server_close()
 
 
 if __name__ == "__main__":

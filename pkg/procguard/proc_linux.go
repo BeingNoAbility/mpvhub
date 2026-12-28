@@ -1,6 +1,6 @@
 //go:build linux
 
-package main
+package procguard
 
 import (
 	"os/exec"
@@ -8,28 +8,30 @@ import (
 	"time"
 )
 
-func prepareChildProcess(cmd *exec.Cmd) {
-	// Pdeathsig guarantees the Linux kernel immediately delivers SIGTERM to the child
-	// even if mpvhub ext-serve itself is terminated with SIGKILL (e.g. mpv aborting a non-detached subprocess).
+// Prepare configures the child process group and Linux Pdeathsig so the kernel immediately
+// delivers SIGTERM to the child if the supervisor dies unexpectedly.
+func Prepare(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Setpgid:   true,
 		Pdeathsig: syscall.SIGTERM,
 	}
 }
 
-type childProcGuard struct {
+// Guard tracks a started child process tree for clean cross-platform termination.
+type Guard struct {
 	pgid int
 }
 
-func attachChildProcGuard(cmd *exec.Cmd) (*childProcGuard, error) {
+// Attach binds a Guard to an already-started child process.
+func Attach(cmd *exec.Cmd) (*Guard, error) {
 	if cmd == nil || cmd.Process == nil {
-		return &childProcGuard{}, nil
+		return &Guard{}, nil
 	}
-	return &childProcGuard{pgid: cmd.Process.Pid}, nil
+	return &Guard{pgid: cmd.Process.Pid}, nil
 }
 
 // KillTree sends SIGTERM to the child's entire process group, waits up to 2s, then SIGKILLs stragglers.
-func (g *childProcGuard) KillTree(waitDone <-chan struct{}) {
+func (g *Guard) KillTree(waitDone <-chan struct{}) {
 	if g == nil || g.pgid <= 0 {
 		return
 	}
@@ -50,4 +52,5 @@ func (g *childProcGuard) KillTree(waitDone <-chan struct{}) {
 	}
 }
 
-func (g *childProcGuard) Close() {}
+// Close releases any OS handles held by the guard.
+func (g *Guard) Close() {}

@@ -102,7 +102,6 @@ func NewLocalCache(cacheDir string) *LocalCache {
 		folderMap:        make(map[string]FolderConsensusEntry),
 	}
 	if cacheDir != "" {
-		_ = os.MkdirAll(cacheDir, 0o755)
 		c.load()
 	}
 	return c
@@ -168,6 +167,9 @@ func (c *LocalCache) load() {
 
 func (c *LocalCache) saveAtomic(path string, v any) {
 	if c.dir == "" {
+		return
+	}
+	if err := os.MkdirAll(c.dir, 0o755); err != nil {
 		return
 	}
 	data, err := json.MarshalIndent(v, "", "  ")
@@ -454,6 +456,13 @@ func (c *LocalCache) ClearFolderConsensusIfAuto(folderKey string) bool {
 		c.saveAtomic(c.folderPath(), c.folderMap)
 	}
 	return true
+}
+
+// EntryCount returns the total number of locally cached match & attribution entries.
+func (c *LocalCache) EntryCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.manualMap) + len(c.folderDanmakuMap) + len(c.attribMap) + len(c.folderMap)
 }
 
 // Clear wipes all cached danmaku & Bangumi attribution entries in memory and on disk.

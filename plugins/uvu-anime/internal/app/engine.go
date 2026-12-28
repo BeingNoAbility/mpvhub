@@ -161,9 +161,30 @@ func serviceConfigChanged(a, b config.Config) bool {
 		a.BangumiImageBaseURL != b.BangumiImageBaseURL
 }
 
+func dataSourceCredentialsChanged(a, b config.Config) bool {
+	return a.NetworkProxyURL != b.NetworkProxyURL ||
+		a.DanmakuAllowInsecureHTTP != b.DanmakuAllowInsecureHTTP ||
+		a.DandanplayUseProxy != b.DandanplayUseProxy ||
+		a.DandanplayBaseURL != b.DandanplayBaseURL ||
+		a.DandanplayProxyURL != b.DandanplayProxyURL ||
+		a.DandanplayProxyAPIKey != b.DandanplayProxyAPIKey ||
+		a.DandanplayAppID != b.DandanplayAppID ||
+		a.DandanplayAppSecret != b.DandanplayAppSecret ||
+		a.LocalBiliXmlSidecar != b.LocalBiliXmlSidecar ||
+		a.BangumiSourcePreset != b.BangumiSourcePreset ||
+		a.BangumiGatewayURL != b.BangumiGatewayURL ||
+		a.BangumiGatewayAPIKey != b.BangumiGatewayAPIKey ||
+		a.BangumiOfficialBaseURL != b.BangumiOfficialBaseURL ||
+		a.BangumiNextBaseURL != b.BangumiNextBaseURL
+}
+
 type Engine struct {
-	cfg         config.Config
-	ipc         *mpvipc.Client
+	offline           bool
+	offlineMu         sync.Mutex
+	locale            string
+	explicitUvuLocale bool
+	cfg               config.Config
+	ipc               *mpvipc.Client
 	propGuard   *mpvguard.PropertyGuard
 	services    atomic.Pointer[serviceBundle]
 	servicesCfg config.Config
@@ -268,6 +289,30 @@ func NewEngine(cfg config.Config, client *mpvipc.Client) *Engine {
 	return eng
 }
 
+// NewOfflineEngine constructs a lightweight, zero-mpv-IPC Engine for Studio's --admin-only
+// offline settings mode (supports schema, validate, reload, test_connection, clear_cache).
+func NewOfflineEngine(cfg config.Config) *Engine {
+	eng := &Engine{
+		offline:          true,
+		cfg:              cfg,
+		servicesCfg:      cfg,
+		stoppedCh:        make(chan struct{}),
+		renderMode:       RenderModeDisabled,
+		sessionOffsetSec: config.ClampOffsetSec(cfg.DanmakuOffsetSec),
+		hudMode:          osd.HUDNone,
+	}
+	eng.services.Store(newServiceBundle(cfg, nil))
+	return eng
+}
+
+func (e *Engine) IsOffline() bool {
+	return e != nil && e.offline
+}
+
+func (e *Engine) isZh() bool {
+	return isZhLocale(e.locale)
+}
+
 func (e *Engine) svc() *serviceBundle {
 	return e.services.Load()
 }
@@ -315,7 +360,7 @@ func (e *Engine) cancelActiveFile() {
 }
 
 func (e *Engine) sendAsync(ctx context.Context, msg asyncMsg) {
-	if ctx.Err() != nil {
+	if e.offline || e.ipc == nil || ctx.Err() != nil {
 		return
 	}
 	select {
@@ -386,6 +431,8 @@ func (e *Engine) Run(ctx context.Context) error {
 		"secondary-sub-visibility",
 		"video-params/aspect",
 		"media-title",
+		"user-data/uvu-locale",
+		"user-data/mpvhub-locale",
 	}
 	optionalProps := map[string]bool{
 		"duration":                 true,
@@ -394,6 +441,8 @@ func (e *Engine) Run(ctx context.Context) error {
 		"secondary-sub-visibility": true,
 		"video-params/aspect":      true,
 		"media-title":              true,
+		"user-data/uvu-locale":     true,
+		"user-data/mpvhub-locale":  true,
 	}
 	for i, p := range props {
 		if err := e.ipc.ObserveProperty(ctx, int64(i+1), p); err != nil {

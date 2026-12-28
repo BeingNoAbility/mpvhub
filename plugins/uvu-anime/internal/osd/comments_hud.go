@@ -109,7 +109,8 @@ func buildThreadDetailLines(st CommentsState, wrapUnits int) []detailLine {
 		out = append(out, detailLine{ass: aln, plain: pln})
 	}
 	if len(th.Replies) > 0 {
-		sep := fmt.Sprintf("── 全部 %d 条回复 ──", len(th.Replies))
+		zh := isZhHUD(st.Locale)
+		sep := fmt.Sprintf(pickHUDLoc(zh, "── 全部 %d 条回复 ──", "── All %d Replies ──"), len(th.Replies))
 		out = append(out, detailLine{ass: `{\1c&HFFD89A&}` + sep, plain: sep})
 		for _, rep := range th.Replies {
 			ts := formatCommentTimestamp(rep.CreatedAt)
@@ -241,6 +242,7 @@ func RenderCommentsHUDWithCanvas(st CommentsState, resX, resY int) HUDRender {
 	}
 	drawerX, drawerW, wrapUnits := drawerGeometry(resX)
 	font := effectiveHUDFont(st.FontName)
+	zh := isZhHUD(st.Locale)
 
 	var b strings.Builder
 	var visibleLines []string
@@ -258,11 +260,11 @@ func RenderCommentsHUDWithCanvas(st CommentsState, resX, resY int) HUDRender {
 
 	title := st.SubjectTitle
 	if strings.TrimSpace(title) == "" {
-		title = "Bangumi 剧集评论"
+		title = pickHUDLoc(zh, "Bangumi 剧集评论", "Bangumi Episode Comments")
 	}
 	epInfo := ""
 	if st.EpisodeSort != nil {
-		epInfo = fmt.Sprintf("第%d话", *st.EpisodeSort)
+		epInfo = fmt.Sprintf(pickHUDLoc(zh, "第%d话", "EP %d"), *st.EpisodeSort)
 	}
 	if strings.TrimSpace(st.EpisodeTitle) != "" {
 		if epInfo != "" {
@@ -280,16 +282,19 @@ func RenderCommentsHUDWithCanvas(st CommentsState, resX, resY int) HUDRender {
 	))
 	visibleLines = append(visibleLines, headerLine)
 
-	badge := "未匹配条目 (按 M/B 手动匹配 Bangumi)"
+	badge := pickHUDLoc(zh, "未匹配条目 (按 B 或 Shift+M 手动匹配 Bangumi)", "Unmatched (press B or Shift+M to match Bangumi)")
 	badgeColor := "90A8FF"
 	if st.SubjectID != nil && *st.SubjectID > 0 {
 		if st.Conflict {
-			badge = fmt.Sprintf("bgm#%d · 多候选冲突，请按 M/B 确认", *st.SubjectID)
+			badge = fmt.Sprintf(pickHUDLoc(zh, "bgm#%d · 多候选冲突，请按 B 或 Shift+M 确认", "bgm#%d · Multiple candidates; press B or Shift+M to confirm"), *st.SubjectID)
 			badgeColor = "70B8FF"
 		} else {
-			badge = fmt.Sprintf("bgm#%d · %s · 排序:%s", *st.SubjectID, st.AttributionSrc, st.SortMode.Label())
+			badge = fmt.Sprintf(pickHUDLoc(zh, "bgm#%d · %s · 排序:%s", "bgm#%d · %s · Sort: %s"), *st.SubjectID, st.AttributionSrc, st.SortMode.LabelForLocale(zh))
 			badgeColor = "98E0B0"
 		}
+	}
+	if st.Loading {
+		badge += pickHUDLoc(zh, "  · 加载中…", "  · Loading...")
 	}
 	b.WriteString(fmt.Sprintf(
 		`{\an7\pos(%.0f,82)\fn%s\fs18\b0\bord1\1c&H%s&\3c&H000000&}%s`+"\n",
@@ -308,7 +313,7 @@ func RenderCommentsHUDWithCanvas(st CommentsState, resX, resY int) HUDRender {
 				if curLine > allLen {
 					curLine = allLen
 				}
-				posCounter = fmt.Sprintf("  行 %d/%d", curLine, allLen)
+				posCounter = fmt.Sprintf(pickHUDLoc(zh, "  行 %d/%d", "  Line %d/%d"), curLine, allLen)
 			}
 		} else if len(st.Threads) > 0 {
 			posCounter = fmt.Sprintf("  %d/%d", clampIdx(st.SelectedIdx, len(st.Threads))+1, len(st.Threads))
@@ -322,7 +327,7 @@ func RenderCommentsHUDWithCanvas(st CommentsState, resX, resY int) HUDRender {
 				if curLine > allLen {
 					curLine = allLen
 				}
-				posCounter = fmt.Sprintf("  行 %d/%d", curLine, allLen)
+				posCounter = fmt.Sprintf(pickHUDLoc(zh, "  行 %d/%d", "  Line %d/%d"), curLine, allLen)
 			}
 		} else if len(st.Reviews) > 0 {
 			posCounter = fmt.Sprintf("  %d/%d", clampIdx(st.SelectedIdx, len(st.Reviews))+1, len(st.Reviews))
@@ -333,8 +338,8 @@ func RenderCommentsHUDWithCanvas(st CommentsState, resX, resY int) HUDRender {
 		revCountLabel = fmt.Sprintf("%d/%d", len(st.Reviews), st.ReviewTotal)
 	}
 	b.WriteString(fmt.Sprintf(
-		`{\an7\pos(%.0f,134)\fn%s\fs21\b1\bord1\1c&H%s&\3c&H000000&}[1] 单集评论 (%d)    {\1c&H%s&}[2] 条目长评 (%s){\fs18\1c&HB8B0A8&}%s`+"\n",
-		drawerX+22, font, epTabColor, len(st.Threads), revTabColor, revCountLabel, posCounter,
+		`{\an7\pos(%.0f,134)\fn%s\fs21\b1\bord1\1c&H%s&\3c&H000000&}[1] %s (%d)    {\1c&H%s&}[2] %s (%s){\fs18\1c&HB8B0A8&}%s`+"\n",
+		drawerX+22, font, epTabColor, pickHUDLoc(zh, "单集评论", "Comments"), len(st.Threads), revTabColor, pickHUDLoc(zh, "条目长评", "Reviews"), revCountLabel, posCounter,
 	))
 
 	y := commentsContentStartY
@@ -343,11 +348,11 @@ func RenderCommentsHUDWithCanvas(st CommentsState, resX, resY int) HUDRender {
 	highlightW := drawerW - 24
 
 	if st.Loading && len(st.Reviews) == 0 && len(st.Threads) == 0 && st.SelectedReview == nil && st.SelectedThread == nil {
-		msg := "正在加载 Bangumi 评论..."
+		msg := pickHUDLoc(zh, "正在加载 Bangumi 评论...", "Loading Bangumi comments...")
 		b.WriteString(fmt.Sprintf(`{\an7\pos(%.0f,%.0f)\fn%s\fs22\bord1\1c&HE0E0E0&}%s`+"\n", textX, y, font, msg))
 		visibleLines = append(visibleLines, msg)
 	} else if st.ErrorText != "" && len(st.Reviews) == 0 && len(st.Threads) == 0 && st.SelectedReview == nil && st.SelectedThread == nil {
-		msg := "加载提示: " + st.ErrorText
+		msg := pickHUDLoc(zh, "加载提示: ", "Notice: ") + st.ErrorText
 		for _, ln := range wrapRunes(msg, wrapUnits-6) {
 			if y > maxY {
 				break
@@ -367,7 +372,7 @@ func RenderCommentsHUDWithCanvas(st CommentsState, resX, resY int) HUDRender {
 		if th.ReactionCount > 0 {
 			detailHead += fmt.Sprintf("  +%d", th.ReactionCount)
 		}
-		detailHead += "  (←/BS 返回列表)"
+		detailHead += pickHUDLoc(zh, "  (←/BS 返回列表)", "  (←/BS Back)")
 		b.WriteString(fmt.Sprintf(`{\an7\pos(%.0f,%.0f)\fn%s\fs21\b1\bord1\1c&HFFD8A8&}%s`+"\n", textX, y, font, danmaku.EscapeASSText(truncateDisplay(detailHead, wrapUnits-4))))
 		visibleLines = append(visibleLines, detailHead)
 		y += 34
@@ -392,7 +397,7 @@ func RenderCommentsHUDWithCanvas(st CommentsState, resX, resY int) HUDRender {
 	} else if st.Tab == TabSubjectReviews && st.SelectedReview != nil {
 		// Render selected long review detail + comments with rich ASS BBCode formatting
 		rev := st.SelectedReview
-		detailHead := fmt.Sprintf("《%s》 · %s (← 返回列表)", rev.Title, rev.Author)
+		detailHead := fmt.Sprintf(pickHUDLoc(zh, "《%s》 · %s (← 返回列表)", "%s · %s (← Back)"), rev.Title, rev.Author)
 		b.WriteString(fmt.Sprintf(`{\an7\pos(%.0f,%.0f)\fn%s\fs22\b1\bord1\1c&HFFD8A8&}%s`+"\n", textX, y, font, danmaku.EscapeASSText(truncateDisplay(detailHead, wrapUnits-4))))
 		visibleLines = append(visibleLines, detailHead)
 		y += 34
@@ -416,7 +421,7 @@ func RenderCommentsHUDWithCanvas(st CommentsState, resX, resY int) HUDRender {
 		}
 	} else if st.Tab == TabSubjectReviews {
 		if len(st.Reviews) == 0 {
-			msg := "暂无条目长评"
+			msg := pickHUDLoc(zh, "暂无条目长评", "No reviews available")
 			b.WriteString(fmt.Sprintf(`{\an7\pos(%.0f,%.0f)\fn%s\fs21\bord1\1c&HB8B0A8&}%s`+"\n", textX, y, font, msg))
 			visibleLines = append(visibleLines, msg)
 		} else {
@@ -443,7 +448,7 @@ func RenderCommentsHUDWithCanvas(st CommentsState, resX, resY int) HUDRender {
 				if ts != "" {
 					head += " · " + ts
 				}
-				head += fmt.Sprintf(" (回帖 %d)", rev.Replies)
+				head += fmt.Sprintf(pickHUDLoc(zh, " (回帖 %d)", " (%d replies)"), rev.Replies)
 				b.WriteString(fmt.Sprintf(`{\an7\pos(%.0f,%.0f)\fn%s\fs21\b1\bord1\1c&H%s&}%s`+"\n", drawerX+24, y, font, titleColor, danmaku.EscapeASSText(truncateDisplay(head, wrapUnits-2))))
 				visibleLines = append(visibleLines, head)
 				y += 28
@@ -461,7 +466,9 @@ func RenderCommentsHUDWithCanvas(st CommentsState, resX, resY int) HUDRender {
 	} else {
 		// Episode Comments Thread list (dynamically height-anchored so SelectedIdx is never clipped)
 		if len(st.Threads) == 0 {
-			msg := "暂无单集吐槽评论 (可按 ←→ 切换条目长评，或 M/B 手动匹配)"
+			msg := pickHUDLoc(zh,
+				"暂无单集吐槽评论 (可按 ←→ 切换条目长评，或按 B / Shift+M 手动匹配)",
+				"No episode comments yet (press ←→ for Reviews, or B / Shift+M to match manually)")
 			for _, ln := range wrapRunes(msg, wrapUnits-6) {
 				b.WriteString(fmt.Sprintf(`{\an7\pos(%.0f,%.0f)\fn%s\fs21\bord1\1c&HB8B0A8&}%s`+"\n", textX, y, font, danmaku.EscapeASSText(ln)))
 				visibleLines = append(visibleLines, ln)
@@ -497,9 +504,9 @@ func RenderCommentsHUDWithCanvas(st CommentsState, resX, resY int) HUDRender {
 				}
 				if len(th.Replies) > 0 {
 					if expanded {
-						meta += fmt.Sprintf("  [▾ 收起 %d 回复]", len(th.Replies))
+						meta += fmt.Sprintf(pickHUDLoc(zh, "  [▾ 收起 %d 回复]", "  [▾ Hide %d replies]"), len(th.Replies))
 					} else {
-						meta += fmt.Sprintf("  [▸ %d 回复]", len(th.Replies))
+						meta += fmt.Sprintf(pickHUDLoc(zh, "  [▸ %d 回复]", "  [▸ %d replies]"), len(th.Replies))
 					}
 				}
 				b.WriteString(fmt.Sprintf(`{\an7\pos(%.0f,%.0f)\fn%s\fs20\b1\bord1\1c&HFFD89A&}%s`+"\n", drawerX+22, y, font, danmaku.EscapeASSText(truncateDisplay(meta, wrapUnits))))
@@ -549,11 +556,14 @@ func RenderCommentsHUDWithCanvas(st CommentsState, resX, resY int) HUDRender {
 		`{\an7\pos(%.0f,982)\p1\bord0\shad0\1c&H241E1A&\1a&H14&}m 0 0 l %.0f 0 l %.0f 66 l 0 66{\p0}`+"\n",
 		drawerX, drawerW, drawerW,
 	))
-	spoilerState := "P:剧透"
+	spoilerState := pickHUDLoc(zh, "P:剧透", "P:Spoilers")
 	if st.SpoilerRevealed {
-		spoilerState = "P:隐剧透"
+		spoilerState = pickHUDLoc(zh, "P:隐剧透", "P:Hide")
 	}
-	footer := fmt.Sprintf("↑↓/滚轮  Enter全文  S:排序  %s  O:浏览器  B:换番  Esc:关", spoilerState)
+	footer := fmt.Sprintf(
+		pickHUDLoc(zh, "↑↓/滚轮  Enter全文  S:排序  %s  O:浏览器  B:换番  Esc:关", "↑↓/Wheel  Enter:Full  S:Sort  %s  O:Web  B:Match  Esc:Close"),
+		spoilerState,
+	)
 	b.WriteString(fmt.Sprintf(`{\an7\pos(%.0f,998)\fn%s\fs17\b0\bord1\1c&HBEC0C4&}%s`, drawerX+18, font, danmaku.EscapeASSText(footer)))
 
 	return HUDRender{Data: b.String(), VisibleLines: visibleLines, ResX: resX, ResY: resY}

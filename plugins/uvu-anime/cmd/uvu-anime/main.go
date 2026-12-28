@@ -5,17 +5,21 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
-	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/app"
-	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/config"
-	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/rpc"
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvipc"
 	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
 	"github.com/BeingNoAbility/mpvhub/pkg/watchdog"
+	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/app"
+	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/config"
+	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/rpc"
 )
 
 func main() {
@@ -37,6 +41,7 @@ func main() {
 	runtimeDir := flag.String("runtime-dir", "", "optional override runtime directory for instance registry")
 	debugState := flag.Bool("debug-state", false, "push periodic debug state snapshots to user-data/uvu-osd-debug")
 	dumpCanonical := flag.Bool("dump-canonical-settings", false, "print canonical settings JSON and exit")
+	adminOnly := flag.Bool("admin-only", false, "run isolated ext-v1 offline settings RPC without connecting to mpv")
 	flag.Parse()
 
 	if *dumpCanonical {
@@ -47,6 +52,64 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println(string(raw))
+		return
+	}
+
+	isAdminOnly := *adminOnly || strings.EqualFold(strings.TrimSpace(os.Getenv("MPVHUB_EXT_MODE")), "admin-only")
+	effMpvCfgDir := strings.TrimSpace(*mpvConfigDir)
+	if effMpvCfgDir == "" {
+		effMpvCfgDir = strings.TrimSpace(os.Getenv("MPVHUB_MPV_CONFIG_DIR"))
+	}
+	effRuntimeDir := strings.TrimSpace(*runtimeDir)
+	if effRuntimeDir == "" {
+		effRuntimeDir = strings.TrimSpace(os.Getenv("MPVHUB_RUNTIME_DIR"))
+	}
+
+	if isAdminOnly {
+		effCfgPath := strings.TrimSpace(*configPath)
+		if effCfgPath == "" && effMpvCfgDir != "" {
+			effCfgPath = filepath.Join(effMpvCfgDir, "script-opts", "uvu_plugin.json")
+		}
+		cfg := config.Load(effCfgPath)
+		if *cacheDir != "" {
+			cfg.CacheDir = *cacheDir
+		}
+
+		var startedAt int64
+		if rawTS := strings.TrimSpace(os.Getenv("MPVHUB_STARTED_AT")); rawTS != "" {
+			if parsed, perr := strconv.ParseInt(rawTS, 10, 64); perr == nil && parsed > 0 {
+				startedAt = parsed
+			}
+		}
+
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+
+		engine := app.NewOfflineEngine(cfg)
+		rpcSrv, rerr := rpc.StartRPCServer(rpc.ServerOptions{
+			Engine:       engine,
+			AdminOnly:    true,
+			RuntimeDir:   effRuntimeDir,
+			ConfigPath:   effCfgPath,
+			MpvConfigDir: effMpvCfgDir,
+			InstanceID:   os.Getenv("MPVHUB_INSTANCE_ID"),
+			StartedAt:    startedAt,
+			RPCSecret:    os.Getenv("MPVHUB_EXT_SECRET"),
+			ReadyFile:    os.Getenv("MPVHUB_EXT_READY_FILE"),
+		})
+		if rerr != nil {
+			fmt.Fprintf(os.Stderr, "uvu-anime: admin-only RPC start failed: %v\n", rerr)
+			os.Exit(1)
+		}
+		defer rpcSrv.Close()
+
+		// Exit cleanly when Studio closes our stdin pipe or terminates (zero orphan/zombie processes).
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			cancel()
+		}()
+
+		<-ctx.Done()
 		return
 	}
 
@@ -76,9 +139,9 @@ func main() {
 	engine := app.NewEngine(cfg, client)
 	if rpcSrv, rerr := rpc.StartRPCServer(rpc.ServerOptions{
 		Engine:       engine,
-		RuntimeDir:   *runtimeDir,
+		RuntimeDir:   effRuntimeDir,
 		ConfigPath:   *configPath,
-		MpvConfigDir: *mpvConfigDir,
+		MpvConfigDir: effMpvCfgDir,
 		MpvSocket:    *socketPath,
 		MpvPID:       *parentPID,
 	}); rerr == nil {

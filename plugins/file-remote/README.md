@@ -29,8 +29,8 @@ No keyboard shortcuts to memorize — everything happens right on your **Phone C
 
 ## Easy Settings & Privacy Notes / 常用设置与隐私说明
 
-Adjust everything visually inside **`mpvhub`** without editing any config file:
-在 **`mpvhub`** 中可直接可视化修改以下设置，无需手动改配置文件：
+Adjust everything visually inside **`mpvhub`** without editing any config file — even before opening `mpv`:
+在 **`mpvhub`** 中可直接可视化修改以下设置（无需先打开 `mpv`，也无需手动改配置文件）：
 
 - **Media root folder / 影视根目录**：Pick which folder your phone can browse, with a one-click **Check Root Folder / 检测根目录** button to verify access.
 - **Visible file types / 显示的媒体格式**：Customize which formats show up (supports MKV, MP4, WebM, AVI, MOV, FLAC, MP3, M4A, and Opus by default).
@@ -50,7 +50,7 @@ Adjust everything visually inside **`mpvhub`** without editing any config file:
 ### Architecture & Protocol / 协议与架构
 
 - **Tier / Runtime**: L3 cross-language zero-dependency Python 3 `ext-v1` extension (`scripts/mpvhub_file_remote/file_remote_server.py`) paired with a thin Lua bridge (`scripts/mpvhub_file_remote/main.lua`), for vanilla `mpv >= 0.37`.
-- **Process Supervision**: Launched via `mpvhub ext-serve --mpv-pid <pid> --mpv-socket <ipc> --mpv-config-dir <dir> -- python3 file_remote_server.py --config <cfg>`. `ext-serve` handles cross-platform anti-zombie parent PID / IPC EOF watching, `0600` ready-file handshake, 64-hex `MPVHUB_EXT_SECRET` Bearer auth over loopback `127.0.0.1:0`, and `instances/<id>.json` lifecycle.
+- **Process Supervision**: Launched via `mpvhub ext-serve --mpv-pid <pid> --mpv-socket <ipc> --mpv-config-dir <dir> -- python3 file_remote_server.py --config <cfg>`. `ext-serve` handles cross-platform anti-zombie parent PID / IPC EOF watching, `0600` ready-file handshake, 64-hex `MPVHUB_EXT_SECRET` Bearer auth over loopback `127.0.0.1:0`, and `instances/<id>.json` lifecycle. Also supports offline `--admin-only` (`MPVHUB_EXT_MODE=admin-only`) via `extension.adminEntry` under isolated `python3 -I -B` so `mpvhub Studio` can configure folders and extensions without launching `mpv` (zero `instances/*.json`, zero `__pycache__`, stdin EOF auto-exit).
 - **Path Containment**: All browse/select/enqueue requests resolve paths with `os.path.realpath` and reject any path escaping `root_dir` (including symlinks).
 - **Virtual Slot & Concurrency**: Declares `provides: ["slot:media-browser"]`; runs concurrently alongside `uvu/uvu-anime` and `mpvhub/bookmarks` in the same `mpv` window.
 - **Comment-Preserving `.conf` Saves**: `POST /ext/v1/admin/validate` accepts `currentDiskText` and returns `renderedText` preserving `#` comments and unexposed keys verbatim (`configMode: "0644"`).

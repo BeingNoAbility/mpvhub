@@ -131,11 +131,21 @@ func PreprocessEntries(entries []dandan.CommentEntry, opts PreprocessOptions) []
 				continue
 			}
 			clean := strings.ToLower(trimmed)
-			if _, ok := seen[clean]; ok {
-				continue
+			if _, ok := seen[clean]; !ok {
+				seen[clean] = struct{}{}
+				keywords = append(keywords, clean)
 			}
-			seen[clean] = struct{}{}
-			keywords = append(keywords, clean)
+			// Mirror active ChConvert mode onto literal blocked keywords so Simplified keywords
+			// still block Traditional danmaku (and vice versa) after conversion.
+			if opts.ChConvert == ChConvertSimplified || opts.ChConvert == ChConvertTraditional {
+				conv := strings.ToLower(ConvertChinese(trimmed, opts.ChConvert))
+				if conv != "" {
+					if _, ok := seen[conv]; !ok {
+						seen[conv] = struct{}{}
+						keywords = append(keywords, conv)
+					}
+				}
+			}
 		}
 	}
 	var blockedSources map[string]struct{}

@@ -56,6 +56,9 @@ extension:                         # 仅 L3 ext-v1 插件填写（可选）
   protocol: ext-v1
   configFile: script-opts/smart_subs.json
   configMode: "0600"
+  adminEntry:                      # 可选：允许 Studio 在未启动 mpv 时按需拉起离线管理界面（严禁声明 args）
+    kind: binary                   # 严格枚举：binary（自动匹配 Windows .exe）| python（宿主强制 -I -B）
+    path: scripts/smart_subs/smart-subs
 mpvConfPatches:
   sub-auto: fuzzy
 # 着色器包二选一：简单单链写 shaders，多档位写 shaderPresets（严格互斥，不可同时非空）

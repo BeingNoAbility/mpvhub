@@ -1,6 +1,6 @@
 //go:build windows
 
-package main
+package procguard
 
 import (
 	"os/exec"
@@ -55,22 +55,23 @@ type jobObjectExtendedLimitInformation struct {
 	PeakJobMemoryUsed     uintptr
 }
 
-func prepareChildProcess(cmd *exec.Cmd) {
+// Prepare suppresses console window flashing (CREATE_NO_WINDOW) on Windows.
+func Prepare(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: createNoWindow,
 	}
 }
 
-type childProcGuard struct {
+// Guard tracks a Windows Job Object configured with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
+type Guard struct {
 	job syscall.Handle
 	cmd *exec.Cmd
 }
 
-// attachChildProcGuard assigns the child process to a Windows Job Object configured with
-// JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE so closing the handle (or any crash of ext-serve) terminates
-// the entire child process tree cleanly with zero zombies.
-func attachChildProcGuard(cmd *exec.Cmd) (*childProcGuard, error) {
-	g := &childProcGuard{cmd: cmd}
+// Attach assigns the child process to a Windows Job Object with KILL_ON_JOB_CLOSE so closing the
+// handle (or any crash of the supervisor) terminates the entire child process tree with zero zombies.
+func Attach(cmd *exec.Cmd) (*Guard, error) {
+	g := &Guard{cmd: cmd}
 	if cmd == nil || cmd.Process == nil {
 		return g, nil
 	}
@@ -105,7 +106,8 @@ func attachChildProcGuard(cmd *exec.Cmd) (*childProcGuard, error) {
 	return g, nil
 }
 
-func (g *childProcGuard) KillTree(waitDone <-chan struct{}) {
+// KillTree terminates the entire Job Object and waits briefly for the process to exit.
+func (g *Guard) KillTree(waitDone <-chan struct{}) {
 	if g == nil {
 		return
 	}
@@ -124,7 +126,8 @@ func (g *childProcGuard) KillTree(waitDone <-chan struct{}) {
 	}
 }
 
-func (g *childProcGuard) Close() {
+// Close closes the Job Object handle.
+func (g *Guard) Close() {
 	if g != nil && g.job != 0 {
 		_ = syscall.CloseHandle(g.job)
 		g.job = 0

@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	DefaultUserAgent           = "mpvhub-uvu-anime/0.2.2 (+https://github.com/BeingNoAbility/mpvhub)"
+	DefaultUserAgent           = "mpvhub-uvu-anime/0.2.3 (+https://github.com/BeingNoAbility/mpvhub)"
 	DefaultDandanplayBaseURL   = "https://api.dandanplay.net"
 	DefaultBangumiOfficialBase = "https://api.bgm.tv"
 	DefaultBangumiNextBase     = "https://next.bgm.tv/p1"

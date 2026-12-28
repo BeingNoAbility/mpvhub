@@ -29,27 +29,55 @@ func NormalizeBindingCommand(cmd string) string {
 	return strings.Join(strings.Fields(strings.TrimSpace(cmd)), " ")
 }
 
-// NormalizeKeyToken canonicalizes modifier order and casing (e.g. "Shift+Alt+right" -> "alt+shift+right")
-// for consistent cross-plugin and input.conf hotkey conflict detection.
+// NormalizeKeyToken canonicalizes modifier order and casing (e.g. "Shift+Alt+right" -> "alt+shift+right",
+// "D" -> "shift+d", "Alt+J" -> "alt+shift+j") for consistent cross-plugin and input.conf hotkey conflict detection.
+// In mpv key syntax, a single uppercase ASCII letter A..Z implies Shift+<lowercase>; multi-char key names
+// (SPACE, RIGHT, F1, MBTN_RIGHT) do not.
 func NormalizeKeyToken(k string) string {
 	raw := strings.TrimSpace(k)
 	if raw == "" {
 		return ""
 	}
-	parts := strings.Split(raw, "+")
-	if len(parts) <= 1 {
-		return strings.ToLower(raw)
+	if raw == "+" {
+		return "+"
 	}
-	var mods []string
-	for _, p := range parts[:len(parts)-1] {
-		t := strings.ToLower(strings.TrimSpace(p))
-		if t != "" {
-			mods = append(mods, t)
+	var modParts []string
+	var last string
+	if strings.HasSuffix(raw, "++") {
+		prefix := raw[:len(raw)-2]
+		if prefix != "" {
+			modParts = strings.Split(prefix, "+")
+		}
+		last = "+"
+	} else {
+		parts := strings.Split(raw, "+")
+		if len(parts) > 1 {
+			modParts = parts[:len(parts)-1]
+		}
+		last = strings.TrimSpace(parts[len(parts)-1])
+		if last == "" {
+			return strings.ToLower(raw)
 		}
 	}
-	last := strings.ToLower(strings.TrimSpace(parts[len(parts)-1]))
-	if last == "" {
-		return strings.ToLower(raw)
+	modSet := make(map[string]struct{}, len(modParts)+1)
+	for _, p := range modParts {
+		t := strings.ToLower(strings.TrimSpace(p))
+		if t != "" {
+			modSet[t] = struct{}{}
+		}
+	}
+	if len(last) == 1 && last[0] >= 'A' && last[0] <= 'Z' {
+		modSet["shift"] = struct{}{}
+		last = strings.ToLower(last)
+	} else {
+		last = strings.ToLower(last)
+	}
+	if len(modSet) == 0 {
+		return last
+	}
+	mods := make([]string, 0, len(modSet))
+	for m := range modSet {
+		mods = append(mods, m)
 	}
 	sort.Strings(mods)
 	return strings.Join(append(mods, last), "+")

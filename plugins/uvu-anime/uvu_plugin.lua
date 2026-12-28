@@ -14,15 +14,15 @@ local opts = {
     prefer_external_prompt = false,
     osd_language = "auto",
     key_studio = "",
-    key_comments = "C",
-    key_manual = "M",
-    key_danmaku = "D",
+    key_comments = "Shift+c",
+    key_manual = "Shift+m",
+    key_danmaku = "Shift+d",
     key_offset_minus = "Alt+[",
     key_offset_plus = "Alt+]",
     key_sub_next = "j",
-    key_sub_prev = "J",
+    key_sub_prev = "Shift+j",
     key_sec_sub_next = "Alt+j",
-    key_sec_sub_prev = "Alt+J",
+    key_sec_sub_prev = "Alt+Shift+j",
 }
 options.read_options(opts, "uvu_plugin")
 
@@ -48,6 +48,7 @@ local function refresh_locale(raw_val)
     local pref = tostring(opts.osd_language or "auto")
     if pref ~= "" and pref ~= "auto" then
         effective_locale = pref
+        mp.set_property("user-data/uvu-locale", effective_locale)
         return
     end
     local val = raw_val
@@ -56,6 +57,7 @@ local function refresh_locale(raw_val)
     end
     if type(val) == "string" and val ~= "" then
         effective_locale = val
+        mp.set_property("user-data/uvu-locale", effective_locale)
         return
     end
     local env_loc = detect_env_locale()
@@ -64,6 +66,7 @@ local function refresh_locale(raw_val)
     else
         effective_locale = "zh-CN"
     end
+    mp.set_property("user-data/uvu-locale", effective_locale)
 end
 
 local function is_zh_locale()
@@ -190,10 +193,31 @@ local function find_daemon_binary()
     return exe_name
 end
 
+local function read_host_json_bin()
+    local ok, p = pcall(mp.command_native, { "expand-path", "~~/.mpvhub/host.json" })
+    if not ok or type(p) ~= "string" or not file_exists(p) then
+        return ""
+    end
+    local f = io.open(p, "r")
+    if not f then return "" end
+    local raw = f:read("*a")
+    f:close()
+    if type(raw) ~= "string" or raw == "" then return "" end
+    local parsed = utils.parse_json(raw)
+    if type(parsed) == "table" and type(parsed.mpvhubBin) == "string" and parsed.mpvhubBin ~= "" then
+        return parsed.mpvhubBin
+    end
+    return ""
+end
+
 local function find_mpvhub_binary()
     local env_bin = os.getenv("MPVHUB_BIN")
     if env_bin and env_bin ~= "" then
         return env_bin
+    end
+    local host_bin = read_host_json_bin()
+    if host_bin ~= "" and file_exists(host_bin) then
+        return host_bin
     end
     local exe_name = is_windows and "mpvhub.exe" or "mpvhub"
     local ok, expanded = pcall(mp.command_native, { "expand-path", "~~/.mpvhub/bin/" .. exe_name })
@@ -209,6 +233,58 @@ local function find_mpvhub_binary()
         end
     end
     return exe_name
+end
+
+-- Formats an mpv keybinding token for clear OSD display (mirrors Studio's formatMpvKeyDisplay):
+-- "Shift+d" or legacy "D" -> "Shift+D", "Alt+Shift+j" or "Alt+J" -> "Alt+Shift+J".
+local function format_key_display(raw)
+    if type(raw) ~= "string" then return "" end
+    local trimmed = raw:gsub("^%s+", ""):gsub("%s+$", "")
+    if trimmed == "" then return "" end
+    if trimmed == "+" then return "+" end
+    local mod_parts = {}
+    local last = ""
+    if trimmed:sub(-2) == "++" then
+        local prefix = trimmed:sub(1, -3)
+        for seg in prefix:gmatch("[^+]+") do
+            local s = seg:gsub("^%s+", ""):gsub("%s+$", "")
+            if s ~= "" then table.insert(mod_parts, s) end
+        end
+        last = "+"
+    else
+        local parts = {}
+        for seg in trimmed:gmatch("[^+]+") do
+            local s = seg:gsub("^%s+", ""):gsub("%s+$", "")
+            if s ~= "" then table.insert(parts, s) end
+        end
+        if #parts == 0 then return trimmed end
+        last = parts[#parts]
+        for i = 1, #parts - 1 do
+            table.insert(mod_parts, parts[i])
+        end
+    end
+    local mods = {}
+    for _, m in ipairs(mod_parts) do
+        mods[m:lower()] = true
+    end
+    if last:match("^[A-Z]$") then
+        mods["shift"] = true
+    elseif last:match("^[a-z]$") and mods["shift"] then
+        last = last:upper()
+    end
+    local order = { { "ctrl", "Ctrl" }, { "alt", "Alt" }, { "shift", "Shift" }, { "meta", "Meta" } }
+    local out = {}
+    for _, item in ipairs(order) do
+        if mods[item[1]] then
+            table.insert(out, item[2])
+            mods[item[1]] = nil
+        end
+    end
+    for k, _ in pairs(mods) do
+        table.insert(out, k:sub(1, 1):upper() .. k:sub(2))
+    end
+    table.insert(out, last)
+    return table.concat(out, "+")
 end
 
 local function expand_path(p)
@@ -398,7 +474,12 @@ local function cycle_sub_skip_danmaku(dir)
         end
     end
     if dm_sid > 0 and sub_count == 0 then
-        mp.osd_message(tr("无内挂/外挂字幕轨道（按 D 开关弹幕）", "No subtitle tracks available (press D to toggle danmaku)"), 1.5)
+        local dm_key = format_key_display(opts.key_danmaku)
+        if dm_key ~= "" then
+            mp.osd_message(tr("无内挂/外挂字幕轨道（按 " .. dm_key .. " 开关弹幕）", "No subtitle tracks available (press " .. dm_key .. " to toggle danmaku)"), 1.5)
+        else
+            mp.osd_message(tr("无内挂/外挂字幕轨道", "No subtitle tracks available"), 1.5)
+        end
         return
     end
     local was_on_dm = dm_sid > 0 and mp.get_property_number("sid") == dm_sid
@@ -422,7 +503,12 @@ local function cycle_secondary_sub_skip_danmaku(dir)
         end
     end
     if dm_sid > 0 and sub_count == 0 then
-        mp.osd_message(tr("无可选副字幕轨道（按 D 开关弹幕）", "No secondary subtitle tracks available (press D to toggle danmaku)"), 1.5)
+        local dm_key = format_key_display(opts.key_danmaku)
+        if dm_key ~= "" then
+            mp.osd_message(tr("无可选副字幕轨道（按 " .. dm_key .. " 开关弹幕）", "No secondary subtitle tracks available (press " .. dm_key .. " to toggle danmaku)"), 1.5)
+        else
+            mp.osd_message(tr("无可选副字幕轨道", "No secondary subtitle tracks available"), 1.5)
+        end
         return
     end
     local was_on_dm = dm_sid > 0 and mp.get_property_number("secondary-sid") == dm_sid
@@ -440,11 +526,19 @@ local function bind_if_set(key, name, fn)
     end
 end
 
+local function dismiss_active_mp_input()
+    if mp_input_active and has_mp_input and mp_input and mp_input.terminate then
+        pcall(mp_input.terminate)
+        mp_input_active = false
+    end
+end
+
 bind_if_set(opts.key_comments, "uvu-toggle-comments", function()
     if not daemon_started then
         mp.osd_message(tr("UvU 插件未运行", "UvU daemon is not running"), 1.5)
         return
     end
+    dismiss_active_mp_input()
     if predicted_hud == "comments" then
         predicted_hud = "none"
         set_hud_bindings(false)
@@ -460,6 +554,7 @@ bind_if_set(opts.key_manual, "uvu-toggle-manual", function()
         mp.osd_message(tr("UvU 插件未运行", "UvU daemon is not running"), 1.5)
         return
     end
+    dismiss_active_mp_input()
     if predicted_hud == "manual_match" then
         predicted_hud = "none"
         set_hud_bindings(false)

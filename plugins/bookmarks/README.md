@@ -34,8 +34,8 @@ Scan the QR code in **`mpvhub`** on your trusted home Wi-Fi to control bookmarks
 
 ## Easy Settings & Privacy Notes / 常用设置与隐私说明
 
-Customize everything visually inside **`mpvhub`** without editing any config file:
-在 **`mpvhub`** 中可直接可视化调节以下设置，无需手改配置文件：
+Customize everything visually inside **`mpvhub`** without editing any config file — even when `mpv` isn't open:
+在 **`mpvhub`** 中可直接可视化调节以下设置（无需先打开 `mpv`，也无需手改配置文件）：
 
 - **Jump lead-in / 跳转提前回退**：Automatically land slightly before the saved timestamp (0.5 seconds earlier by default, adjustable from -5s to +5s) so dialogue or action never gets cut off.
 - **Auto-resume on jump / 跳转后自动续播**：Automatically start playing as soon as you jump to a bookmark (on by default).
@@ -52,7 +52,7 @@ Customize everything visually inside **`mpvhub`** without editing any config fil
 ### Architecture & Protocol / 协议与架构
 
 - **Tier / Runtime**: L3 zero-dependency Go `ext-v1` extension (`cmd/mpvhub-bookmarks/main.go`) paired with a thin Lua bridge (`scripts/mpvhub_bookmarks/main.lua`), for vanilla `mpv >= 0.37`.
-- **Local Transport & Watchdog**: Listens on a `0600` Unix domain socket (Linux/macOS) or loopback TCP `127.0.0.1:0` (Windows) with 64-hex Bearer token auth, registers once in `instances/<id>.json` and unregisters on exit, and exits automatically via parent PID + IPC EOF watchdog.
+- **Local Transport & Watchdog**: Listens on a `0600` Unix domain socket (Linux/macOS) or loopback TCP `127.0.0.1:0` (Windows) with 64-hex Bearer token auth, registers once in `instances/<id>.json` and unregisters on exit, and exits automatically via parent PID + IPC EOF watchdog. Also supports offline `--admin-only` (`MPVHUB_EXT_MODE=admin-only`) via `extension.adminEntry` so `mpvhub Studio` can edit settings without starting `mpv` (zero `instances/*.json` registration, stdin EOF auto-exit).
 - **Virtual Slot & Concurrency**: Declares `provides: ["slot:mpvhub.bookmarks"]`; runs concurrently with `uvu/uvu-anime` and `mpvhub/file-remote` inside the same `mpv` window.
 - **Write-Only Secret Handling**: `syncToken` uses `0600` file permissions, 3-state semantics (leave blank to keep disk value, `clearSecrets` to clear, or set via `MPVHUB_BOOKMARKS_SYNC_TOKEN` env var — env secrets are never persisted to disk), and CAS 409 `secretsRedacted`.
 - **Companion Primitives**:

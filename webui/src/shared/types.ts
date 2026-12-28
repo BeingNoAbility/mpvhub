@@ -197,24 +197,89 @@ export interface RichText {
   nodes: RichTextNode[];
 }
 
+function splitMpvKeyParts(raw: string): { modParts: string[]; last: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed === '+') return { modParts: [], last: '+' };
+  if (trimmed.endsWith('++')) {
+    const prefix = trimmed.slice(0, -2);
+    const modParts = prefix ? prefix.split('+').map((s) => s.trim()).filter(Boolean) : [];
+    return { modParts, last: '+' };
+  }
+  const parts = trimmed.split('+').map((s) => s.trim());
+  const last = parts[parts.length - 1] || '';
+  if (!last) return null;
+  const modParts = parts.slice(0, -1).filter(Boolean);
+  return { modParts, last };
+}
+
 export function normalizeKeyToken(k: string): string {
+  const parsed = splitMpvKeyParts(k);
+  if (!parsed) return k.trim().toLowerCase();
+  const modSet = new Set<string>();
+  for (const m of parsed.modParts) {
+    modSet.add(m.toLowerCase());
+  }
+  let last = parsed.last;
+  if (/^[A-Z]$/.test(last)) {
+    modSet.add('shift');
+    last = last.toLowerCase();
+  } else {
+    last = last.toLowerCase();
+  }
+  if (modSet.size === 0) return last;
+  const mods = Array.from(modSet).sort();
+  return [...mods, last].join('+');
+}
+
+const MOD_DISPLAY_ORDER: Record<string, number> = {
+  ctrl: 0,
+  alt: 1,
+  shift: 2,
+  meta: 3,
+};
+
+const MOD_DISPLAY_NAME: Record<string, string> = {
+  ctrl: 'Ctrl',
+  alt: 'Alt',
+  shift: 'Shift',
+  meta: 'Meta',
+};
+
+/**
+ * Formats an mpv key token for friendly UI display:
+ * - Expands single uppercase letters into explicit Shift+ (e.g. "D" -> "Shift+D", "Alt+J" -> "Alt+Shift+J")
+ * - Normalizes "Shift+d" -> "Shift+D", "Alt+Shift+j" -> "Alt+Shift+J"
+ * - Keeps unshifted lowercase letters lowercase ("j", "Alt+j") so users can distinguish j vs Shift+J at a glance
+ */
+export function formatMpvKeyDisplay(k: string): string {
   const raw = k.trim();
   if (!raw) return '';
-  const parts = raw.split('+').map((s) => s.trim().toLowerCase()).filter(Boolean);
-  if (parts.length <= 1) return raw.toLowerCase();
-  const last = parts[parts.length - 1];
-  const mods = parts.slice(0, -1).sort();
-  return [...mods, last].join('+');
+  const parsed = splitMpvKeyParts(raw);
+  if (!parsed) return raw;
+  const modSet = new Set<string>();
+  for (const m of parsed.modParts) {
+    modSet.add(m.toLowerCase());
+  }
+  let last = parsed.last;
+  if (/^[A-Z]$/.test(last)) {
+    modSet.add('shift');
+  } else if (/^[a-z]$/.test(last) && modSet.has('shift')) {
+    last = last.toUpperCase();
+  }
+  const mods = Array.from(modSet)
+    .sort((a, b) => {
+      const oa = MOD_DISPLAY_ORDER[a] ?? 99;
+      const ob = MOD_DISPLAY_ORDER[b] ?? 99;
+      return oa !== ob ? oa - ob : a.localeCompare(b);
+    })
+    .map((m) => MOD_DISPLAY_NAME[m] || (m.charAt(0).toUpperCase() + m.slice(1)));
+  return mods.length > 0 ? `${mods.join('+')}+${last}` : last;
 }
 
 export function eventToMpvKey(ev: KeyboardEvent): string | null {
   if (ev.key === 'Escape') return '__CANCEL__';
   if (['Control', 'Alt', 'Shift', 'Meta', 'Dead', 'Unidentified'].includes(ev.key)) return null;
-  const mods: string[] = [];
-  if (ev.ctrlKey) mods.push('Ctrl');
-  if (ev.altKey) mods.push('Alt');
-  if (ev.shiftKey) mods.push('Shift');
-  if (ev.metaKey) mods.push('Meta');
   const special: Record<string, string> = {
     ' ': 'SPACE',
     ArrowRight: 'RIGHT',
@@ -232,6 +297,7 @@ export function eventToMpvKey(ev: KeyboardEvent): string | null {
     Insert: 'INS',
   };
   let key = special[ev.key] || '';
+  let shiftedPunctuation = false;
   if (!key) {
     if (/^F([1-9]|1[0-2])$/.test(ev.key)) {
       key = ev.key;
@@ -241,10 +307,19 @@ export function eventToMpvKey(ev: KeyboardEvent): string | null {
       key = ev.code[5];
     } else if (ev.key.length === 1 && !/[\s#;]/.test(ev.key)) {
       key = ev.key;
+      // For shifted punctuation (e.g. Shift+[ -> "{", Shift+/ -> "?"), the character itself already reflects Shift.
+      if (ev.shiftKey && !/^[a-zA-Z0-9]$/.test(ev.key)) {
+        shiftedPunctuation = true;
+      }
     } else {
       return null;
     }
   }
+  const mods: string[] = [];
+  if (ev.ctrlKey) mods.push('Ctrl');
+  if (ev.altKey) mods.push('Alt');
+  if (ev.shiftKey && !shiftedPunctuation) mods.push('Shift');
+  if (ev.metaKey) mods.push('Meta');
   return mods.length > 0 ? `${mods.join('+')}+${key}` : key;
 }
 

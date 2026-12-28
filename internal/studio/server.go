@@ -59,8 +59,9 @@ type Server struct {
 	// writeMu serializes ALL config/extension/store file mutations and snapshot rollbacks across routes.
 	writeMu sync.Mutex
 
-	rtIndex   *runtimehub.RuntimeIndex
-	extEvents *extEventMux
+	rtIndex    *runtimehub.RuntimeIndex
+	extEvents  *extEventMux
+	offlineExt *offlineExtManager
 
 	extSecretMu sync.RWMutex
 	extSecrets  map[string]bool // keyed by "<serviceId>|<pluginId>"
@@ -261,6 +262,7 @@ func startOwnedServer(parentCtx context.Context, rtDir string, lock *singleinst.
 		cancel()
 	})
 	s.extEvents = newExtEventMux(s)
+	s.offlineExt = newOfflineExtManager(s)
 	s.adminSSE = ssehub.NewHub(func() any { return s.adminSnapshot() }, func(n int) {
 		s.idleCtrl.SetAdminSSECount(n)
 		s.reconcileExtEventsAsync()
@@ -328,6 +330,9 @@ func (s *Server) CompanionPort() int {
 func (s *Server) Close() {
 	if s.cancelRun != nil {
 		s.cancelRun()
+	}
+	if s.offlineExt != nil {
+		s.offlineExt.Close()
 	}
 	if s.extEvents != nil {
 		s.extEvents.Close()
@@ -688,6 +693,13 @@ func (s *Server) watchInstancesLoop(ctx context.Context) {
 			}
 			if s.extEvents != nil {
 				s.extEvents.Reconcile(wins, adminActive, compActive)
+			}
+			if s.offlineExt != nil {
+				for _, win := range wins {
+					for _, ext := range win.Extensions {
+						s.offlineExt.StopIfIdle(ext.Decl.PluginID)
+					}
+				}
 			}
 			if adminActive {
 				pub := make([]runtimehub.PublicInstance, 0, len(wins))
