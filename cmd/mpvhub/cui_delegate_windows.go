@@ -11,9 +11,14 @@ import (
 )
 
 // maybeDelegateStudioToGUI launches the sibling GUI binary (mpvhub.exe) when the lightweight
-// console entry (mpvhub.com) is asked to start Studio, keeping the terminal free while ensuring
-// the embedded WebUI runs with -H=windowsgui (zero console window flicker).
-func maybeDelegateStudioToGUI(args []string) (bool, error) {
+// console entry (mpvhub.com) is asked to start Studio interactively, keeping the terminal free
+// while ensuring the embedded WebUI runs with -H=windowsgui (zero console window flicker).
+// When noBrowser is true (-no-browser / --no-browser), delegation is skipped so Studio runs
+// directly in mpvhub.com, prints the loopback bootstrap URL to stdout, and honors Ctrl-C.
+func maybeDelegateStudioToGUI(args []string, noBrowser bool) (bool, error) {
+	if noBrowser {
+		return false, nil
+	}
 	guiExe := resolveBridgeBinaryPath()
 	if guiExe == "" || !strings.EqualFold(filepath.Ext(guiExe), ".exe") {
 		return false, nil

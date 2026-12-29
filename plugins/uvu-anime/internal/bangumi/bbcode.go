@@ -149,7 +149,14 @@ func (f *frame) appendText(txt string) {
 	*f.totalNodes++
 }
 
-func (f *frame) toNode() RichTextNode {
+func tagsMatch(openTag, closeTag string) bool {
+	if openTag == closeTag {
+		return true
+	}
+	return (openTag == "mask" && closeTag == "spoiler") || (openTag == "spoiler" && closeTag == "mask")
+}
+
+func (f *frame) toNode(explicitClose bool) RichTextNode {
 	switch f.tag {
 	case "b":
 		return RichTextNode{Kind: NodeStyled, Style: StyleBold, Children: f.nodes}
@@ -176,7 +183,10 @@ func (f *frame) toNode() RichTextNode {
 		if dest != "" {
 			return RichTextNode{Kind: NodeLink, URL: dest, HasURL: true, Children: f.nodes}
 		}
-		return RichTextNode{Kind: NodeText, Text: f.opening + PlainText(f.nodes) + "[/url]"}
+		if explicitClose {
+			return RichTextNode{Kind: NodeText, Text: f.opening + PlainText(f.nodes) + "[/url]"}
+		}
+		return RichTextNode{Kind: NodeText, Text: f.opening + PlainText(f.nodes)}
 	default:
 		return RichTextNode{Kind: NodeText, Text: f.opening + PlainText(f.nodes)}
 	}
@@ -235,12 +245,24 @@ func ParseBBCode(source string, imageBaseURL string) RichText {
 			continue
 		}
 		if tok.closing {
-			cur := stack[len(stack)-1]
-			if len(stack) == 1 || cur.tag != tok.name {
-				cur.appendText(literal)
+			matchIdx := -1
+			for i := len(stack) - 1; i >= 1; i-- {
+				if tagsMatch(stack[i].tag, tok.name) {
+					matchIdx = i
+					break
+				}
+			}
+			if matchIdx < 0 {
+				stack[len(stack)-1].appendText(literal)
 			} else {
-				stack = stack[:len(stack)-1]
-				stack[len(stack)-1].appendNode(cur.toNode())
+				for len(stack)-1 > matchIdx {
+					inner := stack[len(stack)-1]
+					stack = stack[:len(stack)-1]
+					stack[len(stack)-1].appendNode(inner.toNode(false))
+				}
+				matched := stack[matchIdx]
+				stack = stack[:matchIdx]
+				stack[len(stack)-1].appendNode(matched.toNode(true))
 			}
 			idx = closeIdx + 1
 			continue

@@ -612,7 +612,9 @@ func (s *RPCServer) handleAdminSchema(w http.ResponseWriter, r *http.Request) {
 	}
 
 	canLive := !s.adminOnly
-	hasBuiltInRelay := security.HasOfficialDandanplayProxy() || security.HasOfficialBangumiGateway()
+	hasBuiltInDandan := security.HasOfficialDandanplayProxy()
+	hasBuiltInBangumi := security.HasOfficialBangumiGateway()
+	hasBuiltInRelay := hasBuiltInDandan || hasBuiltInBangumi
 	networkGroupDesc := pickLoc(zh,
 		"本地 .xml 弹幕与 Bangumi 评论免配置即用；如需在线弹幕，可展开填写自有弹弹play 凭证、自建 cfdanban 网关或全局代理",
 		"Local .xml danmaku and Bangumi comments work out of the box; expand to configure Dandanplay credentials, a self-hosted cfdanban relay, or a proxy")
@@ -620,6 +622,60 @@ func (s *RPCServer) handleAdminSchema(w http.ResponseWriter, r *http.Request) {
 		networkGroupDesc = pickLoc(zh,
 			"默认已配置好内置源，普通用户留空即可；进阶用户可展开改用自有凭证、自建 cfdanban 网关或全局代理",
 			"Built-in defaults are ready out of the box — leave blank for normal use; expand to configure custom credentials, a self-hosted relay, or a proxy")
+	}
+
+	dandanUseProxyDesc := pickLoc(zh,
+		"通过只读 cfdanban 网关代签请求（仅发视频前 16MB 哈希与文件名，零追踪）。当前构建未内置官方网关，开启时必须在下方填写自建 cfdanban 地址；或关闭此开关改填自有弹弹play AppID/AppSecret，也可仅用本地 .xml",
+		"Routes Dandanplay through a read-only cfdanban relay (sends only 16 MiB prefix MD5 & filename; zero tracking). This build has no built-in relay — enter a self-hosted cfdanban URL below when enabled, or turn off to use direct API credentials or local .xml")
+	dandanProxyURLDesc := pickLoc(zh,
+		"开启上方 cfdanban 网关时必填（当前构建未内置官方网关）；关闭网关直连或仅用本地 .xml 时留空",
+		"Required when cfdanban relay is enabled (no built-in relay in this build); leave blank when relay is off (direct credentials or local .xml)")
+	dandanProxyURLPlaceholder := pickLoc(zh,
+		"https://api.example.com/dandan（自建 cfdanban 地址）",
+		"https://api.example.com/dandan (self-hosted cfdanban URL)")
+	dandanProxyAPIKeyDesc := pickLoc(zh,
+		"0600 只写保护；仅当自建 cfdanban 网关需要认证密钥时填写（留空保留磁盘原值）",
+		"Saved with 0600 write-only protection; set only if your self-hosted cfdanban relay requires an API key (leave blank to keep disk value)")
+	if hasBuiltInDandan {
+		dandanUseProxyDesc = pickLoc(zh,
+			"通过只读网关代签请求（仅发视频前 16MB 哈希与文件名，零追踪）。发行版开启后留空下方地址即自动用内置网关；关闭后可填自有弹弹play AppID/AppSecret，或仅用本地 .xml",
+			"Routes Dandanplay through a read-only cfdanban relay (sends only 16 MiB prefix MD5 & filename; zero tracking). Leave URL blank for built-in relay, or disable to use your own AppID/AppSecret or local .xml")
+		dandanProxyURLDesc = pickLoc(zh,
+			"一般留空即可（自动使用内置官方网关）；仅自建 cfdanban 时填写",
+			"Usually leave blank to use the built-in relay; set only for a self-hosted cfdanban instance")
+		dandanProxyURLPlaceholder = pickLoc(zh,
+			"留空使用内置网关；自建填 https://api.example.com/dandan",
+			"Blank = built-in relay; self-hosted: https://api.example.com/dandan")
+		dandanProxyAPIKeyDesc = pickLoc(zh,
+			"0600 只写保护；一般留空即可（留空保留磁盘原值，或自动使用内置网关 Key）",
+			"Saved with 0600 write-only protection; leave blank to keep existing value or use built-in key")
+	}
+
+	bangumiGatewayOptionLabel := pickLoc(zh,
+		"网关代理 (GATEWAY · 需自建 cfdanban)",
+		"Relay Gateway (GATEWAY · Self-Hosted cfdanban)")
+	bangumiGatewayURLDesc := pickLoc(zh,
+		"选择 GATEWAY 时必填（当前构建未内置官方网关）；使用官方直连 (OFFICIAL) 时留空",
+		"Required when GATEWAY is selected (no built-in relay in this build); leave blank when using Official Direct")
+	bangumiGatewayURLPlaceholder := pickLoc(zh,
+		"https://api.example.com/bgm（自建 cfdanban 地址）",
+		"https://api.example.com/bgm (self-hosted cfdanban URL)")
+	bangumiGatewayAPIKeyDesc := pickLoc(zh,
+		"0600 只写保护；仅当自建 Bangumi 网关需要认证密钥时填写（留空保留磁盘原值）",
+		"Saved with 0600 write-only protection; set only if your self-hosted Bangumi gateway requires an API key (leave blank to keep disk value)")
+	if hasBuiltInBangumi {
+		bangumiGatewayOptionLabel = pickLoc(zh,
+			"网关代理 (GATEWAY · 官方/自建 cfdanban)",
+			"Relay Gateway (GATEWAY · Official/Self-Hosted cfdanban)")
+		bangumiGatewayURLDesc = pickLoc(zh,
+			"一般留空即可（选 GATEWAY 时自动使用内置官方网关）；仅自建时填写",
+			"Usually leave blank to use built-in relay when GATEWAY is selected; set only for self-hosting")
+		bangumiGatewayURLPlaceholder = pickLoc(zh,
+			"留空使用内置网关；自建填 https://api.example.com/bgm",
+			"Blank = built-in relay; self-hosted: https://api.example.com/bgm")
+		bangumiGatewayAPIKeyDesc = pickLoc(zh,
+			"0600 只写保护；一般留空即可（留空保留磁盘原值，或自动使用内置网关 Key）",
+			"Saved with 0600 write-only protection; leave blank to keep disk value or use built-in key")
 	}
 	basicGroupDesc := pickLoc(zh,
 		"调节弹幕显示、透明度、字号、速度与繁简转换，拖动即实时预览",
@@ -832,20 +888,20 @@ func (s *RPCServer) handleAdminSchema(w http.ResponseWriter, r *http.Request) {
 			{
 				"key": "dandanplayUseProxy", "group": "network-sources",
 				"label":       pickLoc(zh, "通过 cfdanban 网关获取弹幕", "Use cfdanban Relay for Danmaku"),
-				"description": pickLoc(zh, "通过只读网关代签请求（仅发视频前 16MB 哈希与文件名，零追踪）。发行版开启后留空下方地址即自动用内置网关；关闭后可填自有弹弹play AppID/AppSecret，或仅用本地 .xml", "Routes Dandanplay through a read-only cfdanban relay (sends only 16 MiB prefix MD5 & filename; zero tracking). Leave URL blank for built-in relay, or disable to use your own AppID/AppSecret or local .xml"),
-				"type": "bool", "default": security.HasOfficialDandanplayProxy(),
+				"description": dandanUseProxyDesc,
+				"type": "bool", "default": hasBuiltInDandan,
 			},
 			{
 				"key": "dandanplayProxyUrl", "group": "network-sources",
 				"label":       pickLoc(zh, "自定义弹弹play 网关地址", "Custom DanDanPlay Relay URL"),
-				"description": pickLoc(zh, "一般留空即可（自动使用内置官方网关）；仅自建 cfdanban 时填写", "Usually leave blank to use the built-in relay; set only for a self-hosted cfdanban instance"),
+				"description": dandanProxyURLDesc,
 				"type":        "string",
-				"placeholder": pickLoc(zh, "留空使用内置网关；自建填 https://api.example.com/dandan", "Blank = built-in relay; self-hosted: https://api.example.com/dandan"),
+				"placeholder": dandanProxyURLPlaceholder,
 			},
 			{
 				"key": "dandanplayProxyApiKey", "group": "network-sources",
 				"label":       pickLoc(zh, "弹弹play 网关 API Key", "DanDanPlay Relay API Key"),
-				"description": pickLoc(zh, "0600 只写保护；一般留空即可（留空保留磁盘原值，或自动使用内置网关 Key）", "Saved with 0600 write-only protection; leave blank to keep existing value or use built-in key"),
+				"description": dandanProxyAPIKeyDesc,
 				"type": "secret",
 			},
 			{
@@ -868,20 +924,20 @@ func (s *RPCServer) handleAdminSchema(w http.ResponseWriter, r *http.Request) {
 				"type": "select", "default": config.DefaultBangumiSourcePreset(),
 				"options": []map[string]any{
 					{"value": "OFFICIAL", "label": pickLoc(zh, "官方直连 (OFFICIAL · 推荐)", "Official Direct (OFFICIAL · Recommended)")},
-					{"value": "GATEWAY", "label": pickLoc(zh, "网关代理 (GATEWAY · 官方/自建 cfdanban)", "Relay Gateway (GATEWAY · Official/Self-Hosted cfdanban)")},
+					{"value": "GATEWAY", "label": bangumiGatewayOptionLabel},
 				},
 			},
 			{
 				"key": "bangumiGatewayUrl", "group": "network-sources",
 				"label":       pickLoc(zh, "自定义 Bangumi 网关地址", "Custom Bangumi Gateway URL"),
-				"description": pickLoc(zh, "一般留空即可（选 GATEWAY 时自动使用内置官方网关）；仅自建时填写", "Usually leave blank to use built-in relay when GATEWAY is selected; set only for self-hosting"),
+				"description": bangumiGatewayURLDesc,
 				"type":        "string",
-				"placeholder": pickLoc(zh, "留空使用内置网关；自建填 https://api.example.com/bgm", "Blank = built-in relay; self-hosted: https://api.example.com/bgm"),
+				"placeholder": bangumiGatewayURLPlaceholder,
 			},
 			{
 				"key": "bangumiGatewayApiKey", "group": "network-sources",
 				"label":       pickLoc(zh, "Bangumi 网关 API Key", "Bangumi Gateway API Key"),
-				"description": pickLoc(zh, "0600 只写保护；一般留空即可（留空保留磁盘原值，或自动使用内置网关 Key）", "Saved with 0600 write-only protection; leave blank to keep disk value or use built-in key"),
+				"description": bangumiGatewayAPIKeyDesc,
 				"type": "secret",
 			},
 			{

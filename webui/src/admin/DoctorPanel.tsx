@@ -72,6 +72,8 @@ export default function DoctorPanel({
   const [showIgnored, setShowIgnored] = useState(false);
   const [loadErr, setLoadErr] = useState('');
   const [actionErr, setActionErr] = useState<{ text: string; retry?: () => void } | null>(null);
+  const [statusMsg, setStatusMsg] = useState('');
+  const [copyingReport, setCopyingReport] = useState(false);
 
   const reqSeqRef = useRef(0);
 
@@ -80,6 +82,7 @@ export default function DoctorPanel({
     if (!report) setLoading(true);
     setLoadErr('');
     setActionErr(null);
+    setStatusMsg('');
     try {
       const data = await adminGet<DoctorReport>('/api/admin/doctor');
       if (seq !== reqSeqRef.current) return;
@@ -111,6 +114,44 @@ export default function DoctorPanel({
         text: (e as Error).message,
         retry: () => void toggleIgnore(id, ignored),
       });
+    }
+  };
+
+  const copyDiagnosticReport = async () => {
+    if (copyingReport) return;
+    setCopyingReport(true);
+    setActionErr(null);
+    setStatusMsg('');
+    try {
+      const redacted = await adminGet<DoctorReport>('/api/admin/doctor?redact=1');
+      const text = JSON.stringify(redacted, null, 2);
+      const copyFallback = () => {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      };
+      if (navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(text);
+        } catch {
+          copyFallback();
+        }
+      } else {
+        copyFallback();
+      }
+      setStatusMsg(t('doctor.copyReportOk'));
+    } catch (e) {
+      setActionErr({
+        text: t('doctor.copyReportErr', { msg: (e as Error).message }),
+        retry: () => void copyDiagnosticReport(),
+      });
+    } finally {
+      setCopyingReport(false);
     }
   };
 
@@ -152,9 +193,19 @@ export default function DoctorPanel({
           <span class={report.errorCount > 0 ? 'badge err' : 'badge ok'}>{t('doctor.errors', { count: report.errorCount })}</span>
           <span class={report.warningCount > 0 ? 'badge warn' : 'badge'}>{t('doctor.warnings', { count: report.warningCount })}</span>
           <span class="badge">{t('doctor.infos', { count: report.infoCount })}</span>
+          <button type="button" disabled={copyingReport} onClick={() => void copyDiagnosticReport()}>
+            {copyingReport ? t('common.working') : t('doctor.copyReportBtn')}
+          </button>
           <button type="button" onClick={() => void refresh()}>{t('doctor.rescan')}</button>
         </div>
       </div>
+
+      {statusMsg && (
+        <div class="banner ok row between small" role="status" aria-live="polite" style={{ flexWrap: 'wrap', gap: '8px' }}>
+          <span>{statusMsg}</span>
+          <button type="button" class="ghost small" onClick={() => setStatusMsg('')}>{t('common.close')}</button>
+        </div>
+      )}
 
       {actionErr && (
         <div class="banner err row between small" role="alert" style={{ flexWrap: 'wrap', gap: '8px' }}>

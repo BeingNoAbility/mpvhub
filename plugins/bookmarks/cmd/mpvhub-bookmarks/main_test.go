@@ -768,3 +768,143 @@ func TestCompanionLocaleAndListNodes(t *testing.T) {
 		t.Fatalf("expected Chinese delete_bookmark message, got %d %+v", dRespZh.StatusCode, dZh)
 	}
 }
+
+func TestABStatusLabelLocalizedAndTimestamps(t *testing.T) {
+	ipc := newMockIPC()
+	ipc.path = "/videos/ep2.mkv"
+	ipc.title = "Episode 2"
+	ipc.timePos = 4.0
+	ipc.locale = "en"
+
+	app := newApp(ipc, filepath.Join(t.TempDir(), "cfg.json"), t.TempDir(), false)
+	app.currentFile = ipc.path
+	app.currentTitle = ipc.title
+	app.locale = "en"
+
+	secret := runtimehub.NewID(32)
+	srv := httptest.NewServer(buildHTTPHandler(app, "inst-ab", time.Now().UnixMilli(), secret, false))
+	defer srv.Close()
+	client := srv.Client()
+
+	// 1) /companion/manifest metric key points to "abStatusLabel" (not raw "abStatus")
+	mResp, mBody := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/manifest", secret, "en", nil)
+	if mResp.StatusCode != http.StatusOK {
+		t.Fatalf("manifest failed: %d", mResp.StatusCode)
+	}
+	tabs := mBody["tabs"].([]any)
+	ctrlMetrics := tabs[1].(map[string]any)["metrics"].([]any)
+	foundABMetric := false
+	for _, rawM := range ctrlMetrics {
+		m := rawM.(map[string]any)
+		if m["key"] == "abStatus" {
+			t.Fatalf("companion manifest metric must use abStatusLabel instead of raw abStatus: %+v", ctrlMetrics)
+		}
+		if m["key"] == "abStatusLabel" {
+			foundABMetric = true
+		}
+	}
+	if !foundABMetric {
+		t.Fatalf("companion manifest missing abStatusLabel metric: %+v", ctrlMetrics)
+	}
+
+	// 2) Off state across /state in EN and ZH
+	_, stOffEn := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/state", secret, "en", nil)
+	sOffEn := stOffEn["state"].(map[string]any)
+	if sOffEn["abStatus"] != "off" || sOffEn["abStatusLabel"] != "Off" {
+		t.Fatalf("unexpected EN off state: %+v", sOffEn)
+	}
+	_, stOffZh := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/state", secret, "zh-CN", nil)
+	sOffZh := stOffZh["state"].(map[string]any)
+	if sOffZh["abStatus"] != "off" || sOffZh["abStatusLabel"] != "已关闭" {
+		t.Fatalf("unexpected ZH off state: %+v", sOffZh)
+	}
+
+	// 3) A-set state (4.0s): test via toggle_ab_loop action, /state, /tune, /select, and /admin/schema
+	_, actAEn := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/action", secret, "en", map[string]any{
+		"actionId": "toggle_ab_loop",
+	})
+	sAEn := actAEn["state"].(map[string]any)
+	if sAEn["abStatus"] != "a-set" || sAEn["abStatusLabel"] != "A 00:04.0" {
+		t.Fatalf("unexpected EN a-set action state: %+v", sAEn)
+	}
+	_, stAZh := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/state", secret, "zh-CN", nil)
+	sAZh := stAZh["state"].(map[string]any)
+	if sAZh["abStatus"] != "a-set" || sAZh["abStatusLabel"] != "已设 A 00:04.0" {
+		t.Fatalf("unexpected ZH a-set state: %+v", sAZh)
+	}
+
+	// Verify /tune preserves localized abStatusLabel in both EN and ZH
+	_, tuneEn := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/tune", secret, "en", map[string]any{
+		"clientSeq": 1, "autoResume": true,
+	})
+	if tuneEn["state"].(map[string]any)["abStatusLabel"] != "A 00:04.0" {
+		t.Fatalf("expected EN /tune abStatusLabel 'A 00:04.0', got %+v", tuneEn["state"])
+	}
+	_, tuneZh := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/tune", secret, "zh-CN", map[string]any{
+		"clientSeq": 2, "autoResume": false,
+	})
+	if tuneZh["state"].(map[string]any)["abStatusLabel"] != "已设 A 00:04.0" {
+		t.Fatalf("expected ZH /tune abStatusLabel '已设 A 00:04.0', got %+v", tuneZh["state"])
+	}
+
+	// 4) Active A-B state (4.0s -> 7.0s): set mock abLoopB = 7.0
+	ipc.mu.Lock()
+	ipc.abLoopA = 4.0
+	ipc.abLoopB = 7.0
+	ipc.abStateIdx = 2
+	ipc.mu.Unlock()
+
+	_, stActEn := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/state", secret, "en", nil)
+	sActEn := stActEn["state"].(map[string]any)
+	if sActEn["abStatus"] != "active" || sActEn["abStatusLabel"] != "00:04.0 → 00:07.0" {
+		t.Fatalf("unexpected EN active state: %+v", sActEn)
+	}
+	_, stActZh := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/state", secret, "zh-CN", nil)
+	sActZh := stActZh["state"].(map[string]any)
+	if sActZh["abStatus"] != "active" || sActZh["abStatusLabel"] != "循环 00:04.0 → 00:07.0" {
+		t.Fatalf("unexpected ZH active state: %+v", sActZh)
+	}
+
+	// Add a bookmark and check /select returns localized abStatusLabel
+	_, addRes := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/action", secret, "zh-CN", map[string]any{
+		"actionId": "add_bookmark",
+	})
+	if addRes["state"].(map[string]any)["abStatusLabel"] != "循环 00:04.0 → 00:07.0" {
+		t.Fatalf("expected ZH add_bookmark abStatusLabel, got %+v", addRes["state"])
+	}
+	_, brRes := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/browse", secret, "en", nil)
+	bmID := brRes["items"].([]any)[0].(map[string]any)["id"].(string)
+	_, selEn := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/select", secret, "en", map[string]any{"id": bmID})
+	if selEn["state"].(map[string]any)["abStatusLabel"] != "00:04.0 → 00:07.0" {
+		t.Fatalf("expected EN /select abStatusLabel, got %+v", selEn["state"])
+	}
+	_, selZh := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/select", secret, "zh-CN", map[string]any{"id": bmID})
+	if selZh["state"].(map[string]any)["abStatusLabel"] != "循环 00:04.0 → 00:07.0" {
+		t.Fatalf("expected ZH /select abStatusLabel, got %+v", selZh["state"])
+	}
+
+	// 5) Zero timestamp A=0.0 must still display timestamp (not fallback)
+	ipc.mu.Lock()
+	ipc.abLoopA = 0.0
+	ipc.abLoopB = math.NaN()
+	ipc.mu.Unlock()
+	_, stZeroEn := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/state", secret, "en", nil)
+	if stZeroEn["state"].(map[string]any)["abStatusLabel"] != "A 00:00.0" {
+		t.Fatalf("expected 'A 00:00.0' for A=0.0, got %+v", stZeroEn["state"])
+	}
+
+	// 6) Fallback labels when timestamp unavailable
+	appNoTS := newApp(nil, filepath.Join(t.TempDir(), "cfg.json"), t.TempDir(), false)
+	appNoTS.abState = "a-set"
+	_, envASetEn := appNoTS.extStateEnvelopeForLocale(false)
+	_, envASetZh := appNoTS.extStateEnvelopeForLocale(true)
+	if envASetEn["abStatusLabel"] != "A Set" || envASetZh["abStatusLabel"] != "已设 A 点" {
+		t.Fatalf("unexpected a-set fallback labels: en=%v zh=%v", envASetEn["abStatusLabel"], envASetZh["abStatusLabel"])
+	}
+	appNoTS.abState = "active"
+	_, envActEn := appNoTS.extStateEnvelopeForLocale(false)
+	_, envActZh := appNoTS.extStateEnvelopeForLocale(true)
+	if envActEn["abStatusLabel"] != "Active" || envActZh["abStatusLabel"] != "循环中" {
+		t.Fatalf("unexpected active fallback labels: en=%v zh=%v", envActEn["abStatusLabel"], envActZh["abStatusLabel"])
+	}
+}

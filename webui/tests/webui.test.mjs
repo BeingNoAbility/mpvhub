@@ -203,14 +203,22 @@ function installMockDom() {
     },
   };
   const storage = new Map();
+  const sessStorage = new Map();
   const mockWin = {
     document: mockDoc,
     location: { hash: '', pathname: '/', search: '' },
     history: { replaceState() {} },
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
     localStorage: {
       getItem: (k) => (storage.has(k) ? storage.get(k) : null),
       setItem: (k, v) => storage.set(k, String(v)),
       removeItem: (k) => storage.delete(k),
+    },
+    sessionStorage: {
+      getItem: (k) => (sessStorage.has(k) ? sessStorage.get(k) : null),
+      setItem: (k, v) => sessStorage.set(k, String(v)),
+      removeItem: (k) => sessStorage.delete(k),
     },
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   };
@@ -244,12 +252,15 @@ before(async () => {
           eventToMpvKey,
           normalizeKeyToken,
           formatMpvKeyDisplay,
+          shouldShowKeyDisplayHint,
         } from './src/shared/types.ts';
         export { isZhLocale, matchSupportedLocale, pickLocalizedField } from './src/i18n/index.tsx';
         export { RichTextView, hasMaskedRichText } from './src/shared/RichTextView.tsx';
         export { ModalDialog } from './src/shared/Controls.tsx';
         export { adminPost, setAdminCsrf, getAdminCsrf } from './src/admin/api.ts';
         export { compPost, clearCompanionCsrf } from './src/companion/api.ts';
+        export { default as ExtPanel } from './src/admin/ExtPanel.tsx';
+        export { hasConfigurableOptions } from './src/admin/StorePanel.tsx';
         export { default as en } from './src/i18n/locales/en.ts';
         export { default as zhCN } from './src/i18n/locales/zh-CN.ts';
         export { default as adminEn } from './src/i18n/locales/admin-en.ts';
@@ -700,6 +711,8 @@ test('Static guards: zero class="seg", zero dangerouslySetInnerHTML, and WCAG 2.
 
   // Verify WCAG 2.1 AA >= 4.5:1 across light and dark palette tokens in styles.css
   const css = fs.readFileSync(path.join(webuiDir, 'src', 'shared', 'styles.css'), 'utf8');
+  assert.match(css, /button\.primary\s+\.muted\s*\{\s*color\s*:\s*var\(--accent-text\)\s*;\s*\}/, 'Expected button.primary .muted rule using var(--accent-text)');
+  assert.match(css, /\.modal-footer-sticky\s*\{[\s\S]*?position\s*:\s*sticky;[\s\S]*?bottom\s*:\s*0;/, 'Expected sticky modal footer rule');
   const parseBlock = (re) => {
     const m = css.match(re);
     assert.ok(m, `Missing CSS block for ${re}`);
@@ -751,7 +764,9 @@ test('Static guards: zero class="seg", zero dangerouslySetInnerHTML, and WCAG 2.
 
     const pairs = [
       ['primary btn', parseColor(vars['--accent-text']).rgb, parseColor(vars['--accent']).rgb],
+      ['primary btn .muted', parseColor(vars['--accent-text']).rgb, parseColor(vars['--accent']).rgb],
       ['primary hover', parseColor(vars['--accent-text']).rgb, parseColor(vars['--accent-hover']).rgb],
+      ['primary hover .muted', parseColor(vars['--accent-text']).rgb, parseColor(vars['--accent-hover']).rgb],
       ['accent on panel', parseColor(vars['--accent']).rgb, panel.rgb],
       ['accent-soft on panel', parseColor(vars['--accent-soft']).rgb, panel.rgb],
       ['accent-soft on inset', parseColor(vars['--accent-soft']).rgb, inset.rgb],
@@ -771,5 +786,110 @@ test('Static guards: zero class="seg", zero dangerouslySetInnerHTML, and WCAG 2.
       const r = ratio(c1, c2);
       assert.ok(r >= 4.5, `${themeName} ${label} contrast ${r.toFixed(2)}:1 < 4.5:1 WCAG AA`);
     }
+  }
+});
+
+test('shouldShowKeyDisplayHint and hasConfigurableOptions classify shortcuts and pure assets accurately', () => {
+  const { shouldShowKeyDisplayHint, hasConfigurableOptions } = mod;
+
+  // Redundant casing differences stay hidden; meaningful expansions/reorders stay visible
+  assert.equal(shouldShowKeyDisplayHint(''), false);
+  assert.equal(shouldShowKeyDisplayHint('Alt+c'), false);
+  assert.equal(shouldShowKeyDisplayHint('Alt+Shift+c'), false);
+  assert.equal(shouldShowKeyDisplayHint('Alt+Shift+C'), false);
+  assert.equal(shouldShowKeyDisplayHint('Alt+C'), true);
+  assert.equal(shouldShowKeyDisplayHint('D'), true);
+  assert.equal(shouldShowKeyDisplayHint('Shift+Ctrl+a'), true);
+
+  // Pure GLSL shader & font packages hide empty L1/L2 options button
+  assert.equal(
+    hasConfigurableOptions(
+      { files: [{ kind: 'shader' }] },
+      { category: 'shader' },
+    ),
+    false,
+  );
+  assert.equal(
+    hasConfigurableOptions(
+      { files: [{ kind: 'shader' }, { kind: 'doc' }] },
+      undefined,
+    ),
+    false,
+  );
+  assert.equal(
+    hasConfigurableOptions(
+      { files: [{ kind: 'font' }] },
+      { category: 'font' },
+    ),
+    false,
+  );
+
+  // Extensions, scriptOptsName, optionsSchema, inputBindings, and Lua scripts remain configurable
+  assert.equal(hasConfigurableOptions({ extension: { protocol: 'ext-v1' }, files: [{ kind: 'shader' }] }), true);
+  assert.equal(hasConfigurableOptions({ scriptOptsName: 'my_script', files: [{ kind: 'shader' }] }), true);
+  assert.equal(hasConfigurableOptions({ optionsSchema: [{ key: 'k' }], files: [{ kind: 'shader' }] }), true);
+  assert.equal(hasConfigurableOptions({ inputBindings: [{ key: 'a' }], files: [{ kind: 'shader' }] }), true);
+  assert.equal(hasConfigurableOptions({ files: [{ kind: 'script' }] }, { category: 'script' }), true);
+});
+
+test('ExtPanel ignores stale mount extEvent and never deadlocks in loading=true when silent reload supersedes mount fetch', async () => {
+  const { h, render, ExtPanel } = mod;
+  const origFetch = globalThis.fetch;
+  const root = document.createElement('div');
+  const pendingResolvers = [];
+  let schemaCalls = 0;
+
+  try {
+    globalThis.fetch = (url) => {
+      if (String(url).endsWith('/schema')) {
+        schemaCalls += 1;
+        return new Promise((resolve) => {
+          pendingResolvers.push(resolve);
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ occupied: {} }) });
+    };
+
+    const ext = {
+      protocolVersion: 'ext-v1',
+      pluginId: 'sample/ext',
+      displayName: 'Sample Ext',
+      capabilities: { adminSchema: true, adminSave: true },
+      configFile: 'script-opts/sample.json',
+    };
+
+    // Mounting with a stale historical extEvent MUST NOT trigger a redundant silent reload
+    const staleEvent = { kind: 'schema', windowId: 'win-1', pluginId: 'sample/ext', seq: 42 };
+    render(h(ExtPanel, { instanceId: 'win-1', ext, mode: 'live', extEvent: staleEvent }), root);
+    await flushEffects();
+    assert.equal(schemaCalls, 1, 'Stale historical extEvent on mount must not trigger a second schema fetch');
+
+    // Now simulate a NEW SSE ext.schema event arriving while mount fetch #1 is still in flight
+    const liveEvent = { kind: 'schema', windowId: 'win-1', pluginId: 'sample/ext', seq: 43 };
+    render(h(ExtPanel, { instanceId: 'win-1', ext, mode: 'live', extEvent: liveEvent }), root);
+    await flushEffects();
+    assert.equal(schemaCalls, 2, 'New ext.schema event should trigger silent reload');
+
+    const schemaPayload = {
+      pluginId: 'sample/ext',
+      displayName: 'Sample Ext',
+      configFile: 'script-opts/sample.json',
+      capabilities: { adminSchema: true, adminSave: true },
+      values: { enabled: true },
+      fields: [{ key: 'enabled', label: 'Enabled', type: 'bool' }],
+    };
+
+    // Resolve superseded mount fetch #1 first, then silent reload #2
+    pendingResolvers[0]({ ok: true, status: 200, json: async () => schemaPayload });
+    await flushEffects();
+    pendingResolvers[1]({ ok: true, status: 200, json: async () => schemaPayload });
+    await flushEffects();
+
+    assert.ok(root.textContent.includes('Sample Ext'), 'Expected loaded schema heading to render');
+    assert.equal(root.textContent.includes('ext.loading'), false, 'ExtPanel must not remain deadlocked in loading state');
+    assert.equal(root.textContent.includes('Loading Sample Ext'), false, 'ExtPanel must not remain deadlocked in loading state');
+  } finally {
+    render(null, root);
+    globalThis.fetch = origFetch;
   }
 });

@@ -681,7 +681,7 @@ export default function MpvConfPanel({
               </div>
             </details>
           )}
-          <div class="row" style={{ flexWrap: 'wrap' }}>
+          <div class="row modal-footer-sticky" style={{ flexWrap: 'wrap' }}>
             <button type="button" disabled={busy} onClick={() => void loadConf()}>{t('mpvconf.casReload')}</button>
             <button
               type="button"
@@ -792,7 +792,7 @@ export default function MpvConfPanel({
               ))}
             </div>
           )}
-          <div style={{ minWidth: '260px', flex: isPro ? '0 1 320px' : '0 1 280px' }}>
+          <div style={{ minWidth: isPro ? '240px' : '200px', flex: isPro ? '0 1 320px' : '1 1 200px', maxWidth: isPro ? '320px' : '260px' }}>
             <input
               ref={searchRef}
               type="search"
@@ -1158,9 +1158,9 @@ export default function MpvConfPanel({
             </div>
           )}
 
-          <div class="row between" style={{ paddingTop: '6px', borderTop: '1px solid var(--border)' }}>
-            <span class="small muted">{isPro ? t('store.modalFooterHint') : t('mpvconf.simpleModalFooter')}</span>
-            <div class="row">
+          <div class="row between modal-footer-sticky">
+            <span class="small muted" style={{ flex: '1 1 240px' }}>{isPro ? t('store.modalFooterHint') : t('mpvconf.simpleModalFooter')}</span>
+            <div class="row" style={{ flexShrink: 0 }}>
               <button type="button" disabled={busy} onClick={closeStageModal}>{t('common.cancel')}</button>
               <button
                 type="button"

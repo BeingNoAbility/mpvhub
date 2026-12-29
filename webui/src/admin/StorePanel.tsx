@@ -11,6 +11,8 @@ import {
   formatMpvKeyDisplay,
   handleTabListKeyDown,
   normalizeKeyToken,
+  pickShaderPackageName,
+  shouldShowKeyDisplayHint,
   type CASConflictPayload,
   type ExtensionDecl,
   type FieldGroupSpec,
@@ -187,6 +189,8 @@ interface PackageManifest {
   shaders?: ShaderEntry[];
   shaderPresets?: ShaderPreset[];
   scriptOptsName?: string;
+  optionsSchema?: UnifiedFieldSpec[];
+  inputBindings?: unknown[];
   capabilities?: string[];
   scanFindings?: ScanFinding[];
   provenance?: PackageProvenance;
@@ -214,6 +218,8 @@ interface OwnedFile {
 
 interface LockedPackage {
   id: string;
+  name?: string;
+  l10n?: Record<string, PackageL10n>;
   version: string;
   sourceId?: string;
   status: 'enabled' | 'disabled';
@@ -225,6 +231,8 @@ interface LockedPackage {
   shaderPresets?: ShaderPreset[];
   files: OwnedFile[];
   scriptOptsName?: string;
+  optionsSchema?: UnifiedFieldSpec[];
+  inputBindings?: unknown[];
   extension?: ExtensionSpec;
 }
 
@@ -307,6 +315,42 @@ interface ScriptOptsForm {
 export interface StoreProgress {
   step: string;
   detail: string;
+}
+
+export function hasConfigurableOptions(
+  lp: {
+    extension?: unknown;
+    scriptOptsName?: string;
+    optionsSchema?: unknown[];
+    inputBindings?: unknown[];
+    files?: Array<{ kind?: string }>;
+  },
+  pkgMeta?: {
+    category?: string;
+    extension?: unknown;
+    scriptOptsName?: string;
+    optionsSchema?: unknown[];
+    inputBindings?: unknown[];
+  },
+): boolean {
+  if (lp.extension || pkgMeta?.extension) return true;
+  if (lp.scriptOptsName || pkgMeta?.scriptOptsName) return true;
+  if ((lp.optionsSchema && lp.optionsSchema.length > 0) || (pkgMeta?.optionsSchema && pkgMeta.optionsSchema.length > 0)) return true;
+  if ((lp.inputBindings && lp.inputBindings.length > 0) || (pkgMeta?.inputBindings && pkgMeta.inputBindings.length > 0)) return true;
+  const isPureAsset = pkgMeta?.category === 'shader'
+    || pkgMeta?.category === 'font'
+    || Boolean(lp.files && lp.files.length > 0 && lp.files.every((f) => f.kind === 'shader' || f.kind === 'font' || f.kind === 'doc'));
+  return !isPureAsset;
+}
+
+const STORE_TAP_STORAGE_KEY = 'mpvhub_store_tap_v1';
+
+function readStoredTapId(): string {
+  try {
+    const saved = window.sessionStorage.getItem(STORE_TAP_STORAGE_KEY);
+    if (saved && saved.trim()) return saved.trim();
+  } catch { /* ignore */ }
+  return 'official';
 }
 
 function hasInstallableArtifact(pkg: PackageManifest, osName?: string, archName?: string): boolean {
@@ -436,7 +480,7 @@ export default function StorePanel({
   const { locale, t } = useI18n();
   const { isSimple, isPro } = useUiMode();
   const [subTab, setSubTab] = useState<'catalog' | 'recipes' | 'installed' | 'taps'>('catalog');
-  const [tapId, setTapId] = useState<string>('official');
+  const [tapId, setTapId] = useState<string>(readStoredTapId);
   const [data, setData] = useState<StoreIndexResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -504,12 +548,21 @@ export default function StorePanel({
       const res = await adminGet<StoreIndexResponse>(`/api/admin/store/index?${qs}`);
       setData(res);
       setShaderActiveMap(res.shaderPresets || {});
+      if (res.tap?.id && res.tap.id !== targetTap) {
+        setTapId(res.tap.id);
+      }
     } catch (e) {
       setErrMsg((e as Error).message || t('store.loadErr'));
     } finally {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(STORE_TAP_STORAGE_KEY, tapId);
+    } catch { /* ignore */ }
+  }, [tapId]);
 
   useEffect(() => {
     void loadIndex(tapId);
@@ -536,6 +589,14 @@ export default function StorePanel({
     for (const p of packages) m[p.id] = p;
     return m;
   }, [packages]);
+
+  const pickLockedName = (lp: LockedPackage | undefined, pkgMeta: PackageManifest | undefined, fallbackId: string): string => {
+    if (pkgMeta) return pickPkgText(pkgMeta, locale).name;
+    if (lp?.name || lp?.l10n) {
+      return pickShaderPackageName({ packageId: lp.id, name: lp.name, l10n: lp.l10n }, locale);
+    }
+    return fallbackId;
+  };
 
   const upgradeableIds = useMemo(() => {
     if (!data || data.previewOnly) return [];
@@ -1222,6 +1283,23 @@ export default function StorePanel({
 
           {loading ? (
             <div class="card muted">{t('store.loadingIndex')}</div>
+          ) : filteredPackages.length === 0 ? (
+            <div class="card stack" role="status" aria-live="polite" style={{ alignItems: 'center', textAlign: 'center', padding: '28px 20px', gap: '10px' }}>
+              <strong>{t('store.emptySearchTitle')}</strong>
+              <div class="small muted">{t('store.emptySearchDesc')}</div>
+              {(query.trim() !== '' || category !== 'all') && (
+                <button
+                  type="button"
+                  class="primary"
+                  onClick={() => {
+                    setQuery('');
+                    setCategory('all');
+                  }}
+                >
+                  {t('store.clearFiltersBtn')}
+                </button>
+              )}
+            </div>
           ) : (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))', gap: '12px' }}>
               {filteredPackages.map((pkg) => {
@@ -1255,7 +1333,7 @@ export default function StorePanel({
                         <span class="small muted" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>v{pkg.version}</span>
                       </div>
                       <div class="small muted" style={{ color: 'var(--text)', opacity: 0.86 }}>{loc.summary}</div>
-                      {isPro && (caps.length > 0 || pkg.extension || (pkg.provides?.length || 0) > 0 || (pkg.shaders?.length || 0) > 0 || (pkg.shaderPresets?.length || 0) > 0) && (
+                      {isPro && (
                         <div class="row" style={{ gap: '5px', flexWrap: 'wrap' }}>
                           {caps.length === 0 && <span class="badge ok">{t('store.capPure')}</span>}
                           {caps.map((c) => {
@@ -1295,7 +1373,7 @@ export default function StorePanel({
                         <span class="small muted">{t('store.notInstalled')}</span>
                       )}
                       <div class="row" style={{ gap: '6px' }}>
-                        {locked && (
+                        {locked && hasConfigurableOptions(locked, pkg) && (
                           <button type="button" disabled={busy} onClick={() => void openScriptOpts(pkg.id)}>
                             {isPro ? t('store.btnConfig') : t('store.simpleBtnConfig')}
                           </button>
@@ -1576,7 +1654,8 @@ export default function StorePanel({
             ) : (
               installedList.map((lp) => {
                 const pkgMeta = pkgById[lp.id];
-                const displayLabel = (!isPro && pkgMeta) ? pickPkgText(pkgMeta, locale).name : lp.id;
+                const displayLabel = pickLockedName(lp, pkgMeta, lp.id);
+                const canConfig = hasConfigurableOptions(lp, pkgMeta);
                 const hasShaders = Boolean((lp.shaders && lp.shaders.length > 0) || (lp.shaderPresets && lp.shaderPresets.length > 0));
                 const activePreset = shaderActiveMap[lp.id] || defaultPresetForLocked(lp);
                 const shaderChoices: Array<{ id: string; label: string }> = hasShaders
@@ -1589,11 +1668,12 @@ export default function StorePanel({
                   : [];
                 return (
                   <div key={lp.id} class="card inset stack" style={{ gap: '8px' }}>
-                    <div class="row between" style={{ gap: '8px', flexWrap: 'wrap' }}>
-                      <div class="stack" style={{ gap: '4px' }}>
-                        <div class="row">
+                    <div class="row between" style={{ gap: '10px', flexWrap: 'wrap', alignItems: 'flex-start' }}>
+                      <div class="stack" style={{ gap: '4px', flex: '1 1 320px', minWidth: 0 }}>
+                        <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
                           {pkgMeta && <CategoryIcon category={pkgMeta.category} size={15} />}
                           <strong>{displayLabel}</strong>
+                          {isPro && displayLabel !== lp.id && <code class="small muted">{lp.id}</code>}
                           <span class="small muted">v{lp.version}</span>
                           <span class={lp.status === 'enabled' ? 'badge ok' : 'badge warn'}>
                             {lp.status === 'enabled' ? t('common.enabled') : t('common.disabled')}
@@ -1614,10 +1694,12 @@ export default function StorePanel({
                           return metaParts.length > 0 ? <div class="small muted">{metaParts.join(' · ')}</div> : null;
                         })()}
                       </div>
-                      <div class="row">
-                        <button type="button" disabled={busy} onClick={() => void openScriptOpts(lp.id)}>
-                          {isPro ? (lp.extension ? t('store.btnConfig') : t('store.btnL1L2')) : t('store.simpleBtnConfig')}
-                        </button>
+                      <div class="row" style={{ gap: '6px', flexShrink: 0 }}>
+                        {canConfig && (
+                          <button type="button" disabled={busy} onClick={() => void openScriptOpts(lp.id)}>
+                            {isPro ? (lp.extension ? t('store.btnConfig') : t('store.btnL1L2')) : t('store.simpleBtnConfig')}
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={busy}
@@ -1682,7 +1764,7 @@ export default function StorePanel({
             const pkgMeta = pkgById[optForm.packageId];
             const hasExt = Boolean(lockedPkg?.extension);
             const liveExt = hasExt ? findLiveExtension(optForm.packageId) : null;
-            const extDisplayName = pkgMeta ? pickPkgText(pkgMeta, locale).name : optForm.packageId;
+            const extDisplayName = pickLockedName(lockedPkg, pkgMeta, optForm.packageId);
             const syntheticOfflineExt: ExtensionDecl | null = lockedPkg?.extension
               ? {
                 protocolVersion: lockedPkg.extension.protocol || 'ext-v1',
@@ -1710,7 +1792,7 @@ export default function StorePanel({
                 <div>
                   <h3 style={{ margin: 0 }}>
                     {t('store.optTitle', {
-                      id: !isPro && pkgMeta ? pickPkgText(pkgMeta, locale).name : optForm.packageId,
+                      id: extDisplayName,
                     })}
                   </h3>
                   {isPro && optTab !== 'ext' && (
@@ -1851,7 +1933,7 @@ export default function StorePanel({
                         placeholder={t('store.optRawKeyPlaceholder')}
                         value={newOptKey}
                         onInput={(e) => setNewOptKey((e.target as HTMLInputElement).value)}
-                        style={{ maxWidth: '200px' }}
+                        style={{ maxWidth: '220px' }}
                       />
                       <input
                         type="text"
@@ -1859,7 +1941,7 @@ export default function StorePanel({
                         placeholder={t('store.optRawValPlaceholder')}
                         value={newOptVal}
                         onInput={(e) => setNewOptVal((e.target as HTMLInputElement).value)}
-                        style={{ maxWidth: '200px' }}
+                        style={{ maxWidth: '220px' }}
                       />
                       <button
                         type="button"
@@ -1933,7 +2015,7 @@ export default function StorePanel({
                                       setKbPreviewDiff(null);
                                     }}
                                   />
-                                  {!d.disabled && formatMpvKeyDisplay(d.key) !== d.key && (
+                                  {!d.disabled && shouldShowKeyDisplayHint(d.key) && (
                                     <span class="badge small" style={{ fontFamily: 'monospace' }}>{formatMpvKeyDisplay(d.key)}</span>
                                   )}
                                 </>
@@ -2340,9 +2422,9 @@ export default function StorePanel({
                 <div class="banner err small" role="alert">{errMsg}</div>
               )}
 
-              <div class="row between" style={{ paddingTop: '6px', borderTop: '1px solid var(--border)' }}>
-                <span class="small muted">{modalFooterText}</span>
-                <div class="row">
+              <div class="row between modal-footer-sticky">
+                <span class="small muted" style={{ flex: '1 1 240px' }}>{modalFooterText}</span>
+                <div class="row" style={{ flexShrink: 0 }}>
                   <button type="button" disabled={busy} onClick={() => { setPendingPlan(null); setErrMsg(''); }}>{t('common.cancel')}</button>
                   <button
                     type="button"

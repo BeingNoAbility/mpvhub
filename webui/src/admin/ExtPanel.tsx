@@ -125,6 +125,7 @@ export default function ExtPanel({
   const inFlightRef = useRef(false);
   const loadReqSeqRef = useRef(0);
   const prevLocaleRef = useRef(locale);
+  const handledExtEventSeqRef = useRef(extEvent?.seq ?? 0);
   const valuesRef = useRef(values);
   valuesRef.current = values;
   const savedValuesRef = useRef(savedValues);
@@ -206,7 +207,7 @@ export default function ExtPanel({
       }
       return false;
     } finally {
-      if (!silent && reqSeq === loadReqSeqRef.current) {
+      if (reqSeq === loadReqSeqRef.current) {
         setLoading(false);
       }
     }
@@ -216,6 +217,7 @@ export default function ExtPanel({
   useEffect(() => {
     prevLocaleRef.current = locale;
     stateRevRef.current = 0;
+    handledExtEventSeqRef.current = extEvent?.seq ?? 0;
     void loadSchema();
     return () => {
       loadReqSeqRef.current++;
@@ -244,6 +246,8 @@ export default function ExtPanel({
   // React to multiplexed upstream SSE events (`ext.schema` / `ext.state`)
   useEffect(() => {
     if (isOffline || !extEvent) return;
+    if (extEvent.seq <= handledExtEventSeqRef.current) return;
+    handledExtEventSeqRef.current = extEvent.seq;
     if (extEvent.windowId !== instanceId || extEvent.pluginId !== ext.pluginId) return;
     if (extEvent.kind === 'schema') {
       if (!isDirtyRef.current) void loadSchema({ silent: true });

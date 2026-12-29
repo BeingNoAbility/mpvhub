@@ -70,13 +70,27 @@ func main() {
 
 	sub := "studio"
 	args := os.Args[1:]
-	if len(args) > 0 && args[0] != "" && args[0][0] != '-' {
-		sub = args[0]
-		args = args[1:]
+	if len(args) > 0 && args[0] != "" {
+		if isHelpToken(args[0]) {
+			if args[0] == "help" && len(args) > 1 && args[1] != "" && !isHelpToken(args[1]) {
+				sub = args[1]
+				args = []string{"--help"}
+			} else {
+				printTopLevelUsage(os.Stdout)
+				return
+			}
+		} else if args[0][0] != '-' {
+			sub = args[0]
+			args = args[1:]
+		}
 	}
 
 	switch sub {
 	case "print-runtime-dir":
+		if len(args) > 0 && isHelpToken(args[0]) {
+			fmt.Fprintln(os.Stdout, "usage: mpvhub print-runtime-dir")
+			return
+		}
 		dir, err := runtimehub.EnsureRuntimeDir()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "mpvhub: %v\n", err)
@@ -86,6 +100,10 @@ func main() {
 		return
 
 	case "version":
+		if len(args) > 0 && isHelpToken(args[0]) {
+			fmt.Fprintln(os.Stdout, "usage: mpvhub version")
+			return
+		}
 		fmt.Printf("mpvhub %s (embeddedWebUI=%v)\n", registry.AppVersion, webui.IsEmbedded())
 		return
 
@@ -177,8 +195,12 @@ func main() {
 
 	case "share":
 		if len(args) == 0 {
-			fmt.Fprintf(os.Stderr, "usage: mpvhub share <export|decode> [flags]\n")
+			printShareUsage(os.Stderr)
 			os.Exit(2)
+		}
+		if isHelpToken(args[0]) {
+			printShareUsage(os.Stdout)
+			return
 		}
 		switch args[0] {
 		case "export":
@@ -195,6 +217,10 @@ func main() {
 			fmt.Println(code)
 			return
 		case "decode":
+			if len(args) >= 2 && isHelpToken(args[1]) {
+				fmt.Fprintln(os.Stdout, "usage: mpvhub share decode <mpvhub1:...>")
+				return
+			}
 			if len(args) < 2 {
 				fmt.Fprintf(os.Stderr, "usage: mpvhub share decode <mpvhub1:...>\n")
 				os.Exit(2)
@@ -228,8 +254,9 @@ func main() {
 		if env.MpvFound {
 			caps, _ = mpvenv.Introspect(ctx, env.MpvBin)
 		}
+		effLoc := settings.EffectiveLocale(loadedSettings.Locale)
 		rep := mpvconf.RunDoctorWithOptions(ctx, env, caps, mpvconf.DoctorOptions{
-			Locale: settings.EffectiveLocale(loadedSettings.Locale),
+			Locale: effLoc,
 		})
 		if *redact {
 			rep = mpvconf.RedactDoctorReport(rep)
@@ -240,19 +267,7 @@ func main() {
 			_ = enc.Encode(rep)
 			return
 		}
-		fmt.Printf("mpvhub Config Doctor (mpv=%s, configDir=%s)\n", rep.MpvVersion, rep.ConfigDir)
-		fmt.Printf("Summary: %d error(s), %d warning(s), %d info\n", rep.ErrorCount, rep.WarningCount, rep.InfoCount)
-		for _, f := range rep.Findings {
-			tag := f.Severity
-			if f.Ignored {
-				tag += "/ignored"
-			}
-			loc := ""
-			if f.Source != "" {
-				loc = " [" + f.Source + "]"
-			}
-			fmt.Printf("  [%s]%s %s — %s\n", tag, loc, f.Title, f.Detail)
-		}
+		formatDoctorReportText(os.Stdout, rep, effLoc)
 		if rep.ErrorCount > 0 {
 			os.Exit(1)
 		}
@@ -299,7 +314,7 @@ func main() {
 		recipeID := fs.String("recipe", "", "optional starter recipe id")
 		shareCode := fs.String("share-code", "", "optional mpvhub1:... portable recipe share code")
 		local := fs.Bool("local", false, "install a local developer package: mpvhub install --local <manifest.yaml|json> <archive.tar.gz|zip>")
-		artifactMeta := fs.String("artifact-meta", "", "optional JSON file emitted by `mpvhub-regtool pack` supplying executables/nativeLibs for draft manifests")
+		artifactMeta := fs.String("artifact-meta", "", "optional JSON file emitted by 'mpvhub-regtool pack' supplying executables/nativeLibs for draft manifests")
 		var localExecs multiStrFlag
 		fs.Var(&localExecs, "executable", "explicit relative executable path inside local archive (repeatable; --local only)")
 		force := fs.Bool("force-overwrite-modified", false, "allow overwriting user-modified non-script-opts files on upgrade")
@@ -537,7 +552,8 @@ func main() {
 		return
 
 	case "studio":
-		if handled, derr := maybeDelegateStudioToGUI(args); handled {
+		studioOpts, _ := parseStudioFlags(args, flag.ExitOnError, os.Stderr)
+		if handled, derr := maybeDelegateStudioToGUI(args, studioOpts.NoBrowser); handled {
 			if derr != nil {
 				recordFatalError("", "studio", derr)
 				fmt.Fprintf(os.Stderr, "mpvhub studio: %v\n", derr)
@@ -545,31 +561,12 @@ func main() {
 			}
 			return
 		}
-		fs := flag.NewFlagSet("studio", flag.ExitOnError)
-		mpvConfigDir := fs.String("mpv-config-dir", "", "mpv config root (expanded ~~/)")
-		mpvBin := fs.String("mpv-bin", "", "optional explicit mpv executable path")
-		runtimeDir := fs.String("runtime-dir", "", "optional override runtime directory")
-		attachSocket := fs.String("attach-socket", "", "optional mpv IPC socket to register as kind=mpv")
-		attachPID := fs.Int("attach-pid", 0, "optional mpv PID for --attach-socket")
-		attachTitle := fs.String("attach-title", "", "optional media title for --attach-socket")
-		noBrowser := fs.Bool("no-browser", false, "do not launch OS default browser automatically")
-		noIdleExit := fs.Bool("no-idle-exit", false, "disable automatic idle shutdown")
-		_ = fs.Parse(args)
 
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
 
-		if err := studio.Run(ctx, studio.Options{
-			RuntimeDir:   *runtimeDir,
-			MpvConfigDir: *mpvConfigDir,
-			MpvBin:       *mpvBin,
-			AttachSocket: *attachSocket,
-			AttachMpvPID: *attachPID,
-			AttachTitle:  *attachTitle,
-			NoBrowser:    *noBrowser,
-			NoIdleExit:   *noIdleExit,
-		}); err != nil {
-			recordFatalError(*runtimeDir, "studio", err)
+		if err := studio.Run(ctx, studioOpts); err != nil {
+			recordFatalError(studioOpts.RuntimeDir, "studio", err)
 			fmt.Fprintf(os.Stderr, "mpvhub studio: %v\n", err)
 			os.Exit(1)
 		}
@@ -607,8 +604,122 @@ func main() {
 		return
 
 	default:
-		fmt.Fprintf(os.Stderr, "mpvhub: unknown subcommand %q (usage: mpvhub [studio|stop|companion|init|doctor|list|install|upgrade|remove|enable|disable|share|ext-serve|ext-check|print-runtime-dir|version])\n", sub)
+		fmt.Fprintf(os.Stderr, "mpvhub: unknown subcommand %q (usage: mpvhub [studio|stop|companion|init|doctor|list|install|upgrade|remove|enable|disable|share|ext-serve|ext-check|print-runtime-dir|version|help])\n", sub)
 		os.Exit(2)
+	}
+}
+
+func isHelpToken(s string) bool {
+	switch strings.TrimSpace(s) {
+	case "-h", "--help", "-help", "help":
+		return true
+	default:
+		return false
+	}
+}
+
+func printTopLevelUsage(w io.Writer) {
+	fmt.Fprintf(w, `mpvhub %s — companion Studio, config doctor, and plugin manager for mpv
+
+Usage:
+  mpvhub [command] [flags]
+
+Commands:
+  studio            Start mpvhub Studio WebUI (default when no command is given)
+  stop              Stop a running mpvhub Studio instance
+  companion         Run standalone LAN Phone Companion server
+  init              Install or update the scripts/mpvhub.lua mpv bridge
+  doctor            Run read-only mpv configuration health diagnostics
+  list              List installed mpvhub packages
+  install           Install packages, recipes, share codes, or local archives
+  upgrade           Upgrade all installed packages to latest versions
+  remove            Remove an installed package
+  enable            Re-enable a disabled package
+  disable           Disable an installed package without deleting its files
+  share             Export or decode portable mpvhub1:... configuration share codes
+  ext-serve         Supervise an ext-v1 extension process for a running mpv window
+  ext-check         Verify live ext-v1 extensions against the protocol contract
+  print-runtime-dir Print the active mpvhub runtime directory
+  version           Print version and build info
+  help              Show this help message
+
+Run "mpvhub <command> --help" for command-specific flags.
+`, registry.AppVersion)
+}
+
+func printShareUsage(w io.Writer) {
+	fmt.Fprint(w, `Usage:
+  mpvhub share <export|decode> [flags]
+
+Subcommands:
+  export [--mpv-config-dir=...] [--name=...]   Export installed packages and config as an mpvhub1:... share code
+  decode <mpvhub1:...>                         Decode and print an mpvhub1:... share code as JSON
+`)
+}
+
+func parseStudioFlags(args []string, errHandling flag.ErrorHandling, out io.Writer) (studio.Options, error) {
+	fs := flag.NewFlagSet("studio", errHandling)
+	if out != nil {
+		fs.SetOutput(out)
+	}
+	mpvConfigDir := fs.String("mpv-config-dir", "", "mpv config root (expanded ~~/)")
+	mpvBin := fs.String("mpv-bin", "", "optional explicit mpv executable path")
+	runtimeDir := fs.String("runtime-dir", "", "optional override runtime directory")
+	attachSocket := fs.String("attach-socket", "", "optional mpv IPC socket to register as kind=mpv")
+	attachPID := fs.Int("attach-pid", 0, "optional mpv PID for --attach-socket")
+	attachTitle := fs.String("attach-title", "", "optional media title for --attach-socket")
+	noBrowser := fs.Bool("no-browser", false, "do not launch OS default browser automatically")
+	noIdleExit := fs.Bool("no-idle-exit", false, "disable automatic idle shutdown")
+	if err := fs.Parse(args); err != nil {
+		return studio.Options{}, err
+	}
+	return studio.Options{
+		RuntimeDir:   *runtimeDir,
+		MpvConfigDir: *mpvConfigDir,
+		MpvBin:       *mpvBin,
+		AttachSocket: *attachSocket,
+		AttachMpvPID: *attachPID,
+		AttachTitle:  *attachTitle,
+		NoBrowser:    *noBrowser,
+		NoIdleExit:   *noIdleExit,
+	}, nil
+}
+
+func formatDoctorReportText(w io.Writer, rep mpvconf.DoctorReport, effLocale string) {
+	isZh := strings.HasPrefix(strings.ToLower(strings.TrimSpace(effLocale)), "zh")
+	if isZh {
+		fmt.Fprintf(w, "mpvhub 配置体检 (mpv=%s, configDir=%s)\n", rep.MpvVersion, rep.ConfigDir)
+		fmt.Fprintf(w, "汇总：%d 个错误，%d 个警告，%d 条提示\n", rep.ErrorCount, rep.WarningCount, rep.InfoCount)
+	} else {
+		fmt.Fprintf(w, "mpvhub Config Doctor (mpv=%s, configDir=%s)\n", rep.MpvVersion, rep.ConfigDir)
+		fmt.Fprintf(w, "Summary: %d error(s), %d warning(s), %d info\n", rep.ErrorCount, rep.WarningCount, rep.InfoCount)
+	}
+	for _, f := range rep.Findings {
+		tag := f.Severity
+		if f.Ignored {
+			tag += "/ignored"
+		}
+		loc := ""
+		if f.Source != "" {
+			loc = " [" + f.Source + "]"
+		}
+		title, detail := f.Title, f.Detail
+		if !isZh {
+			if t := strings.TrimSpace(f.TitleEN); t != "" {
+				title = t
+			}
+			if d := strings.TrimSpace(f.DetailEN); d != "" {
+				detail = d
+			}
+		} else {
+			if strings.TrimSpace(title) == "" {
+				title = f.TitleEN
+			}
+			if strings.TrimSpace(detail) == "" {
+				detail = f.DetailEN
+			}
+		}
+		fmt.Fprintf(w, "  [%s]%s %s — %s\n", tag, loc, title, detail)
 	}
 }
 

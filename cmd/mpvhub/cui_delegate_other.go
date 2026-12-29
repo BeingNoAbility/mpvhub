@@ -4,7 +4,7 @@ package main
 
 import "os"
 
-func maybeDelegateStudioToGUI(args []string) (bool, error) {
+func maybeDelegateStudioToGUI(args []string, noBrowser bool) (bool, error) {
 	return false, nil
 }
 

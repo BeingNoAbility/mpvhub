@@ -70,6 +70,7 @@ func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 			"bridge":              mpvconf.InspectBridge(env.ConfigDir, luabridge.MpvhubLua),
 			"systemProxyDetected": registry.DetectSystemProxySummary(),
 			"cache":               buildCachePayload(),
+			"idleExitCliDisabled": s.noIdleExit,
 		})
 
 	case http.MethodPost:
@@ -167,6 +168,7 @@ func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 				"bridge":              bridge,
 				"systemProxyDetected": registry.DetectSystemProxySummary(),
 				"cache":               buildCachePayload(),
+				"idleExitCliDisabled": s.noIdleExit,
 			}
 			s.adminSSE.Publish("settings.changed", map[string]any{
 				"env":          env,

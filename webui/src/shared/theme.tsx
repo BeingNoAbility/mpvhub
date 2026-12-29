@@ -107,6 +107,7 @@ export function ThemeSwitcher({ compact = false }: { compact?: boolean }) {
 
   if (compact) {
     const label = pref === 'light' ? t('theme.light') : pref === 'dark' ? t('theme.dark') : t('theme.auto');
+    const shortLabel = pref === 'light' ? t('theme.lightShort') : pref === 'dark' ? t('theme.darkShort') : t('theme.autoShort');
     return (
       <button
         type="button"
@@ -114,10 +115,10 @@ export function ThemeSwitcher({ compact = false }: { compact?: boolean }) {
         title={t('theme.switchTip')}
         aria-label={`${t('theme.label')}: ${label}`}
         onClick={cycle}
-        style={{ padding: '5px 8px' }}
+        style={{ padding: '5px 8px', whiteSpace: 'nowrap' }}
       >
         {pref === 'light' ? <IconSun size={14} /> : pref === 'dark' ? <IconMoon size={14} /> : <IconAutoTheme size={14} />}
-        <span>{label}</span>
+        <span>{shortLabel}</span>
       </button>
     );
   }

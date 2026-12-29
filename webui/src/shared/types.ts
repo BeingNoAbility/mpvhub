@@ -378,6 +378,18 @@ export function formatMpvKeyDisplay(k: string): string {
   return mods.length > 0 ? `${mods.join('+')}+${last}` : last;
 }
 
+/**
+ * Returns true only when the normalized display representation adds real meaning
+ * beyond trivial letter-casing differences (e.g. "Alt+C" -> "Alt+Shift+C", "D" -> "Shift+D",
+ * or reordered modifiers), avoiding redundant badges next to inputs like "Alt+Shift+c".
+ */
+export function shouldShowKeyDisplayHint(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const display = formatMpvKeyDisplay(trimmed);
+  return Boolean(display) && display.toLowerCase() !== trimmed.toLowerCase();
+}
+
 const MODIFIER_ONLY_KEYS = new Set([
   'Control', 'Alt', 'Shift', 'Meta', 'CapsLock', 'NumLock', 'ScrollLock',
   'AltGraph', 'OS', 'Fn', 'Super', 'Hyper',

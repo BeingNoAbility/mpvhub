@@ -281,6 +281,7 @@ export function App() {
   const tuneTimerRef = useRef<number | null>(null);
   const draggingUntilRef = useRef<number>(0);
   const refreshTabRef = useRef<() => void>(() => {});
+  const localeRefreshRef = useRef<() => void>(() => {});
   const feedReqSeqRef = useRef(0);
   const browseReqSeqRef = useRef(0);
   const detailReqSeqRef = useRef(0);
@@ -632,25 +633,40 @@ export function App() {
     return () => { alive = false; };
   }, [extBase, activeExt?.companionManifest]);
 
-  // Refetch localized manifest on locale switch WITHOUT wiping extState or losing current tab
+  // Refetch localized manifest, extension state, and active feed/browse tab on live locale switch
+  // WITHOUT wiping extState, losing the current tab, or forcing upstream refresh=1
   const prevLocaleRef = useRef(locale);
   useEffect(() => {
     if (prevLocaleRef.current === locale) return;
     prevLocaleRef.current = locale;
-    if (!extBase || !activeExt?.companionManifest) return;
+    setActionMsg('');
+    if (auth !== 'ready' || offlineReading || !extBase) return;
     let alive = true;
-    (async () => {
-      try {
-        const m = await compGet<CompanionManifest>(`${extBase}/ext/v1/companion/manifest`);
-        if (!alive) return;
-        setManifest(m);
-        setActiveTabId((cur) => (m.tabs.some((tb) => tb.id === cur) ? cur : (m.tabs[0]?.id || '')));
-      } catch {
-        // Keep existing manifest if transient error occurs during locale refresh
-      }
-    })();
+    if (activeExt?.companionManifest) {
+      void compGet<CompanionManifest>(`${extBase}/ext/v1/companion/manifest`)
+        .then((m) => {
+          if (!alive) return;
+          setManifest(m);
+          setActiveTabId((cur) => (m.tabs.some((tb) => tb.id === cur) ? cur : (m.tabs[0]?.id || '')));
+        })
+        .catch(() => {
+          // Keep existing manifest if transient error occurs during locale refresh
+        });
+    }
+    if (activeExt?.companionState && Date.now() >= draggingUntilRef.current) {
+      void compGet<CompanionStateEnvelope>(`${extBase}/ext/v1/companion/state`)
+        .then((env) => {
+          if (alive && Date.now() >= draggingUntilRef.current && env && typeof env.state === 'object') {
+            applyRevisionedState(env.revision, env.state, false);
+          }
+        })
+        .catch(() => {
+          // Keep existing state if transient error occurs during locale refresh
+        });
+    }
+    localeRefreshRef.current();
     return () => { alive = false; };
-  }, [locale, extBase, activeExt?.companionManifest]);
+  }, [locale]);
 
   const manifestReady = Boolean(manifest && activeExt && manifest.pluginId === activeExt.pluginId);
   const activeTab = manifestReady ? (manifest!.tabs.find((tb) => tb.id === activeTabId) || null) : null;
@@ -795,6 +811,20 @@ export function App() {
     }
   };
   refreshTabRef.current = () => { void refreshCurrentTab(); };
+
+  localeRefreshRef.current = () => {
+    if (!activeTab || offlineReading) return;
+    if (activeTab.primitive === 'feed') {
+      void loadFeed({});
+    } else if (activeTab.primitive === 'browser') {
+      const parent = breadcrumbs[breadcrumbs.length - 1];
+      if (parent) {
+        void loadBrowse({ parentId: parent.id });
+      } else if (browseInitialLoad || browseQuery.trim() || browseData !== null) {
+        void loadBrowse({ targetId: activeBrowseTarget?.id || '', q: browseQuery.trim() });
+      }
+    }
+  };
 
   const sendExtAction = async (actionId: string, value?: number, extra?: { itemId?: string; target?: string }) => {
     if (!extBase || offlineReading) return;
@@ -1005,7 +1035,12 @@ export function App() {
               setPairCode(digits);
               if (pairErr) setPairErr('');
             }}
-            style={{ fontSize: '20px', letterSpacing: '6px', textAlign: 'center' }}
+            style={{
+              fontSize: pairCode ? '20px' : '15px',
+              letterSpacing: pairCode ? '6px' : 'normal',
+              minHeight: '48px',
+              textAlign: 'center',
+            }}
           />
           <button type="submit" class="primary" disabled={pairBusy}>
             {pairBusy ? t('common.working') : t('comp.pairSubmit')}
@@ -1019,19 +1054,60 @@ export function App() {
 
   return (
     <div style={{ maxWidth: '720px', margin: '0 auto', padding: '12px 12px calc(156px + env(safe-area-inset-bottom))' }} class="stack">
-      {/* Multi-window switcher bar + theme/language */}
-      <div class="row between" style={{ gap: '6px' }}>
-        <div class="row" role="group" aria-label={t('comp.windowsLabel')} style={{ overflowX: 'auto', flexWrap: 'nowrap', paddingBottom: '4px', flex: 1 }}>
-          {instances.length === 0 ? (
-            <span class="badge">{t('comp.noWindows')}</span>
-          ) : (
-            instances.map((inst) => (
+      {/* Compact 2-row header: Row 1 status/count + controls; Row 2 wrapped window pills */}
+      <div class="stack" style={{ gap: '8px' }}>
+        <div class="row between" style={{ gap: '6px' }}>
+          <div class="row" style={{ gap: '6px', minWidth: 0 }}>
+            {instances.length === 0 ? (
+              <span class="badge">{t('comp.noWindows')}</span>
+            ) : (
+              <span class="badge ok">
+                <span class="live-dot" style={{ marginLeft: 0 }} aria-hidden="true" />
+                <span>
+                  {instances.length > 1
+                    ? t('comp.windowCount', { count: instances.length })
+                    : t('comp.windowConnected')}
+                </span>
+              </span>
+            )}
+          </div>
+          <div class="row" style={{ gap: '6px', flexWrap: 'nowrap', marginLeft: 'auto' }}>
+            {shaderPkgs.length > 0 && !selectedEntry && !offlineReading && (
+              <button
+                type="button"
+                aria-expanded={shadersOpen ? 'true' : 'false'}
+                aria-controls="comp-shaders-panel"
+                class={shadersOpen ? 'primary' : ''}
+                style={{ padding: '4px 8px', fontSize: '12px', whiteSpace: 'nowrap' }}
+                onClick={() => setShadersOpen((v) => !v)}
+              >
+                {t('comp.pictureShaders')}
+              </button>
+            )}
+            <ThemeSwitcher compact />
+            <LocaleSwitcher compact />
+          </div>
+        </div>
+
+        {instances.length > 0 && (
+          <div
+            role="group"
+            aria-label={t('comp.windowsLabel')}
+            style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', width: '100%' }}
+          >
+            {instances.map((inst) => (
               <button
                 key={inst.instanceId}
                 type="button"
                 aria-pressed={selectedId === inst.instanceId && !offlineReading ? 'true' : 'false'}
                 class={selectedId === inst.instanceId && !offlineReading ? 'primary' : ''}
-                style={{ whiteSpace: 'nowrap' }}
+                title={inst.displayName}
+                style={{
+                  minWidth: 0,
+                  maxWidth: '100%',
+                  flex: instances.length === 1 ? '1 1 100%' : '0 1 auto',
+                  justifyContent: instances.length === 1 ? 'flex-start' : 'center',
+                }}
                 onClick={() => {
                   detailReqSeqRef.current += 1;
                   setSeekDraft(null);
@@ -1040,27 +1116,13 @@ export function App() {
                   setSelectedId(inst.instanceId);
                 }}
               >
-                {inst.displayName}
+                <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {inst.displayName}
+                </span>
               </button>
-            ))
-          )}
-        </div>
-        <div class="row" style={{ gap: '6px', flexWrap: 'nowrap' }}>
-          {shaderPkgs.length > 0 && !selectedEntry && !offlineReading && (
-            <button
-              type="button"
-              aria-expanded={shadersOpen ? 'true' : 'false'}
-              aria-controls="comp-shaders-panel"
-              class={shadersOpen ? 'primary' : ''}
-              style={{ padding: '4px 8px', fontSize: '12px', whiteSpace: 'nowrap' }}
-              onClick={() => setShadersOpen((v) => !v)}
-            >
-              {t('comp.pictureShaders')}
-            </button>
-          )}
-          <ThemeSwitcher compact />
-          <LocaleSwitcher compact />
-        </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Host-owned Native Picture Shaders live preset hot-switch card */}
@@ -1463,11 +1525,21 @@ export function App() {
             {(browseData?.items || []).map((node) => {
               const rowActions = (node.actions || []).slice(0, 2);
               return (
-                <div key={node.id} class="row" style={{ gap: '6px', alignItems: 'stretch' }}>
+                <div key={node.id} class="row" style={{ gap: '6px', alignItems: 'stretch', flexWrap: 'nowrap' }}>
                   <button
                     type="button"
                     class={node.active ? 'primary' : ''}
-                    style={{ textAlign: 'left', flex: 1, minWidth: 0 }}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'stretch',
+                      justifyContent: 'center',
+                      textAlign: 'left',
+                      flex: 1,
+                      minWidth: 0,
+                      overflow: 'hidden',
+                      gap: '4px',
+                    }}
                     onClick={async () => {
                       if (!extBase) return;
                       if (node.expandable) {
@@ -1503,14 +1575,18 @@ export function App() {
                       }
                     }}
                   >
-                    <div class="row between" style={{ gap: '8px' }}>
-                      <div class="row" style={{ gap: '6px', minWidth: 0 }}>
-                        {node.badge && <span class="badge">{node.badge}</span>}
-                        <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{node.title}</strong>
+                    <div class="row between" style={{ gap: '8px', width: '100%', minWidth: 0, flexWrap: 'nowrap' }}>
+                      <div class="row" style={{ gap: '6px', minWidth: 0, flex: 1, flexWrap: 'nowrap' }}>
+                        {node.badge && <span class="badge" style={{ flexShrink: 0 }}>{node.badge}</span>}
+                        <strong style={{ minWidth: 0, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>{node.title}</strong>
                       </div>
-                      {node.expandable && <span class="small muted" aria-hidden="true">→</span>}
+                      {node.expandable && <span class="small muted" style={{ flexShrink: 0 }} aria-hidden="true">→</span>}
                     </div>
-                    {node.subtitle && <div class="small muted">{node.subtitle}</div>}
+                    {node.subtitle && (
+                      <div class="small muted" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+                        {node.subtitle}
+                      </div>
+                    )}
                   </button>
                   {rowActions.length > 0 && (
                     <div class="row" style={{ gap: '4px', flexShrink: 0 }}>

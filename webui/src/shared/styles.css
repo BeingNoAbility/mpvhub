@@ -198,6 +198,9 @@ button.primary:hover:not(:disabled) {
   background: var(--accent-hover);
   border-color: transparent;
 }
+button.primary .muted {
+  color: var(--accent-text);
+}
 button.ghost {
   background: transparent;
   border-color: transparent;
@@ -277,6 +280,9 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   border-radius: 12px;
   width: 100%;
   transition: background 0.16s, border-color 0.16s, box-shadow 0.16s, transform 0.12s;
+}
+.task-card > .row {
+  flex-wrap: nowrap;
 }
 .task-card:hover:not(:disabled) {
   background: var(--panel);
@@ -511,6 +517,15 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   box-shadow: var(--shadow-modal);
   border-color: var(--border-strong);
 }
+.modal-footer-sticky {
+  position: sticky;
+  bottom: 0;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+  padding: 12px 0 4px;
+  margin-top: 12px;
+  z-index: 2;
+}
 
 .disclosure summary {
   cursor: pointer;
@@ -584,8 +599,8 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .nav-item {
   width: 100%;
   justify-content: flex-start;
-  gap: 10px;
-  padding: 9px 12px;
+  gap: 8px;
+  padding: 9px 10px;
   border: 1px solid transparent;
   border-radius: 10px;
   background: transparent;

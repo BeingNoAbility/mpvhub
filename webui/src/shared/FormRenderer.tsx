@@ -6,6 +6,7 @@ import {
   formatMpvKeyDisplay,
   normalizeKeyToken,
   normalizeOptionChoice,
+  shouldShowKeyDisplayHint,
   type FieldGroupSpec,
   type SecretFieldState,
   type UnifiedFieldSpec,
@@ -327,7 +328,7 @@ export function FormRenderer({
       return (
         <textarea
           id={inputId}
-          rows={2}
+          rows={3}
           readOnly={Boolean(f.readonly)}
           placeholder={placeholderText}
           value={curText}
@@ -363,7 +364,7 @@ export function FormRenderer({
                   value={strVal}
                   onInput={(e) => onChange(f, (e.target as HTMLInputElement).value)}
                 />
-                {displayKey && displayKey !== strVal && (
+                {shouldShowKeyDisplayHint(strVal) && (
                   <span class="badge small" style={{ fontFamily: 'monospace' }}>{displayKey}</span>
                 )}
               </>

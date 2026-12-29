@@ -101,6 +101,9 @@ func (s *Server) handleAdminDoctor(w http.ResponseWriter, r *http.Request) {
 	rep := mpvconf.RunDoctorWithOptions(r.Context(), env, caps, mpvconf.DoctorOptions{
 		Locale: s.requestLocale(r),
 	})
+	if q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("redact"))); q == "1" || q == "true" {
+		rep = mpvconf.RedactDoctorReport(rep)
+	}
 	writeJSONResp(w, http.StatusOK, rep)
 }
 

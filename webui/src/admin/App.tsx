@@ -461,6 +461,7 @@ export function App() {
   }
 
   if (authState === 'unauth') {
+    const parts = t('admin.unauthBody', { cmd: '\u0000' }).split('\u0000');
     return (
       <div style={{ maxWidth: '520px', margin: '80px auto', padding: '0 16px' }}>
         <div class="card stack">
@@ -468,7 +469,9 @@ export function App() {
             <h2 style={{ margin: 0 }}>{t('admin.unauthTitle')}</h2>
             <LocaleSwitcher compact />
           </div>
-          <p class="muted" style={{ margin: 0 }}>{t('admin.unauthBody')}</p>
+          <p class="muted" style={{ margin: 0 }}>
+            {parts[0]}<code>mpvhub studio</code>{parts.slice(1).join('')}
+          </p>
         </div>
       </div>
     );
@@ -580,8 +583,8 @@ export function App() {
               onClick={() => setActiveNav('companion')}
             >
               <IconPhone />
-              <span>{isPro ? t('admin.nav.companion') : t('admin.nav.simpleCompanion')}</span>
-              {status?.companion?.running && <span class="badge ok" style={{ marginLeft: 'auto', padding: '1px 6px' }}>ON</span>}
+              <span style={{ whiteSpace: 'nowrap' }}>{isPro ? t('admin.nav.companion') : t('admin.nav.simpleCompanion')}</span>
+              {status?.companion?.running && <span class="badge ok" style={{ marginLeft: 'auto', padding: '1px 6px', flexShrink: 0 }}>ON</span>}
             </button>
             <button
               type="button"
@@ -830,7 +833,7 @@ export function App() {
                     </button>
                     <button type="button" class="task-card" onClick={() => setActiveNav('mpvconf')}>
                       <div class="row">
-                        <CategoryIcon category="shader" size={16} />
+                        <span class="cat-icon cat-ui"><IconSliders size={16} /></span>
                         <strong style={{ color: 'var(--text)' }}>{t('overview.taskConfigTitle')}</strong>
                       </div>
                       <span class="small muted">{t('overview.taskConfigDesc')}</span>

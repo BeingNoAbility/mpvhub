@@ -100,6 +100,10 @@ type App struct {
 	currentTitle string
 	timePos      float64
 	abState      string // off | a-set | active
+	abA          float64
+	abB          float64
+	hasABA       bool
+	hasABB       bool
 	locale       string // synced from mpv user-data/mpvhub-locale
 	byFile       map[string][]Bookmark
 	revision     int64
@@ -200,16 +204,65 @@ func (a *App) refreshABState(ctx context.Context) string {
 	}
 	abA, errA := a.ipc.GetPropertyFloat(ctx, "ab-loop-a")
 	abB, errB := a.ipc.GetPropertyFloat(ctx, "ab-loop-b")
+	validA := errA == nil && !math.IsNaN(abA) && !math.IsInf(abA, 0)
+	validB := errB == nil && !math.IsNaN(abB) && !math.IsInf(abB, 0)
 	st := "off"
-	if errA == nil && !math.IsNaN(abA) && errB == nil && !math.IsNaN(abB) {
+	if validA && validB {
 		st = "active"
-	} else if errA == nil && !math.IsNaN(abA) {
+	} else if validA {
 		st = "a-set"
 	}
 	a.mu.Lock()
 	a.abState = st
+	a.hasABA = validA
+	a.hasABB = validB
+	if validA {
+		a.abA = abA
+	} else {
+		a.abA = 0
+	}
+	if validB {
+		a.abB = abB
+	} else {
+		a.abB = 0
+	}
 	a.mu.Unlock()
 	return st
+}
+
+func (a *App) formatABStatusLabelLocked(zh bool) string {
+	switch a.abState {
+	case "a-set":
+		if a.hasABA {
+			stampA := formatStamp(a.abA)
+			if zh {
+				return "已设 A " + stampA
+			}
+			return "A " + stampA
+		}
+		if zh {
+			return "已设 A 点"
+		}
+		return "A Set"
+	case "active":
+		if a.hasABA && a.hasABB {
+			stampA := formatStamp(a.abA)
+			stampB := formatStamp(a.abB)
+			if zh {
+				return "循环 " + stampA + " → " + stampB
+			}
+			return stampA + " → " + stampB
+		}
+		if zh {
+			return "循环中"
+		}
+		return "Active"
+	default:
+		if zh {
+			return "已关闭"
+		}
+		return "Off"
+	}
 }
 
 func formatStamp(sec float64) string {
@@ -464,6 +517,10 @@ func (a *App) listNodes(zh bool) []map[string]any {
 }
 
 func (a *App) extStateEnvelope() (int64, map[string]any) {
+	return a.extStateEnvelopeForLocale(false)
+}
+
+func (a *App) extStateEnvelopeForLocale(zh bool) (int64, map[string]any) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	key := a.currentFile
@@ -473,6 +530,7 @@ func (a *App) extStateEnvelope() (int64, map[string]any) {
 	return a.revision, map[string]any{
 		"bookmarkCount": len(a.byFile[key]),
 		"abStatus":      a.abState,
+		"abStatusLabel": a.formatABStatusLabelLocked(zh),
 		"leadInSec":     a.cfg.LeadInSec,
 		"autoResume":    a.cfg.AutoResume,
 		"sortOrder":     a.cfg.SortOrder,
@@ -674,7 +732,7 @@ func buildHTTPHandler(app *App, instID string, startedAt int64, rpcSecret string
 		if patch.ClientSeq > 0 && patch.ClientSeq <= app.lastSeq {
 			last := app.lastSeq
 			app.mu.Unlock()
-			rev, st := app.extStateEnvelope()
+			rev, st := app.extStateEnvelopeForLocale(isZhLocale(r))
 			writeJSON(w, 200, map[string]any{"ok": true, "stale": true, "clientSeq": last, "revision": rev, "state": st})
 			return
 		}
@@ -693,7 +751,7 @@ func buildHTTPHandler(app *App, instID string, startedAt int64, rpcSecret string
 		app.revision++
 		last := app.lastSeq
 		app.mu.Unlock()
-		rev, st := app.extStateEnvelope()
+		rev, st := app.extStateEnvelopeForLocale(isZhLocale(r))
 		writeJSON(w, 200, map[string]any{"ok": true, "stale": false, "clientSeq": last, "revision": rev, "state": st})
 	}
 
@@ -731,7 +789,7 @@ func buildHTTPHandler(app *App, instID string, startedAt int64, rpcSecret string
 			key = "__default__"
 		}
 		cnt := len(app.byFile[key])
-		abSt := app.abState
+		abLabel := app.formatABStatusLabelLocked(zh)
 		cfgPath := app.configPath
 		app.mu.Unlock()
 
@@ -765,7 +823,7 @@ func buildHTTPHandler(app *App, instID string, startedAt int64, rpcSecret string
 		} else {
 			statusItems = []map[string]any{
 				{"label": pick("当前文件书签数", "Bookmarks"), "value": fmt.Sprintf("%d", cnt)},
-				{"label": pick("A-B 循环状态", "A-B Loop"), "value": abSt},
+				{"label": pick("A-B 循环状态", "A-B Loop"), "value": abLabel},
 			}
 			actions = []map[string]any{
 				{"id": "validate_sync", "label": pick("校验同步地址格式", "Validate Sync URL"), "passDraftValues": true},
@@ -909,7 +967,7 @@ func buildHTTPHandler(app *App, instID string, startedAt int64, rpcSecret string
 		app.cfg = loadConfig(p)
 		app.revision++
 		app.mu.Unlock()
-		rev, st := app.extStateEnvelope()
+		rev, st := app.extStateEnvelopeForLocale(isZhLocale(r))
 		writeJSON(w, 200, map[string]any{"ok": true, "revision": rev, "state": st})
 	}))
 	mux.HandleFunc("/ext/v1/admin/action", authMethod(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
@@ -989,7 +1047,7 @@ func buildHTTPHandler(app *App, instID string, startedAt int64, rpcSecret string
 						"title": pick("书签跳转与 A-B 循环控制", "Bookmark Jump & A-B Loop"),
 						"metrics": []map[string]any{
 							{"key": "bookmarkCount", "label": pick("当前书签", "Bookmarks")},
-							{"key": "abStatus", "label": pick("A-B 状态", "A-B Loop")},
+							{"key": "abStatusLabel", "label": pick("A-B 状态", "A-B Loop")},
 						},
 						"toggles": []map[string]any{{"key": "autoResume", "onLabel": pick("跳转后续播：开", "Auto-Resume: On"), "offLabel": pick("跳转后续播：关", "Auto-Resume: Off")}},
 						"sliders": []map[string]any{{"key": "leadInSec", "label": pick("提前回退", "Lead-In"), "min": -5, "max": 5, "step": 0.5, "unit": "s"}},
@@ -1007,7 +1065,7 @@ func buildHTTPHandler(app *App, instID string, startedAt int64, rpcSecret string
 		}))
 		mux.HandleFunc("/ext/v1/companion/state", authMethod(http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
 			_ = app.refreshABState(r.Context())
-			rev, st := app.extStateEnvelope()
+			rev, st := app.extStateEnvelopeForLocale(isZhLocale(r))
 			writeJSON(w, 200, map[string]any{"revision": rev, "state": st})
 		}))
 		mux.HandleFunc("/ext/v1/companion/tune", authMethod(http.MethodPost, applyTune))
@@ -1031,14 +1089,14 @@ func buildHTTPHandler(app *App, instID string, startedAt int64, rpcSecret string
 			switch req.ActionID {
 			case "add_bookmark":
 				_, msg := app.addCurrentBookmark(r.Context(), zh)
-				rev, st := app.extStateEnvelope()
+				rev, st := app.extStateEnvelopeForLocale(zh)
 				writeJSON(w, 200, map[string]any{"ok": true, "message": msg, "refreshView": true, "revision": rev, "state": st})
 			case "delete_bookmark":
 				if strings.TrimSpace(req.ItemID) == "" || !app.deleteBookmark(strings.TrimSpace(req.ItemID)) {
 					writeJSON(w, 400, map[string]string{"code": "bookmark_not_found", "error": pick("未找到该书签", "bookmark not found")})
 					return
 				}
-				rev, st := app.extStateEnvelope()
+				rev, st := app.extStateEnvelopeForLocale(zh)
 				writeJSON(w, 200, map[string]any{"ok": true, "message": pick("已删除书签", "Bookmark deleted"), "refreshView": true, "revision": rev, "state": st})
 			case "lead_in_delta":
 				app.mu.Lock()
@@ -1046,7 +1104,7 @@ func buildHTTPHandler(app *App, instID string, startedAt int64, rpcSecret string
 				cur := app.cfg.LeadInSec
 				app.revision++
 				app.mu.Unlock()
-				rev, st := app.extStateEnvelope()
+				rev, st := app.extStateEnvelopeForLocale(zh)
 				msg := fmt.Sprintf("Lead-in %.1fs", cur)
 				if zh {
 					msg = fmt.Sprintf("提前回退 %.1fs", cur)
@@ -1056,23 +1114,15 @@ func buildHTTPHandler(app *App, instID string, startedAt int64, rpcSecret string
 				if app.ipc != nil {
 					_, _ = app.ipc.Command(r.Context(), []any{"ab-loop"})
 				}
-				stLabel := app.refreshABState(r.Context())
+				_ = app.refreshABState(r.Context())
 				app.mu.Lock()
 				app.revision++
+				lbl := app.formatABStatusLabelLocked(zh)
 				app.mu.Unlock()
-				rev, st := app.extStateEnvelope()
-				msg := "A-B loop: " + stLabel
+				rev, st := app.extStateEnvelopeForLocale(zh)
+				msg := "A-B loop: " + lbl
 				if zh {
-					zhSt := stLabel
-					switch stLabel {
-					case "off":
-						zhSt = "已关闭"
-					case "a-set":
-						zhSt = "已设 A 点"
-					case "active":
-						zhSt = "循环中"
-					}
-					msg = "A-B 循环：" + zhSt
+					msg = "A-B 循环：" + lbl
 				}
 				writeJSON(w, 200, map[string]any{"ok": true, "message": msg, "revision": rev, "state": st})
 			default:
@@ -1113,7 +1163,7 @@ func buildHTTPHandler(app *App, instID string, startedAt int64, rpcSecret string
 				writeJSON(w, 400, map[string]string{"code": "jump_failed", "error": jerr.Error()})
 				return
 			}
-			rev, st := app.extStateEnvelope()
+			rev, st := app.extStateEnvelopeForLocale(isZhLocale(r))
 			writeJSON(w, 200, map[string]any{"ok": true, "message": msg, "revision": rev, "state": st})
 		}))
 	}

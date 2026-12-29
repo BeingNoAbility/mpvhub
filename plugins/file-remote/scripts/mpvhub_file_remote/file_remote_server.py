@@ -3,7 +3,7 @@
 Hosted via `mpvhub ext-serve` (zero OS-specific watchdog/registration boilerplate).
 Inspired by cogentredtester/file-browser (MIT).
 """
-import argparse, hmac, json, math, ntpath, os, posixpath, re, secrets, signal, socket, sys, threading, time
+import argparse, hmac, json, math, ntpath, os, posixpath, re, secrets, signal, socket, stat, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -138,6 +138,50 @@ def _validate_media_exts(raw_exts) -> list[str]:
     if not cleaned:
         raise ValueError("mediaExts must contain at least one valid extension")
     return cleaned
+
+
+_WIN_HIDDEN_SYSTEM_MASK = (
+    getattr(stat, "FILE_ATTRIBUTE_HIDDEN", 0x2)
+    | getattr(stat, "FILE_ATTRIBUTE_SYSTEM", 0x4)
+)
+
+
+def _is_win_hidden_or_system_stat(st) -> bool:
+    if os.name != "nt":
+        return False
+    return bool(getattr(st, "st_file_attributes", 0) & _WIN_HIDDEN_SYSTEM_MASK)
+
+
+def _has_win_hidden_ancestor(root: str, abs_path: str) -> bool:
+    """Return True if any path segment strictly below root carries Windows HIDDEN or SYSTEM attributes.
+
+    Never inspect ``root`` itself because Windows drive roots (e.g. ``C:\\``)
+    carry ``FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM`` (0x16).
+    """
+    if os.name != "nt":
+        return False
+    try:
+        rel = os.path.relpath(abs_path, root)
+    except ValueError:
+        return True
+    if not rel or rel == ".":
+        return False
+    cur = root
+    for seg in re.split(r"[/\\]", rel):
+        if not seg or seg == ".":
+            continue
+        if seg == "..":
+            return True
+        cur = os.path.join(cur, seg)
+        try:
+            st = os.lstat(cur)
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+        if _is_win_hidden_or_system_stat(st):
+            return True
+    return False
 
 
 def _has_hidden_segment(rel_path: str) -> bool:
@@ -616,7 +660,13 @@ class FileRemoteApp:
             root, abs_path = self._safe_dir(rel_id)
         if not show_hidden:
             rel_resolved = os.path.relpath(abs_path, root)
-            if _has_hidden_segment(rel_id) or _has_hidden_segment(rel_resolved):
+            raw_target = os.path.normpath(os.path.join(root, rel_id))
+            if (
+                _has_hidden_segment(rel_id)
+                or _has_hidden_segment(rel_resolved)
+                or _has_win_hidden_ancestor(root, abs_path)
+                or _has_win_hidden_ancestor(root, raw_target)
+            ):
                 raise ValueError("file is not allowed")
         if not os.path.isfile(abs_path):
             raise ValueError("file not found")
@@ -648,7 +698,13 @@ class FileRemoteApp:
             root, target = self._safe_dir(parent_id)
         if not show_hidden:
             rel_target = os.path.relpath(target, root)
-            if _has_hidden_segment(parent_id) or _has_hidden_segment(rel_target):
+            raw_target = os.path.normpath(os.path.join(root, parent_id)) if parent_id else root
+            if (
+                _has_hidden_segment(parent_id)
+                or _has_hidden_segment(rel_target)
+                or _has_win_hidden_ancestor(root, target)
+                or _has_win_hidden_ancestor(root, raw_target)
+            ):
                 raise ValueError("directory is not accessible")
         if not os.path.isdir(target):
             raise ValueError("directory not found")
@@ -663,6 +719,8 @@ class FileRemoteApp:
                         continue
                     try:
                         st = entry.stat(follow_symlinks=False)
+                        if not show_hidden and _is_win_hidden_or_system_stat(st):
+                            continue
                         is_dir = entry.is_dir(follow_symlinks=False)
                         is_file = entry.is_file(follow_symlinks=False)
                     except OSError:

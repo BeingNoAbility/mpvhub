@@ -48,6 +48,7 @@ interface SettingsResp {
   capabilities?: { version?: string; optionCount?: number } | null;
   bridge?: unknown;
   systemProxyDetected?: string;
+  idleExitCliDisabled?: boolean;
   cache?: { entries: number; totalBytes: number; newestFetchedAt: number };
 }
 
@@ -257,6 +258,27 @@ export default function SettingsPanel({
   const env = data?.env;
   const cacheKb = Math.round(((data?.cache?.totalBytes || 0) / 1024) * 10) / 10;
 
+  const formatConfigSource = (src?: string): string => {
+    switch (src) {
+      case 'online':
+        return t('settings.cfgSrcOnline');
+      case 'settings':
+        return t('settings.cfgSrcSettings');
+      case 'portable':
+        return t('settings.cfgSrcPortable');
+      case 'env':
+        return t('settings.cfgSrcEnv');
+      case 'standard':
+        return t('settings.cfgSrcStandard');
+      case 'flatpak':
+        return t('settings.cfgSrcFlatpak');
+      case 'fallback':
+        return t('settings.cfgSrcFallback');
+      default:
+        return src || '';
+    }
+  };
+
   return (
     <div class="stack">
       <div class="card row between">
@@ -351,8 +373,11 @@ export default function SettingsPanel({
             )}
           </div>
           {env?.configDir && (
-            <div class="small muted">
-              {t('settings.activePath', { path: env.configDir })}{isPro ? ` (${env.configSource})` : ''}
+            <div class="row small muted" style={{ gap: '6px' }}>
+              <span>{t('settings.activePath', { path: env.configDir })}</span>
+              {isPro && env.configSource && (
+                <span class="badge">{formatConfigSource(env.configSource)}</span>
+              )}
             </div>
           )}
         </div>
@@ -485,7 +510,12 @@ export default function SettingsPanel({
 
       {/* Card 3: Lifecycle & Quit */}
       <div class="card stack">
-        <strong>{t('settings.lifeTitle')}</strong>
+        <div class="row between">
+          <strong>{t('settings.lifeTitle')}</strong>
+          {data?.idleExitCliDisabled && (
+            <span class="badge warn">{t('settings.idleCliOverrideBadge')}</span>
+          )}
+        </div>
         <div class="row between">
           <span class="small">{t('settings.autoExitLabel')}</span>
           <ToggleSwitch
@@ -494,6 +524,11 @@ export default function SettingsPanel({
             onChange={(next) => setDraft({ ...draft, autoExitOnIdle: next })}
           />
         </div>
+        {data?.idleExitCliDisabled && (
+          <div class="banner small" role="status" aria-live="polite">
+            {t('settings.idleCliOverrideHint')}
+          </div>
+        )}
         {draft.autoExitOnIdle !== false && isPro && (
           <div class="row" style={{ maxWidth: '300px' }}>
             <label class="small muted" htmlFor="settings-idle-sec">{t('settings.idleSecLabel')}</label>
