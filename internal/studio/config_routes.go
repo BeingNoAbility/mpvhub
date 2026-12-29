@@ -13,41 +13,41 @@ import (
 	"github.com/BeingNoAbility/mpvhub/pkg/registry"
 )
 
-func (s *Server) resolveEnvAndCaps(ctx context.Context) (mpvenv.EnvInfo, *mpvenv.Capabilities) {
+func (s *Server) resolveEnvInfo(ctx context.Context) mpvenv.EnvInfo {
 	st := s.getSettings()
-	cfgDir := strings.TrimSpace(s.mpvConfigDir)
-	fromSettings := false
+	cfgDir, fromSettings := strings.TrimSpace(s.mpvConfigDir), false
 	if cfgDir == "" && s.rtIndex != nil {
 		if wins, err := s.rtIndex.ListWindows(ctx); err == nil {
 			for _, win := range wins {
-				if strings.TrimSpace(win.MpvConfigDir) != "" {
-					cfgDir = strings.TrimSpace(win.MpvConfigDir)
+				if d := strings.TrimSpace(win.MpvConfigDir); d != "" {
+					cfgDir = d
 					break
 				}
 			}
 		}
 	}
 	if cfgDir == "" && strings.TrimSpace(st.MpvConfigDir) != "" {
-		cfgDir = strings.TrimSpace(st.MpvConfigDir)
-		fromSettings = true
+		cfgDir, fromSettings = strings.TrimSpace(st.MpvConfigDir), true
 	}
-
 	mpvBin := strings.TrimSpace(s.mpvBin)
 	if mpvBin == "" {
 		mpvBin = strings.TrimSpace(st.MpvBin)
 	}
-
 	env := mpvenv.Discover(cfgDir, mpvBin)
 	if fromSettings && env.ConfigSource == "online" {
 		env.ConfigSource = "settings"
 	}
-	var caps *mpvenv.Capabilities
+	return env
+}
+
+func (s *Server) resolveEnvAndCaps(ctx context.Context) (mpvenv.EnvInfo, *mpvenv.Capabilities) {
+	env := s.resolveEnvInfo(ctx)
 	if env.MpvFound {
 		if c, err := mpvenv.Introspect(ctx, env.MpvBin); err == nil {
-			caps = c
+			return env, c
 		}
 	}
-	return env, caps
+	return env, nil
 }
 
 func (s *Server) registerConfigRoutes(mux *http.ServeMux) {
@@ -58,6 +58,7 @@ func (s *Server) registerConfigRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/mpvconf/stage", s.adminGuard.RequireAuth(s.handleAdminMpvConfStage, true))
 	mux.HandleFunc("/api/admin/mpvconf/commit", s.adminGuard.RequireAuth(s.handleAdminMpvConfCommit, true))
 	mux.HandleFunc("/api/admin/mpvconf/rollback", s.adminGuard.RequireAuth(s.handleAdminMpvConfRollback, true))
+	s.registerInputConfRoutes(mux)
 
 	mux.HandleFunc("/api/admin/preview/status", s.adminGuard.RequireAuth(s.handlePreviewStatus, false))
 	mux.HandleFunc("/api/admin/preview/attach", s.adminGuard.RequireAuth(s.handlePreviewAttach, true))
@@ -168,6 +169,7 @@ func (s *Server) buildMpvConfState(ctx context.Context) (map[string]any, error) 
 		"env":             env,
 		"capabilities":    caps,
 		"catalog":         catalog,
+		"languagePresets": mpvconf.LanguagePresets(),
 		"managedState":    managedState,
 		"mpvConfRevision": mpvRev,
 		"managedRevision": managedRev,
@@ -189,16 +191,29 @@ func (s *Server) handleAdminMpvConfGet(w http.ResponseWriter, r *http.Request) {
 	writeJSONResp(w, http.StatusOK, payload)
 }
 
-func cleanOptionsMap(in map[string]string) map[string]string {
+func cleanOptionsMap(in map[string]string) (map[string]string, error) {
 	out := make(map[string]string, len(in))
-	for k, v := range in {
+	for k, rawV := range in {
 		k = strings.TrimSpace(k)
-		v = strings.TrimSpace(v)
-		if k != "" && v != "" && !strings.ContainsAny(k, "\r\n= ") && !strings.ContainsAny(v, "\r\n") {
+		if k == "" || strings.ContainsAny(k, "\r\n= ") {
+			continue
+		}
+		if strings.EqualFold(k, "slang") || strings.EqualFold(k, "alang") {
+			norm, err := mpvconf.ValidateLangList(rawV)
+			if err != nil {
+				return nil, err
+			}
+			if norm != "" {
+				out[k] = norm
+			}
+			continue
+		}
+		v := strings.TrimSpace(rawV)
+		if v != "" && !strings.ContainsAny(v, "\r\n") {
 			out[k] = v
 		}
 	}
-	return out
+	return out, nil
 }
 
 func resolveManagedPluginPatches(configDir string, existing []mpvconf.PluginPatch) []mpvconf.PluginPatch {
@@ -230,8 +245,13 @@ func (s *Server) handleAdminMpvConfStage(w http.ResponseWriter, r *http.Request)
 	managedRaw, _, _ := mpvconf.ReadFileWithRevision(managedPath)
 	existingManaged := mpvconf.ParseManagedMpvConf(managedRaw)
 
+	cleanOpts, cerr := cleanOptionsMap(req.GlobalOptions)
+	if cerr != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": cerr.Error()})
+		return
+	}
 	nextManagedState := mpvconf.ManagedState{
-		GlobalOptions: cleanOptionsMap(req.GlobalOptions),
+		GlobalOptions: cleanOpts,
 		PluginPatches: resolveManagedPluginPatches(env.ConfigDir, existingManaged.PluginPatches),
 		Profiles:      existingManaged.Profiles,
 	}
@@ -295,8 +315,13 @@ func (s *Server) handleAdminMpvConfCommit(w http.ResponseWriter, r *http.Request
 	}
 
 	existingManaged := mpvconf.ParseManagedMpvConf(managedRaw)
+	cleanOpts, cerr := cleanOptionsMap(req.GlobalOptions)
+	if cerr != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": cerr.Error()})
+		return
+	}
 	nextManagedState := mpvconf.ManagedState{
-		GlobalOptions: cleanOptionsMap(req.GlobalOptions),
+		GlobalOptions: cleanOpts,
 		PluginPatches: resolveManagedPluginPatches(env.ConfigDir, existingManaged.PluginPatches),
 		Profiles:      existingManaged.Profiles,
 	}
@@ -513,8 +538,13 @@ func (s *Server) handlePreviewSandbox(w http.ResponseWriter, r *http.Request) {
 	managedRaw, _, _ := mpvconf.ReadFileWithRevision(filepath.Join(env.ConfigDir, filepath.FromSlash(mpvconf.ManagedRelPath)))
 	existingManaged := mpvconf.ParseManagedMpvConf(managedRaw)
 	nextMpvConf := mpvconf.MountManagedAnchor(userRaw)
+	cleanOpts, cerr := cleanOptionsMap(req.GlobalOptions)
+	if cerr != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": cerr.Error()})
+		return
+	}
 	nextManaged, rerr := mpvconf.RenderManagedMpvConf(mpvconf.ManagedState{
-		GlobalOptions: cleanOptionsMap(req.GlobalOptions),
+		GlobalOptions: cleanOpts,
 		PluginPatches: resolveManagedPluginPatches(env.ConfigDir, existingManaged.PluginPatches),
 		Profiles:      existingManaged.Profiles,
 	})

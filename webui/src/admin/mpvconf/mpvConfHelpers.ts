@@ -1,5 +1,8 @@
 import { isZhLocale, type MessageKey } from '../../i18n';
 import type { CASConflictPayload, FileRevision } from '../../shared/types';
+import type { LanguagePreset } from './LanguagePresetCard';
+
+export type { LanguagePreset };
 
 export interface ChoiceOption {
   value: string;
@@ -76,6 +79,7 @@ export interface MpvConfResp {
   managedState: { globalOptions: Record<string, string> };
   mpvConfRevision: FileRevision;
   managedRevision: FileRevision;
+  languagePresets?: LanguagePreset[];
   snapshots?: SnapshotMeta[];
   preview: PreviewStatus;
 }

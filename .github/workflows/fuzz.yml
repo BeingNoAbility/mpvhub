@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   fuzz:
-    name: Fuzz 13 Security & Parser Targets
+    name: Fuzz 15 Security & Parser Targets
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -47,7 +47,7 @@ jobs:
           npm ci
           npm run build
 
-      - name: Run all 13 Go fuzz targets
+      - name: Run all 15 Go fuzz targets
         env:
           FUZZTIME: ${{ inputs.fuzztime || '60s' }}
         run: |
@@ -58,6 +58,8 @@ jobs:
           fi
 
           targets=(
+            "./pkg/inputconf FuzzParseInputConfRoundTrip"
+            "./pkg/inputconf FuzzClassifyInputCommandRisk"
             "./pkg/mpvconf FuzzParseMpvConfRoundTrip"
             "./pkg/mpvconf FuzzNormalizeKeyToken"
             "./pkg/registry FuzzExtractTarGz"

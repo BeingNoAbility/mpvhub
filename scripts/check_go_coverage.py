@@ -21,6 +21,7 @@ SECURITY_CRITICAL_PACKAGES: dict[str, float] = {
     "pkg/websec": 70.0,
     "pkg/registry": 70.0,
     "pkg/mpvconf": 70.0,
+    "pkg/inputconf": 70.0,
     "pkg/settings": 70.0,
     "pkg/ssehub": 70.0,
     "pkg/mpvguard": 70.0,

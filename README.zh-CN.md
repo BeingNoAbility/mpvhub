@@ -18,7 +18,8 @@
 
 ## 为什么用 mpvhub？
 
-- **可视化调参，告别手写 `mpv.conf`**：用清爽的滑块和开关调节画质、硬解、音频和字幕，保存前由本机真实 `mpv` 执行 Dry-run 校验，并随时支持撤销回滚。原有的注释、自定义 Profile、手写着色器与个性化调整都会完好保留。
+- **可视化调参与语言预设，告别手写 `mpv.conf`**：用清爽的滑块、开关与 6 套一键 `slang`/`alang` 音轨与字幕语言预设（如追番日语原声 + 简中/繁中/英文字幕）调节画质、硬解、音频和字幕，保存前由本机真实 `mpv` 执行 Dry-run 校验，并随时支持撤销回滚。原有的注释、自定义 Profile、手写着色器与个性化调整都会完好保留。
+- **统一 `input.conf` 快捷键管理器**：通过符合 WCAG 2.1 AA 无障碍标准的按键录制器与鼠标/滚轮快捷标签轻松定制常用操作与插件热键，提供 4 来源冲突与优先级分析（用户 `input.conf`、托管插件、弱 `script-opts`/桥接与 `mpv` 默认值）、真实 `mpv` 语法 Dry-run 校验、高风险系统命令二次确认、安全热键实时 IPC 热生效、运行中 `input-bindings` 实时检查器以及快照回滚。
 - **12 款官方插件、32 款精选包与 7 套开箱配方**：直接浏览 **[32 款经数字签名与哈希校验的插件、GLSL 着色器与免费字幕字体](https://beingnoability.github.io/mpvhub-registry/)**（12 款官方第一方插件 + 20 款社区精选包），也可一键套用精选开箱配方。
 - **局域网手机副屏遥控器**：在受信任的家庭 Wi-Fi 下扫描二维码或输入 6 位配对码，即可通过紧凑的双行顶栏在多个 `mpv` 窗口间切换，随时拖动进度条、调节音量、一键热切本地化着色器预设（`Mode A/B/C` / 默认 / 关闭），并操控 L3 运行时扩展（如 `file-remote`、`bookmarks`、`uvu-anime`）。
 - **新手向导、配置体检与无障碍界面**：首次启动提供可跳过的 3 步引导（默认**简易模式**，随时可切**专业模式**），内置零写入 **Config Doctor** 体检（支持在网页内一键复制脱敏诊断报告用于提 Issue），并在浅色/深色主题下全面支持 WCAG 2.1 AA 键盘与屏幕阅读器无障碍体验。
@@ -106,6 +107,7 @@
 - **无损 `[default]` 锚点与自定义着色器保留**：在用户 `mpv.conf` 中仅挂载一行带 `[default]` 作用域复位头的 `include="~~/.mpvhub/managed.mpv.conf"` 锚点，避免用户 Profile 吞噬托管配置；跨层级完整保留注释、空行、自定义 Profile、手写条件/无条件着色器、`uosc` `#menu:` 标注、UTF-8 BOM、CRLF 及 Dotfiles 符号链接（GNU Stow / Nix / chezmoi）。
 - **CAS 乐观锁 + 真实 `mpv` Dry-run + 30 份快照**：采用 JS 安全毫秒修订号 + SHA-256 防止并发覆盖，写盘前在隔离临时目录中调用真实 `mpv` 校验配置，并保留 30 份原子回滚快照。
 - **双模式热预览**：附着运行中的 `mpv` 窗口时仅修改受 `PropertyGuard` 保护的可热改属性（取消即原子还原）；需重启生效的参数可拉起独立沙盒预览窗口。
+- **统一 `input.conf` 引擎与 `slang`/`alang` 语言预设**：逐字节保留原有注释、`uosc` `#!`/`#menu:` 标注及只读 `# >>> mpvhub-managed` 托管锚点块，并在文件末尾追加用户覆盖项；落盘前执行真实 `mpv` 语法 Dry-run（原有未改动报错自动降级为 `[pre-existing]` 警告）；对涉及外部命令执行的高风险按键强制触发 `HTTP 422` 显式确认门禁且绝不通过 IPC 实时推送；仅向使用默认配置的运行中窗口安全热推 `default` 分区绑定（自动跳过自定义 `--input-conf` 窗口），并提供实时 `input-bindings` 检查器与限定 `input.conf` 的快照回滚。音轨/字幕提供 6 套 BCP-47 + 字幕组标签预设、服务端合法性校验与一键还原默认。
 
 ### Ed25519 签名市场与供应链安全
 - **分离式防回滚 / 防冻结签名**：内置官方 Ed25519 公钥（`official-2026`）、分离签发的 `index.v1.sig.json`（域前缀 `mpvhub-index-v1\n`）、多公钥轮换、流式 `<= 16 MiB` 抗 Gzip 炸弹解压、本地单调递增 `maxSerial` 硬校验、90 天 `expiresAt` 防冻结提醒、零信任本地签验缓存、镜像/代理回退及可选第三方 Tap 源（TOFU 公钥锁定）。
@@ -178,7 +180,7 @@ mpvhub print-runtime-dir
 │   ├── mpvhub/             # 主程序（Studio / Companion / Doctor / ext-serve / CLI 包管理）
 │   └── mpvhub-regtool/     # 确定性打包、静态风险扫描与 Ed25519 索引签名工具
 ├── internal/studio/        # 100% 插件中立的 Admin + Companion HTTP/SSE 服务端
-├── pkg/                    # 核心标准库包（mpvenv、mpvconf、mpvipc、mpvguard、registry、runtimehub、websec 等）
+├── pkg/                    # 核心标准库包（mpvenv、mpvconf、inputconf、mpvipc、mpvguard、registry、runtimehub、websec 等）
 ├── lua/mpvhub.lua          # 轻量零抢键 mpv 桥接脚本（含 Flatpak 宿主机桥接）
 ├── webui/                  # Preact + TypeScript 双入口前端与 Go embed 封装
 ├── registry/               # JSON Schema、校验与构建脚本、32 份清单与 7 套开箱配方
@@ -220,8 +222,9 @@ python3 registry/scripts/build-index.py --registry-dir registry --validate-schem
 # 前端类型检查、单元测试与生产构建
 cd webui && npm run typecheck && npm run test && npm run build && cd ..
 
-# 原版 mpv 端到端集成与插件实机测试（需安装 mpv 与 ffmpeg）
+# 原版 mpv 端到端集成、v1.4.0 快捷键/语言预设与插件实机测试（需安装 mpv 与 ffmpeg）
 python3 scripts/test-mpv-integration.py
+python3 scripts/e2e_inputconf_and_lang.py
 python3 scripts/test-v1-plugins-e2e.py
 ```
 

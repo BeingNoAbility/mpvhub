@@ -20,6 +20,7 @@ _SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
+from e2e_inputconf_and_lang import run_phase9_inputconf_and_lang  # noqa: E402
 from e2e_integration_mock import (  # noqa: E402
     MockHandler,
     resolve_mpv_bins,
@@ -810,6 +811,7 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
     _phase6_m1a_dual_plane(mpv_bin, lua_script, env_base, plain, with_srt, td)
     _phase7_m1b_config_and_preview(mpv_bin, env_base, plain, td)
     run_phase8_m2_signed_marketplace(mpv_bin, env_base, plain, td)
+    run_phase9_inputconf_and_lang(mpv_bin, env_base, plain, td)
 
 
 def main():

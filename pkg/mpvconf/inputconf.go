@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/BeingNoAbility/mpvhub/pkg/inputconf"
 )
 
 // InputBindingL10n holds optional localized display text for an InputBinding (UI-only;
@@ -29,89 +31,36 @@ func NormalizeBindingCommand(cmd string) string {
 	return strings.Join(strings.Fields(strings.TrimSpace(cmd)), " ")
 }
 
-// NormalizeKeyToken canonicalizes modifier order and casing (e.g. "Shift+Alt+right" -> "alt+shift+right",
-// "D" -> "shift+d", "Alt+J" -> "alt+shift+j") for consistent cross-plugin and input.conf hotkey conflict detection.
-// In mpv key syntax, a single uppercase ASCII letter A..Z implies Shift+<lowercase>; multi-char key names
-// (SPACE, RIGHT, F1, MBTN_RIGHT) do not.
+// NormalizeKeyToken delegates to pkg/inputconf.NormalizeKeyToken for single-source-of-truth
+// canonicalization of modifiers, chords, legacy mouse/wheel aliases, SHARP/#, and uppercase Shift.
 func NormalizeKeyToken(k string) string {
-	raw := strings.TrimSpace(k)
-	if raw == "" {
-		return ""
-	}
-	if raw == "+" {
-		return "+"
-	}
-	var modParts []string
-	var last string
-	if strings.HasSuffix(raw, "++") {
-		prefix := raw[:len(raw)-2]
-		if prefix != "" {
-			modParts = strings.Split(prefix, "+")
-		}
-		last = "+"
-	} else {
-		parts := strings.Split(raw, "+")
-		if len(parts) > 1 {
-			modParts = parts[:len(parts)-1]
-		}
-		last = strings.TrimSpace(parts[len(parts)-1])
-		if last == "" {
-			return strings.ToLower(raw)
-		}
-	}
-	modSet := make(map[string]struct{}, len(modParts)+1)
-	for _, p := range modParts {
-		t := strings.ToLower(strings.TrimSpace(p))
-		if t != "" {
-			modSet[t] = struct{}{}
-		}
-	}
-	if len(last) == 1 && last[0] >= 'A' && last[0] <= 'Z' {
-		modSet["shift"] = struct{}{}
-		last = strings.ToLower(last)
-	} else {
-		last = strings.ToLower(last)
-	}
-	if len(modSet) == 0 {
-		return last
-	}
-	mods := make([]string, 0, len(modSet))
-	for m := range modSet {
-		mods = append(mods, m)
-	}
-	sort.Strings(mods)
-	return strings.Join(append(mods, last), "+")
+	return inputconf.NormalizeKeyToken(k)
 }
 
 // IsValidManagedKey validates a single mpv input.conf key token for user keybinding overrides.
-// Rejects control characters, whitespace, comments (#), and command separators (;).
+// Rejects control characters, whitespace, comments (#), command separators (;), and tokens > 48 bytes.
 func IsValidManagedKey(k string) bool {
 	t := strings.TrimSpace(k)
-	if t == "" || len(t) > 48 || hasControlChar(t) {
+	if t == "" || len(t) > 48 {
 		return false
 	}
-	return !strings.ContainsAny(t, " \t\r\n#;")
+	return inputconf.ValidateKeyToken(t, false) == nil
 }
 
-// ParseUserInputKeys extracts hand-written key -> command bindings OUTSIDE paired mpvhub managed anchors
-// so package installs can detect and warn about conflicts with user-customized shortcuts.
+// ParseUserInputKeys extracts hand-written default-section key -> command bindings OUTSIDE paired
+// mpvhub managed anchors via pkg/inputconf.ParseDocument so package installs detect conflicts
+// accurately without false positives from {section} bindings or inline # / #! / #menu: comments.
 func ParseUserInputKeys(existingRaw []byte) map[string]string {
-	norm, _ := DetectFormat(existingRaw)
-	lines := strings.Split(norm, "\n")
-	anchorMask := findPairedAnchorMask(lines)
+	doc := inputconf.ParseDocument(existingRaw)
 	out := make(map[string]string)
-	for idx, line := range lines {
-		if anchorMask[idx] {
+	for _, line := range doc.Lines {
+		if line.Kind != inputconf.LineBinding || line.InsideAnchor {
 			continue
 		}
-		trim := strings.TrimSpace(line)
-		if trim == "" || strings.HasPrefix(trim, "#") {
+		if line.Section != "" || line.Key == "" || line.Command == "" {
 			continue
 		}
-		fields := strings.Fields(trim)
-		if len(fields) >= 2 {
-			out[fields[0]] = strings.Join(fields[1:], " ")
-		}
+		out[line.Key] = line.Command
 	}
 	return out
 }

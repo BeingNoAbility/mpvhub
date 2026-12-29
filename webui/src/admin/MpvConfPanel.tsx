@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { type MessageKey, type TemplateVars, useI18n } from '../i18n';
 import type { PublicInstance } from '../shared/types';
 import { adminGet, adminPost } from './api';
+import { LanguagePresetCard } from './mpvconf/LanguagePresetCard';
 import { MpvConfModals } from './mpvconf/MpvConfModals';
 import {
   cleanDraftOptions,
@@ -12,6 +13,7 @@ import {
   type MpvConfConflict,
   type MpvConfResp,
   type PreviewStatus,
+  resolveFallbackValue,
   type StagedMpvConf,
   updateDynamicDraftOption,
 } from './mpvconf/mpvConfHelpers';
@@ -170,6 +172,21 @@ function useMpvConfEffects(opts: {
   return { loadConf, runStage };
 }
 
+function resolveMpvLangVal(
+  key: 'alang' | 'slang',
+  draft: Record<string, string>,
+  catalogByKey: Record<string, MpvConfResp['catalog'][number]>,
+): string {
+  if (draft[key] !== undefined) return draft[key];
+  const opt = catalogByKey[key];
+  if (!opt) return '';
+  return opt.source === 'managed' ? resolveFallbackValue(opt) : opt.effectiveValue || '';
+}
+
+function omitLangDraftKeys(prev: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(prev).filter(([k]) => k !== 'alang' && k !== 'slang'));
+}
+
 export default function MpvConfPanel({
   instances,
   activeInstance,
@@ -288,6 +305,8 @@ export default function MpvConfPanel({
       </div>
     );
 
+  const showLanguagePresets = effectiveTier !== 'all' && (group === 'all' || group === 'sub');
+
   return (
     <div class="stack">
       <PreviewTelemetryBar
@@ -340,6 +359,18 @@ export default function MpvConfPanel({
         }}
         onCommit={() => void commitMpvConfDraft(mutOpts)}
       />
+      {showLanguagePresets && (
+        <LanguagePresetCard
+          presets={data.languagePresets}
+          alang={resolveMpvLangVal('alang', draft, catalogByKey)}
+          slang={resolveMpvLangVal('slang', draft, catalogByKey)}
+          isPro={isPro}
+          busy={busy}
+          canReset={Object.hasOwn(cleanDraft, 'alang') || Object.hasOwn(cleanDraft, 'slang')}
+          onSelectPreset={(alang, slang) => setDraft((prev) => ({ ...prev, alang, slang }))}
+          onResetDefault={() => setDraft(omitLangDraftKeys)}
+        />
+      )}
       <OptionCardGrid
         isPro={isPro}
         isSimple={isSimple}

@@ -68,6 +68,15 @@ export const IconSliders = (p: IconProps) => (
   </Svg>
 );
 
+export const IconKeyboard = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="2.5" y="5.5" width="19" height="13" rx="2.5" />
+    <path d="M6.5 9.5h.01M10 9.5h.01M13.5 9.5h.01M17.5 9.5h.01" />
+    <path d="M6.5 12.5h.01M10 12.5h.01M13.5 12.5h.01M17.5 12.5h.01" />
+    <line x1="7.5" y1="15.5" x2="16.5" y2="15.5" />
+  </Svg>
+);
+
 export const IconPhone = (p: IconProps) => (
   <Svg {...p}>
     <rect x="6" y="2" width="12" height="20" rx="2.5" />

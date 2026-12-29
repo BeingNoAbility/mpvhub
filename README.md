@@ -18,7 +18,8 @@ English | [简体中文](README.zh-CN.md)
 
 ## Why mpvhub?
 
-- **Visual settings instead of hand-editing `mpv.conf`**: Tune video quality, hardware decoding, audio, and subtitles with clean sliders and switches, validate changes safely with real `mpv` Dry-run, and roll back any time. Existing comments, custom profiles, custom shaders, and hand-written tweaks stay intact.
+- **Visual settings & language presets instead of hand-editing `mpv.conf`**: Tune video quality, hardware decoding, audio, and subtitles with clean sliders, switches, and 6 one-click `slang`/`alang` audio & subtitle language presets (such as Anime JP Audio + Chinese/English Subs), validate changes safely with real `mpv` Dry-run, and roll back any time. Existing comments, custom profiles, custom shaders, and hand-written tweaks stay intact.
+- **Unified `input.conf` Keybindings Manager**: Customize everyday shortcuts, mouse/wheel actions, and plugin hotkeys with a WCAG 2.1 AA key recorder, 4-source conflict & precedence resolution (`input.conf`, managed plugins, weak `script-opts`/bridge, and `mpv` defaults), real-`mpv` syntax Dry-run, explicit security confirmation for high-risk OS-exec bindings, safe live IPC hot-apply, a live `input-bindings` inspector, and snapshot rollback.
 - **12 Official Plugins, 32 Curated Packages & 7 Starter Recipes**: Browse **[32 signed, checksum-verified plugins, GLSL shaders, and free subtitle fonts](https://beingnoability.github.io/mpvhub-registry/)** (12 official first-party plugins + 20 community packages), or apply a curated Starter Recipe in one click.
 - **Phone Companion remote over local Wi-Fi**: Scan a QR code or enter a 6-digit PIN on your trusted home network to switch between active `mpv` windows from a compact 2-row header, scrub playback and adjust volume, hot-switch localized shader presets (`Mode A/B/C` / `Default` / `Off`), and drive L3 runtime extensions (`file-remote`, `bookmarks`, `uvu-anime`).
 - **Guided setup, Config Doctor & accessible UI**: Start in **Simple Mode** with a skippable 3-step welcome wizard, diagnose common pitfalls with zero-write **Config Doctor** (including one-click privacy-redacted report copy for bug reports), switch to **Pro Mode** anytime, and navigate comfortably with WCAG 2.1 AA keyboard and screen-reader support in Light or Dark themes.
@@ -106,6 +107,7 @@ All 12 first-party plugins are maintained independently under [`plugins/`](plugi
 - **Lossless `[default]` anchor & custom shader preservation**: Mounts a single `include="~~/.mpvhub/managed.mpv.conf"` anchor with a `[default]` scope reset so user profiles never swallow managed settings. Preserves comments, blank lines, custom profiles, hand-written conditional/unconditional shaders across tiers, `uosc` `#menu:` annotations, UTF-8 BOM, CRLF, and dotfiles symlinks (GNU Stow / Nix / chezmoi).
 - **CAS optimistic locking + real-mpv Dry-run + 30 snapshots**: Uses JS-safe millisecond revision + SHA-256 matching to prevent concurrent overwrites, validates configs in an isolated temporary directory with real `mpv` before saving, and keeps 30 atomic rollback snapshots.
 - **Dual-mode live preview**: Attaching to a running `mpv` window only touches `PropertyGuard`-protected hot-reloadable properties (atomically restored on cancel); restart-required options launch an isolated sandbox preview window.
+- **Unified `input.conf` manager & `slang`/`alang` language presets**: Preserves comments, `uosc` `#!`/`#menu:` annotations, and read-only `# >>> mpvhub-managed` blocks byte-for-byte while appending user overrides at EOF; validates edits with real `mpv` Dry-run (downgrading untouched errors to `[pre-existing]` warnings); gates high-risk OS-exec bindings behind explicit confirmation (`HTTP 422`) and never live-pushes them via IPC; hot-applies safe `default`-section bindings via `keybind` while automatically skipping windows launched with a custom `--input-conf`; provides a live `input-bindings` inspector and `input.conf`-scoped snapshot rollback. Track 2 offers 6 curated BCP-47 + fansub `slang`/`alang` presets with server-side tag validation and one-click reset.
 
 ### Signed Marketplace & Supply-Chain Security
 - **Detached Ed25519 signatures with anti-rollback & anti-freeze**: Built-in official public key (`official-2026`), signed `index.v1.sig.json` (domain prefix `mpvhub-index-v1\n`), multi-key rotation, streaming `<= 16 MiB` anti-gzip-bomb decompression, local monotonic `maxSerial` enforcement, 90-day `expiresAt` anti-freeze warning, zero-trust signed disk cache, mirror/proxy fallback, and optional third-party Taps (TOFU key pinning).
@@ -178,7 +180,7 @@ mpvhub print-runtime-dir
 │   ├── mpvhub/             # Main binary (Studio / Companion / Doctor / ext-serve / CLI package manager)
 │   └── mpvhub-regtool/     # Deterministic packager, static risk scanner & Ed25519 index signer
 ├── internal/studio/        # 100% plugin-neutral Admin + Companion HTTP/SSE server
-├── pkg/                    # Core stdlib packages (mpvenv, mpvconf, mpvipc, mpvguard, registry, runtimehub, websec, ...)
+├── pkg/                    # Core stdlib packages (mpvenv, mpvconf, inputconf, mpvipc, mpvguard, registry, runtimehub, websec, ...)
 ├── lua/mpvhub.lua          # Lightweight zero-hijack mpv bridge script (incl. Flatpak host bridging)
 ├── webui/                  # Preact + TypeScript dual-entry frontend & Go embed bridge
 ├── registry/               # JSON Schemas, build/validation scripts, 32 manifests & 7 starter recipes
@@ -220,8 +222,9 @@ python3 registry/scripts/build-index.py --registry-dir registry --validate-schem
 # Frontend typecheck, unit tests & production build
 cd webui && npm run typecheck && npm run test && npm run build && cd ..
 
-# Real vanilla mpv integration & plugin E2E suites (requires mpv + ffmpeg)
+# Real vanilla mpv integration, v1.4.0 input.conf/lang & plugin E2E suites (requires mpv + ffmpeg)
 python3 scripts/test-mpv-integration.py
+python3 scripts/e2e_inputconf_and_lang.py
 python3 scripts/test-v1-plugins-e2e.py
 ```
 

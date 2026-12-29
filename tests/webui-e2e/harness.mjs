@@ -61,7 +61,7 @@ export async function createStudioEnv(opts = {}) {
   for (const d of [runtimeDir, mpvConfigDir, path.dirname(settingsPath), cacheDir, appdataDir, localAppdataDir]) {
     fs.mkdirSync(d, { recursive: true, mode: 0o700 });
   }
-  writeSeedConfigDir(mpvConfigDir);
+  writeSeedConfigDir(mpvConfigDir, { withBridge: Boolean(opts.withBridge) });
   const tap = await startSignedTapServer();
   const childEnv = {
     ...process.env,
@@ -207,12 +207,13 @@ export async function attachPageGuards(page) {
   const pageErrors = [];
   const consoleErrors = [];
   const externalRequests = [];
-  let allowAuthStatus = false;
+  const allowedStatuses = new Set();
   page.on('pageerror', (err) => pageErrors.push(String(err?.message || err)));
   page.on('console', (msg) => {
     if (msg.type() !== 'error') return;
     const text = msg.text();
-    if (allowAuthStatus && /Failed to load resource: the server responded with a status of (401|429)\b/.test(text)) {
+    const m = text.match(/Failed to load resource: the server responded with a status of (\d{3})\b/);
+    if (m && allowedStatuses.has(Number(m[1]))) {
       return;
     }
     consoleErrors.push(text);
@@ -223,18 +224,22 @@ export async function attachPageGuards(page) {
     externalRequests.push(url);
     return route.abort('blockedbyclient');
   });
+  async function withExpectedHttpErrors(statuses, fn) {
+    for (const s of statuses) allowedStatuses.add(s);
+    try {
+      return await fn();
+    } finally {
+      await page.waitForTimeout(100);
+      for (const s of statuses) allowedStatuses.delete(s);
+    }
+  }
   return {
     pageErrors,
     consoleErrors,
     externalRequests,
-    async withExpectedAuthErrors(fn) {
-      allowAuthStatus = true;
-      try {
-        return await fn();
-      } finally {
-        await page.waitForTimeout(100);
-        allowAuthStatus = false;
-      }
+    withExpectedHttpErrors,
+    withExpectedAuthErrors(fn) {
+      return withExpectedHttpErrors([401, 429], fn);
     },
     assertClean() {
       if (externalRequests.length > 0) throw new Error(`External network calls blocked: ${externalRequests.join(', ')}`);

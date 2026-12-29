@@ -30,11 +30,60 @@ async function setCompanionTheme(page, targetTheme) {
   await expect(page.locator('html')).toHaveAttribute('data-theme', targetTheme);
 }
 
+async function auditShortcutsScopes(adminPage, adminGuards, theme, allFailures) {
+  // 1. Simple mode Shortcuts
+  await adminPage.getByRole('button', { name: 'Simple', exact: true }).click();
+  await adminPage.locator('aside nav button', { hasText: 'Shortcuts' }).click();
+  await expect(adminPage.getByRole('heading', { name: 'Keyboard & Mouse Shortcuts' })).toBeVisible();
+  await scanAxeScope(adminPage, `Admin:Shortcuts:Simple [${theme}]`, allFailures);
+
+  // 2. Pro mode Keybindings
+  await adminPage.getByRole('button', { name: 'Pro', exact: true }).click();
+  await expect(adminPage.getByRole('heading', { name: 'input.conf Keybindings Manager' })).toBeVisible();
+  await scanAxeScope(adminPage, `Admin:Shortcuts:Pro [${theme}]`, allFailures);
+
+  // 3. Key Recorder open (banner + quick-pick chips + sr-only live region)
+  const composerRecordBtn = adminPage
+    .locator('section[aria-labelledby="ic-user-title"]')
+    .getByRole('button', { name: 'Record Key' })
+    .last();
+  await composerRecordBtn.click();
+  await expect(adminPage.locator('.key-recorder-banner')).toBeVisible();
+  await scanAxeScope(adminPage, `Admin:Shortcuts:KeyRecorder [${theme}]`, allFailures);
+  await adminPage.keyboard.press('Escape');
+  await expect(adminPage.locator('.key-recorder-banner')).toHaveCount(0);
+
+  // 4. High-Risk Confirmation Modal open (via 422 high_risk_confirmation_required)
+  await adminPage.locator('#ic-composer-key').fill('F11');
+  await adminPage.locator('#ic-composer-cmd').fill('run "echo" "audit"');
+  await adminPage.getByRole('button', { name: 'Add Binding' }).click();
+  await adminPage.getByRole('button', { name: 'Preview Diff & Save' }).click();
+  const stageDialog = adminPage.getByRole('dialog');
+  await expect(stageDialog).toBeVisible();
+  await adminGuards.withExpectedHttpErrors([422], async () => {
+    await stageDialog.getByRole('button', { name: 'Confirm & Save input.conf' }).click();
+    await expect(adminPage.locator('#ic-hr-title')).toBeVisible();
+  });
+  await scanAxeScope(adminPage, `Admin:Shortcuts:HighRiskModal [${theme}]`, allFailures);
+  await adminPage.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await expect(adminPage.locator('#ic-stage-title')).toBeVisible();
+  await adminPage.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await expect(adminPage.getByRole('dialog')).toHaveCount(0);
+  await adminPage.getByRole('button', { name: 'Discard' }).click();
+
+  // 5. Live Bindings Inspector table
+  await adminPage.getByRole('tab', { name: 'Live Inspector' }).click();
+  await expect(adminPage.locator('table.ic-table')).toBeVisible();
+  await scanAxeScope(adminPage, `Admin:Shortcuts:LiveInspector [${theme}]`, allFailures);
+  await adminPage.getByRole('tab', { name: 'Custom & Plugins' }).click();
+}
+
 test.describe('WCAG 2.1 AA Automated Accessibility Audit (Light + Dark)', () => {
-  test('zero axe-core violations across all Admin tabs and Companion mobile views in Light & Dark themes', async ({
+  test('zero axe-core violations across all Admin tabs (incl. Shortcuts & Language Presets) and Companion views in Light & Dark themes', async ({
     browser,
   }) => {
-    const env = await createStudioEnv({ withWindows: true, windowCount: 2 });
+    test.setTimeout(120_000);
+    const env = await createStudioEnv({ withWindows: true, windowCount: 2, withBridge: true });
     let adminCtx;
     let phoneCtx;
     try {
@@ -68,7 +117,10 @@ test.describe('WCAG 2.1 AA Automated Accessibility Audit (Light + Dark)', () => 
         {
           name: 'MpvConf',
           nav: () => adminPage.locator('aside nav button', { hasText: 'mpv Config' }),
-          ready: () => expect(adminPage.getByRole('button', { name: 'Preview Diff & Dry-run' })).toBeVisible(),
+          ready: async () => {
+            await expect(adminPage.getByRole('button', { name: 'Preview Diff & Dry-run' })).toBeVisible();
+            await expect(adminPage.locator('#mpvconf-lang-presets-title')).toBeVisible();
+          },
         },
         {
           name: 'Store',
@@ -102,6 +154,7 @@ test.describe('WCAG 2.1 AA Automated Accessibility Audit (Light + Dark)', () => 
           await tab.ready();
           await scanAxeScope(adminPage, `Admin:${tab.name} [${theme}]`, allFailures);
         }
+        await auditShortcutsScopes(adminPage, adminGuards, theme, allFailures);
       }
 
       // Companion Mobile (390x844): Pairing + Paired tabs in BOTH Light & Dark themes

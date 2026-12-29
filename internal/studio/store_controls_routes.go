@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BeingNoAbility/mpvhub/pkg/inputconf"
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvconf"
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
 	"github.com/BeingNoAbility/mpvhub/pkg/registry"
@@ -92,6 +93,43 @@ func applyPackageKeybindingOverrides(kb *registry.KeybindingsStore, pkgID string
 	return ""
 }
 
+func collectSafeManagedLiveBinds(lp registry.LockedPackage, prevBinds, nextBinds []mpvconf.InputBinding) []inputconf.SafeLiveBind {
+	if lp.Status != "enabled" {
+		return nil
+	}
+	prevKeyByCmd := make(map[string]string, len(prevBinds))
+	for _, b := range prevBinds {
+		prevKeyByCmd[mpvconf.NormalizeBindingCommand(b.Command)] = inputconf.NormalizeKeyToken(b.Key)
+	}
+	var out []inputconf.SafeLiveBind
+	for _, b := range nextBinds {
+		if b.Disabled {
+			continue
+		}
+		key := strings.TrimSpace(b.Key)
+		cmd := mpvconf.NormalizeBindingCommand(b.Command)
+		if key == "" || cmd == "" {
+			continue
+		}
+		if prevNorm, existed := prevKeyByCmd[cmd]; existed && prevNorm == inputconf.NormalizeKeyToken(key) {
+			continue
+		}
+		doc := inputconf.ParseDocument([]byte(key + " " + cmd + "\n"))
+		if len(doc.Lines) != 1 || doc.Lines[0].Kind != inputconf.LineBinding || doc.Lines[0].Section != "" {
+			continue
+		}
+		if doc.Lines[0].Risk.Level != inputconf.RiskSafe {
+			continue
+		}
+		out = append(out, inputconf.SafeLiveBind{
+			Key:     key,
+			Command: cmd,
+			Comment: strings.TrimSpace(b.Comment),
+		})
+	}
+	return out
+}
+
 func (s *Server) handleStoreKeybindingsPost(w http.ResponseWriter, r *http.Request, env mpvenv.EnvInfo) {
 	var req struct {
 		PackageID string                                 `json:"packageId"`
@@ -120,6 +158,7 @@ func (s *Server) handleStoreKeybindingsPost(w http.ResponseWriter, r *http.Reque
 	}
 
 	kb := registry.LoadKeybindings(env.ConfigDir)
+	prevEffBinds := registry.EffectiveBindingsForPackage(pkgID, lp.InputBindings, kb)
 	if errMsg := applyPackageKeybindingOverrides(&kb, pkgID, lp, req.Overrides, req.ResetAll); errMsg != "" {
 		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": errMsg})
 		return
@@ -164,11 +203,18 @@ func (s *Server) handleStoreKeybindingsPost(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
+	nextEffBinds := registry.EffectiveBindingsForPackage(pkgID, lp.InputBindings, normKB)
+	safeLiveBinds := collectSafeManagedLiveBinds(lp, prevEffBinds, nextEffBinds)
+	liveApplied, skippedCustom := s.broadcastSafeKeybindsToMpv(r.Context(), env, safeLiveBinds)
 	_, nextRev, _ := mpvconf.ReadFileWithRevision(inputPath)
 	s.adminSSE.Publish("store.changed", map[string]any{"lockfile": lf})
+	if string(nextInputRaw) != string(curInputRaw) {
+		s.adminSSE.Publish("inputconf.updated", map[string]any{"packageId": pkgID})
+	}
 	writeJSONResp(w, http.StatusOK, map[string]any{
 		"ok": true, "packageId": pkgID, "inputConfDiff": inputDiff,
 		"bindings": bindings, "occupied": occupied, "inputConfRevision": nextRev,
+		"liveAppliedWindows": liveApplied, "skippedCustomInputConfWindows": skippedCustom,
 	})
 }
 

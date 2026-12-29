@@ -1,39 +1,11 @@
-import { useEffect, useRef } from 'preact/hooks';
 import { useI18n } from '../../i18n';
 import * as T from '../../shared/types';
 import { DiffView } from '../DiffView';
+import { KeyRecorderControl } from '../inputconf/KeyRecorderControl';
 import { useUiMode } from '../uiMode';
 import * as S from './storeHelpers';
 
 export type KbDraftMap = Record<string, { key: string; disabled: boolean }>;
-
-export function useKeyRecorder(
-  cmd: string | null,
-  onCapture: (c: string, key: string) => void,
-  onCancel: () => void,
-): void {
-  const onCaptureRef = useRef(onCapture);
-  onCaptureRef.current = onCapture;
-  const onCancelRef = useRef(onCancel);
-  onCancelRef.current = onCancel;
-  useEffect(() => {
-    if (!cmd) return;
-    const onKeyDown = (ev: KeyboardEvent) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      const mapped = T.eventToMpvKey(ev);
-      if (mapped === '__CANCEL__') onCancelRef.current();
-      else if (mapped) onCaptureRef.current(cmd, mapped);
-    };
-    const handleBlur = () => onCancelRef.current();
-    window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('blur', handleBlur);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('blur', handleBlur);
-    };
-  }, [cmd]);
-}
 
 function ShortcutBindingRow(p: {
   binding: S.ResolvedPluginBinding;
@@ -66,7 +38,7 @@ function ShortcutBindingRow(p: {
 
   return (
     <div class="stack" style={{ padding: '10px 0', borderBottom: '1px solid var(--border)', gap: '6px' }}>
-      <div class="row between" style={{ gap: '10px', flexWrap: 'wrap' }}>
+      <div class="row between" style={{ gap: '10px', flexWrap: 'wrap', alignItems: 'flex-start' }}>
         <div class="stack" style={{ gap: '3px', flex: '1 1 240px' }}>
           <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
             <strong>{label}</strong>
@@ -76,49 +48,17 @@ function ShortcutBindingRow(p: {
           </div>
           {isPro && <code class="small muted">{b.command}</code>}
         </div>
-        <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-          {isPro ? (
-            <>
-              <input
-                type="text"
-                aria-label={label}
-                disabled={d.disabled}
-                style={{ width: '130px', fontFamily: 'monospace', fontSize: '12.5px' }}
-                value={d.disabled ? '' : d.key}
-                onInput={(e) =>
-                  p.onSet(b.command, { key: (e.target as HTMLInputElement).value, disabled: false })
-                }
-              />
-              {!d.disabled && T.shouldShowKeyDisplayHint(d.key) && (
-                <span class="badge small" style={{ fontFamily: 'monospace' }}>
-                  {T.formatMpvKeyDisplay(d.key)}
-                </span>
-              )}
-            </>
-          ) : (
-            <code class="badge" style={{ fontFamily: 'monospace', fontSize: '12.5px', padding: '5px 10px' }}>
-              {d.disabled ? '—' : T.formatMpvKeyDisplay(d.key)}
-            </code>
-          )}
-          <button
-            type="button"
-            class={isRec ? 'primary' : ''}
-            disabled={p.busy}
-            onClick={() => p.onRecord(isRec ? null : b.command)}
-          >
-            {isRec ? t('store.kbRecording') : t('store.kbRecord')}
-          </button>
-          {isRec && (
-            <button
-              type="button"
-              onClick={() => {
-                p.onSet(b.command, { key: 'MBTN_RIGHT', disabled: false });
-                p.onRecord(null);
-              }}
-            >
-              {t('store.kbMbtnRight')}
-            </button>
-          )}
+        <div class="row" style={{ gap: '6px', flexWrap: 'wrap', alignItems: 'flex-start' }}>
+          <KeyRecorderControl
+            value={d.disabled ? '' : d.key}
+            label={label}
+            disabled={d.disabled}
+            busy={p.busy}
+            allowManualInput={isPro}
+            recording={isRec}
+            onRecordingChange={(on) => p.onRecord(on ? b.command : null)}
+            onChange={(key) => p.onSet(b.command, { key, disabled: false })}
+          />
           <button
             type="button"
             disabled={p.busy}

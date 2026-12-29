@@ -57,9 +57,15 @@ func FuzzParseMpvConfRoundTrip(f *testing.F) {
 			t.Fatalf("RenderManagedMpvConf accepted control char in key=%q val=%q", trimmedKey, val)
 		}
 		parsed := ParseManagedMpvConf(rendered)
-		if got, ok := parsed.GlobalOptions[trimmedKey]; !ok || got != val {
+		wantVal := val
+		if strings.EqualFold(trimmedKey, "slang") || strings.EqualFold(trimmedKey, "alang") {
+			if norm, nerr := ValidateLangList(val); nerr == nil {
+				wantVal = norm
+			}
+		}
+		if got, ok := parsed.GlobalOptions[trimmedKey]; !ok || got != wantVal {
 			t.Fatalf("round-trip mismatch for key=%q: got=%q (ok=%v) want=%q\nrendered:\n%s",
-				trimmedKey, got, ok, val, string(rendered))
+				trimmedKey, got, ok, wantVal, string(rendered))
 		}
 		rendered2, err2 := RenderManagedMpvConf(parsed)
 		if err2 != nil {

@@ -653,6 +653,13 @@ func formatMpvOptionLine(k, v string) (string, error) {
 	if hasControlChar(v) {
 		return "", fmt.Errorf("mpv option value for %q contains disallowed control characters", key)
 	}
+	if strings.EqualFold(key, "slang") || strings.EqualFold(key, "alang") {
+		norm, err := ValidateLangList(v)
+		if err != nil {
+			return "", fmt.Errorf("invalid %s value: %w", key, err)
+		}
+		v = norm
+	}
 	if strings.ContainsAny(v, "\"'#") || v != strings.TrimSpace(v) || strings.HasPrefix(v, "%") {
 		return fmt.Sprintf("%s=%%%d%%%s", key, len(v), v), nil
 	}

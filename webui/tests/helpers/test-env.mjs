@@ -62,6 +62,8 @@ export class MockElement extends MockNode {
     this.style = Object.create(null);
     this.onclick = null;
     this.onkeydown = null;
+    this.oninput = null;
+    this.onchange = null;
     this._domEvents = new Map();
   }
   get className() {
@@ -219,12 +221,30 @@ export function installMockDom() {
   };
   const storage = new Map();
   const sessStorage = new Map();
+  const winEvents = new Map();
   const mockWin = {
     document: mockDoc,
     location: { hash: '', pathname: '/', search: '' },
     history: { replaceState() {} },
     setTimeout: globalThis.setTimeout.bind(globalThis),
     clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    addEventListener(type, fn) {
+      const key = String(type).toLowerCase();
+      if (!winEvents.has(key)) winEvents.set(key, new Set());
+      winEvents.get(key).add(fn);
+    },
+    removeEventListener(type, fn) {
+      const key = String(type).toLowerCase();
+      winEvents.get(key)?.delete(fn);
+    },
+    dispatchEvent(ev) {
+      const key = String(ev.type).toLowerCase();
+      const handlers = winEvents.get(key);
+      if (handlers) {
+        for (const fn of [...handlers]) fn.call(mockWin, ev);
+      }
+      return true;
+    },
     localStorage: {
       getItem: (k) => (storage.has(k) ? storage.get(k) : null),
       setItem: (k, v) => storage.set(k, String(v)),
@@ -259,13 +279,31 @@ const HARNESS_ENTRY = `
     normalizeKeyToken,
     formatMpvKeyDisplay,
     shouldShowKeyDisplayHint,
+    getMpvKeyWarning,
+    MPV_QUICK_PICK_KEYS,
   } from './src/shared/types.ts';
-  export { isZhLocale, matchSupportedLocale, pickLocalizedField } from './src/i18n/index.tsx';
+  export {
+    isZhLocale,
+    matchSupportedLocale,
+    pickLocalizedField,
+    registerLocaleMessages,
+    setLocale,
+  } from './src/i18n/index.tsx';
+  export { setUiMode } from './src/admin/uiMode.tsx';
   export { RichTextView, hasMaskedRichText } from './src/shared/RichTextView.tsx';
   export { ModalDialog } from './src/shared/Controls.tsx';
   export { adminPost, setAdminCsrf, getAdminCsrf } from './src/admin/api.ts';
   export { compPost, clearCompanionCsrf } from './src/companion/api.ts';
   export { default as ExtPanel } from './src/admin/ExtPanel.tsx';
+  export { default as InputConfPanel } from './src/admin/InputConfPanel.tsx';
+  export { KeyRecorderControl } from './src/admin/inputconf/KeyRecorderControl.tsx';
+  export { resolvePresetState } from './src/admin/inputconf/inputConfHelpers.ts';
+  export {
+    LanguagePresetCard,
+    FALLBACK_LANGUAGE_PRESETS,
+    matchLanguagePreset,
+    normalizeLangList,
+  } from './src/admin/mpvconf/LanguagePresetCard.tsx';
   export { hasConfigurableOptions } from './src/admin/StorePanel.tsx';
   export {
     isNewerSemVer,

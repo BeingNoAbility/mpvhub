@@ -4,7 +4,7 @@ import * as T from '../../shared/types';
 import type { ExtEventSignal } from '../ExtPanel';
 import { useUiMode } from '../uiMode';
 import { makeOptState, type OptEditorState, ScriptOptsTab } from './PluginScriptOptsTab';
-import { type KbDraftMap, ShortcutsTab, useKeyRecorder } from './PluginShortcutsTab';
+import { type KbDraftMap, ShortcutsTab } from './PluginShortcutsTab';
 import { postPluginKeybindings, postPluginScriptOpts } from './StoreInstalledTab';
 import * as S from './storeHelpers';
 
@@ -371,16 +371,6 @@ export function PluginOptionsModal(p: PluginOptionsModalProps) {
     setRecordingCmd,
     onSessionChange,
   });
-
-  useKeyRecorder(
-    recordingCmd,
-    (cmd, key) => {
-      setKbDraft((prev) => ({ ...prev, [cmd]: { key, disabled: false } }));
-      setKbPreviewDiff(null);
-      setRecordingCmd(null);
-    },
-    () => setRecordingCmd(null),
-  );
 
   const optTabs: Array<{ id: S.PluginOptTab; label: string }> = [
     ...(hasExt ? [{ id: 'ext' as const, label: t('store.tabDetailedSettings') }] : []),

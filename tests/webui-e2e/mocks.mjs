@@ -152,6 +152,13 @@ export async function startMockMpvServer(socketPath, mediaTitle) {
     'hwdec-current': 'auto-safe',
     'frame-drop-count': 0,
     'estimated-vf-fps': 24,
+    'input-conf': '',
+    'input-bindings': [
+      { key: 'SPACE', cmd: 'cycle pause', section: 'default', priority: 13, owner: '', is_weak: false, comment: 'Toggle Pause' },
+      { key: 'Alt+h', cmd: 'script-binding hdr_sharpen/toggle', section: 'default', priority: 13, owner: '', is_weak: false },
+      { key: 'i', cmd: 'script-binding stats/display-stats', section: 'default', priority: 10, owner: 'stats', is_weak: true },
+      { key: 'f', cmd: 'cycle fullscreen', section: 'default', priority: 0, owner: '', is_weak: true },
+    ],
   };
   const sockets = new Set();
   const server = net.createServer((conn) => {
@@ -176,6 +183,17 @@ export async function startMockMpvServer(socketPath, mediaTitle) {
           } else if (cmd[0] === 'seek') {
             const delta = Number(cmd[1] || 0);
             state['time-pos'] = cmd[2] === 'absolute' ? delta : Math.max(0, Number(state['time-pos']) + delta);
+          } else if (cmd[0] === 'expand-path') {
+            data = String(cmd[1] || '');
+          } else if (cmd[0] === 'keybind') {
+            const key = String(cmd[1] || '');
+            const bindCmd = String(cmd[2] || '');
+            const comment = String(cmd[3] || '');
+            if (key && bindCmd) {
+              const rest = state['input-bindings'].filter((b) => !(b.key === key && (b.section || 'default') === 'default'));
+              rest.push({ key, cmd: bindCmd, section: 'default', priority: 13, owner: '', is_weak: false, comment });
+              state['input-bindings'] = rest;
+            }
           }
           conn.write(`${JSON.stringify({ request_id: msg.request_id, error: 'success', ...(data !== undefined ? { data } : {}) })}\n`);
         } catch { /* ignore malformed IPC line */ }
@@ -355,10 +373,29 @@ export async function startMockExtServer(instanceId, startedAt, rpcSecret) {
   return { port, close: () => closeServer(server, sockets) };
 }
 
-export function writeSeedConfigDir(mpvConfigDir) {
+export function writeSeedConfigDir(mpvConfigDir, { withBridge = false } = {}) {
   fs.mkdirSync(path.join(mpvConfigDir, '.mpvhub'), { recursive: true });
+  fs.mkdirSync(path.join(mpvConfigDir, 'scripts'), { recursive: true });
   fs.mkdirSync(path.join(mpvConfigDir, 'script-opts'), { recursive: true });
   fs.writeFileSync(path.join(mpvConfigDir, 'mpv.conf'), 'profile=gpu-hq\nhwdec=no\nvolume=80\n', 'utf8');
+  fs.writeFileSync(
+    path.join(mpvConfigDir, 'input.conf'),
+    [
+      '# Seed user bindings',
+      'SPACE cycle pause #! Playback > Toggle Pause',
+      '# >>> mpvhub-managed-begin (managed by mpvhub, do not edit inside) >>>',
+      '# --- Plugin: demo/hdr-sharpen ---',
+      'Alt+h script-binding hdr_sharpen/toggle # Toggle HDR Sharpen',
+      '# <<< mpvhub-managed-end <<<',
+      'Alt+h show-text "user overrides plugin"',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  if (withBridge) {
+    fs.writeFileSync(path.join(mpvConfigDir, 'scripts', 'mpvhub.lua'), '-- mock mpvhub bridge\n', 'utf8');
+    fs.writeFileSync(path.join(mpvConfigDir, 'script-opts', 'mpvhub.conf'), 'open_key=Ctrl+,\n', 'utf8');
+  }
   fs.writeFileSync(
     path.join(mpvConfigDir, 'script-opts', 'demo_e2e_ext.json'),
     `${JSON.stringify({ enabled: true, opacity: 0.8, label: 'Studio Demo' }, null, 2)}\n`,
@@ -377,6 +414,14 @@ export function writeSeedConfigDir(mpvConfigDir) {
         installReason: 'explicit',
         files: [{ path: 'shaders/hdr_sharpen.glsl', sha256: 'b'.repeat(64), kind: 'shader' }],
         shaderPresets: SHADER_PRESETS,
+        inputBindings: [
+          {
+            key: 'Alt+h',
+            command: 'script-binding hdr_sharpen/toggle',
+            comment: 'Toggle HDR Sharpen',
+            mode: 'press',
+          },
+        ],
         installedAt: Date.now(),
       },
     },

@@ -30,6 +30,7 @@ import { setOnboardingDone, setUiMode, setUiPrefsPersistHandler } from './uiMode
 export type ExtPanelModule = typeof import('./ExtPanel');
 export type DoctorPanelModule = typeof import('./DoctorPanel');
 export type MpvConfPanelModule = typeof import('./MpvConfPanel');
+export type InputConfPanelModule = typeof import('./InputConfPanel');
 export type StorePanelModule = typeof import('./StorePanel');
 export type SettingsPanelModule = typeof import('./SettingsPanel');
 
@@ -64,8 +65,9 @@ export interface ExtEventState {
   seq: number;
 }
 
-export type NavKey = 'overview' | 'doctor' | 'mpvconf' | 'companion' | 'store' | 'settings' | `ext:${string}`;
-export type LazyPanelKey = 'ext' | 'doctor' | 'mpvconf' | 'store' | 'settings';
+export type NavKey =
+  'overview' | 'doctor' | 'mpvconf' | 'shortcuts' | 'companion' | 'store' | 'settings' | `ext:${string}`;
+export type LazyPanelKey = 'ext' | 'doctor' | 'mpvconf' | 'shortcuts' | 'store' | 'settings';
 export type AuthState = 'loading' | 'ready' | 'unauth';
 
 export interface PanelErrorBoundaryProps {
@@ -213,6 +215,7 @@ export function useLazyAdminPanels(activeNav: NavKey) {
   const [ExtPanelComp, setExtPanelComp] = useState<ExtPanelModule['default'] | null>(null);
   const [DoctorPanelComp, setDoctorPanelComp] = useState<DoctorPanelModule['default'] | null>(null);
   const [MpvConfPanelComp, setMpvConfPanelComp] = useState<MpvConfPanelModule['default'] | null>(null);
+  const [InputConfPanelComp, setInputConfPanelComp] = useState<InputConfPanelModule['default'] | null>(null);
   const [StorePanelComp, setStorePanelComp] = useState<StorePanelModule['default'] | null>(null);
   const [SettingsPanelComp, setSettingsPanelComp] = useState<SettingsPanelModule['default'] | null>(null);
   const [panelLoadErrors, setPanelLoadErrors] = useState<Partial<Record<LazyPanelKey, string>>>({});
@@ -234,7 +237,11 @@ export function useLazyAdminPanels(activeNav: NavKey) {
   useEffect(() => {
     const targetKey: LazyPanelKey | null = activeNav.startsWith('ext:')
       ? 'ext'
-      : activeNav === 'doctor' || activeNav === 'mpvconf' || activeNav === 'store' || activeNav === 'settings'
+      : activeNav === 'doctor' ||
+          activeNav === 'mpvconf' ||
+          activeNav === 'shortcuts' ||
+          activeNav === 'store' ||
+          activeNav === 'settings'
         ? activeNav
         : null;
     if (!targetKey) return;
@@ -243,6 +250,7 @@ export function useLazyAdminPanels(activeNav: NavKey) {
       ext: Boolean(ExtPanelComp),
       doctor: Boolean(DoctorPanelComp),
       mpvconf: Boolean(MpvConfPanelComp),
+      shortcuts: Boolean(InputConfPanelComp),
       store: Boolean(StorePanelComp),
       settings: Boolean(SettingsPanelComp),
     };
@@ -254,6 +262,7 @@ export function useLazyAdminPanels(activeNav: NavKey) {
       ext: () => import('./ExtPanel').then((mod) => setExtPanelComp(() => mod.default)),
       doctor: () => import('./DoctorPanel').then((mod) => setDoctorPanelComp(() => mod.default)),
       mpvconf: () => import('./MpvConfPanel').then((mod) => setMpvConfPanelComp(() => mod.default)),
+      shortcuts: () => import('./InputConfPanel').then((mod) => setInputConfPanelComp(() => mod.default)),
       store: () => import('./StorePanel').then((mod) => setStorePanelComp(() => mod.default)),
       settings: () => import('./SettingsPanel').then((mod) => setSettingsPanelComp(() => mod.default)),
     };
@@ -280,6 +289,7 @@ export function useLazyAdminPanels(activeNav: NavKey) {
     ExtPanelComp,
     DoctorPanelComp,
     MpvConfPanelComp,
+    InputConfPanelComp,
     StorePanelComp,
     SettingsPanelComp,
     panelLoadErrors,
@@ -290,6 +300,7 @@ export function useLazyAdminPanels(activeNav: NavKey) {
     ExtPanelComp,
     DoctorPanelComp,
     MpvConfPanelComp,
+    InputConfPanelComp,
     StorePanelComp,
     SettingsPanelComp,
     panelLoadErrors,
@@ -396,6 +407,7 @@ export interface AdminSSEHandlers {
   onTelemetry: (telemetry: PreviewStatus) => void;
   onStoreProgress: (progress: StoreProgress) => void;
   onStoreChanged: () => void;
+  onInputConfUpdated: () => void;
   onExtEvent: (ev: Omit<ExtEventState, 'seq'>) => void;
   onSettingsChanged: (patch: {
     env?: EnvInfo;
@@ -435,6 +447,7 @@ export function createAdminEventSource(handlers: AdminSSEHandlers): EventSource 
   onJsonEvent<PreviewStatus>(es, 'telemetry', handlers.onTelemetry);
   onJsonEvent<StoreProgress>(es, 'store.progress', handlers.onStoreProgress);
   es.addEventListener('store.changed', handlers.onStoreChanged);
+  es.addEventListener('inputconf.updated', handlers.onInputConfUpdated);
   onJsonEvent<{ windowId?: string; pluginId?: string; revision?: number; patch?: Record<string, unknown> }>(
     es,
     'ext.state',

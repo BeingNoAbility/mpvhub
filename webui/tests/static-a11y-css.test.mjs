@@ -22,6 +22,8 @@ function parseCssDefinedClasses(cssText) {
     } else if (ch === '}') {
       stack.pop();
       buf = '';
+    } else if (ch === ';' && stack[stack.length - 1] !== 'rule') {
+      buf = '';
     } else if (stack[stack.length - 1] !== 'rule') {
       buf += ch;
     }
@@ -96,9 +98,26 @@ test('Static safety guards: zero dangerouslySetInnerHTML, zero class="seg", expl
   assert.match(compHtml, /<title>mpvhub Companion<\/title>/);
 });
 
-test('Static TSX-to-CSS guard: every static class/className token in src/**/*.tsx is defined in styles.css', () => {
-  const css = fs.readFileSync(path.join(webuiDir, 'src', 'shared', 'styles.css'), 'utf8');
-  const defined = parseCssDefinedClasses(css);
+function loadSharedCssBundle() {
+  const sharedDir = path.join(webuiDir, 'src', 'shared');
+  const cssFiles = walkFiles(sharedDir, /\.css$/).sort();
+  assert.ok(cssFiles.length >= 4, `Expected modular CSS files under src/shared, found ${cssFiles.length}`);
+  const byRel = new Map(
+    cssFiles.map((f) => [path.relative(sharedDir, f).replace(/\\/g, '/'), fs.readFileSync(f, 'utf8')]),
+  );
+  return {
+    files: cssFiles,
+    byRel,
+    combined: [...byRel.values()].join('\n\n'),
+  };
+}
+
+test('Static TSX-to-CSS guard: every static class/className token in src/**/*.tsx is defined across src/shared/**/*.css', () => {
+  const { byRel } = loadSharedCssBundle();
+  const defined = new Set();
+  for (const content of byRel.values()) {
+    for (const cls of parseCssDefinedClasses(content)) defined.add(cls);
+  }
   const tsxFiles = walkFiles(path.join(webuiDir, 'src'), /\.tsx$/);
   const used = collectStaticTsxClasses(tsxFiles);
   assert.ok(used.size >= 30, `Expected >= 30 static TSX CSS classes, found ${used.size}`);
@@ -110,10 +129,37 @@ test('Static TSX-to-CSS guard: every static class/className token in src/**/*.ts
     }
   }
   assert.deepEqual(missing, [], `Undefined CSS classes referenced in TSX: ${missing.join('; ')}`);
+
+  // Companion isolation guard: styles.css must NOT import admin.css, and every class used by Companion
+  // (plus Companion-imported shared views) must be defined outside styles/admin.css.
+  const barrel = byRel.get('styles.css') || '';
+  assert.equal(barrel.includes('admin.css'), false, 'styles.css must NOT import admin.css');
+  const compDefined = new Set();
+  for (const [rel, content] of byRel.entries()) {
+    if (rel === 'styles/admin.css') continue;
+    for (const cls of parseCssDefinedClasses(content)) compDefined.add(cls);
+  }
+  const compTsxFiles = [
+    ...walkFiles(path.join(webuiDir, 'src', 'companion'), /\.tsx$/),
+    path.join(webuiDir, 'src', 'shared', 'RichTextView.tsx'),
+    path.join(webuiDir, 'src', 'shared', 'theme.tsx'),
+  ];
+  const compUsed = collectStaticTsxClasses(compTsxFiles);
+  const compMissing = [];
+  for (const [tok, files] of [...compUsed.entries()].sort()) {
+    if (!compDefined.has(tok)) {
+      compMissing.push(`${tok} (${[...files].join(', ')})`);
+    }
+  }
+  assert.deepEqual(
+    compMissing,
+    [],
+    `Companion TSX references CSS classes missing from non-admin shared CSS: ${compMissing.join('; ')}`,
+  );
 });
 
 test('WCAG 2.1 AA contrast >= 4.5:1 across light and dark tokens plus sticky modal footer & primary muted rule', () => {
-  const css = fs.readFileSync(path.join(webuiDir, 'src', 'shared', 'styles.css'), 'utf8');
+  const { combined: css } = loadSharedCssBundle();
   assert.match(
     css,
     /button\.primary\s+\.muted\s*\{\s*color\s*:\s*var\(--accent-text\)\s*;\s*\}/,

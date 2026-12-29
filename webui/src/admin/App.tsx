@@ -1,19 +1,6 @@
-import type { ComponentChildren } from 'preact';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { LocaleSwitcher, useI18n } from '../i18n';
-import {
-  BrandMark,
-  IconDoctor,
-  IconHome,
-  IconPhone,
-  IconPower,
-  IconPuzzle,
-  IconSettings,
-  IconSliders,
-  IconStore,
-} from '../shared/Icons';
-import { ThemeSwitcher } from '../shared/theme';
-import { type ExtensionDecl, type PublicInstance, pickExtDisplayName } from '../shared/types';
+import { useI18n } from '../i18n';
+import type { ExtensionDecl, PublicInstance } from '../shared/types';
 import {
   AdminAuthGate,
   type AdminStatus,
@@ -29,13 +16,13 @@ import {
   PanelErrorBoundary,
   useLazyAdminPanels,
 } from './AdminAuthGate';
+import { AdminSidebar } from './AdminSidebar';
 import { adminPost } from './api';
 import { CompanionPanel } from './CompanionPanel';
 import { ActiveWindowsBar, HomeDashboard } from './HomeDashboard';
 import type { PreviewStatus } from './MpvConfPanel';
 import type { EnvInfo } from './SettingsPanel';
 import type { StoreProgress } from './StorePanel';
-import { UiModeSwitcher, useUiMode } from './uiMode';
 
 function mergeCapabilitiesPatch(
   prev: AdminStatus['capabilities'],
@@ -77,178 +64,6 @@ function mergeEnvStatusPatch(
   };
 }
 
-function AdminSidebar({
-  activeNav,
-  status,
-  instancesCount,
-  activeExtensions,
-  quitting,
-  onNavigate,
-  onQuit,
-}: {
-  activeNav: NavKey;
-  status: AdminStatus | null;
-  instancesCount: number;
-  activeExtensions: ExtensionDecl[];
-  quitting: boolean;
-  onNavigate: (nav: NavKey) => void;
-  onQuit: () => void;
-}) {
-  const { t, locale } = useI18n();
-  const { isPro } = useUiMode();
-  const [runningExtsExpanded, setRunningExtsExpanded] = useState(false);
-
-  const renderNavBtn = (
-    nav: NavKey,
-    icon: ComponentChildren,
-    label: string,
-    extra?: ComponentChildren,
-    nowrap = false,
-  ) => (
-    <button
-      type="button"
-      aria-current={activeNav === nav ? 'page' : undefined}
-      class={`nav-item ${activeNav === nav ? 'active' : ''}`}
-      onClick={() => onNavigate(nav)}
-    >
-      {icon}
-      <span style={nowrap ? { whiteSpace: 'nowrap' } : undefined}>{label}</span>
-      {extra}
-    </button>
-  );
-
-  return (
-    <aside class="admin-aside">
-      <div class="stack" style={{ gap: '14px' }}>
-        <div class="admin-brand">
-          <BrandMark size={30} />
-          <div class="stack" style={{ gap: '1px', minWidth: 0 }}>
-            <div style={{ fontSize: '16.5px', fontWeight: 700, letterSpacing: '-0.015em', lineHeight: 1.2 }}>
-              {isPro ? 'mpvhub Studio' : 'mpvhub'}
-            </div>
-            <div class="small muted" style={{ fontSize: '11.5px' }}>
-              {isPro ? t('admin.subtitle') : t('admin.simpleSubtitle')}
-            </div>
-          </div>
-        </div>
-
-        <nav class="stack" aria-label={t('admin.navLabel')} style={{ gap: '3px' }}>
-          {renderNavBtn(
-            'overview',
-            <IconHome />,
-            isPro ? t('admin.nav.overview', { count: instancesCount }) : t('admin.nav.simpleOverview'),
-            !isPro && instancesCount > 0 && (
-              <span class="live-dot" title={t('overview.playingCount', { count: instancesCount })} />
-            ),
-          )}
-          {renderNavBtn(
-            'doctor',
-            <IconDoctor />,
-            isPro ? t('admin.nav.doctor') : t('admin.nav.simpleDoctor'),
-          )}
-          {renderNavBtn(
-            'mpvconf',
-            <IconSliders />,
-            isPro ? t('admin.nav.mpvconf') : t('admin.nav.simpleMpvconf'),
-          )}
-          {renderNavBtn('store', <IconStore />, isPro ? t('admin.nav.store') : t('admin.nav.simpleStore'))}
-          {renderNavBtn(
-            'companion',
-            <IconPhone />,
-            isPro ? t('admin.nav.companion') : t('admin.nav.simpleCompanion'),
-            status?.companion?.running && (
-              <span class="badge ok" style={{ marginLeft: 'auto', padding: '1px 6px', flexShrink: 0 }}>
-                ON
-              </span>
-            ),
-            true,
-          )}
-          {renderNavBtn(
-            'settings',
-            <IconSettings />,
-            isPro ? t('admin.nav.settings') : t('admin.nav.simpleSettings'),
-            status?.env && !status.env.mpvFound && (
-              <span class="badge warn" style={{ marginLeft: 'auto', padding: '1px 6px' }}>
-                !
-              </span>
-            ),
-          )}
-        </nav>
-
-        {activeExtensions.length > 0 && (
-          <div class="stack" style={{ gap: '4px', paddingTop: '10px', borderTop: '1px solid var(--border)' }}>
-            {activeExtensions.length <= 3 ? (
-              <>
-                <div class="small muted" style={{ padding: '0 8px' }}>
-                  {t('admin.nav.extensions')}
-                </div>
-                {activeExtensions.map((ext) => (
-                  <button
-                    key={ext.pluginId}
-                    type="button"
-                    aria-current={activeNav === `ext:${ext.pluginId}` ? 'page' : undefined}
-                    class={`nav-item ${activeNav === `ext:${ext.pluginId}` ? 'active' : ''}`}
-                    onClick={() => onNavigate(`ext:${ext.pluginId}`)}
-                  >
-                    <IconPuzzle />
-                    <span>{pickExtDisplayName(ext, locale)}</span>
-                    <span class="live-dot" style={{ marginLeft: 'auto' }} />
-                  </button>
-                ))}
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  aria-expanded={runningExtsExpanded ? 'true' : 'false'}
-                  class="nav-item"
-                  onClick={() => setRunningExtsExpanded((v) => !v)}
-                >
-                  <IconPuzzle />
-                  <span>{t('admin.nav.runningExtsCollapsed', { count: activeExtensions.length })}</span>
-                  <span class="small muted" style={{ marginLeft: 'auto' }} aria-hidden="true">
-                    {runningExtsExpanded ? '▾' : '▸'}
-                  </span>
-                </button>
-                {runningExtsExpanded &&
-                  activeExtensions.map((ext) => (
-                    <button
-                      key={ext.pluginId}
-                      type="button"
-                      aria-current={activeNav === `ext:${ext.pluginId}` ? 'page' : undefined}
-                      class={`nav-item ${activeNav === `ext:${ext.pluginId}` ? 'active' : ''}`}
-                      style={{ paddingLeft: '24px' }}
-                      onClick={() => onNavigate(`ext:${ext.pluginId}`)}
-                    >
-                      <span>{pickExtDisplayName(ext, locale)}</span>
-                      <span class="live-dot" style={{ marginLeft: 'auto' }} />
-                    </button>
-                  ))}
-              </>
-            )}
-          </div>
-        )}
-      </div>
-
-      <div class="aside-footer">
-        <ThemeSwitcher />
-        <UiModeSwitcher />
-        <LocaleSwitcher />
-        <button
-          type="button"
-          class="ghost small"
-          style={{ width: '100%', justifyContent: 'center', color: 'var(--muted)' }}
-          disabled={quitting}
-          onClick={onQuit}
-        >
-          <IconPower size={13} />
-          <span>{isPro ? t('admin.quitBtn') : t('admin.simpleQuitBtn')}</span>
-        </button>
-      </div>
-    </aside>
-  );
-}
-
 function AdminPanelRouter(p: {
   activeNav: NavKey;
   status: AdminStatus | null;
@@ -259,6 +74,7 @@ function AdminPanelRouter(p: {
   telemetry: PreviewStatus | null;
   storeProgress: StoreProgress | null;
   storeVersion: number;
+  inputConfVersion: number;
   lastExtEvent: ExtEventState | null;
   pendingFix: { options: Record<string, string>; reason: string } | null;
   pendingStorePkg: { pkgId: string; tab?: 'ext' | 'settings' | 'shortcuts'; seq: number } | null;
@@ -267,7 +83,7 @@ function AdminPanelRouter(p: {
   onProposeFix: (options: Record<string, string>, reason: string) => void;
   onClearPendingFix: () => void;
   onClearPendingStorePkg: () => void;
-  onOpenStorePkg: (pkgId: string, tab: 'ext' | 'settings') => void;
+  onOpenStorePkg: (pkgId: string, tab: 'ext' | 'settings' | 'shortcuts') => void;
   onNavigate: (nav: NavKey) => void;
   onQuit: () => void;
   onSettingsSaved: (nextEnv: EnvInfo, ver?: string, nextBridge?: unknown, optCount?: number) => void;
@@ -304,6 +120,23 @@ function AdminPanelRouter(p: {
         error={panels.panelLoadErrors.mpvconf}
         loadingKey="admin.loadingMpvConf"
         onRetry={() => p.onRetryPanel('mpvconf')}
+      />
+    );
+  }
+  if (activeNav === 'shortcuts') {
+    return panels.InputConfPanelComp ? (
+      <panels.InputConfPanelComp
+        instances={p.instances}
+        activeInstance={p.activeInstance}
+        inputConfVersion={p.inputConfVersion}
+        onOpenStorePkg={p.onOpenStorePkg}
+        onOpenSettings={() => p.onNavigate('settings')}
+      />
+    ) : (
+      <LazyPanelFallback
+        error={panels.panelLoadErrors.shortcuts}
+        loadingKey="admin.loadingInputConf"
+        onRetry={() => p.onRetryPanel('shortcuts')}
       />
     );
   }
@@ -383,6 +216,7 @@ export function App() {
   const [telemetry, setTelemetry] = useState<PreviewStatus | null>(null);
   const [storeProgress, setStoreProgress] = useState<StoreProgress | null>(null);
   const [storeVersion, setStoreVersion] = useState<number>(0);
+  const [inputConfVersion, setInputConfVersion] = useState<number>(0);
   const [lastExtEvent, setLastExtEvent] = useState<ExtEventState | null>(null);
   const extEvSeqRef = useRef(0);
   const [pendingFix, setPendingFix] = useState<{ options: Record<string, string>; reason: string } | null>(
@@ -415,6 +249,7 @@ export function App() {
       onTelemetry: (payload) => setTelemetry(payload),
       onStoreProgress: (payload) => setStoreProgress(payload),
       onStoreChanged: () => setStoreVersion((v) => v + 1),
+      onInputConfUpdated: () => setInputConfVersion((v) => v + 1),
       onExtEvent: (ev) => setLastExtEvent({ ...ev, seq: ++extEvSeqRef.current }),
       onSettingsChanged: (patch) =>
         setStatus((prev) =>
@@ -562,6 +397,7 @@ export function App() {
             telemetry={telemetry}
             storeProgress={storeProgress}
             storeVersion={storeVersion}
+            inputConfVersion={inputConfVersion}
             lastExtEvent={lastExtEvent}
             pendingFix={pendingFix}
             pendingStorePkg={pendingStorePkg}
