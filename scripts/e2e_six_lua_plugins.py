@@ -227,6 +227,16 @@ def _test_smart_pause(mpv_bin, lua6_cfg, td, media, env):
         stop_proc(p_sp)
 
 
+def _wait_file_playing(ipc, label: str, width: int = 320):
+    ipc.wait_prop("video-params/w", lambda v: v == width, f"{label} video params ready")
+    ipc.wait_prop("core-idle", lambda v: v is False, f"{label} playback active")
+
+
+def _wait_auto_crop_ready(ipc, label: str):
+    _wait_file_playing(ipc, label)
+    ipc.wait_prop("user-data/mpvhub-auto-crop-state", lambda v: v == "idle", f"{label} auto-crop idle")
+
+
 def _verify_auto_crop_user_preservation(ipc, media, has_video_crop: bool, vf_by_label):
     if has_video_crop:
         # User crop preservation across start-file + restoring user prior crop.
@@ -236,7 +246,7 @@ def _verify_auto_crop_user_preservation(ipc, media, has_video_crop: bool, vf_by_
         ipc.wait_prop(
             "path", lambda v: isinstance(v, str) and "base_6s.mkv" in v, "switched file with user crop"
         )
-        ipc.wait_prop("video-params/w", lambda v: v == 320, "base_clip video params ready")
+        _wait_auto_crop_ready(ipc, "base_clip")
         ipc.assert_prop_stays(
             "video-crop", lambda v: v == "200x100+10+10", 0.25, "user video-crop preserved on start-file"
         )
@@ -245,6 +255,7 @@ def _verify_auto_crop_user_preservation(ipc, media, has_video_crop: bool, vf_by_
         ipc.wait_prop(
             "path", lambda v: isinstance(v, str) and "letterbox_15s_av.mkv" in v, "reloaded letterbox"
         )
+        _wait_auto_crop_ready(ipc, "reloaded letterbox")
         ipc.cmd("keypress", "Alt+c")
         ipc.wait_prop(
             "user-data/mpvhub-auto-crop-state",
@@ -260,6 +271,7 @@ def _verify_auto_crop_user_preservation(ipc, media, has_video_crop: bool, vf_by_
 
     # mpv 0.37-0.39 fallback: verify user vf preservation and file-switch cleanup.
     ipc.cmd("vf", "add", "@user_noop:lavfi=[null]")
+    _wait_auto_crop_ready(ipc, "letterbox with user vf")
     ipc.cmd("keypress", "Alt+c")
     ipc.wait_prop(
         "user-data/mpvhub-auto-crop-state",
@@ -271,9 +283,7 @@ def _verify_auto_crop_user_preservation(ipc, media, has_video_crop: bool, vf_by_
     assert "mpvhub_auto_crop_apply" in lbls and "user_noop" in lbls
     ipc.cmd("loadfile", media["base_clip"], "replace")
     ipc.wait_prop("path", lambda v: isinstance(v, str) and "base_6s.mkv" in v, "switched file on lavfi crop")
-    ipc.wait_prop(
-        "user-data/mpvhub-auto-crop-state", lambda v: v == "idle", "lavfi crop cleared on file switch"
-    )
+    _wait_auto_crop_ready(ipc, "base_clip after lavfi crop")
     lbls = vf_by_label()
     assert "mpvhub_auto_crop_apply" not in lbls and "user_noop" in lbls
     ipc.cmd("vf", "remove", "@user_noop")
@@ -301,8 +311,7 @@ def _test_auto_crop(mpv_bin, lua6_cfg, td, media, env):
     )
     try:
         ipc = IpcClient(sock_ac)
-        ipc.wait_prop("user-data/mpvhub-auto-crop-state", lambda v: v == "idle", "auto-crop idle")
-        ipc.wait_prop("video-params/w", lambda v: v == 320, "letterbox video params ready")
+        _wait_auto_crop_ready(ipc, "letterbox")
         has_video_crop = ipc.get_prop("option-info/video-crop") is not None
 
         def vf_by_label():
@@ -329,6 +338,7 @@ def _test_auto_crop(mpv_bin, lua6_cfg, td, media, env):
         # Unpause -> 21:9 letterbox crop detects 320x120+0+30 and cleans up @mpvhub_auto_crop_detect.
         ipc.cmd("set_property", "pause", False)
         ipc.wait_prop("pause", lambda v: v is False, "unpaused for auto-crop scan")
+        _wait_auto_crop_ready(ipc, "unpaused letterbox")
         ipc.cmd("keypress", "Alt+c")
         ipc.wait_prop(
             "user-data/mpvhub-auto-crop-state",
@@ -565,6 +575,7 @@ def _test_sleep_timer(mpv_bin, lua6_cfg, td, media, env):
         ipc.wait_prop(
             "path", lambda v: isinstance(v, str) and "short_2s_av.mkv" in v, "loaded short_2s_av.mkv"
         )
+        _wait_file_playing(ipc, "short_2s_av.mkv")
         assert ipc.get_prop("keep-open") in (False, "no")
         ipc.cmd("keypress", "Alt+Shift+t")
         ipc.wait_prop("user-data/mpvhub-sleep-timer-mode", lambda v: v == "eof", "sleep-timer eof armed")
@@ -583,12 +594,14 @@ def _test_sleep_timer(mpv_bin, lua6_cfg, td, media, env):
         ipc.wait_prop(
             "path", lambda v: isinstance(v, str) and "letterbox_15s_av.mkv" in v, "loaded letterbox"
         )
+        _wait_file_playing(ipc, "letterbox")
         ipc.cmd("keypress", "Alt+Shift+t")
         ipc.wait_prop("user-data/mpvhub-sleep-timer-mode", lambda v: v == "eof", "re-armed eof")
         ipc.cmd("loadfile", media["base_clip"], "replace")
         ipc.wait_prop(
             "path", lambda v: isinstance(v, str) and "base_6s.mkv" in v, "switched file while eof armed"
         )
+        _wait_file_playing(ipc, "base_clip")
         ipc.cmd("keypress", "Alt+x")
         ipc.wait_prop(
             "user-data/mpvhub-sleep-timer-mode", lambda v: v == "off", "cancelled eof after file switch"
