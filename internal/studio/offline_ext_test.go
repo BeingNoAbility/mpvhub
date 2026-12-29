@@ -138,7 +138,7 @@ func TestOfflineExtLifecycleSecurityAndZeroInstancePollution(t *testing.T) {
 	if _, _, ok := mpvenv.DiscoverPython3(); !ok {
 		t.Skip("python3 not available in test environment")
 	}
-	rtDir := t.TempDir()
+	rtDir := newShortRuntimeDir(t)
 	cfgDir := t.TempDir()
 
 	scriptRel := "scripts/demo_offline/server.py"
@@ -338,7 +338,7 @@ func TestOfflineExtInflightStopCancelRace(t *testing.T) {
 	if _, _, ok := mpvenv.DiscoverPython3(); !ok {
 		t.Skip("python3 not available in test environment")
 	}
-	rtDir := t.TempDir()
+	rtDir := newShortRuntimeDir(t)
 	cfgDir := t.TempDir()
 
 	// Slow script that delays 800ms before writing ready file (simulates Windows AV cold scan).

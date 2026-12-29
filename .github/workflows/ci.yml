@@ -287,27 +287,55 @@ jobs:
         continue-on-error: true
         run: |
           $ErrorActionPreference = "Continue"
-          if (-not (Get-Command mpv.exe -ErrorAction SilentlyContinue)) {
+          function Find-MpvDir {
+            $cmd = Get-Command mpv.exe -ErrorAction SilentlyContinue
+            if ($cmd -and $cmd.Source -and (Test-Path $cmd.Source)) {
+              return (Split-Path -Parent $cmd.Source)
+            }
+            foreach ($dir in @(
+              "$env:ProgramData\chocolatey\lib\mpvio.install\tools",
+              "$env:ProgramData\chocolatey\bin",
+              "$env:LOCALAPPDATA\Microsoft\WinGet\Links",
+              "$env:ProgramFiles\MPV Player",
+              "$env:LOCALAPPDATA\Programs\MPV Player"
+            )) {
+              if ($dir -and (Test-Path (Join-Path $dir "mpv.exe"))) {
+                return $dir
+              }
+            }
+            foreach ($pattern in @(
+              "$env:ProgramData\chocolatey\lib\mpvio*",
+              "$env:LOCALAPPDATA\Microsoft\WinGet\Packages",
+              "$env:ProgramFiles\MPV Player"
+            )) {
+              foreach ($root in @(Get-Item -Path $pattern -ErrorAction SilentlyContinue)) {
+                $found = Get-ChildItem -LiteralPath $root.FullName -Filter "mpv.exe" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($found) {
+                  return $found.DirectoryName
+                }
+              }
+            }
+            return $null
+          }
+
+          $mpvDir = Find-MpvDir
+          if (-not $mpvDir) {
             if (Get-Command choco -ErrorAction SilentlyContinue) {
               choco install mpvio -y --no-progress
+              $mpvDir = Find-MpvDir
             }
           }
-          if (-not (Get-Command mpv.exe -ErrorAction SilentlyContinue)) {
+          if (-not $mpvDir) {
             if (Get-Command winget -ErrorAction SilentlyContinue) {
               winget install --id shinchiro.mpv --exact --accept-source-agreements --accept-package-agreements --disable-interactivity
+              $mpvDir = Find-MpvDir
             }
           }
-          foreach ($dir in @(
-            "$env:ProgramData\chocolatey\bin",
-            "$env:LOCALAPPDATA\Microsoft\WinGet\Links",
-            "$env:ProgramFiles\MPV Player",
-            "$env:LOCALAPPDATA\Programs\MPV Player"
-          )) {
-            if (Test-Path (Join-Path $dir "mpv.exe")) {
-              Add-Content -Path $env:GITHUB_PATH -Value $dir
-              Write-Host "Added mpv directory to GITHUB_PATH: $dir"
-              break
-            }
+          if ($mpvDir) {
+            Add-Content -Path $env:GITHUB_PATH -Value $mpvDir
+            Write-Host "Added mpv directory to GITHUB_PATH: $mpvDir"
+          } else {
+            Write-Warning "mpv.exe not found after best-effort install"
           }
 
       - name: Run Windows smoke suite (discovery, cui_shim, and real mpv.exe if installed)

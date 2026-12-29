@@ -26,13 +26,12 @@ import (
 func TestStoreScriptOptsOwnershipMpvhubProtectionAndL1SecretRedaction(t *testing.T) {
 	td := t.TempDir()
 	cfgDir := filepath.Join(td, "mpv_cfg")
-	rtDir := filepath.Join(td, "rt")
+	rtDir := newShortRuntimeDir(t)
 	t.Setenv("MPVHUB_SETTINGS_PATH", filepath.Join(td, "settings.json"))
 	t.Setenv("MPVHUB_CACHE_DIR", filepath.Join(td, "cache"))
 
 	_ = os.MkdirAll(filepath.Join(cfgDir, "scripts"), 0o755)
 	_ = os.MkdirAll(filepath.Join(cfgDir, "script-opts"), 0o755)
-	_ = os.MkdirAll(rtDir, 0o700)
 
 	// Bridge config MUST NEVER be writable through handleStoreScriptOpts!
 	bridgeConf := filepath.Join(cfgDir, "script-opts", "mpvhub.conf")
@@ -170,12 +169,11 @@ options.read_options(opts, "l1_plug")
 func TestExtProxyNon200SchemaDoesNotPoisonExtSecretsAndSettingsFallback(t *testing.T) {
 	td := t.TempDir()
 	cfgDir := filepath.Join(td, "settings_cfg")
-	rtDir := filepath.Join(td, "rt")
+	rtDir := newShortRuntimeDir(t)
 	t.Setenv("MPVHUB_SETTINGS_PATH", filepath.Join(td, "settings.json"))
 	t.Setenv("MPVHUB_CACHE_DIR", filepath.Join(td, "cache"))
 
 	_ = os.MkdirAll(filepath.Join(cfgDir, "script-opts"), 0o755)
-	_ = os.MkdirAll(rtDir, 0o700)
 	if _, err := settings.SaveWithOptions(settings.Settings{
 		MpvConfigDir: cfgDir,
 		ProxyMode:    "system",
@@ -331,8 +329,7 @@ func TestCompanionPairAndLogoutPublishCompanionStatusSSE(t *testing.T) {
 	td := t.TempDir()
 	t.Setenv("MPVHUB_SETTINGS_PATH", filepath.Join(td, "settings.json"))
 	t.Setenv("MPVHUB_CACHE_DIR", filepath.Join(td, "cache"))
-	rtDir := filepath.Join(td, "rt")
-	_ = os.MkdirAll(rtDir, 0o700)
+	rtDir := newShortRuntimeDir(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -448,12 +445,11 @@ func TestCompanionPairAndLogoutPublishCompanionStatusSSE(t *testing.T) {
 func TestCompanionSessionShadersRollbackOnIPCErrorAndStalePrune(t *testing.T) {
 	td := t.TempDir()
 	cfgDir := filepath.Join(td, "mpv_cfg")
-	rtDir := filepath.Join(td, "rt")
+	rtDir := newShortRuntimeDir(t)
 	t.Setenv("MPVHUB_SETTINGS_PATH", filepath.Join(td, "settings.json"))
 	t.Setenv("MPVHUB_CACHE_DIR", filepath.Join(td, "cache"))
 
 	_ = os.MkdirAll(filepath.Join(cfgDir, "shaders"), 0o755)
-	_ = os.MkdirAll(rtDir, 0o700)
 	_ = os.WriteFile(filepath.Join(cfgDir, "shaders", "a.glsl"), []byte("// a\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(cfgDir, "shaders", "b.glsl"), []byte("// b\n"), 0o644)
 
@@ -592,8 +588,7 @@ func TestCompanionSessionShadersRollbackOnIPCErrorAndStalePrune(t *testing.T) {
 
 func TestWatchInstancesResetsPrevHashOnSSEDisconnectAndReconnect(t *testing.T) {
 	td := t.TempDir()
-	rtDir := filepath.Join(td, "rt")
-	_ = os.MkdirAll(rtDir, 0o700)
+	rtDir := newShortRuntimeDir(t)
 	t.Setenv("MPVHUB_SETTINGS_PATH", filepath.Join(td, "settings.json"))
 	t.Setenv("MPVHUB_CACHE_DIR", filepath.Join(td, "cache"))
 

@@ -340,11 +340,26 @@ def find_mpv_exe(explicit: str = "") -> str:
         r"C:\Program Files\MPV Player\mpv.exe",
         r"C:\Program Files\mpv\mpv.exe",
         r"C:\mpv\mpv.exe",
+        os.path.join(prog_data, "chocolatey", "lib", "mpvio.install", "tools", "mpv.exe"),
         os.path.join(prog_data, "chocolatey", "bin", "mpv.exe"),
     ])
     for c in cands:
         if c and os.path.isfile(c):
             return os.path.abspath(c)
+    for search_root in (
+        os.path.join(prog_data, "chocolatey", "lib"),
+        os.path.join(local_app, "Microsoft", "WinGet", "Packages"),
+    ):
+        if not search_root or not os.path.isdir(search_root):
+            continue
+        for base_dir, _, files in os.walk(search_root):
+            if search_root.lower().endswith("lib"):
+                rel_top = os.path.relpath(base_dir, search_root).split(os.sep)[0].lower()
+                if rel_top != "." and not rel_top.startswith("mpvio"):
+                    continue
+            for fn in files:
+                if fn.lower() == "mpv.exe":
+                    return os.path.abspath(os.path.join(base_dir, fn))
     return ""
 
 
@@ -436,7 +451,7 @@ def verify_check_1_fresh_appdata_discovery(mpvhub_com: str, td: str):
         env.pop("MPV_BIN", None)
         proc = subprocess.run(
             [mpvhub_com, "doctor", "--json", f"--mpv-bin={mpv_candidate}"],
-            env=env, capture_output=True, text=True, check=False,
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
         )
         assert proc.stdout.strip(), f"doctor --json produced empty output for {label}: stderr={proc.stderr!r}"
         rep = json.loads(proc.stdout)
@@ -451,7 +466,9 @@ def verify_check_1_fresh_appdata_discovery(mpvhub_com: str, td: str):
 
 def verify_check_2_mpvhub_com_embedded_webui(mpvhub_com: str):
     print("[2/5] Verifying mpvhub.com (-tags 'cui_shim embed_webui') version reports embeddedWebUI=true...")
-    out = subprocess.check_output([mpvhub_com, "version"], text=True).strip()
+    out = subprocess.check_output(
+        [mpvhub_com, "version"], text=True, encoding="utf-8", errors="replace"
+    ).strip()
     assert "embeddedWebUI=true" in out, f"Expected embeddedWebUI=true in mpvhub.com version output, got: {out!r}"
     print(f"  PASS [2/5] mpvhub.com version -> {out}")
 
@@ -469,7 +486,8 @@ def verify_checks_3_and_4_pipe_and_file_remote(
     # Install mpvhub.lua bridge via mpvhub.com init
     subprocess.run(
         [mpvhub_com, "init", f"--mpv-config-dir={cfg_dir}"],
-        check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace",
     )
     # Install file-remote and bookmarks scripts + compiled bookmarks binary into cfg_dir
     shutil.copytree(
@@ -505,7 +523,8 @@ def verify_checks_3_and_4_pipe_and_file_remote(
     p_studio = subprocess.Popen(
         [mpvhub_exe, "studio", "--no-browser", "--no-idle-exit",
          f"--mpv-config-dir={cfg_dir}", f"--runtime-dir={rt_dir}"],
-        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace",
     )
     p_mpv = None
     try:
@@ -551,7 +570,7 @@ def verify_checks_3_and_4_pipe_and_file_remote(
         # Verify ext-check passes on Windows for both extensions
         chk_raw = subprocess.check_output(
             [mpvhub_com, "ext-check", f"--runtime-dir={rt_dir}", "--json"],
-            env=env, text=True,
+            env=env, text=True, encoding="utf-8", errors="replace",
         )
         chk = json.loads(chk_raw)
         assert len(chk) == 2 and all(r["ok"] for r in chk), f"Windows ext-check failed: {json.dumps(chk, indent=2)}"
@@ -821,6 +840,12 @@ def verify_check_5_smart_pause_and_auto_crop(mpv_bin: str, root: str, td: str, l
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(errors="replace")
+            except Exception:
+                pass
     ap = argparse.ArgumentParser(description="Windows real-mpv.exe smoke test suite for mpvhub")
     ap.add_argument("--require-mpv", action="store_true", help="Fail instead of skipping checks 3-5 if mpv.exe is not found")
     ap.add_argument("--mpv-bin", default="", help="Explicit path to mpv.exe")
@@ -873,7 +898,9 @@ def main():
             print("WINDOWS SMOKE CHECKS [1/5..2/5] PASSED (real-mpv checks skipped; pass --require-mpv to enforce).")
             return
 
-        mpv_ver = subprocess.check_output([mpv_bin, "--version"], text=True).splitlines()[0]
+        mpv_ver = subprocess.check_output(
+            [mpv_bin, "--version"], text=True, encoding="utf-8", errors="replace"
+        ).splitlines()[0]
         print(f"Using real mpv.exe: {mpv_bin} ({mpv_ver})")
 
         bookmarks_exe = os.path.join(td, "mpvhub-bookmarks.exe")

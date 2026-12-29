@@ -61,9 +61,10 @@ func findExecutableInDirWindows(dir, name string) string {
 	return ""
 }
 
-// resolveCandidatesSkippingWindowsApps returns all candidate binary paths for name,
-// skipping Microsoft Store WindowsApps alias stubs on Windows so an earlier stub in PATH
-// never shadows a genuine interpreter/tool installed later in PATH.
+// resolveCandidatesSkippingWindowsApps returns all candidate binary paths for name across PATH.
+// On Windows it skips Microsoft Store WindowsApps alias stubs unless allowWindowsApps is true,
+// and on all platforms it inspects every directory in PATH so an earlier broken stub or Python 2
+// binary never shadows a genuine interpreter/tool installed later in PATH.
 func resolveCandidatesSkippingWindowsApps(name string, allowWindowsApps bool) []string {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -117,6 +118,15 @@ func resolveCandidatesSkippingWindowsApps(name string, allowWindowsApps bool) []
 		return out
 	}
 
+	for _, rawDir := range filepath.SplitList(os.Getenv("PATH")) {
+		if rawDir == "" {
+			continue
+		}
+		cand := filepath.Join(rawDir, name)
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() && st.Mode().Perm()&0o111 != 0 {
+			add(cand)
+		}
+	}
 	if p, err := exec.LookPath(name); err == nil {
 		add(p)
 	}

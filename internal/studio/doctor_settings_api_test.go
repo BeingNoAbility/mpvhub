@@ -18,11 +18,8 @@ func TestAdminDoctorRedactQueryParam(t *testing.T) {
 	tmp := t.TempDir()
 	fakeHome := filepath.Join(tmp, "Users", "alice_test_user")
 	cfgDir := filepath.Join(fakeHome, ".config", "mpv")
-	rtDir := filepath.Join(tmp, "rt")
+	rtDir := newShortRuntimeDir(t)
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(rtDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
@@ -97,9 +94,8 @@ func TestAdminSettingsExposesIdleExitCliDisabled(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			tmp := t.TempDir()
-			rtDir := filepath.Join(tmp, "rt")
+			rtDir := newShortRuntimeDir(t)
 			cfgDir := filepath.Join(tmp, "mpv")
-			_ = os.MkdirAll(rtDir, 0o700)
 			_ = os.MkdirAll(cfgDir, 0o755)
 			t.Setenv("MPVHUB_SETTINGS_PATH", filepath.Join(tmp, "settings.json"))
 			t.Setenv("MPVHUB_CACHE_DIR", filepath.Join(tmp, "cache"))

@@ -87,7 +87,7 @@ func TestOfflineAdminOnlyEndToEndProtocolAndZeroPollution(t *testing.T) {
 	}))
 	defer mockUpstream.Close()
 
-	rtDir := t.TempDir()
+	rtDir := newShortRuntimeDir(t)
 	cfgDir := t.TempDir()
 	cacheDir := t.TempDir()
 
@@ -114,7 +114,7 @@ func TestOfflineAdminOnlyEndToEndProtocolAndZeroPollution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stderrBuf bytes.Buffer
+	var stderrBuf syncBuffer
 	cmd.Stderr = &stderrBuf
 	cmd.Env = append(os.Environ(),
 		"MPVHUB_EXT_PROTOCOL="+runtimehub.ProtocolVersionV1,
@@ -450,7 +450,7 @@ func TestOfflineAdminOnlyEndToEndProtocolAndZeroPollution(t *testing.T) {
 
 func TestOfflineAdminOnlyViaEnvVarWithoutFlag(t *testing.T) {
 	binPath := buildTestUvuAnimeBinary(t)
-	rtDir := t.TempDir()
+	rtDir := newShortRuntimeDir(t)
 	cfgDir := t.TempDir()
 	readyPath := filepath.Join(rtDir, "ready-env.json")
 	if err := os.WriteFile(readyPath, nil, 0o600); err != nil {

@@ -92,8 +92,7 @@ func TestIsCompanionRouteAllowedExactMatchAndBuiltins(t *testing.T) {
 
 func TestAdminExtSaveHeaders0600NonDowngradeAndAllSiblingReload(t *testing.T) {
 	cfgDir := t.TempDir()
-	rtDir := t.TempDir()
-	_ = os.Chmod(rtDir, 0o700)
+	rtDir := newShortRuntimeDir(t)
 	_ = os.MkdirAll(filepath.Join(cfgDir, "script-opts"), 0o755)
 	confPath := filepath.Join(cfgDir, "script-opts", "demo_toml.toml")
 	// Pre-existing 0600 file on disk: MUST NEVER be downgraded to 0644 even if extension says configMode="0644" & hasSecrets=false!
@@ -276,8 +275,7 @@ func TestAdminExtSaveHeaders0600NonDowngradeAndAllSiblingReload(t *testing.T) {
 
 func TestExtEventsMultiplexerOnDemandAndRouting(t *testing.T) {
 	cfgDir := t.TempDir()
-	rtDir := t.TempDir()
-	_ = os.Chmod(rtDir, 0o700)
+	rtDir := newShortRuntimeDir(t)
 
 	started := time.Now().UnixMilli()
 	sec := runtimehub.NewID(32)
@@ -388,8 +386,7 @@ func TestExtEventsMultiplexerOnDemandAndRouting(t *testing.T) {
 
 func TestStoreShaderPresetsAndGlobalDualTrackKeybindingsAPI(t *testing.T) {
 	cfgDir := t.TempDir()
-	rtDir := t.TempDir()
-	_ = os.Chmod(rtDir, 0o700)
+	rtDir := newShortRuntimeDir(t)
 	_ = os.MkdirAll(filepath.Join(cfgDir, "shaders"), 0o755)
 	_ = os.MkdirAll(filepath.Join(cfgDir, "script-opts"), 0o755)
 	_ = os.WriteFile(filepath.Join(cfgDir, "shaders", "a.glsl"), []byte("// a\n"), 0o644)
@@ -509,10 +506,7 @@ func TestStoreShaderPresetsAndGlobalDualTrackKeybindingsAPI(t *testing.T) {
 }
 
 func TestAdminOnlyExtensionSSEEventsNeverLeakToCompanionPlane(t *testing.T) {
-	rtDir := t.TempDir()
-	if runtime.GOOS != "windows" {
-		_ = os.Chmod(rtDir, 0o700)
-	}
+	rtDir := newShortRuntimeDir(t)
 	cfgDir := t.TempDir()
 	secret := strings.Repeat("b", 64)
 	var sseHits atomic.Int32

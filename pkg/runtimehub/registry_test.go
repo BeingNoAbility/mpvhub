@@ -250,8 +250,17 @@ func TestListWindowsAggregatesMultipleConcurrentExtensionsOnSingleMpvWindow(t *t
 }
 
 func TestValidateRPCTransportAndUnixSecurityGuards(t *testing.T) {
-	rtDir := t.TempDir()
-	_ = os.Chmod(rtDir, 0o700)
+	rtDir, err := os.MkdirTemp("", "mh-rt-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(rtDir, 0o700); err != nil {
+			_ = os.RemoveAll(rtDir)
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(rtDir) })
 	validSec := runtimehub.NewID(32)
 
 	if err := runtimehub.ValidateRPCTransport(rtDir, "tcp", "127.0.0.1:43210", validSec); err != nil {

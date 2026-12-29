@@ -22,6 +22,23 @@ import (
 	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
 )
 
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 func waitReadyPayload(t *testing.T, readyPath string, timeout time.Duration) readyFilePayload {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -375,7 +392,7 @@ func TestAdminOnlySubprocessFlagAndEnvMode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var stderr bytes.Buffer
+			var stderr syncBuffer
 			cmd.Stderr = &stderr
 			if err := cmd.Start(); err != nil {
 				t.Fatalf("start failed: %v", err)

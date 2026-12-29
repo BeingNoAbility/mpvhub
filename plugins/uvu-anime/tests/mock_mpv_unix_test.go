@@ -5,6 +5,7 @@ package main_test
 import (
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -26,8 +27,18 @@ func (u *unixMockIPCListener) Close() error {
 	return u.ln.Close()
 }
 
-func mockMpvSocketAddr(_ *testing.T, dir, name string) string {
-	return filepath.Join(dir, name)
+func mockMpvSocketAddr(t *testing.T, dir, name string) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if len(p) > 90 {
+		shortDir, err := os.MkdirTemp("", "uvu-s-*")
+		if err != nil {
+			t.Fatalf("MkdirTemp socket dir: %v", err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(shortDir) })
+		return filepath.Join(shortDir, name)
+	}
+	return p
 }
 
 func listenMockMpvIPC(t *testing.T, addr string) mockIPCListener {

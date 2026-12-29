@@ -133,7 +133,17 @@ func TestSingleInstanceLockAndTOCTOUWait(t *testing.T) {
 }
 
 func TestCompanionPlanePhysicallyIsolatesAdminRoutes(t *testing.T) {
-	rtDir := t.TempDir()
+	rtDir, err := os.MkdirTemp("", "mh-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(rtDir, 0o700); err != nil {
+			_ = os.RemoveAll(rtDir)
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(rtDir) })
 	if err := os.MkdirAll(filepath.Join(rtDir, "instances"), 0o700); err != nil {
 		t.Fatal(err)
 	}

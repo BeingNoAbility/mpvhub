@@ -22,12 +22,11 @@ import (
 func TestCompanionShadersEndpointExposesLocalizedNamesAndBuiltinFallback(t *testing.T) {
 	td := t.TempDir()
 	cfgDir := filepath.Join(td, "mpv_cfg")
-	rtDir := filepath.Join(td, "rt")
+	rtDir := newShortRuntimeDir(t)
 	t.Setenv("MPVHUB_SETTINGS_PATH", filepath.Join(td, "settings.json"))
 	t.Setenv("MPVHUB_CACHE_DIR", filepath.Join(td, "cache"))
 
 	_ = os.MkdirAll(filepath.Join(cfgDir, "shaders"), 0o755)
-	_ = os.MkdirAll(rtDir, 0o700)
 
 	// Three enabled shader packages covering all three localization paths:
 	// 1. Lockfile explicitly carries Name & L10n (preferred over builtin)

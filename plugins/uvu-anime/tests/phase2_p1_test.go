@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -116,9 +117,42 @@ func waitSSEFrame(t *testing.T, ch <-chan sseFrame, desc string, pred func(sseFr
 	}
 }
 
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func newShortRuntimeDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "uvu-rt-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp runtimeDir: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			_ = os.RemoveAll(dir)
+			t.Fatalf("Chmod runtimeDir: %v", err)
+		}
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func startTestRPCServer(t *testing.T, eng *app.Engine, sockPath string) (*rpc.RPCServer, *http.Client, string) {
 	t.Helper()
-	rtDir := t.TempDir()
+	rtDir := newShortRuntimeDir(t)
 	rpcSrv, err := rpc.StartRPCServer(rpc.ServerOptions{
 		Engine:     eng,
 		RuntimeDir: rtDir,
@@ -854,7 +888,7 @@ func TestPhase2OnlineMpvConfigDirDerivationAndLuaChecks(t *testing.T) {
 
 	runOnlineSchemaCheck := func(t *testing.T, mpvCfgDir string, wantFontSize float64) {
 		t.Helper()
-		rtDir := t.TempDir()
+		rtDir := newShortRuntimeDir(t)
 		sockPath := mockMpvSocketAddr(t, rtDir, "online.sock")
 		_ = newMockMpvServer(t, sockPath, "")
 
@@ -880,7 +914,7 @@ func TestPhase2OnlineMpvConfigDirDerivationAndLuaChecks(t *testing.T) {
 			"HOME="+decoyGlobalRoot,
 		)
 		cmd.Env = env
-		var stderrBuf bytes.Buffer
+		var stderrBuf syncBuffer
 		cmd.Stderr = &stderrBuf
 		if err := cmd.Start(); err != nil {
 			t.Fatalf("start online uvu-anime: %v", err)

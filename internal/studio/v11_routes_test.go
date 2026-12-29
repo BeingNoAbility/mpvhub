@@ -26,13 +26,12 @@ func TestV11LocaleLiveScriptOptsAndKeybindingsAPI(t *testing.T) {
 
 	td := t.TempDir()
 	cfgDir := filepath.Join(td, "mpv_cfg")
-	rtDir := filepath.Join(td, "rt")
+	rtDir := newShortRuntimeDir(t)
 	t.Setenv("MPVHUB_SETTINGS_PATH", filepath.Join(td, "settings.json"))
 	t.Setenv("MPVHUB_CACHE_DIR", filepath.Join(td, "cache"))
 
 	_ = os.MkdirAll(filepath.Join(cfgDir, "scripts"), 0o755)
 	_ = os.MkdirAll(filepath.Join(cfgDir, "script-opts"), 0o755)
-	_ = os.MkdirAll(rtDir, 0o700)
 
 	demoLua := `
 local mp = require 'mp'

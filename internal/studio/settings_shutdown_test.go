@@ -48,10 +48,7 @@ func TestSettingsAndGracefulShutdownRoutes(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	rtDir := filepath.Join(tmp, "rt")
-	if err := os.MkdirAll(rtDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	rtDir := newShortRuntimeDir(t)
 	srv, tok, err := StartForTest(ctx, Options{
 		RuntimeDir:   rtDir,
 		MpvConfigDir: filepath.Join(tmp, "mpv"),
@@ -231,11 +228,8 @@ func TestPhase1UIPrefsCompanionDefaultsLocaleVanishedMpvAndRevokeAllSSE(t *testi
 	t.Setenv("MPVHUB_CACHE_DIR", filepath.Join(tmp, "cache"))
 
 	cfgDir := filepath.Join(tmp, "mpv")
-	rtDir := filepath.Join(tmp, "rt")
+	rtDir := newShortRuntimeDir(t)
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(rtDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 

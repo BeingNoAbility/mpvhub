@@ -15,17 +15,30 @@ import (
 	"github.com/BeingNoAbility/mpvhub/pkg/registry"
 )
 
+func newShortRuntimeDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "mh-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp runtimeDir: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			_ = os.RemoveAll(dir)
+			t.Fatalf("Chmod runtimeDir: %v", err)
+		}
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func TestMpvConfStageAndCommitPreservesConditionalShadersAndRemovesGlobalOption(t *testing.T) {
 	tmp := t.TempDir()
 	cfgDir := filepath.Join(tmp, "mpv")
-	rtDir := filepath.Join(tmp, "rt")
+	rtDir := newShortRuntimeDir(t)
 	t.Setenv("MPVHUB_SETTINGS_PATH", filepath.Join(tmp, "settings.json"))
 	t.Setenv("MPVHUB_CACHE_DIR", filepath.Join(tmp, "cache"))
 
 	if err := os.MkdirAll(filepath.Join(cfgDir, "shaders"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(rtDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
@@ -220,11 +233,10 @@ func TestMpvConfStageAndCommitPreservesConditionalShadersAndRemovesGlobalOption(
 func TestAdminDoctorHonorsRequestLocale(t *testing.T) {
 	tmp := t.TempDir()
 	cfgDir := filepath.Join(tmp, "mpv")
-	rtDir := filepath.Join(tmp, "rt")
+	rtDir := newShortRuntimeDir(t)
 	t.Setenv("MPVHUB_SETTINGS_PATH", filepath.Join(tmp, "settings.json"))
 	t.Setenv("MPVHUB_CACHE_DIR", filepath.Join(tmp, "cache"))
 	_ = os.MkdirAll(cfgDir, 0o755)
-	_ = os.MkdirAll(rtDir, 0o700)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
