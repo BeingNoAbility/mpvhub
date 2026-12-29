@@ -145,6 +145,7 @@ function AdminPanelRouter(p: {
       <panels.StorePanelComp
         storeProgress={p.storeProgress}
         storeVersion={p.storeVersion}
+        mpvVersion={p.status?.capabilities?.version}
         instances={p.instances}
         activeInstance={p.activeInstance}
         lastExtEvent={p.lastExtEvent}

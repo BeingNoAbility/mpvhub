@@ -549,3 +549,68 @@ func TestCatalogDefaultsAndConflictPrecedence(t *testing.T) {
 		t.Fatalf("expected post-anchor user SPACE at line 12 to win: %+v", conflicts[1])
 	}
 }
+
+func TestCapabilityFilteredCatalogAndBuiltInBindings(t *testing.T) {
+	hasContextMenuAlt := func(cat []inputconf.CatalogAction) bool {
+		for _, a := range cat {
+			if a.ID != "mbtn-right" {
+				continue
+			}
+			for _, alt := range a.AltCommands {
+				if alt.Command == "script-binding select/context-menu" {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	// nil opts preserves backward-compatible modern catalog & defaults.
+	if !hasContextMenuAlt(inputconf.ActionCatalogForOptions(nil)) {
+		t.Fatal("nil opts ActionCatalogForOptions must include select/context-menu")
+	}
+	if got := inputconf.DefaultBuiltInBindingsForOptions(nil)["mbtn_right"].Command; got != "script-binding select/context-menu" {
+		t.Fatalf("nil opts MBTN_RIGHT default = %q, want script-binding select/context-menu", got)
+	}
+
+	// mpv 0.37 option map (no load-context-menu): MBTN_RIGHT -> cycle pause, omit context-menu variant.
+	opts037 := map[string]bool{
+		"load-stats-overlay": true,
+		"load-osd-console":   true,
+	}
+	if hasContextMenuAlt(inputconf.ActionCatalogForOptions(opts037)) {
+		t.Fatal("0.37 ActionCatalogForOptions must omit script-binding select/context-menu")
+	}
+	defs037 := inputconf.DefaultBuiltInBindingsForOptions(opts037)
+	if defs037["mbtn_right"].Command != "cycle pause" {
+		t.Fatalf("0.37 MBTN_RIGHT default = %q, want cycle pause", defs037["mbtn_right"].Command)
+	}
+	if defs037["i"].Command != "script-binding stats/display-stats" || defs037["`"].Command != "script-binding console/enable" {
+		t.Fatalf("0.37 stats/console defaults unexpectedly missing: i=%+v `=%+v", defs037["i"], defs037["`"])
+	}
+
+	// mpv 0.42 option map (with load-context-menu): MBTN_RIGHT -> script-binding select/context-menu, catalog includes it.
+	opts042 := map[string]bool{
+		"load-stats-overlay": true,
+		"load-console":       true,
+		"load-select":        true,
+		"load-positioning":   true,
+		"load-context-menu":  true,
+	}
+	if !hasContextMenuAlt(inputconf.ActionCatalogForOptions(opts042)) {
+		t.Fatal("0.42 ActionCatalogForOptions must include script-binding select/context-menu")
+	}
+	defs042 := inputconf.DefaultBuiltInBindingsForOptions(opts042)
+	if defs042["mbtn_right"].Command != "script-binding select/context-menu" {
+		t.Fatalf("0.42 MBTN_RIGHT default = %q, want script-binding select/context-menu", defs042["mbtn_right"].Command)
+	}
+
+	// Stripped build without stats/console omits those dead built-in script bindings.
+	defsStripped := inputconf.DefaultBuiltInBindingsForOptions(map[string]bool{"vo": true})
+	if _, ok := defsStripped["i"]; ok {
+		t.Fatal("stripped build without load-stats-overlay should omit i stats default")
+	}
+	if _, ok := defsStripped["`"]; ok {
+		t.Fatal("stripped build without load-console/load-osd-console should omit ` console default")
+	}
+}

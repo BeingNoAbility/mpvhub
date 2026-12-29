@@ -175,13 +175,54 @@ type installResolver struct {
 	visited             map[string]bool
 }
 
-func (r *installResolver) checkHostVersionFloors(pkg PackageManifest) error {
-	if pkg.MinMpvVersion != "" && r.pc.MpvVersion != "" {
-		if loose, ok := ExtractLooseSemVer(r.pc.MpvVersion); ok {
-			if cmp, cerr := CompareSemVer(loose, pkg.MinMpvVersion); cerr == nil && cmp < 0 {
-				return fmt.Errorf("package %s requires mpv >=%s (found %s)", pkg.ID, pkg.MinMpvVersion, r.pc.MpvVersion)
+func belowMpvVersionFloor(pkg PackageManifest, hostMpvVersion string) bool {
+	if pkg.MinMpvVersion == "" || hostMpvVersion == "" {
+		return false
+	}
+	loose, ok := ExtractLooseSemVer(hostMpvVersion)
+	if !ok {
+		return false
+	}
+	cmp, cerr := CompareSemVer(loose, pkg.MinMpvVersion)
+	return cerr == nil && cmp < 0
+}
+
+func filterIncompatibleRecipePackages(
+	explicitIDs, recipePkgs []string,
+	byID map[string]PackageManifest,
+	pc PlanContext,
+	plan *ChangePlan,
+) []string {
+	if len(recipePkgs) == 0 || strings.TrimSpace(pc.MpvVersion) == "" {
+		return recipePkgs
+	}
+	explicitSet := make(map[string]bool, len(explicitIDs))
+	for _, raw := range explicitIDs {
+		if dc, err := ParseDepConstraint(raw, false); err == nil {
+			explicitSet[dc.PackageID] = true
+		}
+	}
+	kept := make([]string, 0, len(recipePkgs))
+	for _, raw := range recipePkgs {
+		if dc, err := ParseDepConstraint(raw, false); err == nil && !explicitSet[dc.PackageID] {
+			if pkg, ok := byID[dc.PackageID]; ok && belowMpvVersionFloor(pkg, pc.MpvVersion) {
+				plan.Warnings = append(plan.Warnings, fmt.Sprintf(
+					"Skipped %s: requires mpv >= %s (current: %s)",
+					pkg.ID, pkg.MinMpvVersion, pc.MpvVersion,
+				))
+				delete(plan.ShaderPresets, pkg.ID)
+				delete(plan.ScriptOptsDefaults, pkg.ID)
+				continue
 			}
 		}
+		kept = append(kept, raw)
+	}
+	return kept
+}
+
+func (r *installResolver) checkHostVersionFloors(pkg PackageManifest) error {
+	if belowMpvVersionFloor(pkg, r.pc.MpvVersion) {
+		return fmt.Errorf("package %s requires mpv >=%s (found %s)", pkg.ID, pkg.MinMpvVersion, r.pc.MpvVersion)
 	}
 	if pkg.MinMpvhubVersion != "" && r.pc.MpvhubVersion != "" {
 		if loose, ok := ExtractLooseSemVer(r.pc.MpvhubVersion); ok {
@@ -509,10 +550,13 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 	if err != nil {
 		return plan, err
 	}
-	targetIDs := append(append([]string(nil), pkgIDs...), recipePkgs...)
-	if len(targetIDs) == 0 && len(plan.ManagedOptions) == 0 {
+	if len(pkgIDs) == 0 && len(recipePkgs) == 0 && len(plan.ManagedOptions) == 0 {
 		return plan, errors.New("no packages or recipe specified")
 	}
+	if recipe != nil {
+		recipePkgs = filterIncompatibleRecipePackages(pkgIDs, recipePkgs, byID, pc, &plan)
+	}
+	targetIDs := append(append([]string(nil), pkgIDs...), recipePkgs...)
 
 	lockKeys := sortedLockKeys(lock)
 	targetSlots, enabledSlots := buildSlotProviders(targetIDs, byID, lock, lockKeys)

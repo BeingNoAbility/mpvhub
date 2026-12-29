@@ -357,6 +357,87 @@ jobs:
           name: mpvhub-and-plugins-binaries
           path: dist/binaries/
 
+  mpv-floor-compat:
+    name: Floor Compat (mpv 0.37 on Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: webui/package-lock.json
+
+      - name: Install mpv 0.37, ffmpeg, zip, python3-yaml, and python3-jsonschema
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mpv ffmpeg zip python3-yaml python3-jsonschema
+          mpv_ver_all="$(mpv --version)"
+          mpv_ver="${mpv_ver_all%%$'\n'*}"
+          echo "$mpv_ver"
+          if ! [[ "$mpv_ver" =~ mpv[[:space:]]+(v)?0\.37(\.|-|$|[[:space:]]) ]]; then
+            echo "ERROR: expected mpv 0.37.x on ubuntu-24.04 floor runner, got: $mpv_ver" >&2
+            exit 1
+          fi
+
+      - name: Build Preact WebUI
+        working-directory: webui
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+
+      - name: Verify MuJS real mpv 0.37 runtime load
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          js_files=(plugins/*/scripts/**/*.js)
+          if (( ${#js_files[@]} == 0 )); then
+            echo "ERROR: no MuJS plugin scripts found under plugins/*/scripts/**/*.js" >&2
+            exit 1
+          fi
+          for js_file in "${js_files[@]}"; do
+            [[ -f "$js_file" ]] || continue
+            script_name="$(basename "$js_file" .js)"
+            if [[ "$script_name" == "main" ]]; then
+              script_name="$(basename "$(dirname "$js_file")")"
+            fi
+            js_out="$(mpv --no-config --vo=null --ao=null --idle=no --no-osc --load-scripts=no \
+              --script="$js_file" \
+              --msg-level="all=no,${script_name}=error" \
+              "av://lavfi:color=c=black:s=64x64:d=0.1" 2>&1)"
+            if [[ -n "$js_out" ]]; then
+              echo "ERROR: mpv 0.37 MuJS runtime error while loading $js_file:" >&2
+              echo "$js_out" >&2
+              exit 1
+            fi
+          done
+          echo "OK: real mpv 0.37 MuJS load passed (${#js_files[@]} script(s))"
+
+      - name: Run targeted Go real-mpv 0.37 tests
+        run: |
+          set -euo pipefail
+          go test -count=1 ./pkg/inputconf/... ./pkg/mpvenv/... ./pkg/mpvconf/... ./pkg/registry/... ./internal/studio/...
+
+      - name: Run real-mpv 0.37 integration & 12-plugin E2E suites (embedded WebUI)
+        run: |
+          set -euo pipefail
+          TMP_HUB="$(mktemp /tmp/mpvhub-floor-XXXXXX)"
+          trap 'rm -f "$TMP_HUB"' EXIT
+          CGO_ENABLED=0 go build -tags embed_webui -o "$TMP_HUB" ./cmd/mpvhub
+          MPVHUB_BIN="$TMP_HUB" python3 scripts/test-mpv-integration.py
+          MPVHUB_BIN="$TMP_HUB" python3 scripts/test-v1-plugins-e2e.py
+
   webui-e2e:
     name: WebUI Playwright E2E & WCAG 2.1 AA Accessibility
     runs-on: ubuntu-latest

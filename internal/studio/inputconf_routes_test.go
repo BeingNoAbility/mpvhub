@@ -82,11 +82,36 @@ func (f *fakeMpvIPCServer) hasCmd(t *testing.T, args ...string) bool {
 	return false
 }
 
+func (f *fakeMpvIPCServer) hasExactCmd(t *testing.T, args ...string) bool {
+	t.Helper()
+	for _, cmd := range f.commands(t) {
+		if len(cmd) != len(args) {
+			continue
+		}
+		ok := true
+		for i, want := range args {
+			if got, _ := cmd[i].(string); got != want {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
 func startFakeMpvIPC(t *testing.T, tag, inputConfVal string, bindings []LiveBindingEntry) *fakeMpvIPCServer {
+	t.Helper()
+	return startFakeMpvIPCWithMode(t, tag, inputConfVal, bindings, false)
+}
+
+func startFakeMpvIPCWithMode(t *testing.T, tag, inputConfVal string, bindings []LiveBindingEntry, rejectThreeArgKeybind bool) *fakeMpvIPCServer {
 	t.Helper()
 	bindJSON, _ := json.Marshal(bindings)
 	if runtime.GOOS == "windows" {
-		return startFakeMpvIPCWindows(t, tag, inputConfVal, string(bindJSON))
+		return startFakeMpvIPCWindows(t, tag, inputConfVal, string(bindJSON), rejectThreeArgKeybind)
 	}
 	sockPath := filepath.Join(newShortRuntimeDir(t), tag+".sock")
 	ln, err := net.Listen("unix", sockPath)
@@ -126,6 +151,8 @@ func startFakeMpvIPC(t *testing.T, tag, inputConfVal string, bindings []LiveBind
 						}
 					} else if op == "expand-path" && len(req.Command) >= 2 {
 						resp["data"] = req.Command[1]
+					} else if op == "keybind" && rejectThreeArgKeybind && len(req.Command) > 3 {
+						resp["error"] = "invalid parameter"
 					}
 					raw, _ := json.Marshal(resp)
 					_, _ = c.Write(append(raw, '\n'))
@@ -136,12 +163,12 @@ func startFakeMpvIPC(t *testing.T, tag, inputConfVal string, bindings []LiveBind
 	return srv
 }
 
-func startFakeMpvIPCWindows(t *testing.T, tag, inputConfVal, bindJSON string) *fakeMpvIPCServer {
+func startFakeMpvIPCWindows(t *testing.T, tag, inputConfVal, bindJSON string, rejectThreeArgKeybind bool) *fakeMpvIPCServer {
 	t.Helper()
 	td := t.TempDir()
 	pipeName := fmt.Sprintf("mpvhub-ic-%s-%d-%d", tag, os.Getpid(), time.Now().UnixNano())
 	logPath, cfgPath, scriptPath := filepath.Join(td, "cmds.jsonl"), filepath.Join(td, "cfg.json"), filepath.Join(td, "ipc.ps1")
-	cfgBytes, _ := json.Marshal(map[string]string{"pipeName": pipeName, "logPath": logPath, "inputConf": inputConfVal, "bindings": bindJSON})
+	cfgBytes, _ := json.Marshal(map[string]any{"pipeName": pipeName, "logPath": logPath, "inputConf": inputConfVal, "bindings": bindJSON, "rejectThreeArgKeybind": rejectThreeArgKeybind})
 	_ = os.WriteFile(cfgPath, cfgBytes, 0o600)
 	psCode := `$ErrorActionPreference = 'SilentlyContinue'
 $cfg = Get-Content -Raw -Encoding UTF8 -Path $args[0] | ConvertFrom-Json; $bindingsObj = $cfg.bindings | ConvertFrom-Json
@@ -160,6 +187,7 @@ while ($true) {
       elseif ([string]$req.command[1] -eq 'input-bindings') { $resp['data'] = @($bindingsObj) }
       else { $resp['error'] = 'property unavailable' }
     } elseif ([string]$req.command[0] -eq 'expand-path') { $resp['data'] = [string]$req.command[1] }
+    elseif ([string]$req.command[0] -eq 'keybind' -and $cfg.rejectThreeArgKeybind -and $req.command.Count -gt 3) { $resp['error'] = 'invalid parameter' }
     $sw.WriteLine(($resp | ConvertTo-Json -Compress -Depth 6)); $sw.Flush()
   }
   $p.Dispose()
@@ -642,5 +670,147 @@ func TestMpvConfLanguagePresetsAndInvalidLangList400(t *testing.T) {
 	}
 	if sc, body := doStudioJSON(t, client, http.MethodPost, base+"/api/admin/mpvconf/stage", csrf, map[string]any{"globalOptions": map[string]string{"alang": "", "slang": "   "}}); sc != http.StatusOK || strings.Contains(string(body), "slang=") {
 		t.Fatalf("reset preset stage failed: %d %s", sc, body)
+	}
+}
+
+func TestInputConfKeybindTwoArgFallback037AndThreeArg040(t *testing.T) {
+	cfgDir, rtDir := filepath.Join(t.TempDir(), "mpv"), newShortRuntimeDir(t)
+	_ = os.MkdirAll(cfgDir, 0o755)
+	_ = os.WriteFile(filepath.Join(cfgDir, "input.conf"), []byte("SPACE cycle pause\n"), 0o644)
+
+	ipc040 := startFakeMpvIPCWithMode(t, "mpv040", "", nil, false)
+	ipc037 := startFakeMpvIPCWithMode(t, "mpv037", "", nil, true)
+
+	pid040 := os.Getpid()
+	if _, err := runtimehub.Register(rtDir, runtimehub.InstanceRecord{
+		InstanceID: "mpv-040", Role: "mpv", PID: pid040, MpvPID: pid040, MpvSocket: ipc040.sockPath, MpvConfigDir: cfgDir,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	helperCmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 30")
+	if runtime.GOOS != "windows" {
+		helperCmd = exec.Command("sleep", "30")
+	}
+	if err := helperCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if helperCmd.Process != nil {
+			_ = helperCmd.Process.Kill()
+		}
+		_ = helperCmd.Wait()
+	})
+	pid037 := helperCmd.Process.Pid
+	if _, err := runtimehub.Register(rtDir, runtimehub.InstanceRecord{
+		InstanceID: "mpv-037", Role: "mpv", PID: pid037, MpvPID: pid037, MpvSocket: ipc037.sockPath, MpvConfigDir: cfgDir,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	origDryRun := dryRunInputConfDiffFn
+	dryRunInputConfDiffFn = func(_ context.Context, _, _, _ string) (mpvenv.DryRunResult, error) {
+		return mpvenv.DryRunResult{OK: true}, nil
+	}
+	t.Cleanup(func() { dryRunInputConfDiffFn = origDryRun })
+
+	base, client, csrf := newInputConfTestServer(t, cfgDir, rtDir, "")
+	win040, win037 := fmt.Sprintf("mpv-%d", pid040), fmt.Sprintf("mpv-%d", pid037)
+
+	// 1. Empty comment -> MUST send 2-arg ["keybind", key, cmd] to BOTH 0.40+ and 0.37-0.39 servers.
+	ipc040.clearCommands()
+	ipc037.clearCommands()
+	code, raw := doStudioJSON(t, client, http.MethodPost, base+"/api/admin/inputconf/commit", csrf, map[string]any{
+		"edits": []inputconf.BindingEdit{{Op: "upsert", LineNo: 0, Key: "F6", Command: "show-text plain"}},
+	})
+	var resp1 struct {
+		LiveAppliedWindows []string `json:"liveAppliedWindows"`
+	}
+	_ = json.Unmarshal(raw, &resp1)
+	if code != http.StatusOK || len(resp1.LiveAppliedWindows) != 2 {
+		t.Fatalf("empty-comment commit failed (%d): %s", code, raw)
+	}
+	if !ipc040.hasExactCmd(t, "keybind", "F6", "show-text plain") || ipc040.hasExactCmd(t, "keybind", "F6", "show-text plain", "") {
+		t.Fatalf("0.40+ server should receive exact 2-arg keybind when comment is empty, got %+v", ipc040.commands(t))
+	}
+	if !ipc037.hasExactCmd(t, "keybind", "F6", "show-text plain") || ipc037.hasExactCmd(t, "keybind", "F6", "show-text plain", "") {
+		t.Fatalf("0.37 server should receive exact 2-arg keybind when comment is empty, got %+v", ipc037.commands(t))
+	}
+
+	// 2. Non-empty comment -> 0.40+ accepts 3-arg directly; 0.37 rejects 3-arg and succeeds via 2-arg fallback!
+	ipc040.clearCommands()
+	ipc037.clearCommands()
+	code, raw = doStudioJSON(t, client, http.MethodPost, base+"/api/admin/inputconf/commit", csrf, map[string]any{
+		"edits": []inputconf.BindingEdit{{Op: "upsert", LineNo: 0, Key: "F7", Command: "show-text noted", Comment: "My Note"}},
+	})
+	var resp2 struct {
+		LiveAppliedWindows []string `json:"liveAppliedWindows"`
+	}
+	_ = json.Unmarshal(raw, &resp2)
+	if code != http.StatusOK || len(resp2.LiveAppliedWindows) != 2 {
+		t.Fatalf("commented commit should succeed on BOTH 0.40+ and 0.37-0.39 windows (%d): %s (want %s and %s)", code, raw, win040, win037)
+	}
+	if !ipc040.hasExactCmd(t, "keybind", "F7", "show-text noted", "My Note") || ipc040.hasExactCmd(t, "keybind", "F7", "show-text noted") {
+		t.Fatalf("0.40+ server should accept 3-arg keybind without 2-arg fallback, got %+v", ipc040.commands(t))
+	}
+	if !ipc037.hasExactCmd(t, "keybind", "F7", "show-text noted", "My Note") || !ipc037.hasExactCmd(t, "keybind", "F7", "show-text noted") {
+		t.Fatalf("0.37 server should try 3-arg then fall back to 2-arg keybind, got %+v", ipc037.commands(t))
+	}
+}
+
+func TestInputConfCapabilityFiltering037And042(t *testing.T) {
+	caps037 := &mpvenv.Capabilities{
+		Version: "0.37.0",
+		Options: map[string]mpvenv.OptionSpec{
+			"load-stats-overlay": {Name: "load-stats-overlay", Type: "flag"},
+			"load-osd-console":   {Name: "load-osd-console", Type: "flag"},
+		},
+	}
+	caps042 := &mpvenv.Capabilities{
+		Version: "0.42.0",
+		Options: map[string]mpvenv.OptionSpec{
+			"load-stats-overlay": {Name: "load-stats-overlay", Type: "flag"},
+			"load-console":       {Name: "load-console", Type: "flag"},
+			"load-select":        {Name: "load-select", Type: "flag"},
+			"load-positioning":   {Name: "load-positioning", Type: "flag"},
+			"load-context-menu":  {Name: "load-context-menu", Type: "flag"},
+		},
+	}
+
+	for label, c := range map[string]*mpvenv.Capabilities{"nil": nil, "0.37": caps037} {
+		tgs := buildPluginBindingTargets(registry.Lockfile{}, c)
+		if len(tgs) != 4 {
+			t.Fatalf("%s caps: expected 4 targets (mpvhub-open + stats + console), got %d: %+v", label, len(tgs), tgs)
+		}
+		for _, tg := range tgs {
+			if strings.Contains(tg.Command, "select/") || strings.Contains(tg.Command, "positioning/") {
+				t.Fatalf("%s caps must exclude select/* and positioning/* target: %+v", label, tg)
+			}
+		}
+	}
+	if tgs42 := buildPluginBindingTargets(registry.Lockfile{}, caps042); len(tgs42) != 7 {
+		t.Fatalf("0.42 caps: expected 7 targets, got %d: %+v", len(tgs42), tgs42)
+	}
+
+	doc := inputconf.ParseDocument([]byte("MBTN_RIGHT ignore\n"))
+	findMbtnDefault := func(c *mpvenv.Capabilities) string {
+		for _, cf := range buildInputConfConflicts(doc, nil, nil, HostBridgeBinding{}, c) {
+			if cf.NormKey == "mbtn_right" {
+				for _, src := range cf.Sources {
+					if src.Source == "mpv-default" {
+						return src.Command
+					}
+				}
+			}
+		}
+		return ""
+	}
+	if got := findMbtnDefault(caps037); got != "cycle pause" {
+		t.Fatalf("0.37 MBTN_RIGHT default = %q, want cycle pause", got)
+	}
+	if got := findMbtnDefault(nil); got != "cycle pause" {
+		t.Fatalf("nil-caps MBTN_RIGHT default = %q, want cycle pause", got)
+	}
+	if got := findMbtnDefault(caps042); got != "script-binding select/context-menu" {
+		t.Fatalf("0.42 MBTN_RIGHT default = %q, want script-binding select/context-menu", got)
 	}
 }

@@ -1,13 +1,16 @@
--- mpvhub/auto-crop — Pure Lua L2 automatic black-bar detector & lossless cropper for mpv >= 0.37.
+-- mpvhub/auto-crop — Pure Lua L2 automatic black-bar detector & cropper for mpv >= 0.37.
 -- Uses a temporary named lavfi cropdetect filter (@mpvhub_auto_crop_detect), samples the union
 -- bounding box across frames, removes the filter immediately after scanning (zero lingering overhead,
--- never clobbers user vf chains), and applies lossless VO-level `video-crop`.
+-- never clobbers user vf chains), and applies lossless VO-level `video-crop` on mpv >= 0.40 with an
+-- automatic `@mpvhub_auto_crop_apply:lavfi=[crop=...]` fallback on mpv 0.37-0.39.
 
 local mp = require 'mp'
 local options = require 'mp.options'
 
 local DETECT_LABEL = "mpvhub_auto_crop_detect"
+local APPLY_LABEL = "mpvhub_auto_crop_apply"
 local SAMPLE_INTERVAL_SEC = 0.15
+local HAS_VIDEO_CROP = mp.get_property_native("option-info/video-crop") ~= nil
 
 local opts = {
     auto_detect = false,
@@ -129,20 +132,20 @@ local function clamp(val, lo, hi)
     return val
 end
 
-local function has_detect_filter()
+local function has_vf_label(label)
     local vf = mp.get_property_native("vf")
     if type(vf) ~= "table" then return false end
     for _, entry in ipairs(vf) do
-        if type(entry) == "table" and entry.label == DETECT_LABEL then
+        if type(entry) == "table" and entry.label == label then
             return true
         end
     end
     return false
 end
 
-local function remove_detect_filter()
-    if has_detect_filter() then
-        mp.commandv("vf", "remove", "@" .. DETECT_LABEL)
+local function remove_vf_label(label)
+    if has_vf_label(label) then
+        pcall(mp.commandv, "vf", "remove", "@" .. label)
     end
 end
 
@@ -152,6 +155,27 @@ local function is_zero_copy_hwdec(cur)
     if low == "" or low == "no" then return false end
     if low:sub(-5) == "-copy" then return false end
     return true
+end
+
+-- lavfi filters (cropdetect and 0.37-0.39 crop fallback) run on CPU and receive 0 frames under
+-- zero-copy hwdec (e.g. hwdec=auto-safe / d3d11va). Temporarily swap to auto-copy and restore cleanly.
+local function ensure_copy_hwdec()
+    if state.temp_hwdec_swapped or not is_zero_copy_hwdec(mp.get_property("hwdec-current", "")) then
+        return false
+    end
+    local orig_hwdec = mp.get_property("hwdec")
+    if type(orig_hwdec) ~= "string" or orig_hwdec == "" or orig_hwdec == "auto-copy" then
+        return false
+    end
+    state.saved_hwdec = orig_hwdec
+    state.temp_hwdec_swapped = true
+    local call_ok, set_ok = pcall(mp.set_property, "hwdec", "auto-copy")
+    if call_ok and set_ok then
+        return true
+    end
+    state.temp_hwdec_swapped = false
+    state.saved_hwdec = nil
+    return false
 end
 
 local function restore_temp_hwdec()
@@ -191,8 +215,55 @@ local function is_crop_currently_active()
     if state.status ~= "cropped" or state.applied_crop == "" then
         return false
     end
-    local cur = mp.get_property("video-crop", "")
-    return cur == state.applied_crop
+    if HAS_VIDEO_CROP then
+        return mp.get_property("video-crop", "") == state.applied_crop
+    end
+    return has_vf_label(APPLY_LABEL)
+end
+
+local function clear_crop(clear_user_crop)
+    local had_crop = false
+    if HAS_VIDEO_CROP then
+        local cur = mp.get_property("video-crop", "") or ""
+        if cur ~= "" then
+            if state.applied_crop ~= "" and cur == state.applied_crop then
+                pcall(mp.set_property, "video-crop", state.previous_crop or "")
+                had_crop = true
+            elseif clear_user_crop then
+                pcall(mp.set_property, "video-crop", "")
+                had_crop = true
+            end
+        end
+    elseif has_vf_label(APPLY_LABEL) then
+        remove_vf_label(APPLY_LABEL)
+        had_crop = true
+    end
+    state.applied_crop = ""
+    state.previous_crop = ""
+    return had_crop
+end
+
+local function apply_crop(w, h, x1, y1, geom)
+    if HAS_VIDEO_CROP then
+        local prior_crop = mp.get_property("video-crop", "") or ""
+        local call_ok, set_ok = pcall(mp.set_property, "video-crop", geom)
+        if not (call_ok and set_ok) then
+            return false
+        end
+        state.previous_crop = prior_crop
+        return true
+    end
+    ensure_copy_hwdec()
+    remove_vf_label(APPLY_LABEL)
+    local spec = string.format("@%s:lavfi=[crop=%d:%d:%d:%d]", APPLY_LABEL, w, h, x1, y1)
+    local call_ok, vf_ok = pcall(mp.commandv, "vf", "add", spec)
+    if not (call_ok and vf_ok) or not has_vf_label(APPLY_LABEL) then
+        remove_vf_label(APPLY_LABEL)
+        restore_temp_hwdec()
+        return false
+    end
+    state.previous_crop = ""
+    return true
 end
 
 local function align_even(val, step, round_up)
@@ -206,10 +277,22 @@ end
 local function finish_scan(cancelled)
     local still_zero_copy = is_zero_copy_hwdec(mp.get_property("hwdec-current", ""))
     stop_timers()
-    remove_detect_filter()
-    restore_temp_hwdec()
+    remove_vf_label(DETECT_LABEL)
+    if HAS_VIDEO_CROP then
+        restore_temp_hwdec()
+    end
+
+    local function abort_scan(msg_key, dur)
+        restore_temp_hwdec()
+        state.status = "idle"
+        publish_state()
+        if not state.silent_scan and msg_key then
+            osd_colored(tr(msg_key), dur or 2.0)
+        end
+    end
 
     if cancelled then
+        restore_temp_hwdec()
         state.status = is_crop_currently_active() and "cropped" or "idle"
         publish_state()
         if not state.silent_scan then
@@ -221,14 +304,10 @@ local function finish_scan(cancelled)
     local src_w = state.src_w
     local src_h = state.src_h
     if state.sample_count == 0 or not state.union_x1 or src_w <= 0 or src_h <= 0 then
-        state.status = "idle"
-        publish_state()
-        if not state.silent_scan then
-            if state.sample_count == 0 and still_zero_copy then
-                osd_colored(tr("hwdec_zero_copy"), 2.8)
-            else
-                osd_colored(tr("no_bars"), 2.0)
-            end
+        if state.sample_count == 0 and still_zero_copy then
+            abort_scan("hwdec_zero_copy", 2.8)
+        else
+            abort_scan("no_bars", 2.0)
         end
         return
     end
@@ -246,11 +325,7 @@ local function finish_scan(cancelled)
     local h = math.min(src_h - y1, align_even(y2 - y1, step, true))
 
     if w <= 0 or h <= 0 or x1 + w > src_w or y1 + h > src_h then
-        state.status = "idle"
-        publish_state()
-        if not state.silent_scan then
-            osd_colored(tr("no_bars"), 2.0)
-        end
+        abort_scan("no_bars", 2.0)
         return
     end
 
@@ -261,36 +336,21 @@ local function finish_scan(cancelled)
     local max_pct = clamp(tonumber(opts.max_crop_percent) or 40, 10, 75)
 
     if max_cut < min_pct then
-        state.status = "idle"
-        publish_state()
-        if not state.silent_scan then
-            osd_colored(tr("no_bars"), 2.0)
-        end
+        abort_scan("no_bars", 2.0)
         return
     end
 
     if cut_w_pct > max_pct or cut_h_pct > max_pct then
-        state.status = "idle"
-        publish_state()
-        if not state.silent_scan then
-            osd_colored(tr("unsafe_crop"), 2.5)
-        end
+        abort_scan("unsafe_crop", 2.5)
         return
     end
 
     local geom = string.format("%dx%d+%d+%d", w, h, x1, y1)
-    local prior_crop = mp.get_property("video-crop", "") or ""
-    local call_ok, set_ok = pcall(mp.set_property, "video-crop", geom)
-    if not (call_ok and set_ok) then
-        state.status = "idle"
-        publish_state()
-        if not state.silent_scan then
-            osd_colored(tr("filter_failed"), 2.2)
-        end
+    if not apply_crop(w, h, x1, y1, geom) then
+        abort_scan("filter_failed", 2.2)
         return
     end
 
-    state.previous_crop = prior_crop
     state.applied_crop = geom
     state.status = "cropped"
     publish_state()
@@ -330,11 +390,14 @@ end
 
 local function start_scan(silent)
     stop_timers()
-    remove_detect_filter()
+    remove_vf_label(DETECT_LABEL)
 
     if mp.get_property_bool("pause", false) then
-        restore_temp_hwdec()
-        state.status = is_crop_currently_active() and "cropped" or "idle"
+        local still_cropped = is_crop_currently_active()
+        if HAS_VIDEO_CROP or not still_cropped then
+            restore_temp_hwdec()
+        end
+        state.status = still_cropped and "cropped" or "idle"
         publish_state()
         if not silent then
             osd_colored(tr("paused"), 2.2)
@@ -343,6 +406,9 @@ local function start_scan(silent)
     end
 
     if not has_real_video() then
+        if not HAS_VIDEO_CROP then
+            clear_crop(false)
+        end
         restore_temp_hwdec()
         state.status = "idle"
         publish_state()
@@ -353,41 +419,28 @@ local function start_scan(silent)
     end
 
     -- Reset any crop we previously applied before measuring fresh frame dimensions
+    local cleared_vf = false
     if state.applied_crop ~= "" then
-        if mp.get_property("video-crop", "") == state.applied_crop then
-            pcall(mp.set_property, "video-crop", state.previous_crop or "")
-        end
-        state.applied_crop = ""
-        state.previous_crop = ""
+        cleared_vf = clear_crop(false) and not HAS_VIDEO_CROP
     end
 
-    state.src_w = mp.get_property_number("video-params/w", 0)
-    state.src_h = mp.get_property_number("video-params/h", 0)
+    state.src_w = mp.get_property_number(cleared_vf and "video-dec-params/w" or "video-params/w", 0)
+    state.src_h = mp.get_property_number(cleared_vf and "video-dec-params/h" or "video-params/h", 0)
+    if state.src_w <= 0 or state.src_h <= 0 then
+        state.src_w = mp.get_property_number("video-params/w", 0)
+        state.src_h = mp.get_property_number("video-params/h", 0)
+    end
     if state.src_w <= 0 or state.src_h <= 0 then
         restore_temp_hwdec()
+        state.status = "idle"
+        publish_state()
         if not silent then
             osd_colored(tr("no_video"), 2.0)
         end
         return
     end
 
-    -- lavfi=[cropdetect] is a CPU filter and receives 0 frames under zero-copy hwdec (e.g. hwdec=auto-safe / d3d11va).
-    -- Temporarily switch to hwdec=auto-copy for the short scan window and restore the user's original hwdec right after.
-    local extra_margin = 0
-    if not state.temp_hwdec_swapped and is_zero_copy_hwdec(mp.get_property("hwdec-current", "")) then
-        local orig_hwdec = mp.get_property("hwdec")
-        if type(orig_hwdec) == "string" and orig_hwdec ~= "" and orig_hwdec ~= "auto-copy" then
-            state.saved_hwdec = orig_hwdec
-            state.temp_hwdec_swapped = true
-            local call_ok, set_ok = pcall(mp.set_property, "hwdec", "auto-copy")
-            if call_ok and set_ok then
-                extra_margin = 0.45
-            else
-                state.temp_hwdec_swapped = false
-                state.saved_hwdec = nil
-            end
-        end
-    end
+    local extra_margin = ensure_copy_hwdec() and 0.45 or 0
 
     local limit = clamp(math.floor(tonumber(opts.black_limit) or 24), 1, 128)
     local round_px = clamp(math.floor(tonumber(opts.round_pixels) or 2), 2, 16)
@@ -397,8 +450,8 @@ local function start_scan(silent)
     )
 
     local vf_call_ok, vf_ok = pcall(mp.commandv, "vf", "add", filter_spec)
-    if not (vf_call_ok and vf_ok) or not has_detect_filter() then
-        remove_detect_filter()
+    if not (vf_call_ok and vf_ok) or not has_vf_label(DETECT_LABEL) then
+        remove_vf_label(DETECT_LABEL)
         restore_temp_hwdec()
         state.status = "idle"
         publish_state()
@@ -425,16 +478,9 @@ end
 
 local function reset_crop(show_osd)
     stop_timers()
-    remove_detect_filter()
+    remove_vf_label(DETECT_LABEL)
+    local had_crop = clear_crop(true)
     restore_temp_hwdec()
-    local cur = mp.get_property("video-crop", "") or ""
-    local had_crop = (cur ~= "")
-    if had_crop then
-        local target = (state.applied_crop ~= "" and cur == state.applied_crop) and (state.previous_crop or "") or ""
-        pcall(mp.set_property, "video-crop", target)
-    end
-    state.applied_crop = ""
-    state.previous_crop = ""
     state.status = "idle"
     publish_state()
     if show_osd then
@@ -488,28 +534,27 @@ end)
 options.read_options(opts, "auto_crop", on_opts_update)
 on_opts_update()
 
-mp.register_event("start-file", function()
+local function cleanup_lifecycle()
     stop_timers()
-    remove_detect_filter()
-    restore_temp_hwdec()
-    if opts.reset_on_file_change then
-        local cur = mp.get_property("video-crop", "") or ""
-        if state.applied_crop ~= "" and cur == state.applied_crop then
-            pcall(mp.set_property, "video-crop", state.previous_crop or "")
-        end
-        state.applied_crop = ""
-        state.previous_crop = ""
+    remove_vf_label(DETECT_LABEL)
+    if not HAS_VIDEO_CROP then
+        clear_crop(false)
     end
-    state.status = (state.applied_crop ~= "" and mp.get_property("video-crop", "") == state.applied_crop)
+    restore_temp_hwdec()
+end
+
+mp.register_event("start-file", function()
+    cleanup_lifecycle()
+    if HAS_VIDEO_CROP and opts.reset_on_file_change then
+        clear_crop(false)
+    end
+    state.status = (HAS_VIDEO_CROP and state.applied_crop ~= "" and mp.get_property("video-crop", "") == state.applied_crop)
         and "cropped" or "idle"
     publish_state()
 end)
 
 mp.register_event("file-loaded", function()
-    if not opts.auto_detect then
-        return
-    end
-    if not has_real_video() then
+    if not opts.auto_detect or not has_real_video() then
         return
     end
     local delay = clamp(tonumber(opts.detect_delay_sec) or 1.0, 0, 15)
@@ -526,20 +571,14 @@ mp.register_event("file-loaded", function()
 end)
 
 mp.register_event("end-file", function()
-    stop_timers()
-    remove_detect_filter()
-    restore_temp_hwdec()
-    if state.status == "scanning" then
+    cleanup_lifecycle()
+    if state.status == "scanning" or (not HAS_VIDEO_CROP and state.status ~= "idle") then
         state.status = "idle"
         publish_state()
     end
 end)
 
-mp.register_event("shutdown", function()
-    stop_timers()
-    remove_detect_filter()
-    restore_temp_hwdec()
-end)
+mp.register_event("shutdown", cleanup_lifecycle)
 
 mp.register_script_message("mpvhub-auto-crop-toggle", toggle_crop)
 mp.register_script_message("mpvhub-auto-crop-scan", function() start_scan(false) end)

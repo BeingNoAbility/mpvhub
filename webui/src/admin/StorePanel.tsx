@@ -18,6 +18,7 @@ export { hasConfigurableOptions, type StoreProgress } from './store/storeHelpers
 export interface StorePanelProps {
   storeProgress?: S.StoreProgress | null;
   storeVersion?: number;
+  mpvVersion?: string;
   instances?: PublicInstance[];
   activeInstance?: PublicInstance | null;
   lastExtEvent?: ExtEventSignal | null;
@@ -74,6 +75,7 @@ function StoreTabContent(p: {
           packages={p.packages}
           lockedMap={p.lockedMap}
           env={p.env}
+          mpvVersion={p.env.mpvVersion}
           category={p.category}
           query={p.query}
           loading={p.loading}
@@ -163,6 +165,7 @@ function computeUpgradeableIds(
   data: StoreIndexResponse | null,
   installedList: S.LockedPackage[],
   pkgById: Record<string, S.PackageManifest>,
+  mpvVersion?: string,
 ): string[] {
   if (!data || data.previewOnly) return [];
   return installedList
@@ -174,7 +177,8 @@ function computeUpgradeableIds(
         Boolean(
           pkgMeta &&
             S.isNewerSemVer(pkgMeta.version, lp.version) &&
-            S.hasInstallableArtifact(pkgMeta, data.os, data.arch),
+            S.hasInstallableArtifact(pkgMeta, data.os, data.arch) &&
+            !S.isMpvTooOldForPackage(pkgMeta, mpvVersion),
         )
       );
     })
@@ -396,9 +400,10 @@ export function StorePanel(p: StorePanelProps) {
     [lockedMap],
   );
   const pkgById = useMemo(() => Object.fromEntries(packages.map((pkg) => [pkg.id, pkg])), [packages]);
+  const detectedMpvVersion = p.mpvVersion || data?.mpvVersion || undefined;
   const upgradeableIds = useMemo(
-    () => computeUpgradeableIds(data, installedList, pkgById),
-    [data, installedList, pkgById],
+    () => computeUpgradeableIds(data, installedList, pkgById, detectedMpvVersion),
+    [data, installedList, pkgById, detectedMpvVersion],
   );
 
   const effectiveSubTab: S.StoreSubTab = isSimple && subTab === 'taps' ? 'catalog' : subTab;
@@ -408,6 +413,7 @@ export function StorePanel(p: StorePanelProps) {
     expired: data?.expired,
     os: data?.os,
     arch: data?.arch,
+    mpvVersion: detectedMpvVersion,
   };
   const setMessages = (err: string, ok: string) => {
     setErrMsg(err);

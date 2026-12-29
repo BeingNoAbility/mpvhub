@@ -305,7 +305,11 @@ const HARNESS_ENTRY = `
     normalizeLangList,
   } from './src/admin/mpvconf/LanguagePresetCard.tsx';
   export { hasConfigurableOptions } from './src/admin/StorePanel.tsx';
+  export { OptionCardGrid } from './src/admin/mpvconf/OptionCardGrid.tsx';
+  export { StoreCatalogTab } from './src/admin/store/StoreCatalogTab.tsx';
   export {
+    compareSemVer,
+    isMpvTooOldForPackage,
     isNewerSemVer,
     hasInstallableArtifact,
     cleanBindingLabel,

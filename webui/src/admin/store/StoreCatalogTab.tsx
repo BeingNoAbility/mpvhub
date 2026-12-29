@@ -7,6 +7,7 @@ import {
   capabilityLabel,
   hasConfigurableOptions,
   hasInstallableArtifact,
+  isMpvTooOldForPackage,
   isNewerSemVer,
   type LockedPackage,
   type PackageManifest,
@@ -27,6 +28,7 @@ export interface StoreCatalogTabProps {
   packages: PackageManifest[];
   lockedMap: Record<string, LockedPackage>;
   env: StoreEnv;
+  mpvVersion?: string;
   category: string;
   query: string;
   loading: boolean;
@@ -81,11 +83,80 @@ function CatalogPackageProMeta({ pkg }: { pkg: PackageManifest }) {
   );
 }
 
+function CatalogUnavailableAction({
+  pkg,
+  unavailableLabel,
+}: {
+  pkg: PackageManifest;
+  unavailableLabel: string;
+}) {
+  const { t } = useI18n();
+  return (
+    <>
+      <span class="badge">{unavailableLabel}</span>
+      {pkg.homepage && /^https?:\/\//i.test(pkg.homepage) && (
+        <a
+          href={pkg.homepage}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="small"
+          style={{ color: 'var(--accent-soft)', textDecoration: 'none' }}
+        >
+          {t('store.viewUpstream')} ↗
+        </a>
+      )}
+    </>
+  );
+}
+
+function CatalogInstallAction(p: {
+  pkg: PackageManifest;
+  locName: string;
+  env: StoreEnv;
+  mpvVersion?: string;
+  canUpgrade: boolean;
+  busy: boolean;
+  onRequestPlan: (req: StorePlanRequest, title: string) => void;
+}) {
+  const { t } = useI18n();
+  const { pkg, env } = p;
+  const hasAnyArt = Boolean(pkg.artifacts && pkg.artifacts.length > 0);
+  const installable = !env.previewOnly && hasInstallableArtifact(pkg, env.os, env.arch);
+  const mpvTooOld = isMpvTooOldForPackage(pkg, p.mpvVersion);
+  const requiresMpvLabel =
+    mpvTooOld && pkg.minMpvVersion ? t('store.requiresMpv', { ver: pkg.minMpvVersion }) : '';
+  const unavailableLabel = env.previewOnly
+    ? t('store.offlinePreview')
+    : !hasAnyArt
+      ? t('store.pendingRelease')
+      : t('store.unsupportedPlatform', { os: env.os || 'os', arch: env.arch || 'arch' });
+
+  return (
+    <>
+      {requiresMpvLabel && <span class="badge warn">{requiresMpvLabel}</span>}
+      {installable ? (
+        <button
+          type="button"
+          class="primary"
+          disabled={p.busy || Boolean(env.expired) || mpvTooOld}
+          title={requiresMpvLabel || undefined}
+          onClick={() => p.onRequestPlan({ packages: [pkg.id] }, p.locName)}
+        >
+          {p.canUpgrade ? t('store.btnUpgrade') : t('store.btnInstall')}
+        </button>
+      ) : (
+        <CatalogUnavailableAction pkg={pkg} unavailableLabel={unavailableLabel} />
+      )}
+    </>
+  );
+}
+
 function CatalogPackageFooter(p: {
   pkg: PackageManifest;
   locName: string;
   locked?: LockedPackage;
   env: StoreEnv;
+  mpvVersion?: string;
   isPro: boolean;
   busy: boolean;
   onConfigure: (pkgId: string) => void;
@@ -95,13 +166,6 @@ function CatalogPackageFooter(p: {
   const { pkg, locked, env, isPro } = p;
   const sameTap = !locked?.sourceId || !env.activeTapId || locked.sourceId === env.activeTapId;
   const canUpgrade = Boolean(locked && sameTap && isNewerSemVer(pkg.version, locked.version));
-  const hasAnyArt = Boolean(pkg.artifacts && pkg.artifacts.length > 0);
-  const installable = !env.previewOnly && hasInstallableArtifact(pkg, env.os, env.arch);
-  const unavailableLabel = env.previewOnly
-    ? t('store.offlinePreview')
-    : !hasAnyArt
-      ? t('store.pendingRelease')
-      : t('store.unsupportedPlatform', { os: env.os || 'os', arch: env.arch || 'arch' });
 
   return (
     <div class="row between" style={{ paddingTop: '8px', borderTop: '1px solid var(--border)' }}>
@@ -120,32 +184,17 @@ function CatalogPackageFooter(p: {
             {isPro ? t('store.btnConfig') : t('store.simpleBtnConfig')}
           </button>
         )}
-        {(!locked || canUpgrade) &&
-          (installable ? (
-            <button
-              type="button"
-              class="primary"
-              disabled={p.busy || Boolean(env.expired)}
-              onClick={() => p.onRequestPlan({ packages: [pkg.id] }, p.locName)}
-            >
-              {canUpgrade ? t('store.btnUpgrade') : t('store.btnInstall')}
-            </button>
-          ) : (
-            <>
-              <span class="badge">{unavailableLabel}</span>
-              {pkg.homepage && /^https?:\/\//i.test(pkg.homepage) && (
-                <a
-                  href={pkg.homepage}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="small"
-                  style={{ color: 'var(--accent-soft)', textDecoration: 'none' }}
-                >
-                  {t('store.viewUpstream')} ↗
-                </a>
-              )}
-            </>
-          ))}
+        {(!locked || canUpgrade) && (
+          <CatalogInstallAction
+            pkg={pkg}
+            locName={p.locName}
+            env={env}
+            mpvVersion={p.mpvVersion}
+            canUpgrade={canUpgrade}
+            busy={p.busy}
+            onRequestPlan={p.onRequestPlan}
+          />
+        )}
       </div>
     </div>
   );
@@ -155,6 +204,7 @@ function CatalogPackageCard(p: {
   pkg: PackageManifest;
   locked?: LockedPackage;
   env: StoreEnv;
+  mpvVersion?: string;
   busy: boolean;
   onConfigure: (pkgId: string) => void;
   onRequestPlan: (req: StorePlanRequest, title: string) => void;
@@ -194,6 +244,7 @@ function CatalogPackageCard(p: {
         locName={loc.name}
         locked={p.locked}
         env={p.env}
+        mpvVersion={p.mpvVersion}
         isPro={isPro}
         busy={p.busy}
         onConfigure={p.onConfigure}
@@ -206,6 +257,7 @@ function CatalogPackageCard(p: {
 export function StoreCatalogTab(p: StoreCatalogTabProps) {
   const { locale, t } = useI18n();
   const { isPro } = useUiMode();
+  const mpvVersion = p.mpvVersion ?? p.env.mpvVersion;
 
   const filteredPackages = useMemo(() => {
     const q = p.query.trim().toLowerCase();
@@ -218,7 +270,13 @@ export function StoreCatalogTab(p: StoreCatalogTabProps) {
       return hay.includes(q);
     });
     const availRank = (pkg: PackageManifest) => {
-      if (!p.env.previewOnly && hasInstallableArtifact(pkg, p.env.os, p.env.arch)) return 0;
+      if (
+        !p.env.previewOnly &&
+        hasInstallableArtifact(pkg, p.env.os, p.env.arch) &&
+        !isMpvTooOldForPackage(pkg, mpvVersion)
+      ) {
+        return 0;
+      }
       return pkg.artifacts && pkg.artifacts.length > 0 ? 1 : 2;
     };
     const catRank = (pkg: PackageManifest) => CATEGORY_ORDER[pkg.category] ?? 5;
@@ -231,7 +289,7 @@ export function StoreCatalogTab(p: StoreCatalogTabProps) {
         subRank(a) - subRank(b) ||
         a.id.localeCompare(b.id),
     );
-  }, [p.packages, p.category, p.query, locale, p.env.previewOnly, p.env.os, p.env.arch]);
+  }, [p.packages, p.category, p.query, locale, p.env.previewOnly, p.env.os, p.env.arch, mpvVersion]);
 
   const catEntries: Array<[string, string]> = (
     [
@@ -312,6 +370,7 @@ export function StoreCatalogTab(p: StoreCatalogTabProps) {
               pkg={pkg}
               locked={p.lockedMap[pkg.id]}
               env={p.env}
+              mpvVersion={mpvVersion}
               busy={p.busy}
               onConfigure={p.onConfigure}
               onRequestPlan={p.onRequestPlan}

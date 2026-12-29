@@ -9,6 +9,7 @@ import (
 
 	"github.com/BeingNoAbility/mpvhub/pkg/inputconf"
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvconf"
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
 	"github.com/BeingNoAbility/mpvhub/pkg/registry"
 )
 
@@ -175,7 +176,39 @@ func resolveHostBridgeBinding(configDir string) HostBridgeBinding {
 	return res
 }
 
-func buildPluginBindingTargets(lf registry.Lockfile) []PluginBindingTarget {
+func capabilityOptionFlags(caps *mpvenv.Capabilities) map[string]bool {
+	if caps == nil || len(caps.Options) == 0 {
+		// Conservative mpv 0.37-safe fallback when introspection is unavailable.
+		return map[string]bool{
+			"load-stats-overlay": true,
+			"load-osd-console":   true,
+		}
+	}
+	flags := make(map[string]bool, len(caps.Options))
+	for name, spec := range caps.Options {
+		if spec.Type != "removed" {
+			flags[name] = true
+		}
+	}
+	return flags
+}
+
+func builtinTargetSupported(id string, opts map[string]bool) bool {
+	switch id {
+	case "mpv:stats/display-stats", "mpv:stats/display-stats-toggle":
+		return opts["load-stats-overlay"]
+	case "mpv:console/enable":
+		return opts["load-console"] || opts["load-osd-console"]
+	case "mpv:select/select-track", "mpv:select/select-playlist":
+		return opts["load-select"]
+	case "mpv:positioning/drag-to-pan":
+		return opts["load-positioning"]
+	default:
+		return true
+	}
+}
+
+func buildPluginBindingTargets(lf registry.Lockfile, caps *mpvenv.Capabilities) []PluginBindingTarget {
 	ids := make([]string, 0, len(lf.Packages))
 	for id, lp := range lf.Packages {
 		if lp.Status == "enabled" && len(lp.InputBindings) > 0 {
@@ -196,10 +229,16 @@ func buildPluginBindingTargets(lf registry.Lockfile) []PluginBindingTarget {
 		}
 	}
 	targets = append(targets, PluginBindingTarget{ID: "mpvhub:open", Source: "host-bridge", Owner: "mpvhub", Command: "script-message mpvhub-open", DefaultKey: defaultBridgeOpenKey, Mode: "press", LabelEN: "Open mpvhub Studio", LabelZH: "打开 mpvhub Studio"})
-	return append(targets, builtinScriptBindingTargets...)
+	optFlags := capabilityOptionFlags(caps)
+	for _, bt := range builtinScriptBindingTargets {
+		if builtinTargetSupported(bt.ID, optFlags) {
+			targets = append(targets, bt)
+		}
+	}
+	return targets
 }
 
-func buildInputConfConflicts(doc inputconf.Document, managed, scriptOpts []ManagedBindingItem, bridge HostBridgeBinding) []inputconf.ConflictItem {
+func buildInputConfConflicts(doc inputconf.Document, managed, scriptOpts []ManagedBindingItem, bridge HostBridgeBinding, caps *mpvenv.Capabilities) []inputconf.ConflictItem {
 	var sources []inputconf.ConflictSource
 	addSrc := func(src, owner, key, cmd, sec string, prio, lineNo int) {
 		if strings.TrimSpace(key) != "" {
@@ -226,7 +265,7 @@ func buildInputConfConflicts(doc inputconf.Document, managed, scriptOpts []Manag
 	if bridge.Installed {
 		addSrc("host-bridge", "mpvhub.lua", bridge.OpenKey, bridge.Command, "", 10, 0)
 	}
-	for _, def := range inputconf.DefaultBuiltInBindings() {
+	for _, def := range inputconf.DefaultBuiltInBindingsForOptions(capabilityOptionFlags(caps)) {
 		addSrc("mpv-default", "mpv", def.Key, def.Command, "", 0, 0)
 	}
 	if conflicts := inputconf.ResolveConflicts(sources); conflicts != nil {
@@ -272,7 +311,7 @@ func (s *Server) listAttachedWindows(ctx context.Context) []AttachedWindowInfo {
 }
 
 func (s *Server) buildInputConfState(ctx context.Context) (map[string]any, error) {
-	env := s.resolveEnvInfo(ctx)
+	env, caps := s.resolveEnvAndCaps(ctx)
 	raw, rev, err := mpvconf.ReadFileWithRevision(filepath.Join(env.ConfigDir, "input.conf"))
 	if err != nil {
 		return nil, err
@@ -286,10 +325,11 @@ func (s *Server) buildInputConfState(ctx context.Context) (map[string]any, error
 	managed, scriptOpts := resolveManagedAndScriptOptBindings(env.ConfigDir, doc, lf, kb)
 	bridge := resolveHostBridgeBinding(env.ConfigDir)
 	allSnaps, _ := mpvconf.ListSnapshots(env.ConfigDir)
+	optFlags := capabilityOptionFlags(caps)
 	return map[string]any{
 		"env": env, "fileRevision": rev, "userBindings": userBindings, "managedBindings": managed,
-		"scriptOptBindings": scriptOpts, "hostBridgeBinding": bridge, "conflicts": buildInputConfConflicts(doc, managed, scriptOpts, bridge),
-		"catalog": inputconf.ActionCatalog(), "pluginTargets": buildPluginBindingTargets(lf),
+		"scriptOptBindings": scriptOpts, "hostBridgeBinding": bridge, "conflicts": buildInputConfConflicts(doc, managed, scriptOpts, bridge, caps),
+		"catalog": inputconf.ActionCatalogForOptions(optFlags), "pluginTargets": buildPluginBindingTargets(lf, caps),
 		"snapshots": filterInputConfSnapshots(allSnaps), "attachedWindows": s.listAttachedWindows(ctx),
 	}, nil
 }

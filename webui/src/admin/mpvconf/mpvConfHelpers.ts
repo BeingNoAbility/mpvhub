@@ -254,6 +254,7 @@ export function filterMpvCatalog(
 ): EnrichedOption[] {
   const q = query.trim().toLowerCase();
   return catalog.filter((opt) => {
+    if (!isPro && !opt.supportedByMpv) return false;
     if (q === '' && effectiveTier === 'basic' && opt.tier !== 'basic') return false;
     if (group !== 'all' && opt.group !== group) return false;
     if (isPro && modifiedOnly && !(opt.key in draft)) return false;

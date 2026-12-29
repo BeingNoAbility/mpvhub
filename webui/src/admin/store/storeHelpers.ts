@@ -21,6 +21,7 @@ export interface StoreEnv {
   expired?: boolean;
   os?: string;
   arch?: string;
+  mpvVersion?: string;
 }
 
 export interface BindingConflict {
@@ -264,6 +265,24 @@ export function cleanBindingLabel(b: ResolvedPluginBinding, locale: string): str
     .replace(/^!\s*/, '')
     .replace(/^menu:\s*/i, '')
     .trim();
+}
+
+const parseLooseSemVer = (raw: string): [number, number, number] | null => {
+  const m = /^(\d+)\.(\d+)(?:\.(\d+))?/.exec(raw.trim().replace(/^v/i, ''));
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3] ?? 0)] : null;
+};
+
+export function compareSemVer(a: string, b: string): number {
+  const pa = parseLooseSemVer(a);
+  const pb = parseLooseSemVer(b);
+  if (!pa || !pb) return 0;
+  return Math.sign(pa[0] - pb[0] || pa[1] - pb[1] || pa[2] - pb[2]);
+}
+
+export function isMpvTooOldForPackage(pkg: PackageManifest, mpvVersion?: string): boolean {
+  const minVer = pkg.minMpvVersion?.trim();
+  const curVer = mpvVersion?.trim();
+  return Boolean(minVer && curVer && compareSemVer(curVer, minVer) < 0);
 }
 
 export function isNewerSemVer(candidate: string, installed: string): boolean {

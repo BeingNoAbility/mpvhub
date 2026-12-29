@@ -2,6 +2,8 @@ package mpvenv_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -84,6 +86,11 @@ func TestDryRunInputConfRealMPVCatchesErrorsAndDiffDowngradesPreExisting(t *test
 	if !resOK.OK || len(resOK.Issues) != 0 {
 		t.Fatalf("expected valid input.conf + ActionCatalog to pass real mpv DryRunInputConf, got %+v", resOK)
 	}
+	if caps, cerr := mpvenv.Introspect(ctx, bin); cerr == nil {
+		if _, hasLoadConsole := caps.Options["load-console"]; hasLoadConsole && strings.Contains(resOK.RawLog, "load-osd-console") {
+			t.Fatalf("mpv with --load-console must not emit --load-osd-console deprecation warning:\n%s", resOK.RawLog)
+		}
+	}
 
 	// 2. Invalid key, invalid command, and unfinished binding MUST fail even when mpv exits 0.
 	badConf := strings.Join([]string{
@@ -148,5 +155,90 @@ func TestDryRunInputConfRealMPVCatchesErrorsAndDiffDowngradesPreExisting(t *test
 	}
 	if diffDup.OK {
 		t.Fatalf("expected duplicate newly introduced error to fail DryRunInputConfDiff, got %+v", diffDup)
+	}
+}
+
+func TestDisableConsoleFlagAndDryRunConsoleFlagSelection(t *testing.T) {
+	if got := mpvenv.DisableConsoleFlag(nil); got != "--load-osd-console=no" {
+		t.Fatalf("nil caps DisableConsoleFlag = %q, want --load-osd-console=no", got)
+	}
+	caps037 := &mpvenv.Capabilities{Options: map[string]mpvenv.OptionSpec{
+		"load-osd-console": {Name: "load-osd-console", Type: "flag"},
+	}}
+	if got := mpvenv.DisableConsoleFlag(caps037); got != "--load-osd-console=no" {
+		t.Fatalf("0.37 caps DisableConsoleFlag = %q, want --load-osd-console=no", got)
+	}
+	caps042 := &mpvenv.Capabilities{Options: map[string]mpvenv.OptionSpec{
+		"load-console":     {Name: "load-console", Type: "flag"},
+		"load-osd-console": {Name: "load-osd-console", Type: "alias", Deprecated: true, AliasFor: "load-console"},
+	}}
+	if got := mpvenv.DisableConsoleFlag(caps042); got != "--load-console=no" {
+		t.Fatalf("0.42 caps DisableConsoleFlag = %q, want --load-console=no", got)
+	}
+	capsRemoved := &mpvenv.Capabilities{Options: map[string]mpvenv.OptionSpec{
+		"load-console": {Name: "load-console", Type: "removed", Deprecated: true},
+	}}
+	if got := mpvenv.DisableConsoleFlag(capsRemoved); got != "--load-osd-console=no" {
+		t.Fatalf("removed load-console DisableConsoleFlag = %q, want --load-osd-console=no", got)
+	}
+
+	makeFakeMpv := func(name, ver, listOptLine string) (string, string) {
+		tmp := t.TempDir()
+		argsLog := filepath.Join(tmp, "args.log")
+		winBody := strings.Join([]string{
+			`if "%1"=="--version" (echo mpv ` + ver + ` Copyright & exit /b 0)`,
+			`if "%1"=="--list-options" (echo  ` + listOptLine + ` & exit /b 0)`,
+			`if "%1"=="--vo" (echo   gpu & exit /b 0)`,
+			`if "%1"=="--hwdec" (echo   auto & exit /b 0)`,
+			`echo %*>>"` + argsLog + `"`,
+			`exit /b 0`,
+		}, "\r\n")
+		unixBody := strings.Join([]string{
+			`case "$1" in`,
+			`  --version) echo "mpv ` + ver + ` Copyright" ;;`,
+			`  --list-options) echo " ` + listOptLine + `" ;;`,
+			`  --vo=help) echo "  gpu" ;;`,
+			`  --hwdec=help) echo "  auto" ;;`,
+			`  *) echo "$@" >> "` + argsLog + `" ;;`,
+			`esac`,
+		}, "\n")
+		return writeFakeScript(t, tmp, name, winBody, unixBody), argsLog
+	}
+
+	ctx := context.Background()
+	bin037, log037 := makeFakeMpv("mpv-037", "0.37.0", "--load-osd-console Flag (default: yes)")
+	if _, err := mpvenv.DryRunConfig(ctx, bin037, "", "vo=gpu\n", ""); err != nil {
+		t.Fatalf("DryRunConfig 0.37 failed: %v", err)
+	}
+	if _, err := mpvenv.DryRunInputConf(ctx, bin037, "SPACE cycle pause\n"); err != nil {
+		t.Fatalf("DryRunInputConf 0.37 failed: %v", err)
+	}
+	raw037, _ := os.ReadFile(log037)
+	lines037 := strings.Split(strings.TrimSpace(string(raw037)), "\n")
+	if len(lines037) != 2 {
+		t.Fatalf("expected 2 dry-run calls on 0.37 fake mpv, got %d: %q", len(lines037), raw037)
+	}
+	for _, ln := range lines037 {
+		if !strings.Contains(ln, "--load-osd-console=no") || strings.Contains(ln, "--load-console=no") {
+			t.Fatalf("0.37 dry-run expected --load-osd-console=no (not --load-console=no), got %q", ln)
+		}
+	}
+
+	bin042, log042 := makeFakeMpv("mpv-042", "v0.42.0", "--load-console Flag (default: yes)")
+	if _, err := mpvenv.DryRunConfig(ctx, bin042, "", "vo=gpu\n", ""); err != nil {
+		t.Fatalf("DryRunConfig 0.42 failed: %v", err)
+	}
+	if _, err := mpvenv.DryRunInputConf(ctx, bin042, "SPACE cycle pause\n"); err != nil {
+		t.Fatalf("DryRunInputConf 0.42 failed: %v", err)
+	}
+	raw042, _ := os.ReadFile(log042)
+	lines042 := strings.Split(strings.TrimSpace(string(raw042)), "\n")
+	if len(lines042) != 2 {
+		t.Fatalf("expected 2 dry-run calls on 0.42 fake mpv, got %d: %q", len(lines042), raw042)
+	}
+	for _, ln := range lines042 {
+		if !strings.Contains(ln, "--load-console=no") || strings.Contains(ln, "--load-osd-console=no") {
+			t.Fatalf("0.42 dry-run expected --load-console=no (not --load-osd-console=no), got %q", ln)
+		}
 	}
 }

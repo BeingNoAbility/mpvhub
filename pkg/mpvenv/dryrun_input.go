@@ -127,6 +127,8 @@ func DryRunInputConf(ctx context.Context, mpvBin, inputConfContent string) (DryR
 		return DryRunResult{}, werr
 	}
 
+	consoleFlag := resolveDisableConsoleFlag(ctx, mpvBin)
+
 	cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	cmd := BuildMpvCommand(
@@ -137,7 +139,7 @@ func DryRunInputConf(ctx context.Context, mpvBin, inputConfContent string) (DryR
 		"--osc=no",
 		"--load-scripts=no",
 		"--load-stats-overlay=no",
-		"--load-osd-console=no",
+		consoleFlag,
 		"--idle=no",
 		"--force-window=no",
 		"--vo=null",

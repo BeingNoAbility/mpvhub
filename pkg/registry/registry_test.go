@@ -813,3 +813,89 @@ func TestShareCodeAndPlanUpgradeAll(t *testing.T) {
 		t.Fatalf("expected only enabled official package mpvhub/sub-pause upgraded (cross-Tap & disabled isolated), got ids=%v plan=%+v", upIDs, upPlan)
 	}
 }
+
+func TestPlanInstallRecipePartialSkipForFutureMpvPlugins(t *testing.T) {
+	art := []registry.ArtifactSpec{{
+		OS: "any", Arch: "any", URL: "https://example.com/pkg.tar.gz", SHA256: strings.Repeat("a", 64), Format: "tar.gz",
+	}}
+	idx := registry.RegistryIndex{
+		FormatVersion: 1, Serial: 1,
+		Packages: []registry.PackageManifest{
+			{
+				SchemaVersion: 1, ID: "mpvhub/compat-plug", Name: "Compat", Summary: "Compat",
+				Category: "script", Version: "1.0.0", MinMpvVersion: "0.37.0", ScriptOptsName: "compat_plug",
+				ShaderPresets: []mpvconf.ShaderPreset{{ID: "fast", Label: "Fast", Default: true, Shaders: []mpvconf.ShaderEntry{{Path: "~~/shaders/fast.glsl", Stage: "luma-upscale"}}}},
+				Artifacts:     art,
+			},
+			{
+				SchemaVersion: 1, ID: "mpvhub/future-plug", Name: "Future", Summary: "Future",
+				Category: "script", Version: "1.0.0", MinMpvVersion: "0.40.0", ScriptOptsName: "future_plug",
+				ShaderPresets: []mpvconf.ShaderPreset{{ID: "hq", Label: "HQ", Default: true, Shaders: []mpvconf.ShaderEntry{{Path: "~~/shaders/hq.glsl", Stage: "luma-upscale"}}}},
+				Artifacts:     art,
+			},
+			{
+				SchemaVersion: 1, ID: "mpvhub/needs-future", Name: "NeedsFuture", Summary: "NeedsFuture",
+				Category: "script", Version: "1.0.0", MinMpvVersion: "0.37.0",
+				Requires: []string{"mpvhub/future-plug"}, Artifacts: art,
+			},
+		},
+	}
+	emptyLock := registry.Lockfile{Version: 1, Packages: map[string]registry.LockedPackage{}}
+	pctx037 := registry.PlanContext{SourceID: "official", MpvVersion: "0.37.0"}
+	pctx042 := registry.PlanContext{SourceID: "official", MpvVersion: "0.42.0"}
+
+	// 1. Direct single-package install still fails with a hard error on mpv 0.37.0.
+	if _, err := registry.PlanInstall(idx, emptyLock, []string{"mpvhub/future-plug"}, nil, runtime.GOOS, runtime.GOARCH, pctx037); err == nil {
+		t.Fatal("direct install of 0.40.0+ plugin on mpv 0.37.0 must return hard error")
+	}
+
+	// 2. Starter Recipe skips ONLY incompatible non-required member and emits clear warning.
+	recipe := &registry.RecipeSpec{
+		ID: "starter-mixed", Name: "Starter Mixed",
+		Packages:           []string{"mpvhub/compat-plug", "mpvhub/future-plug"},
+		Options:            map[string]string{"keep-open": "yes"},
+		ShaderPresets:      map[string]string{"mpvhub/compat-plug": "fast", "mpvhub/future-plug": "hq"},
+		ScriptOptsDefaults: map[string]map[string]string{"mpvhub/compat-plug": {"a": "1"}, "mpvhub/future-plug": {"b": "2"}},
+	}
+	plan37, err := registry.PlanInstall(idx, emptyLock, nil, recipe, runtime.GOOS, runtime.GOARCH, pctx037)
+	if err != nil {
+		t.Fatalf("recipe install on 0.37.0 should gracefully skip incompatible member, got err: %v", err)
+	}
+	if len(plan37.Actions) != 1 || plan37.Actions[0].PackageID != "mpvhub/compat-plug" {
+		t.Fatalf("expected only mpvhub/compat-plug in actions, got %+v", plan37.Actions)
+	}
+	wantWarn := "Skipped mpvhub/future-plug: requires mpv >= 0.40.0 (current: 0.37.0)"
+	foundWarn := false
+	for _, w := range plan37.Warnings {
+		if w == wantWarn {
+			foundWarn = true
+		}
+	}
+	if !foundWarn {
+		t.Fatalf("expected warning %q, got %v", wantWarn, plan37.Warnings)
+	}
+	if _, leaked := plan37.ShaderPresets["mpvhub/future-plug"]; leaked {
+		t.Fatalf("skipped package ShaderPresets should be omitted: %+v", plan37.ShaderPresets)
+	}
+	if _, leaked := plan37.ScriptOptsDefaults["mpvhub/future-plug"]; leaked {
+		t.Fatalf("skipped package ScriptOptsDefaults should be omitted: %+v", plan37.ScriptOptsDefaults)
+	}
+
+	// 3. Recipe member hard-required by another selected recipe package MUST still fail!
+	recipeHardDep := &registry.RecipeSpec{
+		ID: "starter-hard-dep", Name: "Starter Hard Dep",
+		Packages: []string{"mpvhub/future-plug", "mpvhub/needs-future"},
+	}
+	if _, derr := registry.PlanInstall(idx, emptyLock, nil, recipeHardDep, runtime.GOOS, runtime.GOARCH, pctx037); derr == nil {
+		t.Fatal("recipe with another selected package hard-requiring future-plug must still fail on 0.37.0")
+	}
+
+	// 4. On mpv 0.42.0 the same recipe installs all packages with zero skip warnings.
+	plan42, err := registry.PlanInstall(idx, emptyLock, nil, recipe, runtime.GOOS, runtime.GOARCH, pctx042)
+	if err != nil {
+		t.Fatalf("recipe install on 0.42.0 failed: %v", err)
+	}
+	if len(plan42.Actions) != 2 || len(plan42.Warnings) != 0 {
+		t.Fatalf("expected 2 actions and 0 warnings on 0.42.0, got actions=%+v warnings=%v", plan42.Actions, plan42.Warnings)
+	}
+}

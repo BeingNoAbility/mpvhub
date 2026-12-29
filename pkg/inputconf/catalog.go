@@ -224,18 +224,34 @@ var curatedActionCatalog = []CatalogAction{
 	},
 }
 
-// ActionCatalog returns a fresh copy of the curated EN/ZH catalog of safe everyday mpv actions.
-func ActionCatalog() []CatalogAction {
+// ActionCatalogForOptions returns a fresh copy of the curated EN/ZH catalog of safe everyday mpv
+// actions filtered by introspected mpv option availability (opts == nil keeps the full catalog).
+func ActionCatalogForOptions(opts map[string]bool) []CatalogAction {
+	hasContextMenu := opts == nil || opts["load-context-menu"]
 	out := make([]CatalogAction, len(curatedActionCatalog))
 	for i, a := range curatedActionCatalog {
 		if len(a.AltCommands) > 0 {
-			alts := make([]CatalogVariant, len(a.AltCommands))
-			copy(alts, a.AltCommands)
+			alts := make([]CatalogVariant, 0, len(a.AltCommands))
+			for _, v := range a.AltCommands {
+				if !hasContextMenu && v.Command == "script-binding select/context-menu" {
+					continue
+				}
+				if !hasContextMenu && a.ID == "mbtn-right" && v.Command == "cycle pause" {
+					v.LabelEN = "Play / Pause (Default)"
+					v.LabelZH = "播放 / 暂停（默认）"
+				}
+				alts = append(alts, v)
+			}
 			a.AltCommands = alts
 		}
 		out[i] = a
 	}
 	return out
+}
+
+// ActionCatalog returns a fresh copy of the curated EN/ZH catalog of safe everyday mpv actions.
+func ActionCatalog() []CatalogAction {
+	return ActionCatalogForOptions(nil)
 }
 
 var builtInDefaultBindingsList = []DefaultBinding{
@@ -312,12 +328,31 @@ var builtInDefaultBindingsList = []DefaultBinding{
 	{Key: "MUTE", Command: "cycle mute"},
 }
 
-// DefaultBuiltInBindings returns a fresh map of normalized key token -> mpv built-in default binding
-// for conflict visibility in the Shortcuts manager.
-func DefaultBuiltInBindings() map[string]DefaultBinding {
+// DefaultBuiltInBindingsForOptions returns a fresh map of normalized key token -> mpv built-in
+// default binding adjusted for introspected mpv option presence (opts == nil preserves the full
+// modern default map).
+func DefaultBuiltInBindingsForOptions(opts map[string]bool) map[string]DefaultBinding {
 	out := make(map[string]DefaultBinding, len(builtInDefaultBindingsList))
+	hasContextMenu := opts == nil || opts["load-context-menu"]
+	hasStats := len(opts) == 0 || opts["load-stats-overlay"]
+	hasConsole := len(opts) == 0 || opts["load-console"] || opts["load-osd-console"]
 	for _, b := range builtInDefaultBindingsList {
+		if !hasStats && (b.Command == "script-binding stats/display-stats" || b.Command == "script-binding stats/display-stats-toggle") {
+			continue
+		}
+		if !hasConsole && b.Command == "script-binding console/enable" {
+			continue
+		}
+		if b.Key == "MBTN_RIGHT" && !hasContextMenu {
+			b.Command = "cycle pause"
+		}
 		out[NormalizeKeyToken(b.Key)] = b
 	}
 	return out
+}
+
+// DefaultBuiltInBindings returns a fresh map of normalized key token -> mpv built-in default binding
+// for conflict visibility in the Shortcuts manager.
+func DefaultBuiltInBindings() map[string]DefaultBinding {
+	return DefaultBuiltInBindingsForOptions(nil)
 }

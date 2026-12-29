@@ -471,6 +471,24 @@ func copyDirReadOnly(srcDir, dstDir string, maxFiles int) error {
 	})
 }
 
+// DisableConsoleFlag returns "--load-console=no" when caps reports mpv 0.40+ support for
+// --load-console, falling back to "--load-osd-console=no" on mpv 0.37-0.39 or unknown caps.
+func DisableConsoleFlag(caps *Capabilities) string {
+	if caps != nil {
+		if opt, ok := caps.Options["load-console"]; ok && opt.Type != "removed" {
+			return "--load-console=no"
+		}
+	}
+	return "--load-osd-console=no"
+}
+
+func resolveDisableConsoleFlag(ctx context.Context, mpvBin string) string {
+	if caps, err := Introspect(ctx, mpvBin); err == nil {
+		return DisableConsoleFlag(caps)
+	}
+	return "--load-osd-console=no"
+}
+
 // DryRunConfig validates staged mpv.conf + .mpvhub/managed.mpv.conf against the real mpv binary
 // inside an isolated --config-dir (NEVER passing --no-config, which disables ~~/ expansion!) and
 // parses --log-file + stderr (NEVER trusting exit==0 alone, since mpv 0.37 exits 0 on invalid options).
@@ -492,6 +510,7 @@ func DryRunConfig(ctx context.Context, mpvBin, realConfigDir, mpvConfContent, ma
 		return DryRunResult{}, err
 	}
 	logPath := filepath.Join(tmpDir, "dryrun.log")
+	consoleFlag := resolveDisableConsoleFlag(ctx, mpvBin)
 
 	cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
@@ -502,7 +521,7 @@ func DryRunConfig(ctx context.Context, mpvBin, realConfigDir, mpvConfContent, ma
 		"--config-dir="+tmpDir,
 		"--load-scripts=no",
 		"--load-stats-overlay=no",
-		"--load-osd-console=no",
+		consoleFlag,
 		"--idle=no",
 		"--force-window=no",
 		"--vo=null",

@@ -169,6 +169,7 @@ const adminEn = {
   'mpvconf.tipUnmanage': 'Remove from managed (revert to user/default)',
   'mpvconf.currentVal': '{val} (current)',
   'mpvconf.unavailable': ' [unavailable: {reason}]',
+  'mpvconf.unsupportedByMpv': 'Not supported by current mpv',
   'mpvconf.allHint':
     'Live search across all local mpv --list-options (enter a value to add to managed draft):',
   'mpvconf.deprecated': 'Deprecated',
@@ -308,6 +309,7 @@ const adminEn = {
   'store.offlinePreview': 'Offline Preview',
   'store.pendingRelease': 'Pending Release',
   'store.unsupportedPlatform': 'Unsupported ({os}/{arch})',
+  'store.requiresMpv': 'Requires mpv >= {ver}',
   'store.viewUpstream': 'Upstream',
   'store.previewBanner':
     'Offline preview catalog — connect to a signed registry or add a Tap to install packages.',

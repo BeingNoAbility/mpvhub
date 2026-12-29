@@ -128,7 +128,6 @@ function OptionCard({
       style={{
         gap: '10px',
         justifyContent: 'space-between',
-        opacity: opt.supportedByMpv ? 1 : 0.58,
         ...(meta.postAnchorDiffers ? { borderColor: 'var(--warn)' } : {}),
       }}
     >
@@ -175,6 +174,11 @@ function OptionCard({
           </div>
         </div>
         {meta.desc && <div class="small muted">{meta.desc}</div>}
+        {!opt.supportedByMpv && (
+          <div>
+            <span class="badge warn">{t('mpvconf.unsupportedByMpv')}</span>
+          </div>
+        )}
         {meta.postAnchorDiffers && (
           <div class="small" style={{ color: 'var(--warn-text)' }}>
             {t('mpvconf.postAnchorWarn', { loc: meta.userLoc, val: opt.userValue || '' })}
@@ -260,6 +264,7 @@ export function OptionCardGrid({
 }: OptionCardGridProps) {
   const { t, locale } = useI18n();
   const isZh = isZhLocale(locale);
+  const visibleCatalog = isSimple ? filteredCatalog.filter((opt) => opt.supportedByMpv) : filteredCatalog;
 
   const renderGroupTabs = () => (
     <div class="row" role="tablist" style={{ gap: '6px' }}>
@@ -355,7 +360,7 @@ export function OptionCardGrid({
             gap: '12px',
           }}
         >
-          {filteredCatalog.map((opt) => (
+          {visibleCatalog.map((opt) => (
             <OptionCard
               key={opt.key}
               opt={opt}

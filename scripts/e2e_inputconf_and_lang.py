@@ -131,18 +131,32 @@ def _verify_safe_commit_and_live_guard(api, input_path: str, win_std: str, win_c
     for k in ("fileRevision", "catalog", "pluginTargets", "conflicts", "snapshots"):
         assert k in state, f"GET /api/admin/inputconf missing {k!r}"
     assert state["env"]["mpvFound"] is True and len(state["catalog"]) >= 10
-    assert len(state["pluginTargets"]) >= 5 and len(state["conflicts"]) >= 1
+    target_cmds = {t.get("command") for t in state["pluginTargets"]}
+    assert len(state["pluginTargets"]) >= 4 and len(state["conflicts"]) >= 1
+    assert {"script-message mpvhub-open", "script-binding stats/display-stats"} <= target_cmds
 
-    edits = [{"op": "upsert", "lineNo": 0, "section": "", "key": "F12", "command": 'show-text "e2e-ok"'}]
+    # Exercise BOTH an empty-comment keybind (F7 -> 2-arg IPC) and a commented keybind
+    # (F12 -> 3-arg IPC on mpv >= 0.40, falling back to 2-arg IPC on mpv 0.37-0.39).
+    edits = [
+        {"op": "upsert", "lineNo": 0, "section": "", "key": "F7", "command": 'show-text "e2e-plain"'},
+        {
+            "op": "upsert",
+            "lineNo": 0,
+            "section": "",
+            "key": "F12",
+            "command": 'show-text "e2e-ok"',
+            "comment": "e2e-live-note",
+        },
+    ]
     staged = api("POST", "/api/admin/inputconf/stage", {"edits": edits})
     assert staged["ok"] is True and staged["dryRun"]["ok"] is True
     assert not any(i.get("severity") == "error" for i in (staged["dryRun"].get("issues") or []))
-    assert staged["liveApplicableCount"] == 1 and staged["restartRequired"] is False
+    assert staged["liveApplicableCount"] == 2 and staged["restartRequired"] is False
 
     committed = api(
         "POST",
         "/api/admin/inputconf/commit",
-        {"edits": edits, "expectedRevision": state["fileRevision"], "reason": "e2e-safe-f12"},
+        {"edits": edits, "expectedRevision": state["fileRevision"], "reason": "e2e-safe-f7-f12"},
     )
     snap_before_f12 = committed["snapshot"]["id"]
     applied, skipped = committed["liveAppliedWindows"], committed["skippedCustomInputConfWindows"]
@@ -151,13 +165,18 @@ def _verify_safe_commit_and_live_guard(api, input_path: str, win_std: str, win_c
     disk = read_text(input_path)
     assert "# User custom shortcuts (preserved verbatim)" in disk and "#! Playback > Toggle Pause" in disk
     assert ANCHOR_BEGIN in disk and ANCHOR_END in disk
-    assert disk.index('F12 show-text "e2e-ok"') > disk.index(ANCHOR_END)
+    assert disk.index('F7 show-text "e2e-plain"') > disk.index(ANCHOR_END)
+    assert disk.index('F12 show-text "e2e-ok" # e2e-live-note') > disk.index(ANCHOR_END)
 
     live_std = api("GET", f"/api/admin/inputconf/live?windowId={win_std}")
-    assert live_std["customInputConf"] is False and _has_live_key(live_std["bindings"], "F12", "e2e-ok")
+    assert live_std["customInputConf"] is False
+    assert _has_live_key(live_std["bindings"], "F7", "e2e-plain")
+    assert _has_live_key(live_std["bindings"], "F12", "e2e-ok")
 
     live_custom = api("GET", f"/api/admin/inputconf/live?windowId={win_custom}")
-    assert live_custom["customInputConf"] is True and not _has_live_key(live_custom["bindings"], "F12")
+    assert live_custom["customInputConf"] is True
+    assert not _has_live_key(live_custom["bindings"], "F7")
+    assert not _has_live_key(live_custom["bindings"], "F12")
     return committed, snap_before_f12
 
 

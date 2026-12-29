@@ -24,6 +24,7 @@ export interface StoreIndexResponse {
   shaderPresets?: Record<string, string>;
   os: string;
   arch: string;
+  mpvVersion?: string;
 }
 
 function StoreStatusBadges({

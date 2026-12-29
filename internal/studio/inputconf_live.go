@@ -143,8 +143,24 @@ func (s *Server) handleAdminInputConfLive(w http.ResponseWriter, r *http.Request
 	})
 }
 
+// pushLiveKeybind sends a live IPC `keybind` command, using 2-arg form when comment is empty
+// and falling back from 3-arg (mpv 0.40+) to 2-arg (mpv 0.37-0.39) if mpv rejects the 3rd arg.
+func pushLiveKeybind(ctx context.Context, client *mpvipc.Client, b inputconf.SafeLiveBind) error {
+	if b.Comment != "" {
+		if _, err := client.Command(ctx, []any{"keybind", b.Key, b.Command, b.Comment}); err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+	_, err := client.Command(ctx, []any{"keybind", b.Key, b.Command})
+	return err
+}
+
 // broadcastSafeKeybindsToMpv pushes ONLY non-high-risk default-section add/update bindings
-// to running mpv windows via `["keybind", key, cmd, comment]`.
+// to running mpv windows via `["keybind", key, cmd]` (or 3-arg with comment on mpv 0.40+,
+// automatically falling back to 2-arg on mpv 0.37-0.39).
 // Strictly gated by samePath(win.MpvConfigDir, env.ConfigDir) AND `get_property("input-conf")`
 // resolving to "" or `<env.ConfigDir>/input.conf`. NEVER pushes high-risk commands, empty-command
 // deletions (`keybind <k> ""`), `load-input-conf`, or `define-section`.
@@ -192,7 +208,7 @@ func (s *Server) broadcastSafeKeybindsToMpv(ctx context.Context, env mpvenv.EnvI
 		}
 		appliedAll := true
 		for _, b := range binds {
-			if _, cmdErr := client.Command(wctx, []any{"keybind", b.Key, b.Command, b.Comment}); cmdErr != nil {
+			if cmdErr := pushLiveKeybind(wctx, client, b); cmdErr != nil {
 				appliedAll = false
 				break
 			}

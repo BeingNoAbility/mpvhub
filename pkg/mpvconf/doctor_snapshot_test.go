@@ -767,3 +767,35 @@ func TestRedactDoctorReportRawLogAndWindowsCaseInsensitivity(t *testing.T) {
 		t.Fatal("RedactDoctorReport mutated original DryRun.RawLog")
 	}
 }
+
+func TestRunDoctorMpvOutdatedRule(t *testing.T) {
+	cfgDir := t.TempDir()
+	env := mpvenv.EnvInfo{ConfigDir: cfgDir, MpvFound: false}
+	hasOutdated := func(ver string) (mpvconf.DoctorFinding, bool) {
+		var caps *mpvenv.Capabilities
+		if ver != "<nil>" {
+			caps = &mpvenv.Capabilities{Version: ver}
+		}
+		rep := mpvconf.RunDoctor(context.Background(), env, caps)
+		for _, f := range rep.Findings {
+			if f.ID == "mpv-outdated" {
+				return f, true
+			}
+		}
+		return mpvconf.DoctorFinding{}, false
+	}
+	for _, oldVer := range []string{"0.35.1", "0.36.0-dirty", "v0.36.9"} {
+		f, ok := hasOutdated(oldVer)
+		if !ok || f.RuleCode != "mpv-outdated" || f.Severity != "warning" || len(f.FixOptions) != 0 {
+			t.Fatalf("version %q should emit read-only mpv-outdated warning, got ok=%v f=%+v", oldVer, ok, f)
+		}
+		if !strings.Contains(f.DetailEN, "flatpak install flathub io.mpv.Mpv") || !strings.Contains(f.Detail, "flatpak install flathub io.mpv.Mpv") {
+			t.Fatalf("mpv-outdated finding must mention Flatpak install command: %+v", f)
+		}
+	}
+	for _, okVer := range []string{"0.37.0", "0.42.0-3-g902818753", "", "custom-git-build", "<nil>"} {
+		if f, found := hasOutdated(okVer); found {
+			t.Fatalf("version %q must NOT trigger mpv-outdated, got %+v", okVer, f)
+		}
+	}
+}

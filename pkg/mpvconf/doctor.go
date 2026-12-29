@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
@@ -130,7 +131,7 @@ func RunDoctorWithOptions(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.
 		findings = append(findings, f)
 	}
 
-	checkDoctorEnvFindings(env, add)
+	checkDoctorEnvFindings(env, caps, add)
 
 	mpvConfPath := filepath.Join(env.ConfigDir, "mpv.conf")
 	managedPath := filepath.Join(env.ConfigDir, filepath.FromSlash(ManagedRelPath))
@@ -168,7 +169,39 @@ func RunDoctorWithOptions(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.
 	return rep
 }
 
-func checkDoctorEnvFindings(env mpvenv.EnvInfo, add func(DoctorFinding)) {
+const (
+	minSupportedMpvMajor = 0
+	minSupportedMpvMinor = 37
+	minSupportedMpvPatch = 0
+)
+
+var reMpvVersionTriple = regexp.MustCompile(`^v?(\d+)\.(\d+)(?:\.(\d+))?`)
+
+func isBelowMinMpvVersion(raw string) bool {
+	m := reMpvVersionTriple.FindStringSubmatch(strings.TrimSpace(raw))
+	if m == nil {
+		return false
+	}
+	maj, err1 := strconv.Atoi(m[1])
+	min, err2 := strconv.Atoi(m[2])
+	pat := 0
+	var err3 error
+	if m[3] != "" {
+		pat, err3 = strconv.Atoi(m[3])
+	}
+	if err1 != nil || err2 != nil || err3 != nil {
+		return false
+	}
+	if maj != minSupportedMpvMajor {
+		return maj < minSupportedMpvMajor
+	}
+	if min != minSupportedMpvMinor {
+		return min < minSupportedMpvMinor
+	}
+	return pat < minSupportedMpvPatch
+}
+
+func checkDoctorEnvFindings(env mpvenv.EnvInfo, caps *mpvenv.Capabilities, add func(DoctorFinding)) {
 	if !env.MpvFound {
 		add(DoctorFinding{
 			ID:       "mpv-not-found",
@@ -178,6 +211,17 @@ func checkDoctorEnvFindings(env mpvenv.EnvInfo, add func(DoctorFinding)) {
 			TitleEN:  "mpv executable not found",
 			Detail:   "系统 PATH 中未找到 mpv，无法执行能力自省与配置 Dry-run 校验。请安装原版 mpv 或设置 MPV_BIN 环境变量。",
 			DetailEN: "mpv was not found in PATH, so capability introspection and config Dry-run verification cannot run. Install upstream mpv or set MPV_BIN.",
+		})
+	}
+	if caps != nil && strings.TrimSpace(caps.Version) != "" && isBelowMinMpvVersion(caps.Version) {
+		add(DoctorFinding{
+			ID:       "mpv-outdated",
+			RuleCode: "mpv-outdated",
+			Severity: "warning",
+			Title:    fmt.Sprintf("检测到过旧的 mpv 版本（%s），低于最低要求 0.37", caps.Version),
+			TitleEN:  fmt.Sprintf("Outdated mpv %s detected (requires mpv >= 0.37)", caps.Version),
+			Detail:   fmt.Sprintf("当前 mpv %s 低于官方最低支持版本 0.37（Ubuntu 24.04 LTS 基线），部分现代配置项、内置插件与实时快捷键同步可能不可用。建议升级至 mpv >= 0.37；Linux 发行版仓库版本较旧时可安装 Flatpak 版：flatpak install flathub io.mpv.Mpv", caps.Version),
+			DetailEN: fmt.Sprintf("Detected mpv %s is below the minimum supported floor mpv >= 0.37 (Ubuntu 24.04 LTS baseline), so modern options, plugins, and live shortcut sync may not work reliably. Upgrade to mpv >= 0.37; on Linux distros with older packages, install Flatpak: flatpak install flathub io.mpv.Mpv", caps.Version),
 		})
 	}
 	if env.IINADetected && env.IINAWarning != "" {

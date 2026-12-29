@@ -62,7 +62,7 @@ func (s *Server) handleAdminInputConfStage(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	env := s.resolveEnvInfo(r.Context())
+	env, caps := s.resolveEnvAndCaps(r.Context())
 	curRaw, _, err := mpvconf.ReadFileWithRevision(filepath.Join(env.ConfigDir, "input.conf"))
 	if err != nil {
 		writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -87,7 +87,7 @@ func (s *Server) handleAdminInputConfStage(w http.ResponseWriter, r *http.Reques
 	kb := registry.LoadKeybindings(env.ConfigDir)
 	managed, scriptOpts := resolveManagedAndScriptOptBindings(env.ConfigDir, mut.Document, lf, kb)
 	bridge := resolveHostBridgeBinding(env.ConfigDir)
-	conflicts := buildInputConfConflicts(mut.Document, managed, scriptOpts, bridge)
+	conflicts := buildInputConfConflicts(mut.Document, managed, scriptOpts, bridge, caps)
 
 	highRisk := mut.HighRiskChanges
 	if highRisk == nil {

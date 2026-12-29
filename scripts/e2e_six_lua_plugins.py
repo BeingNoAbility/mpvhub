@@ -227,66 +227,8 @@ def _test_smart_pause(mpv_bin, lua6_cfg, td, media, env):
         stop_proc(p_sp)
 
 
-def _test_auto_crop(mpv_bin, lua6_cfg, td, media, env):
-    sock_ac = os.path.join(td, "mpv_auto_crop.sock")
-    p_ac = subprocess.Popen(
-        [
-            mpv_bin,
-            f"--config-dir={lua6_cfg}",
-            "--vo=null",
-            "--ao=null",
-            "--keep-open=yes",
-            "--script-opts=auto_crop-detect_seconds=0.6,auto_crop-auto_detect=no",
-            f"--input-ipc-server={sock_ac}",
-            media["letterbox_mkv"],
-        ],
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    try:
-        ipc = IpcClient(sock_ac)
-        ipc.wait_prop("user-data/mpvhub-auto-crop-state", lambda v: v == "idle", "auto-crop idle")
-        ipc.wait_prop("video-params/w", lambda v: v == 320, "letterbox video params ready")
-
-        # Paused guard: must NOT start scan while paused.
-        ipc.cmd("set_property", "pause", True)
-        ipc.wait_prop("pause", lambda v: v is True, "paused for auto-crop guard")
-        ipc.cmd("keypress", "Alt+c")
-        ipc.assert_prop_stays(
-            "user-data/mpvhub-auto-crop-state",
-            lambda v: v == "idle",
-            0.35,
-            "auto-crop stayed idle while paused",
-        )
-        assert ipc.get_prop("video-crop") in ("", None), (
-            f"auto-crop modified crop while paused: {ipc.get_prop('video-crop')!r}"
-        )
-
-        # Unpause -> 21:9 letterbox crop detects 320x120+0+30 and cleans up @mpvhub_auto_crop_detect.
-        ipc.cmd("set_property", "pause", False)
-        ipc.wait_prop("pause", lambda v: v is False, "unpaused for auto-crop scan")
-        ipc.cmd("keypress", "Alt+c")
-        ipc.wait_prop(
-            "user-data/mpvhub-auto-crop-state",
-            lambda v: v == "cropped",
-            "auto-crop applied 21:9 crop",
-            timeout=6.0,
-        )
-        assert ipc.get_prop("user-data/mpvhub-auto-crop-geometry") == "320x120+0+30"
-        assert ipc.get_prop("video-crop") == "320x120+0+30"
-        vf_list = ipc.get_prop("vf") or []
-        assert not any(
-            isinstance(f, dict) and f.get("label") == "mpvhub_auto_crop_detect" for f in vf_list
-        ), f"cropdetect filter leaked: {vf_list}"
-
-        ipc.cmd("keypress", "Alt+c")
-        ipc.wait_prop("user-data/mpvhub-auto-crop-state", lambda v: v == "idle", "auto-crop restored")
-        assert ipc.get_prop("video-crop") in ("", None)
-
+def _verify_auto_crop_user_preservation(ipc, media, has_video_crop: bool, vf_by_label):
+    if has_video_crop:
         # User crop preservation across start-file + restoring user prior crop.
         ipc.cmd("set_property", "video-crop", "200x100+10+10")
         ipc.wait_prop("video-crop", lambda v: v == "200x100+10+10", "user custom crop set")
@@ -314,12 +256,111 @@ def _test_auto_crop(mpv_bin, lua6_cfg, td, media, env):
         ipc.cmd("keypress", "Alt+c")
         ipc.wait_prop("user-data/mpvhub-auto-crop-state", lambda v: v == "idle", "restored user prior crop")
         assert ipc.get_prop("video-crop") == "200x100+10+10"
+        return
+
+    # mpv 0.37-0.39 fallback: verify user vf preservation and file-switch cleanup.
+    ipc.cmd("vf", "add", "@user_noop:lavfi=[null]")
+    ipc.cmd("keypress", "Alt+c")
+    ipc.wait_prop(
+        "user-data/mpvhub-auto-crop-state",
+        lambda v: v == "cropped",
+        "re-cropped with user vf present",
+        timeout=6.0,
+    )
+    lbls = vf_by_label()
+    assert "mpvhub_auto_crop_apply" in lbls and "user_noop" in lbls
+    ipc.cmd("loadfile", media["base_clip"], "replace")
+    ipc.wait_prop("path", lambda v: isinstance(v, str) and "base_6s.mkv" in v, "switched file on lavfi crop")
+    ipc.wait_prop(
+        "user-data/mpvhub-auto-crop-state", lambda v: v == "idle", "lavfi crop cleared on file switch"
+    )
+    lbls = vf_by_label()
+    assert "mpvhub_auto_crop_apply" not in lbls and "user_noop" in lbls
+    ipc.cmd("vf", "remove", "@user_noop")
+
+
+def _test_auto_crop(mpv_bin, lua6_cfg, td, media, env):
+    sock_ac = os.path.join(td, "mpv_auto_crop.sock")
+    p_ac = subprocess.Popen(
+        [
+            mpv_bin,
+            f"--config-dir={lua6_cfg}",
+            "--vo=null",
+            "--ao=null",
+            "--keep-open=yes",
+            "--script-opts=auto_crop-detect_seconds=0.6,auto_crop-auto_detect=no",
+            f"--input-ipc-server={sock_ac}",
+            media["letterbox_mkv"],
+        ],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    try:
+        ipc = IpcClient(sock_ac)
+        ipc.wait_prop("user-data/mpvhub-auto-crop-state", lambda v: v == "idle", "auto-crop idle")
+        ipc.wait_prop("video-params/w", lambda v: v == 320, "letterbox video params ready")
+        has_video_crop = ipc.get_prop("option-info/video-crop") is not None
+
+        def vf_by_label():
+            vf = ipc.get_prop("vf") or []
+            return {f.get("label"): f for f in vf if isinstance(f, dict) and f.get("label")}
+
+        # Paused guard: must NOT start scan while paused.
+        ipc.cmd("set_property", "pause", True)
+        ipc.wait_prop("pause", lambda v: v is True, "paused for auto-crop guard")
+        ipc.cmd("keypress", "Alt+c")
+        ipc.assert_prop_stays(
+            "user-data/mpvhub-auto-crop-state",
+            lambda v: v == "idle",
+            0.35,
+            "auto-crop stayed idle while paused",
+        )
+        if has_video_crop:
+            assert ipc.get_prop("video-crop") in ("", None), (
+                f"auto-crop modified crop while paused: {ipc.get_prop('video-crop')!r}"
+            )
+        else:
+            assert "mpvhub_auto_crop_apply" not in vf_by_label()
+
+        # Unpause -> 21:9 letterbox crop detects 320x120+0+30 and cleans up @mpvhub_auto_crop_detect.
+        ipc.cmd("set_property", "pause", False)
+        ipc.wait_prop("pause", lambda v: v is False, "unpaused for auto-crop scan")
+        ipc.cmd("keypress", "Alt+c")
+        ipc.wait_prop(
+            "user-data/mpvhub-auto-crop-state",
+            lambda v: v == "cropped",
+            "auto-crop applied 21:9 crop",
+            timeout=6.0,
+        )
+        assert ipc.get_prop("user-data/mpvhub-auto-crop-geometry") == "320x120+0+30"
+        lbls = vf_by_label()
+        assert "mpvhub_auto_crop_detect" not in lbls, f"cropdetect filter leaked: {lbls}"
+        if has_video_crop:
+            assert ipc.get_prop("video-crop") == "320x120+0+30"
+            assert "mpvhub_auto_crop_apply" not in lbls
+        else:
+            assert "mpvhub_auto_crop_apply" in lbls, f"missing lavfi crop fallback filter: {lbls}"
+            assert "crop=320:120:0:30" in str(lbls["mpvhub_auto_crop_apply"])
+
+        ipc.cmd("keypress", "Alt+c")
+        ipc.wait_prop("user-data/mpvhub-auto-crop-state", lambda v: v == "idle", "auto-crop restored")
+        if has_video_crop:
+            assert ipc.get_prop("video-crop") in ("", None)
+        else:
+            assert "mpvhub_auto_crop_apply" not in vf_by_label()
+
+        _verify_auto_crop_user_preservation(ipc, media, has_video_crop, vf_by_label)
 
         ipc.cmd("quit")
         ipc.close()
         p_ac.wait(timeout=6)
         p_ac = None
-        print("  PASS [6b] auto-crop (21:9 letterbox crop + paused guard + user video-crop preservation)")
+        mode_desc = "video-crop" if has_video_crop else "lavfi crop fallback"
+        print(f"  PASS [6b] auto-crop (21:9 letterbox {mode_desc} + paused guard + user state preservation)")
     finally:
         stop_proc(p_ac)
 
