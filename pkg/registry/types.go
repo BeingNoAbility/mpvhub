@@ -322,6 +322,8 @@ type OwnedFile struct {
 // LockedPackage captures full package governance state in ~~/.mpvhub/lockfile.json.
 type LockedPackage struct {
 	ID             string                 `json:"id"`
+	Name           string                 `json:"name,omitempty"`
+	L10n           map[string]PackageL10n `json:"l10n,omitempty"`
 	Version        string                 `json:"version"`
 	SourceID       string                 `json:"sourceId,omitempty"`
 	Status         string                 `json:"status"`        // enabled | disabled

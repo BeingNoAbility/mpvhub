@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { pickLocalizedField, pickOptionChoiceLabel, useI18n } from '../i18n';
 import { ToggleSwitch } from './Controls';
 import {
@@ -10,6 +10,8 @@ import {
   type SecretFieldState,
   type UnifiedFieldSpec,
 } from './types';
+
+let formRendererSeq = 0;
 
 function normalizeColorHex(v: string): string {
   const s = v.trim();
@@ -50,6 +52,7 @@ export function FormRenderer({
   onToggleClearSecret,
 }: FormRendererProps) {
   const { locale, t } = useI18n();
+  const idPrefixRef = useRef(`fr${++formRendererSeq}`);
   const [recordingKey, setRecordingKey] = useState<string | null>(null);
   const [tagsText, setTagsText] = useState<Record<string, string>>({});
 
@@ -110,7 +113,28 @@ export function FormRenderer({
     }
   }
 
-  const renderControl = (f: UnifiedFieldSpec, labelText: string, placeholderText?: string) => {
+  const makeInputId = (key: string) => `${idPrefixRef.current}-${key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+
+  const isSegmentedSelect = (f: UnifiedFieldSpec): boolean => {
+    if (f.type !== 'select') return false;
+    const normOpts = (f.options || []).map(normalizeOptionChoice);
+    const val = values[f.key];
+    const strVal = val === undefined || val === null ? '' : String(val);
+    return layout === 'rows'
+      && normOpts.length >= 2
+      && normOpts.length <= 3
+      && (!strVal || normOpts.some((o) => String(o.value) === strVal))
+      && normOpts.every((o) => pickOptionChoiceLabel(o, locale).length <= 16);
+  };
+
+  const hasLabelledControlId = (f: UnifiedFieldSpec): boolean => {
+    if (f.type === 'bool') return false;
+    if (f.type === 'keybinding' && !isPro) return false;
+    if (isSegmentedSelect(f)) return false;
+    return true;
+  };
+
+  const renderControl = (f: UnifiedFieldSpec, labelText: string, inputId: string, placeholderText?: string) => {
     const val = values[f.key];
     const strVal = val === undefined || val === null ? '' : String(val);
     const secState = f.secretState || secretStates?.[f.key];
@@ -140,6 +164,7 @@ export function FormRenderer({
       return (
         <div class="row" style={{ gap: '8px' }}>
           <input
+            id={inputId}
             type="range"
             disabled={Boolean(f.readonly)}
             min={f.min ?? 0}
@@ -159,6 +184,7 @@ export function FormRenderer({
     if (f.type === 'number') {
       return (
         <input
+          id={inputId}
           type="number"
           disabled={Boolean(f.readonly)}
           min={f.min}
@@ -177,6 +203,7 @@ export function FormRenderer({
     if (f.type === 'string') {
       return (
         <input
+          id={inputId}
           type="text"
           readOnly={Boolean(f.readonly)}
           placeholder={placeholderText}
@@ -190,6 +217,7 @@ export function FormRenderer({
       return (
         <div class="stack" style={{ gap: '6px' }}>
           <input
+            id={inputId}
             type="password"
             autoComplete="new-password"
             disabled={Boolean(f.readonly) || isClearing}
@@ -229,12 +257,14 @@ export function FormRenderer({
         <div class="row" style={{ gap: '8px' }}>
           <input
             type="color"
+            aria-label={labelText}
             disabled={Boolean(f.readonly)}
             style={{ width: '44px', padding: '2px', height: '34px' }}
             value={normalizeColorHex(strVal || String(f.default ?? '#ffffff'))}
             onInput={(e) => onChange(f, (e.target as HTMLInputElement).value)}
           />
           <input
+            id={inputId}
             type="text"
             readOnly={Boolean(f.readonly)}
             placeholder={placeholderText || '#RRGGBB'}
@@ -246,18 +276,14 @@ export function FormRenderer({
     }
 
     if (f.type === 'select' && normOpts.length > 0) {
-      const useSeg = layout === 'rows'
-        && normOpts.length >= 2
-        && normOpts.length <= 3
-        && (!strVal || normOpts.some((o) => String(o.value) === strVal))
-        && normOpts.every((o) => pickOptionChoiceLabel(o, locale).length <= 16);
-      if (useSeg) {
+      if (isSegmentedSelect(f)) {
         return (
-          <div class="seg-group full">
+          <div class="seg-group full" role="group" aria-label={labelText}>
             {normOpts.map((opt) => (
               <button
                 key={String(opt.value)}
                 type="button"
+                aria-pressed={strVal === String(opt.value) ? 'true' : 'false'}
                 disabled={Boolean(f.readonly)}
                 class={`seg-btn ${strVal === String(opt.value) ? 'active' : ''}`}
                 style={{ flex: 1, padding: '5px 8px', fontSize: '12.5px' }}
@@ -271,6 +297,7 @@ export function FormRenderer({
       }
       return (
         <select
+          id={inputId}
           disabled={Boolean(f.readonly)}
           value={strVal}
           onChange={(e) => {
@@ -299,6 +326,7 @@ export function FormRenderer({
       const curText = tagsText[f.key] ?? (Array.isArray(val) ? (val as string[]).join('\n') : strVal);
       return (
         <textarea
+          id={inputId}
           rows={2}
           readOnly={Boolean(f.readonly)}
           placeholder={placeholderText}
@@ -327,6 +355,7 @@ export function FormRenderer({
             {isPro ? (
               <>
                 <input
+                  id={inputId}
                   type="text"
                   readOnly={Boolean(f.readonly)}
                   style={{ width: '120px', fontFamily: 'monospace', fontSize: '12.5px' }}
@@ -361,7 +390,7 @@ export function FormRenderer({
             )}
           </div>
           {hits.length > 0 && (
-            <div class="banner err small" style={{ padding: '4px 8px' }}>
+            <div class="banner err small" role="alert" style={{ padding: '4px 8px' }}>
               {hits.map((c, idx) => (
                 <div key={idx}>
                   {c.source === 'user-input-conf'
@@ -377,7 +406,7 @@ export function FormRenderer({
 
     return (
       <div class="stack" style={{ gap: '4px' }}>
-        <input type="text" readOnly value={typeof val === 'object' ? JSON.stringify(val) : strVal} />
+        <input id={inputId} type="text" readOnly value={typeof val === 'object' ? JSON.stringify(val) : strVal} />
         <span class="small muted">{t('ext.unknownControl', { type: f.type })}</span>
       </div>
     );
@@ -388,17 +417,23 @@ export function FormRenderer({
       return (
         <div class="stack">
           {list.map((f) => {
+            const inputId = makeInputId(f.key);
             const labelText = pickLocalizedField(f.label, f.l10n, 'label', locale);
             const descText = f.description ? pickLocalizedField(f.description, f.l10n, 'description', locale) : undefined;
             const phText = f.placeholder ? pickLocalizedField(f.placeholder, f.l10n, 'placeholder', locale) : undefined;
             const secState = f.secretState || secretStates?.[f.key];
             const isClearing = Boolean(clearSecrets[f.key]);
             const ferr = fieldErrors[f.key];
+            const unitSuffix = f.unit && f.type !== 'range' ? ` (${f.unit})` : '';
             return (
               <div key={f.key} class="row between" style={{ padding: '8px 0', borderBottom: '1px solid var(--border)', gap: '12px' }}>
                 <div style={{ flex: '1 1 260px' }}>
                   <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-                    <strong>{labelText}{f.unit && f.type !== 'range' ? ` (${f.unit})` : ''}</strong>
+                    {hasLabelledControlId(f) ? (
+                      <label htmlFor={inputId}><strong>{labelText}{unitSuffix}</strong></label>
+                    ) : (
+                      <strong>{labelText}{unitSuffix}</strong>
+                    )}
                     {isPro && <code class="small muted">{f.key}</code>}
                     {isPro && f.source && <span class="badge">{f.source}</span>}
                     {f.type === 'secret' && (
@@ -412,10 +447,10 @@ export function FormRenderer({
                     )}
                   </div>
                   {descText && <div class="small muted">{descText}</div>}
-                  {ferr && <div class="small" style={{ color: 'var(--err-text)' }}>{ferr}</div>}
+                  {ferr && <div class="small" role="alert" style={{ color: 'var(--err-text)' }}>{ferr}</div>}
                 </div>
                 <div style={{ width: '270px', maxWidth: '100%' }}>
-                  {renderControl(f, labelText, phText)}
+                  {renderControl(f, labelText, inputId, phText)}
                 </div>
               </div>
             );
@@ -427,19 +462,26 @@ export function FormRenderer({
     return (
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(270px, 1fr))', gap: '14px' }}>
         {list.map((f) => {
+          const inputId = makeInputId(f.key);
           const labelText = pickLocalizedField(f.label, f.l10n, 'label', locale);
           const descText = f.description ? pickLocalizedField(f.description, f.l10n, 'description', locale) : undefined;
           const phText = f.placeholder ? pickLocalizedField(f.placeholder, f.l10n, 'placeholder', locale) : undefined;
           const secState = f.secretState || secretStates?.[f.key];
           const isClearing = Boolean(clearSecrets[f.key]);
           const ferr = fieldErrors[f.key];
+          const unitSuffix = f.unit && f.type !== 'range' ? ` (${f.unit})` : '';
           return (
             <div key={f.key} class="stack" style={{ gap: '6px' }}>
               <div class="row between">
-                <label class="small">
-                  {labelText}
-                  {f.unit && f.type !== 'range' ? ` (${f.unit})` : ''}
-                </label>
+                {hasLabelledControlId(f) ? (
+                  <label class="small" htmlFor={inputId}>
+                    {labelText}{unitSuffix}
+                  </label>
+                ) : (
+                  <span class="small">
+                    {labelText}{unitSuffix}
+                  </span>
+                )}
                 {f.type === 'secret' && (
                   <span class={secState?.configured ? 'badge ok' : 'badge'}>
                     {isClearing
@@ -450,9 +492,9 @@ export function FormRenderer({
                   </span>
                 )}
               </div>
-              {renderControl(f, labelText, phText)}
+              {renderControl(f, labelText, inputId, phText)}
               {descText && <div class="small muted">{descText}</div>}
-              {ferr && <div class="small" style={{ color: 'var(--err-text)' }}>{ferr}</div>}
+              {ferr && <div class="small" role="alert" style={{ color: 'var(--err-text)' }}>{ferr}</div>}
             </div>
           );
         })}

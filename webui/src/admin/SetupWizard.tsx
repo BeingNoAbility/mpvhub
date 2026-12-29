@@ -270,7 +270,7 @@ export default function SetupWizard({
       {step === 0 && (
         <div class="stack">
           {env?.mpvFound ? (
-            <div class="banner ok row">
+            <div class="banner ok row" role="status" aria-live="polite">
               <IconCheck size={14} />
               <span>{t('wizard.s0.detectedOk', { ver: mpvVersion || 'mpv', path: env.mpvBin })}</span>
             </div>
@@ -318,6 +318,7 @@ export default function SetupWizard({
               <div class="row" style={{ flexWrap: 'nowrap' }}>
                 <input
                   type="text"
+                  aria-label={t('wizard.s0.manualPlaceholder')}
                   placeholder={t('wizard.s0.manualPlaceholder')}
                   value={manualMpvPath}
                   onInput={(e) => setManualMpvPath((e.target as HTMLInputElement).value)}
@@ -334,7 +335,15 @@ export default function SetupWizard({
             </div>
           )}
 
-          {step0Msg && <div class={`banner ${step0Msg.kind} small`}>{step0Msg.text}</div>}
+          {step0Msg && (
+            <div
+              class={`banner ${step0Msg.kind} small`}
+              role={step0Msg.kind === 'err' ? 'alert' : 'status'}
+              aria-live={step0Msg.kind === 'err' ? undefined : 'polite'}
+            >
+              {step0Msg.text}
+            </div>
+          )}
 
           <div class="row between">
             <button type="button" class="ghost small" disabled={busy} onClick={() => setStep(1)}>
@@ -382,11 +391,12 @@ export default function SetupWizard({
       {step === 2 && (
         <div class="stack">
           <div class="small" style={{ fontWeight: 500 }}>{t('wizard.s2.question')}</div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }} role="group" aria-label={t('wizard.s2.question')}>
             {SCENARIOS.map((sc) => (
               <button
                 key={sc.id}
                 type="button"
+                aria-pressed={scenarioId === sc.id ? 'true' : 'false'}
                 class={`scenario-card ${scenarioId === sc.id ? 'selected' : ''}`}
                 onClick={() => setScenarioId(sc.id)}
               >

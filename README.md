@@ -45,6 +45,7 @@ English | [简体中文](./README.zh-CN.md)
      ```bash
      xattr -dr com.apple.quarantine /path/to/mpvhub
      ```
+     - *Right-Option (`Alt+...`) shortcuts*: By default, `mpv` on macOS treats the Right Option key as `AltGr` (for typing special characters) rather than an `Alt` modifier. If you want Right Option to trigger `Alt+...` plugin shortcuts just like Left Option, add `input-right-alt-gr=no` to your `mpv.conf`.
    - **Linux** (`x64` / `ARM64`): Extract the tarball and run `./mpvhub` (requires upstream `mpv >= 0.37` or Flatpak `io.mpv.Mpv`).
 2. **Follow the 3-step welcome wizard** in your browser (switches freely between **English** and **简体中文**, **Light** and **Dark** themes).
 3. **Optional shortcut inside `mpv`**: Click **Connect to mpv** in the panel (or run `mpvhub init`) so you can press `Ctrl+,` inside any `mpv` window to pop open `mpvhub` anytime.

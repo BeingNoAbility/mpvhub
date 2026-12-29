@@ -490,7 +490,7 @@ export default function ExtPanel({
   }
   if (!schema) {
     return (
-      <div class={embedded ? 'banner err stack small' : 'card banner err stack'} style={{ gap: '8px' }}>
+      <div class={embedded ? 'banner err stack small' : 'card banner err stack'} role="alert" style={{ gap: '8px' }}>
         <div>{msg?.text || t('ext.loadEmpty')}</div>
         <div class="row" style={{ gap: '8px', flexWrap: 'wrap' }}>
           {loadErrCode !== 'offline_unsupported' && loadErrCode !== 'package_disabled' && (
@@ -547,18 +547,18 @@ export default function ExtPanel({
           <div class="row" style={{ gap: '8px', flexWrap: 'wrap' }}>
             {!embedded && onOpenBridgeSettings && (
               <div class="seg-group" role="tablist">
-                <button type="button" class="seg-btn active">
+                <button type="button" role="tab" aria-selected="true" class="seg-btn active">
                   {t('store.tabDetailedSettings')}
                 </button>
-                <button type="button" class="seg-btn" onClick={onOpenBridgeSettings}>
+                <button type="button" role="tab" aria-selected="false" class="seg-btn" onClick={onOpenBridgeSettings}>
                   {t('store.tabBridgeAndShortcuts')}
                 </button>
               </div>
             )}
             {isDirty && <span class="badge warn">{t('ext.dirty')}</span>}
-            <button onClick={() => void resetDraft()} disabled={saving || !isDirty}>{t('ext.resetDraft')}</button>
+            <button type="button" onClick={() => void resetDraft()} disabled={saving || !isDirty}>{t('ext.resetDraft')}</button>
             {canSave && (
-              <button class="primary" onClick={() => void saveConfig()} disabled={saving}>
+              <button type="button" class="primary" onClick={() => void saveConfig()} disabled={saving}>
                 {saving ? t('common.saving') : (isPro ? t('ext.saveBtn') : t('store.simpleOptSaveBtn'))}
               </button>
             )}
@@ -566,7 +566,7 @@ export default function ExtPanel({
         </div>
 
         {isOffline && liveAvailable && isDirty && onSwitchToLive && (
-          <div class="banner info row between small" style={{ flexWrap: 'wrap', gap: '8px' }}>
+          <div class="banner info row between small" role="status" aria-live="polite" style={{ flexWrap: 'wrap', gap: '8px' }}>
             <span>{t('ext.modeLiveSwitchedBanner')}</span>
             <button type="button" class="small" onClick={onSwitchToLive}>{t('ext.switchLiveBtn')}</button>
           </div>
@@ -579,7 +579,7 @@ export default function ExtPanel({
         )}
 
         {schema.schemaVersion && schema.schemaVersion > 1 && (
-          <div class="banner small">
+          <div class="banner small" role="status" aria-live="polite">
             {t('ext.newerSchemaWarn', { ver: schema.schemaVersion })}
           </div>
         )}
@@ -599,6 +599,7 @@ export default function ExtPanel({
             {schema.actions.map((act) => (
               <button
                 key={act.id}
+                type="button"
                 class={act.variant === 'danger' ? 'danger' : act.variant === 'primary' ? 'primary' : ''}
                 disabled={saving || runningAction !== ''}
                 title={act.description}
@@ -611,10 +612,18 @@ export default function ExtPanel({
         )}
       </div>
 
-      {msg && <div class={msg.kind === 'err' ? 'banner err' : 'banner ok'}>{msg.text}</div>}
+      {msg && (
+        <div
+          class={msg.kind === 'err' ? 'banner err' : 'banner ok'}
+          role={msg.kind === 'err' ? 'alert' : 'status'}
+          aria-live={msg.kind === 'err' ? undefined : 'polite'}
+        >
+          {msg.text}
+        </div>
+      )}
 
       {conflict && (
-        <div class="card stack" style={{ borderColor: 'var(--warn)' }}>
+        <div class="card stack" role="alert" style={{ borderColor: 'var(--warn)' }}>
           <strong>{t('ext.casTitle')}</strong>
           <div class="small muted">{t('ext.casDesc')}</div>
           {conflict.secretsRedacted ? (
@@ -627,11 +636,12 @@ export default function ExtPanel({
             </pre>
           )}
           <div class="row">
-            <button onClick={() => void loadSchema()}>{t('ext.casReload')}</button>
-            <button class="primary" onClick={() => void saveConfig(conflict.actualRevision)}>
+            <button type="button" onClick={() => void loadSchema()}>{t('ext.casReload')}</button>
+            <button type="button" class="primary" onClick={() => void saveConfig(conflict.actualRevision)}>
               {t('ext.casForce')}
             </button>
             <button
+              type="button"
               onClick={() => {
                 const safeCopy: Record<string, unknown> = {};
                 for (const [k, v] of Object.entries(values)) {

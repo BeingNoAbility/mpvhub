@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { adminGet, adminPost } from './api';
-import { useI18n, type MessageKey } from '../i18n';
+import { isZhLocale, useI18n, type MessageKey } from '../i18n';
 import { useUiMode } from './uiMode';
 
 const SIMPLE_RULE_CODES = new Set([
@@ -117,7 +117,7 @@ export default function DoctorPanel({
   if (loading && !report) return <div class="card muted">{t('doctor.loading')}</div>;
   if (!report && loadErr) {
     return (
-      <div class="card banner err row between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+      <div class="card banner err row between" role="alert" style={{ flexWrap: 'wrap', gap: '8px' }}>
         <span>{loadErr}</span>
         <button type="button" onClick={() => void refresh()}>{t('common.retry')}</button>
       </div>
@@ -125,7 +125,7 @@ export default function DoctorPanel({
   }
   if (!report) return null;
 
-  const isZh = locale.startsWith('zh');
+  const isZh = isZhLocale(locale);
   const visible = (report.findings || []).filter((f) => showIgnored || !f.ignored);
   const ignoredCount = (report.findings || []).filter((f) => f.ignored).length;
   const fixableFindings = visible.filter((f) => !f.ignored && f.fixOptions && Object.keys(f.fixOptions).length > 0);
@@ -152,12 +152,12 @@ export default function DoctorPanel({
           <span class={report.errorCount > 0 ? 'badge err' : 'badge ok'}>{t('doctor.errors', { count: report.errorCount })}</span>
           <span class={report.warningCount > 0 ? 'badge warn' : 'badge'}>{t('doctor.warnings', { count: report.warningCount })}</span>
           <span class="badge">{t('doctor.infos', { count: report.infoCount })}</span>
-          <button onClick={() => void refresh()}>{t('doctor.rescan')}</button>
+          <button type="button" onClick={() => void refresh()}>{t('doctor.rescan')}</button>
         </div>
       </div>
 
       {actionErr && (
-        <div class="banner err row between small" style={{ flexWrap: 'wrap', gap: '8px' }}>
+        <div class="banner err row between small" role="alert" style={{ flexWrap: 'wrap', gap: '8px' }}>
           <span>{actionErr.text}</span>
           <div class="row" style={{ gap: '6px' }}>
             {actionErr.retry && (
@@ -205,7 +205,7 @@ export default function DoctorPanel({
       </div>
 
       {visible.length === 0 ? (
-        <div class="card banner ok" style={{ textAlign: 'center', padding: '22px' }}>
+        <div class="card banner ok" role="status" aria-live="polite" style={{ textAlign: 'center', padding: '22px' }}>
           {isPro ? t('doctor.healthy') : t('doctor.simpleHealthy')}
         </div>
       ) : (

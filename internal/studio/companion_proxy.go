@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvconf"
@@ -201,11 +202,50 @@ func execMpvWindowPlayback(ctx context.Context, win runtimehub.WindowGroup, body
 }
 
 type shaderPackageSummary struct {
-	PackageID    string                 `json:"packageId"`
-	ActivePreset string                 `json:"activePreset"`
-	HasPresets   bool                   `json:"hasPresets"`
-	HasWhen      bool                   `json:"hasWhen,omitempty"`
-	Presets      []mpvconf.ShaderPreset `json:"presets,omitempty"`
+	PackageID    string                          `json:"packageId"`
+	Name         string                          `json:"name,omitempty"`
+	L10n         map[string]registry.PackageL10n `json:"l10n,omitempty"`
+	ActivePreset string                          `json:"activePreset"`
+	HasPresets   bool                            `json:"hasPresets"`
+	HasWhen      bool                            `json:"hasWhen,omitempty"`
+	Presets      []mpvconf.ShaderPreset          `json:"presets,omitempty"`
+}
+
+type builtinPkgMeta struct {
+	name string
+	l10n map[string]registry.PackageL10n
+}
+
+var (
+	builtinMetaOnce sync.Once
+	builtinMetaByID map[string]builtinPkgMeta
+)
+
+func lookupBuiltinPackageMeta(pkgID string) (builtinPkgMeta, bool) {
+	builtinMetaOnce.Do(func() {
+		idx := registry.BuiltinPreviewIndex()
+		m := make(map[string]builtinPkgMeta, len(idx.Packages))
+		for _, p := range idx.Packages {
+			m[p.ID] = builtinPkgMeta{
+				name: strings.TrimSpace(p.Name),
+				l10n: p.L10n,
+			}
+		}
+		builtinMetaByID = m
+	})
+	meta, ok := builtinMetaByID[pkgID]
+	return meta, ok
+}
+
+func clonePackageL10nMap(src map[string]registry.PackageL10n) map[string]registry.PackageL10n {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]registry.PackageL10n, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
 }
 
 func buildShaderPackagesSummary(lf registry.Lockfile, sp registry.ShaderPresetsStore) []shaderPackageSummary {
@@ -236,8 +276,22 @@ func buildShaderPackagesSummary(lf registry.Lockfile, sp registry.ShaderPresetsS
 				}
 			}
 		}
+		name := strings.TrimSpace(lp.Name)
+		l10n := clonePackageL10nMap(lp.L10n)
+		if name == "" || len(l10n) == 0 {
+			if meta, ok := lookupBuiltinPackageMeta(id); ok {
+				if name == "" {
+					name = meta.name
+				}
+				if len(l10n) == 0 && len(meta.l10n) > 0 {
+					l10n = clonePackageL10nMap(meta.l10n)
+				}
+			}
+		}
 		out = append(out, shaderPackageSummary{
 			PackageID:    id,
+			Name:         name,
+			L10n:         l10n,
 			ActivePreset: activeID,
 			HasPresets:   len(lp.ShaderPresets) > 0,
 			HasWhen:      hasWhen,

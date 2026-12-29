@@ -178,6 +178,9 @@ func TestAdminOnlyLifecycleAuthSchemaValidateReloadAndStdinEOF(t *testing.T) {
 	if ext.PluginID != pluginID || ext.ConfigFile != configRel || ext.ConfigMode != "0600" {
 		t.Fatalf("unexpected extension decl: %+v", ext)
 	}
+	if ext.DisplayName != displayNameEN || ext.DisplayNameL10n["en"] != displayNameEN || ext.DisplayNameL10n["zh-CN"] != displayNameZH {
+		t.Fatalf("unexpected canonical displayName/displayNameL10n in /health: %+v", ext)
+	}
 	if !ext.Capabilities.AdminSchema || !ext.Capabilities.AdminSave || !ext.Capabilities.AdminAction || ext.Capabilities.AdminTune {
 		t.Fatalf("unexpected admin capabilities in offline mode: %+v", ext.Capabilities)
 	}
@@ -189,6 +192,13 @@ func TestAdminOnlyLifecycleAuthSchemaValidateReloadAndStdinEOF(t *testing.T) {
 	schemaResp, schema := doTestJSON(t, client, http.MethodGet, baseURL+"/ext/v1/admin/schema", secret, "zh-CN", nil)
 	if schemaResp.StatusCode != http.StatusOK {
 		t.Fatalf("schema failed: status=%d body=%+v", schemaResp.StatusCode, schema)
+	}
+	if schema["displayName"] != displayNameZH {
+		t.Fatalf("expected canonical zh-CN schema displayName %q, got %v", displayNameZH, schema["displayName"])
+	}
+	_, schemaEn := doTestJSON(t, client, http.MethodGet, baseURL+"/ext/v1/admin/schema", secret, "en", nil)
+	if schemaEn["displayName"] != displayNameEN {
+		t.Fatalf("expected canonical en schema displayName %q, got %v", displayNameEN, schemaEn["displayName"])
 	}
 	vals := schema["values"].(map[string]any)
 	if vals["syncToken"] != "" {
@@ -685,6 +695,16 @@ func TestCompanionLocaleAndListNodes(t *testing.T) {
 	srv := httptest.NewServer(buildHTTPHandler(app, "inst-loc", time.Now().UnixMilli(), secret, false))
 	defer srv.Close()
 	client := srv.Client()
+
+	// Verify canonical displayName on /companion/manifest in both locales
+	mRespEn, mEn := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/manifest", secret, "en", nil)
+	if mRespEn.StatusCode != http.StatusOK || mEn["displayName"] != displayNameEN {
+		t.Fatalf("expected canonical en companion displayName %q, got %d %+v", displayNameEN, mRespEn.StatusCode, mEn)
+	}
+	mRespZh, mZh := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/manifest", secret, "zh-CN", nil)
+	if mRespZh.StatusCode != http.StatusOK || mZh["displayName"] != displayNameZH {
+		t.Fatalf("expected canonical zh-CN companion displayName %q, got %d %+v", displayNameZH, mRespZh.StatusCode, mZh)
+	}
 
 	// Add bookmark under en locale
 	resp, body := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/action", secret, "en", map[string]any{

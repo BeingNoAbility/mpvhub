@@ -631,3 +631,145 @@ func TestRuntimeIndexConcurrentRefreshAndStaleScanNeverOverwritesFresher(t *test
 	}
 	wg.Wait()
 }
+
+func TestProbeHealthCapsOversizedResponseBody(t *testing.T) {
+	rtDir := t.TempDir()
+	_ = os.Chmod(rtDir, 0o700)
+	sec := runtimehub.NewID(32)
+	started := time.Now().UnixMilli()
+
+	// Rogue server returning a 256 KiB /ext/v1/health JSON payload (exceeds 64 KiB cap).
+	bigSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+sec {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(runtimehub.HealthResponse{
+			OK:              true,
+			ProtocolVersion: runtimehub.ProtocolVersionV1,
+			InstanceID:      "rogue-big",
+			StartedAt:       started,
+			Extensions: []runtimehub.ExtensionDecl{{
+				ProtocolVersion: runtimehub.ProtocolVersionV1,
+				PluginID:        "dev/big",
+				DisplayName:     strings.Repeat("A", 256*1024),
+			}},
+		})
+	}))
+	defer bigSrv.Close()
+
+	rec := runtimehub.InstanceRecord{
+		InstanceID: "rogue-big",
+		Role:       "extension",
+		PID:        os.Getpid(),
+		MpvPID:     os.Getpid(),
+		RPCNetwork: "tcp",
+		RPCAddr:    strings.TrimPrefix(bigSrv.URL, "http://"),
+		RPCSecret:  sec,
+		StartedAt:  started,
+	}
+	if _, err := runtimehub.ProbeHealth(context.Background(), nil, rtDir, rec); err == nil {
+		t.Fatal("expected ProbeHealth to reject > 64 KiB health response body")
+	}
+}
+
+func TestInstanceScanIgnoresMismatchedSpoofedFilenames(t *testing.T) {
+	rtDir := t.TempDir()
+	_ = os.Chmod(rtDir, 0o700)
+	pid := os.Getpid()
+	started := time.Now().UnixMilli()
+	sec := runtimehub.NewID(32)
+
+	srv := startMockExtV1Server(t, "real-ext", sec, started, []runtimehub.ExtensionDecl{{
+		ProtocolVersion: runtimehub.ProtocolVersionV1,
+		PluginID:        "dev/legit",
+		DisplayName:     "Legit",
+	}}, nil)
+	defer srv.Close()
+
+	realPath, err := runtimehub.Register(rtDir, runtimehub.InstanceRecord{
+		InstanceID: "real-ext",
+		Role:       "extension",
+		PID:        pid,
+		MpvPID:     pid,
+		RPCNetwork: "tcp",
+		RPCAddr:    strings.TrimPrefix(srv.URL, "http://"),
+		RPCSecret:  sec,
+		StartedAt:  started,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Spoofed file claiming real-ext with a dead PID must NEVER trigger Unregister on real-ext.json!
+	forgedDead, _ := json.Marshal(runtimehub.InstanceRecord{
+		InstanceID: "real-ext",
+		Role:       "extension",
+		PID:        99999999,
+		MpvPID:     99999999,
+		RPCNetwork: "tcp",
+		RPCAddr:    strings.TrimPrefix(srv.URL, "http://"),
+		RPCSecret:  sec,
+		StartedAt:  started,
+	})
+	if err := os.WriteFile(filepath.Join(rtDir, "instances", "forged-dead.json"), forgedDead, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Spoofed file whose stem does not match instanceId even with a live server must be ignored!
+	aliasSrv := startMockExtV1Server(t, "spoofed-id", sec, started+1, []runtimehub.ExtensionDecl{{
+		ProtocolVersion: runtimehub.ProtocolVersionV1,
+		PluginID:        "dev/spoofed",
+		DisplayName:     "Spoofed",
+	}}, nil)
+	defer aliasSrv.Close()
+	forgedLive, _ := json.Marshal(runtimehub.InstanceRecord{
+		InstanceID: "spoofed-id",
+		Role:       "extension",
+		PID:        pid,
+		MpvPID:     pid,
+		RPCNetwork: "tcp",
+		RPCAddr:    strings.TrimPrefix(aliasSrv.URL, "http://"),
+		RPCSecret:  sec,
+		StartedAt:  started + 1,
+	})
+	if err := os.WriteFile(filepath.Join(rtDir, "instances", "wrong-name.json"), forgedLive, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// ListRawRecords ignores both forged files.
+	rawRecs, err := runtimehub.ListRawRecords(rtDir)
+	if err != nil {
+		t.Fatalf("ListRawRecords: %v", err)
+	}
+	if len(rawRecs) != 1 || rawRecs[0].InstanceID != "real-ext" {
+		t.Fatalf("expected only real-ext from ListRawRecords, got %+v", rawRecs)
+	}
+
+	// ListWindows ignores both forged files AND does not delete real-ext.json.
+	wins, err := runtimehub.ListWindows(context.Background(), rtDir)
+	if err != nil {
+		t.Fatalf("ListWindows: %v", err)
+	}
+	if len(wins) != 1 || len(wins[0].Extensions) != 1 || wins[0].Extensions[0].Decl.PluginID != "dev/legit" {
+		t.Fatalf("expected only dev/legit from ListWindows, got %+v", wins)
+	}
+	if _, err := os.Stat(realPath); err != nil {
+		t.Fatalf("forged-dead.json caused deletion of real-ext.json: %v", err)
+	}
+
+	// RuntimeIndex.ListWindows also ignores both forged files AND preserves real-ext.json.
+	idx := runtimehub.NewRuntimeIndex(rtDir)
+	defer idx.Close()
+	idxWins, err := idx.ListWindows(context.Background())
+	if err != nil {
+		t.Fatalf("RuntimeIndex.ListWindows: %v", err)
+	}
+	if len(idxWins) != 1 || len(idxWins[0].Extensions) != 1 || idxWins[0].Extensions[0].Decl.PluginID != "dev/legit" {
+		t.Fatalf("expected only dev/legit from RuntimeIndex, got %+v", idxWins)
+	}
+	if _, err := os.Stat(realPath); err != nil {
+		t.Fatalf("RuntimeIndex deleted real-ext.json due to forged file: %v", err)
+	}
+}

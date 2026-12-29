@@ -119,7 +119,7 @@ local function start_server()
         if is_zh_locale() then
             mp.osd_message("手机远程选片需要 mpvhub 运行时（未找到 mpvhub）", 3.0)
         else
-            mp.osd_message("File Remote requires mpvhub runtime (mpvhub not found)", 3.0)
+            mp.osd_message("Remote Media Browser requires mpvhub runtime (mpvhub not found)", 3.0)
         end
         return
     end
@@ -177,7 +177,7 @@ local function start_server()
                 if is_zh_locale() then
                     mp.osd_message("手机远程选片启动失败：请确认已安装 mpvhub 与 Python 3", 3.5)
                 else
-                    mp.osd_message("File Remote failed to start: ensure mpvhub and Python 3 are installed", 3.5)
+                    mp.osd_message("Remote Media Browser failed to start: ensure mpvhub and Python 3 are installed", 3.5)
                 end
             end
         end

@@ -264,19 +264,27 @@ export default function SettingsPanel({
           <h2 style={{ margin: '0 0 4px' }}>{isPro ? t('settings.title') : t('settings.simpleTitle')}</h2>
           <div class="small muted">{isPro ? t('settings.subtitle') : t('settings.simpleSubtitle')}</div>
         </div>
-        <button class="primary" disabled={busy || loadFailed} onClick={() => void save()}>
+        <button type="button" class="primary" disabled={busy || loadFailed} onClick={() => void save()}>
           {busy ? t('common.saving') : t('settings.saveBtn')}
         </button>
       </div>
 
       {loadFailed && (
-        <div class="banner err row between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+        <div class="banner err row between" role="alert" style={{ flexWrap: 'wrap', gap: '8px' }}>
           <span>{t('settings.loadFailedBanner', { msg: loadErr || t('settings.loadErrFallback') })}</span>
           <button type="button" onClick={() => void load()}>{t('common.retry')}</button>
         </div>
       )}
 
-      {msg && <div class={`banner ${msg.kind}`}>{msg.text}</div>}
+      {msg && (
+        <div
+          class={`banner ${msg.kind}`}
+          role={msg.kind === 'err' ? 'alert' : 'status'}
+          aria-live={msg.kind === 'err' ? undefined : 'polite'}
+        >
+          {msg.text}
+        </div>
+      )}
 
       {/* Card 0: Appearance Theme */}
       <div class="card row between" style={{ gap: '14px' }}>
@@ -304,9 +312,10 @@ export default function SettingsPanel({
         </div>
 
         <div class="stack" style={{ gap: '6px' }}>
-          <label class="small muted">{t('settings.mpvBinLabel')}</label>
+          <label class="small muted" htmlFor="settings-mpv-bin">{t('settings.mpvBinLabel')}</label>
           <div class="row" style={{ flexWrap: 'nowrap' }}>
             <input
+              id="settings-mpv-bin"
               type="text"
               placeholder={t('settings.mpvBinPlaceholder')}
               value={draft.mpvBin || ''}
@@ -326,9 +335,10 @@ export default function SettingsPanel({
         </div>
 
         <div class="stack" style={{ gap: '6px' }}>
-          <label class="small muted">{t('settings.configDirLabel')}</label>
+          <label class="small muted" htmlFor="settings-config-dir">{t('settings.configDirLabel')}</label>
           <div class="row" style={{ flexWrap: 'nowrap' }}>
             <input
+              id="settings-config-dir"
               type="text"
               placeholder={t('settings.configDirPlaceholder')}
               value={draft.mpvConfigDir || ''}
@@ -383,8 +393,8 @@ export default function SettingsPanel({
         <strong>{t('settings.netTitle')}</strong>
 
         <div class="stack" style={{ gap: '8px' }}>
-          <label class="small muted">{t('settings.proxyModeLabel')}</label>
-          <div class="seg-group" style={{ width: 'fit-content' }}>
+          <span class="small muted">{t('settings.proxyModeLabel')}</span>
+          <div class="seg-group" role="group" aria-label={t('settings.proxyModeLabel')} style={{ width: 'fit-content' }}>
             {([
               ['system', t('settings.proxySystem')],
               ['custom', t('settings.proxyCustom')],
@@ -393,6 +403,7 @@ export default function SettingsPanel({
               <button
                 key={mode}
                 type="button"
+                aria-pressed={draft.proxyMode === mode ? 'true' : 'false'}
                 class={`seg-btn ${draft.proxyMode === mode ? 'active' : ''}`}
                 onClick={() => setDraft({ ...draft, proxyMode: mode })}
               >
@@ -410,10 +421,11 @@ export default function SettingsPanel({
           {draft.proxyMode === 'custom' && (
             <div class="stack" style={{ gap: '4px' }}>
               <div class="row between">
-                <label class="small muted">{t('settings.proxyUrlLabel')}</label>
+                <label class="small muted" htmlFor="settings-proxy-url">{t('settings.proxyUrlLabel')}</label>
                 {data?.proxyHasAuth && <span class="badge ok">{t('settings.proxyAuthStored')}</span>}
               </div>
               <input
+                id="settings-proxy-url"
                 type="text"
                 placeholder={t('settings.proxyUrlPlaceholder')}
                 value={draft.proxyUrl || ''}
@@ -424,9 +436,10 @@ export default function SettingsPanel({
         </div>
 
         <div class="stack" style={{ gap: '6px' }}>
-          <label class="small muted">{t('settings.mirrorLabel')}</label>
+          <label class="small muted" htmlFor="settings-github-mirror">{t('settings.mirrorLabel')}</label>
           <div class="row" style={{ flexWrap: 'nowrap' }}>
             <input
+              id="settings-github-mirror"
               type="text"
               placeholder={t('settings.mirrorPlaceholder')}
               value={draft.githubMirror || ''}
@@ -450,7 +463,13 @@ export default function SettingsPanel({
               {testing ? t('common.working') : t('settings.testNetBtn')}
             </button>
             {testResult && (
-              <span class={testResult.ok ? 'badge ok' : 'badge err'}>{testResult.text}</span>
+              <span
+                class={testResult.ok ? 'badge ok' : 'badge err'}
+                role={testResult.ok ? 'status' : 'alert'}
+                aria-live={testResult.ok ? 'polite' : undefined}
+              >
+                {testResult.text}
+              </span>
             )}
           </div>
           <div class="row">
@@ -477,8 +496,9 @@ export default function SettingsPanel({
         </div>
         {draft.autoExitOnIdle !== false && isPro && (
           <div class="row" style={{ maxWidth: '300px' }}>
-            <label class="small muted">{t('settings.idleSecLabel')}</label>
+            <label class="small muted" htmlFor="settings-idle-sec">{t('settings.idleSecLabel')}</label>
             <input
+              id="settings-idle-sec"
               type="number"
               min={10}
               max={3600}

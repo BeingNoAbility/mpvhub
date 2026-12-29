@@ -199,6 +199,9 @@ func TestOfflineAdminOnlyEndToEndProtocolAndZeroPollution(t *testing.T) {
 	if ext.PluginID != rpc.PluginID || ext.ConfigFile != "script-opts/uvu_plugin.json" || ext.ConfigMode != "0600" {
 		t.Fatalf("unexpected health ExtensionDecl: %+v", ext)
 	}
+	if ext.DisplayName != rpc.DisplayNameEN || ext.DisplayNameL10n["en"] != rpc.DisplayNameEN || ext.DisplayNameL10n["zh-CN"] != rpc.DisplayNameZH {
+		t.Fatalf("unexpected canonical displayName/displayNameL10n in /health: %+v", ext)
+	}
 	caps := ext.Capabilities
 	if !caps.AdminSchema || !caps.AdminSave || !caps.AdminAction || caps.AdminTune ||
 		caps.CompanionManifest || caps.CompanionState || caps.CompanionTune || caps.CompanionAction || caps.Events {
@@ -236,16 +239,19 @@ func TestOfflineAdminOnlyEndToEndProtocolAndZeroPollution(t *testing.T) {
 	// 4) Offline /ext/v1/admin/schema in zh-CN & en: clean noise-free statusItems, collapsible advanced groups, live=false
 	for _, tc := range []struct {
 		locale        string
+		wantName      string
 		forbiddenSubs []string
 		wantCacheSub  string
 	}{
 		{
 			locale:        "zh-CN",
+			wantName:      rpc.DisplayNameZH,
 			forbiddenSubs: []string{"未播放", "未匹配", "已载入弹幕", "渲染模式", "0 条弹幕", "当前匹配"},
 			wantCacheSub:  "1 集弹幕",
 		},
 		{
 			locale:        "en",
+			wantName:      rpc.DisplayNameEN,
 			forbiddenSubs: []string{"Unmatched", "Danmaku Loaded", "Render Mode", "Effective Offset"},
 			wantCacheSub:  "1 cached episodes",
 		},
@@ -253,6 +259,9 @@ func TestOfflineAdminOnlyEndToEndProtocolAndZeroPollution(t *testing.T) {
 		st, schema := doAuthJSON(http.MethodGet, "/ext/v1/admin/schema", tc.locale, nil)
 		if st != http.StatusOK {
 			t.Fatalf("schema (%s) status=%d body=%+v", tc.locale, st, schema)
+		}
+		if schema["displayName"] != tc.wantName {
+			t.Fatalf("schema (%s) displayName mismatch: got=%v want=%q", tc.locale, schema["displayName"], tc.wantName)
 		}
 		rawStatus, _ := json.Marshal(schema["statusItems"])
 		statusStr := string(rawStatus)
@@ -641,6 +650,28 @@ func TestReloadCredentialsAutoRetriesUnmatchedActiveVideoAndBrowseEmptyStateSche
 		}
 	}
 	httpCli := rpcTestHTTPClient(rpcSrv.RPCNetwork(), rpcSrv.RPCAddr())
+	// Verify canonical displayName on online /ext/v1/companion/manifest in both locales
+	for _, tc := range []struct {
+		loc  string
+		want string
+	}{
+		{"en", rpc.DisplayNameEN},
+		{"zh-CN", rpc.DisplayNameZH},
+	} {
+		mreq, _ := http.NewRequest(http.MethodGet, "http://unix/ext/v1/companion/manifest", nil)
+		mreq.Header.Set("Authorization", "Bearer "+secret)
+		mreq.Header.Set("X-Mpvhub-Locale", tc.loc)
+		mresp, merr := httpCli.Do(mreq)
+		if merr != nil {
+			t.Fatal(merr)
+		}
+		var mbody map[string]any
+		_ = json.NewDecoder(mresp.Body).Decode(&mbody)
+		_ = mresp.Body.Close()
+		if mresp.StatusCode != http.StatusOK || mbody["displayName"] != tc.want {
+			t.Fatalf("companion manifest (%s) canonical displayName mismatch: status=%d got=%v want=%q", tc.loc, mresp.StatusCode, mbody["displayName"], tc.want)
+		}
+	}
 	req, _ := http.NewRequest(http.MethodGet, "http://unix/ext/v1/companion/browse?target=danmaku&q=Frieren", nil)
 	req.Header.Set("Authorization", "Bearer "+secret)
 	req.Header.Set("X-Mpvhub-Locale", "en")

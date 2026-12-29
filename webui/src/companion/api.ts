@@ -1,5 +1,6 @@
-import { getLocale, hasStoredLocale, setLocale } from '../i18n';
+import { getLocale, hasStoredLocale, isZhLocale, setLocale } from '../i18n';
 import { hasStoredThemePref, setThemePref, type ThemePref } from '../shared/theme';
+export type { CompanionShaderPackage } from '../shared/types';
 
 const COMP_PREFS_COOKIE = 'mpvhub_comp_prefs';
 
@@ -14,7 +15,11 @@ export interface CompanionLocalPrefs {
 }
 
 function parseAllowedLocale(v: unknown): 'en' | 'zh-CN' | undefined {
-  return v === 'en' || v === 'zh-CN' ? v : undefined;
+  if (typeof v !== 'string') return undefined;
+  const norm = v.trim().toLowerCase().replace(/_/g, '-');
+  if (isZhLocale(norm)) return 'zh-CN';
+  if (norm === 'en' || norm.startsWith('en-')) return 'en';
+  return undefined;
 }
 
 function parseAllowedTheme(v: unknown): ThemePref | undefined {

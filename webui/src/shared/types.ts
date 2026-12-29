@@ -40,19 +40,93 @@ export function pickExtDisplayName(
 ): string {
   const l10n = ext.displayNameL10n;
   if (!l10n) return ext.displayName;
-  const exact = l10n[locale];
+  const raw = (locale || '').trim();
+  const norm = raw.toLowerCase().replace(/_/g, '-');
+  if (!norm) return ext.displayName;
+  const exact = l10n[raw];
   if (exact) return exact;
-  const lowerLocale = locale.toLowerCase();
   for (const [k, v] of Object.entries(l10n)) {
-    if (k.toLowerCase() === lowerLocale && v) return v;
+    if (k.trim().toLowerCase().replace(/_/g, '-') === norm && v) return v;
   }
-  const base = locale.split('-')[0];
-  if (base && l10n[base]) return l10n[base];
-  const lowerBase = base.toLowerCase();
-  for (const [k, v] of Object.entries(l10n)) {
-    if (k.toLowerCase().split('-')[0] === lowerBase && v) return v;
+  const base = norm.split('-')[0];
+  if (base) {
+    if (l10n[base]) return l10n[base];
+    for (const [k, v] of Object.entries(l10n)) {
+      if (k.trim().toLowerCase() === base && v) return v;
+    }
+  }
+  if (norm.startsWith('zh')) {
+    if (l10n['zh-CN']) return l10n['zh-CN'];
+    for (const [k, v] of Object.entries(l10n)) {
+      if (k.trim().toLowerCase().startsWith('zh') && v) return v;
+    }
+  }
+  if (base) {
+    for (const [k, v] of Object.entries(l10n)) {
+      if (k.trim().toLowerCase().replace(/_/g, '-').split('-')[0] === base && v) return v;
+    }
   }
   return ext.displayName;
+}
+
+export function pickShaderPackageName(
+  pkg: { packageId: string; name?: string; l10n?: Record<string, { name?: string; summary?: string }> },
+  locale: string,
+): string {
+  const fallback = (pkg.name && pkg.name.trim()) ? pkg.name : pkg.packageId;
+  const l10n = pkg.l10n;
+  if (!l10n) return fallback;
+  const raw = (locale || '').trim();
+  const norm = raw.toLowerCase().replace(/_/g, '-');
+  if (!norm || norm === 'en' || norm.startsWith('en-')) return fallback;
+  const exact = l10n[raw]?.name;
+  if (exact) return exact;
+  for (const [k, v] of Object.entries(l10n)) {
+    if (k.trim().toLowerCase().replace(/_/g, '-') === norm && v?.name) return v.name;
+  }
+  const base = norm.split('-')[0];
+  if (base) {
+    const byBase = l10n[base]?.name;
+    if (byBase) return byBase;
+    for (const [k, v] of Object.entries(l10n)) {
+      if (k.trim().toLowerCase() === base && v?.name) return v.name;
+    }
+  }
+  if (norm.startsWith('zh')) {
+    if (l10n['zh-CN']?.name) return l10n['zh-CN'].name;
+    for (const [k, v] of Object.entries(l10n)) {
+      if (k.trim().toLowerCase().startsWith('zh') && v?.name) return v.name;
+    }
+  }
+  if (base) {
+    for (const [k, v] of Object.entries(l10n)) {
+      if (k.trim().toLowerCase().replace(/_/g, '-').split('-')[0] === base && v?.name) return v.name;
+    }
+  }
+  return fallback;
+}
+
+export function handleTabListKeyDown(
+  e: KeyboardEvent,
+  ids: readonly string[],
+  currentId: string,
+  onSelect: (id: string) => void,
+): void {
+  if (ids.length < 2) return;
+  const idx = ids.indexOf(currentId);
+  if (idx < 0) return;
+  let nextIdx = -1;
+  if (e.key === 'ArrowRight') nextIdx = (idx + 1) % ids.length;
+  else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + ids.length) % ids.length;
+  else if (e.key === 'Home') nextIdx = 0;
+  else if (e.key === 'End') nextIdx = ids.length - 1;
+  if (nextIdx < 0) return;
+  e.preventDefault();
+  const nextId = ids[nextIdx];
+  onSelect(nextId);
+  const listEl = (e.currentTarget as HTMLElement | null)?.closest?.('[role="tablist"]');
+  const tabs = listEl?.querySelectorAll<HTMLElement>('[role="tab"]');
+  tabs?.[nextIdx]?.focus();
 }
 
 export interface PublicInstance {
@@ -174,11 +248,15 @@ export interface ShaderPreset {
 
 export interface ShaderPackageSummary {
   packageId: string;
+  name?: string;
+  l10n?: Record<string, { name?: string; summary?: string }>;
   activePreset: string;
   hasPresets: boolean;
   hasWhen?: boolean;
   presets?: ShaderPreset[];
 }
+
+export type CompanionShaderPackage = ShaderPackageSummary;
 
 export interface EmptyStateAction {
   label: string;

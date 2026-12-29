@@ -30,13 +30,25 @@ function MaskedSpan({ children, globalReveal }: { children: VNode[]; globalRevea
   const revealed = localOverride && localOverride.base === globalReveal
     ? localOverride.revealed
     : globalReveal;
+  const toggle = () => setLocalOverride({ base: globalReveal, revealed: !revealed });
   return (
     <span
+      role="button"
+      tabIndex={0}
+      aria-pressed={revealed ? 'true' : 'false'}
+      aria-label={revealed ? undefined : t('comp.maskedShowTip')}
       class={revealed ? 'spoiler revealed' : 'spoiler'}
       title={revealed ? t('comp.maskedHideTip') : t('comp.maskedShowTip')}
       onClick={(e) => {
         e.stopPropagation();
-        setLocalOverride({ base: globalReveal, revealed: !revealed });
+        toggle();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          e.stopPropagation();
+          toggle();
+        }
       }}
     >
       {children}

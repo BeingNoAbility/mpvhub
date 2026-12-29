@@ -344,16 +344,7 @@ func main() {
 				}
 			}
 			metaExecs = append(metaExecs, localExecs...)
-			if len(metaExecs) > 0 || len(metaLibs) > 0 {
-				if _, aerr := registry.SelectArtifact(pkg, runtime.GOOS, runtime.GOARCH); aerr != nil {
-					pkg.Artifacts = append(pkg.Artifacts, registry.ArtifactSpec{
-						OS:          runtime.GOOS,
-						Arch:        runtime.GOARCH,
-						Executables: metaExecs,
-						NativeLibs:  metaLibs,
-					})
-				}
-			}
+			mergeLocalArtifactMetadata(&pkg, runtime.GOOS, runtime.GOARCH, metaExecs, metaLibs)
 			if _, err := registry.InstallLocalPackage(ctx, registry.ApplyOptions{
 				MpvConfigDir:           env.ConfigDir,
 				MpvBin:                 env.MpvBin,
@@ -619,6 +610,48 @@ func main() {
 		fmt.Fprintf(os.Stderr, "mpvhub: unknown subcommand %q (usage: mpvhub [studio|stop|companion|init|doctor|list|install|upgrade|remove|enable|disable|share|ext-serve|ext-check|print-runtime-dir|version])\n", sub)
 		os.Exit(2)
 	}
+}
+
+func mergeLocalArtifactMetadata(pkg *registry.PackageManifest, goos, goarch string, metaExecs, metaLibs []string) {
+	if pkg == nil || (len(metaExecs) == 0 && len(metaLibs) == 0) {
+		return
+	}
+	dedupMerge := func(existing, extra []string) []string {
+		seen := make(map[string]bool, len(existing)+len(extra))
+		out := make([]string, 0, len(existing)+len(extra))
+		for _, item := range existing {
+			s := strings.TrimSpace(item)
+			if s == "" || seen[s] {
+				continue
+			}
+			seen[s] = true
+			out = append(out, s)
+		}
+		for _, item := range extra {
+			s := strings.TrimSpace(item)
+			if s == "" || seen[s] {
+				continue
+			}
+			seen[s] = true
+			out = append(out, s)
+		}
+		return out
+	}
+	if art, aerr := registry.SelectArtifact(*pkg, goos, goarch); aerr == nil && art != nil {
+		artCopy := *art
+		artCopy.OS = goos
+		artCopy.Arch = goarch
+		artCopy.Executables = dedupMerge(art.Executables, metaExecs)
+		artCopy.NativeLibs = dedupMerge(art.NativeLibs, metaLibs)
+		pkg.Artifacts = []registry.ArtifactSpec{artCopy}
+		return
+	}
+	pkg.Artifacts = append(pkg.Artifacts, registry.ArtifactSpec{
+		OS:          goos,
+		Arch:        goarch,
+		Executables: dedupMerge(nil, metaExecs),
+		NativeLibs:  dedupMerge(nil, metaLibs),
+	})
 }
 
 func recordFatalError(runtimeDir, subcmd string, err error) string {

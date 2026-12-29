@@ -5,15 +5,11 @@ const en = {
   'common.cancel': 'Cancel',
   'common.refresh': 'Refresh',
   'common.retry': 'Retry',
-  'common.save': 'Save',
   'common.copy': 'Copy',
   'common.copied': 'Copied',
-  'common.loading': 'Loading...',
   'common.noChanges': 'No changes',
   'common.language': 'Language',
   'common.collapse': 'Collapse',
-  'common.yesOn': 'yes (On)',
-  'common.noOff': 'no (Off)',
   'common.enabled': 'Enabled',
   'common.disabled': 'Disabled',
   'common.working': 'Working...',
@@ -100,6 +96,9 @@ const en = {
   'comp.imageFallback': '[Image]',
   'comp.pictureShaders': 'Picture Shaders',
   'comp.pictureShaderUpdated': 'Applied shader preset live',
+  'comp.pageTitle': 'mpvhub Companion',
+  'comp.tabsLabel': 'Extension views',
+  'comp.windowsLabel': 'Active mpv windows',
 } as const;
 
 export default en;

@@ -23,12 +23,23 @@ extension:
   protocol: ext-v1
   configFile: script-opts/lyrics_demo.conf
   configMode: '0644'
+optionGroups:
+- id: main
+  label: Lyrics Appearance & Sync
+  l10n:
+    zh-CN:
+      label: 歌词外观与同步
 optionsSchema:
 - key: enabled
+  group: main
   label: Enable Lyrics
   type: bool
   default: 'yes'
+  l10n:
+    zh-CN:
+      label: 启用歌词显示
 - key: font_size
+  group: main
   label: Font Size
   type: range
   default: '32'
@@ -36,4 +47,19 @@ optionsSchema:
   max: 64
   step: 2
   unit: px
+  l10n:
+    zh-CN:
+      label: 歌词字号
+- key: offset_sec
+  group: main
+  label: Sync Offset
+  type: number
+  default: '0.0'
+  min: -30
+  max: 30
+  step: 0.5
+  unit: s
+  l10n:
+    zh-CN:
+      label: 时间同步偏移
 artifacts: []

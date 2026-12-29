@@ -4,10 +4,12 @@ import { DiffView } from './DiffView';
 import { pickLocalizedField, translate, useI18n } from '../i18n';
 import { useUiMode } from './uiMode';
 import { CategoryIcon, IconShield } from '../shared/Icons';
+import { ModalDialog } from '../shared/Controls';
 import { FormRenderer } from '../shared/FormRenderer';
 import {
   eventToMpvKey,
   formatMpvKeyDisplay,
+  handleTabListKeyDown,
   normalizeKeyToken,
   type CASConflictPayload,
   type ExtensionDecl,
@@ -463,6 +465,8 @@ export default function StorePanel({
   const [optTab, setOptTab] = useState<'ext' | 'settings' | 'shortcuts'>('settings');
   const [extSessionMode, setExtSessionMode] = useState<'live' | 'offline'>('offline');
   const [ExtPanelComp, setExtPanelComp] = useState<ExtPanelModule['default'] | null>(null);
+  const [extLoadErr, setExtLoadErr] = useState('');
+  const extLoadingRef = useRef(false);
   const [optDraft, setOptDraft] = useState<Record<string, string>>({});
   const [optSavedDraft, setOptSavedDraft] = useState<Record<string, string>>({});
   const [optClearSecrets, setOptClearSecrets] = useState<Record<string, boolean>>({});
@@ -696,6 +700,21 @@ export default function StorePanel({
     setKbPreviewDiff(null);
   };
 
+  const loadExtPanel = () => {
+    if (ExtPanelComp || extLoadingRef.current) return;
+    extLoadingRef.current = true;
+    setExtLoadErr('');
+    void import('./ExtPanel')
+      .then((mod) => {
+        extLoadingRef.current = false;
+        setExtPanelComp(() => mod.default);
+      })
+      .catch((err) => {
+        extLoadingRef.current = false;
+        setExtLoadErr(err instanceof Error ? err.message : String(err || 'load_failed'));
+      });
+  };
+
   const openScriptOpts = async (pkgId: string, preferredTab?: 'ext' | 'settings' | 'shortcuts') => {
     setBusy(true);
     setErrMsg('');
@@ -706,7 +725,7 @@ export default function StorePanel({
     const lp = lockedMap[pkgId];
     const hasExt = Boolean(lp?.extension);
     if (hasExt && !ExtPanelComp) {
-      void import('./ExtPanel').then((mod) => setExtPanelComp(() => mod.default));
+      loadExtPanel();
     }
     try {
       let scriptOptsErr = '';
@@ -1032,6 +1051,7 @@ export default function StorePanel({
           <div class="row">
             {upgradeableIds.length > 0 && (
               <button
+                type="button"
                 class="primary"
                 disabled={busy || Boolean(data?.expired)}
                 onClick={() => void requestPlan({ upgradeAll: true }, t('store.upgradeAllTarget', { count: upgradeableIds.length }))}
@@ -1041,6 +1061,7 @@ export default function StorePanel({
             )}
             {isPro && (
               <select
+                aria-label={t('store.tapsHeading')}
                 style={{ width: 'auto', minWidth: '170px' }}
                 value={tapId}
                 onChange={(e) => setTapId((e.target as HTMLSelectElement).value)}
@@ -1050,7 +1071,7 @@ export default function StorePanel({
                 ))}
               </select>
             )}
-            <button disabled={loading || busy} onClick={() => void loadIndex(tapId, true)}>{t('common.refresh')}</button>
+            <button type="button" disabled={loading || busy} onClick={() => void loadIndex(tapId, true)}>{t('common.refresh')}</button>
           </div>
         </div>
 
@@ -1090,63 +1111,108 @@ export default function StorePanel({
         )}
 
         {data?.securityError && (
-          <div class="banner err">{data.securityError}</div>
+          <div class="banner err" role="alert">{data.securityError}</div>
         )}
         {data?.expired && data.freezeWarning && (
-          <div class="banner">{data.freezeWarning}</div>
+          <div class="banner" role="status" aria-live="polite">{data.freezeWarning}</div>
         )}
         {data?.stateWarning && (
-          <div class="banner">{data.stateWarning}</div>
+          <div class="banner" role="status" aria-live="polite">{data.stateWarning}</div>
         )}
-        {errMsg && <div class="banner err">{errMsg}</div>}
-        {okMsg && <div class="banner ok">{okMsg}</div>}
+        {errMsg && <div class="banner err" role="alert">{errMsg}</div>}
+        {okMsg && <div class="banner ok" role="status" aria-live="polite">{okMsg}</div>}
 
         <div class="row" style={{ borderTop: '1px solid var(--border)', paddingTop: '12px', flexWrap: 'wrap' }}>
-          <div class="seg-group">
-            <button type="button" class={`seg-btn ${effectiveSubTab === 'catalog' ? 'active' : ''}`} onClick={() => setSubTab('catalog')}>
-              {isPro ? t('store.tabCatalog', { count: packages.length }) : t('store.simpleTabCatalog', { count: packages.length })}
-            </button>
-            <button type="button" class={`seg-btn ${effectiveSubTab === 'recipes' ? 'active' : ''}`} onClick={() => setSubTab('recipes')}>
-              {isPro ? t('store.tabRecipes', { count: recipes.length }) : t('store.simpleTabRecipes', { count: recipes.length })}
-            </button>
-            <button type="button" class={`seg-btn ${effectiveSubTab === 'installed' ? 'active' : ''}`} onClick={() => setSubTab('installed')}>
-              {isPro ? t('store.tabInstalled', { count: installedList.length }) : t('store.simpleTabInstalled', { count: installedList.length })}
-            </button>
-            {isPro && (
-              <button type="button" class={`seg-btn ${effectiveSubTab === 'taps' ? 'active' : ''}`} onClick={() => setSubTab('taps')}>
-                {t('store.tabTaps', { count: data?.taps?.length || 1 })}
-              </button>
-            )}
-          </div>
+          {(() => {
+            const tabIds: Array<'catalog' | 'recipes' | 'installed' | 'taps'> = isPro
+              ? ['catalog', 'recipes', 'installed', 'taps']
+              : ['catalog', 'recipes', 'installed'];
+            return (
+              <div class="seg-group" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveSubTab === 'catalog' ? 'true' : 'false'}
+                  class={`seg-btn ${effectiveSubTab === 'catalog' ? 'active' : ''}`}
+                  onClick={() => setSubTab('catalog')}
+                  onKeyDown={(e) => handleTabListKeyDown(e, tabIds, effectiveSubTab, (id) => setSubTab(id as typeof subTab))}
+                >
+                  {isPro ? t('store.tabCatalog', { count: packages.length }) : t('store.simpleTabCatalog', { count: packages.length })}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveSubTab === 'recipes' ? 'true' : 'false'}
+                  class={`seg-btn ${effectiveSubTab === 'recipes' ? 'active' : ''}`}
+                  onClick={() => setSubTab('recipes')}
+                  onKeyDown={(e) => handleTabListKeyDown(e, tabIds, effectiveSubTab, (id) => setSubTab(id as typeof subTab))}
+                >
+                  {isPro ? t('store.tabRecipes', { count: recipes.length }) : t('store.simpleTabRecipes', { count: recipes.length })}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveSubTab === 'installed' ? 'true' : 'false'}
+                  class={`seg-btn ${effectiveSubTab === 'installed' ? 'active' : ''}`}
+                  onClick={() => setSubTab('installed')}
+                  onKeyDown={(e) => handleTabListKeyDown(e, tabIds, effectiveSubTab, (id) => setSubTab(id as typeof subTab))}
+                >
+                  {isPro ? t('store.tabInstalled', { count: installedList.length }) : t('store.simpleTabInstalled', { count: installedList.length })}
+                </button>
+                {isPro && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveSubTab === 'taps' ? 'true' : 'false'}
+                    class={`seg-btn ${effectiveSubTab === 'taps' ? 'active' : ''}`}
+                    onClick={() => setSubTab('taps')}
+                    onKeyDown={(e) => handleTabListKeyDown(e, tabIds, effectiveSubTab, (id) => setSubTab(id as typeof subTab))}
+                  >
+                    {t('store.tabTaps', { count: data?.taps?.length || 1 })}
+                  </button>
+                )}
+              </div>
+            );
+          })()}
         </div>
       </div>
 
       {/* Sub-tab 1: Catalog */}
       {effectiveSubTab === 'catalog' && (
-        <div class="stack">
+        <div class="stack" role="tabpanel">
           <div class="card row between" style={{ flexWrap: 'wrap', gap: '8px', padding: '12px 16px' }}>
-            <div class="row" style={{ flexWrap: 'wrap', gap: '6px' }}>
-              {[
+            {(() => {
+              const catEntries = [
                 ['all', t('store.catAll')],
                 ['ui', t('store.catUi')],
                 ['extension', isPro ? t('store.catExt') : t('store.simpleCatExt')],
                 ['script', isPro ? t('store.catScript') : t('store.simpleCatScript')],
                 ['shader', isPro ? t('store.catShader') : t('store.simpleCatShader')],
                 ['font', t('store.catFont')],
-              ].filter(([k]) => k === 'all' || packages.some((p) => p.category === k)).map(([k, label]) => (
-                <button
-                  key={k}
-                  type="button"
-                  class={category === k ? 'primary' : 'ghost'}
-                  style={{ padding: '5px 10px', fontSize: '12.5px' }}
-                  onClick={() => setCategory(k)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+              ].filter(([k]) => k === 'all' || packages.some((p) => p.category === k));
+              const catIds = catEntries.map(([k]) => k);
+              return (
+                <div class="row" role="tablist" style={{ flexWrap: 'wrap', gap: '6px' }}>
+                  {catEntries.map(([k, label]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      role="tab"
+                      aria-selected={category === k ? 'true' : 'false'}
+                      class={category === k ? 'primary' : 'ghost'}
+                      style={{ padding: '5px 10px', fontSize: '12.5px' }}
+                      onClick={() => setCategory(k)}
+                      onKeyDown={(e) => handleTabListKeyDown(e, catIds, category, setCategory)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              );
+            })()}
             <input
               type="search"
+              aria-label={isPro ? t('store.searchPlaceholder') : t('store.simpleSearchPlaceholder')}
               placeholder={isPro ? t('store.searchPlaceholder') : t('store.simpleSearchPlaceholder')}
               value={query}
               onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
@@ -1230,13 +1296,14 @@ export default function StorePanel({
                       )}
                       <div class="row" style={{ gap: '6px' }}>
                         {locked && (
-                          <button disabled={busy} onClick={() => void openScriptOpts(pkg.id)}>
+                          <button type="button" disabled={busy} onClick={() => void openScriptOpts(pkg.id)}>
                             {isPro ? t('store.btnConfig') : t('store.simpleBtnConfig')}
                           </button>
                         )}
                         {(!locked || canUpgrade) && (
                           installable ? (
                             <button
+                              type="button"
                               class="primary"
                               disabled={busy || Boolean(data?.expired)}
                               onClick={() => void requestPlan({ packages: [pkg.id] }, loc.name)}
@@ -1272,7 +1339,7 @@ export default function StorePanel({
 
       {/* Sub-tab 2: Recipes & 2KB Share Code */}
       {effectiveSubTab === 'recipes' && (
-        <div class="stack">
+        <div class="stack" role="tabpanel">
           {isPro && (
             <div class="card stack">
               <div class="row between" style={{ flexWrap: 'wrap', gap: '8px' }}>
@@ -1280,7 +1347,7 @@ export default function StorePanel({
                   <strong>{t('store.shareTitle')}</strong>
                   <div class="small muted">{t('store.shareDesc')}</div>
                 </div>
-                <button disabled={busy} onClick={() => void exportShareCode()}>{t('store.shareExportBtn')}</button>
+                <button type="button" disabled={busy} onClick={() => void exportShareCode()}>{t('store.shareExportBtn')}</button>
               </div>
               {exportedCode && (
                 <div class="stack" style={{ gap: '4px' }}>
@@ -1288,6 +1355,7 @@ export default function StorePanel({
                   <div class="row" style={{ gap: '8px' }}>
                     <input
                       type="text"
+                      aria-label={t('store.shareTitle')}
                       readOnly
                       value={exportedCode}
                       onClick={(e) => (e.target as HTMLInputElement).select()}
@@ -1302,12 +1370,14 @@ export default function StorePanel({
               <div class="row" style={{ gap: '8px', flexWrap: 'wrap' }}>
                 <input
                   type="text"
+                  aria-label={t('store.shareImportPlaceholder')}
                   placeholder={t('store.shareImportPlaceholder')}
                   value={importCode}
                   onInput={(e) => setImportCode((e.target as HTMLInputElement).value)}
                   style={{ flex: 1, minWidth: '240px', fontFamily: 'monospace', fontSize: '12px' }}
                 />
                 <button
+                  type="button"
                   class="primary"
                   disabled={busy || !importCode.trim() || Boolean(data?.expired)}
                   onClick={() => void requestPlan({ shareCode: importCode.trim() }, t('store.shareTitle'))}
@@ -1402,6 +1472,7 @@ export default function StorePanel({
                     <span class="small muted">{isPro ? t('store.recipeSafety') : t('store.simpleRecipeSafety')}</span>
                     {recipeReady ? (
                       <button
+                        type="button"
                         class="primary"
                         disabled={busy || Boolean(data?.expired)}
                         onClick={() => void requestPlan({ recipeId: rec.id }, loc.name)}
@@ -1437,12 +1508,12 @@ export default function StorePanel({
 
       {/* Sub-tab 3: Installed, Shader Presets & Unified L1/L2 Script-Opts */}
       {effectiveSubTab === 'installed' && (
-        <div class="stack">
+        <div class="stack" role="tabpanel">
           <div class="card stack">
             <div class="row between">
               <h3 style={{ margin: 0 }}>{t('store.installedHeading', { count: installedList.length })}</h3>
               {installedList.length > 0 && (
-                <button type="button" disabled={busy} onClick={() => void openGlobalKeybindings()}>
+                <button type="button" aria-expanded={globalKb ? 'true' : 'false'} disabled={busy} onClick={() => void openGlobalKeybindings()}>
                   {globalKb ? t('common.close') : t('store.kbGlobalBtn')}
                 </button>
               )}
@@ -1483,7 +1554,7 @@ export default function StorePanel({
                           </button>
                         </div>
                         {b.conflicts && b.conflicts.length > 0 && (
-                          <div class="banner err small" style={{ padding: '4px 8px' }}>
+                          <div class="banner err small" role="alert" style={{ padding: '4px 8px' }}>
                             {b.conflicts.map((c, ci) => (
                               <div key={ci}>
                                 {c.source === 'user-input-conf'
@@ -1544,16 +1615,18 @@ export default function StorePanel({
                         })()}
                       </div>
                       <div class="row">
-                        <button disabled={busy} onClick={() => void openScriptOpts(lp.id)}>
+                        <button type="button" disabled={busy} onClick={() => void openScriptOpts(lp.id)}>
                           {isPro ? (lp.extension ? t('store.btnConfig') : t('store.btnL1L2')) : t('store.simpleBtnConfig')}
                         </button>
                         <button
+                          type="button"
                           disabled={busy}
                           onClick={() => void togglePackage(lp.id, lp.status !== 'enabled', displayLabel)}
                         >
                           {lp.status === 'enabled' ? t('store.actionDisable') : t('store.actionEnable')}
                         </button>
                         <button
+                          type="button"
                           class="danger"
                           disabled={busy}
                           onClick={() => void requestPlan({ removePackageId: lp.id }, displayLabel)}
@@ -1570,11 +1643,12 @@ export default function StorePanel({
                           {pkgHasShaderWhen(lp) && <span class="badge">{t('store.shaderAutoRes')}</span>}
                         </div>
                         {shaderChoices.length <= 4 ? (
-                          <div class="seg-group">
+                          <div class="seg-group" role="group" aria-label={`${displayLabel} ${t('store.shaderPresetLabel')}`}>
                             {shaderChoices.map((ch) => (
                               <button
                                 key={ch.id}
                                 type="button"
+                                aria-pressed={activePreset === ch.id ? 'true' : 'false'}
                                 disabled={busy}
                                 class={`seg-btn ${activePreset === ch.id ? 'active' : ''}`}
                                 style={{ padding: '4px 10px', fontSize: '12.5px' }}
@@ -1586,6 +1660,7 @@ export default function StorePanel({
                           </div>
                         ) : (
                           <select
+                            aria-label={`${displayLabel} ${t('store.shaderPresetLabel')}`}
                             style={{ width: 'auto', minWidth: '180px' }}
                             disabled={busy}
                             value={activePreset}
@@ -1648,38 +1723,54 @@ export default function StorePanel({
                   )}
                 </div>
                 <div class="row" style={{ flexWrap: 'wrap', gap: '6px' }}>
-                  {showTabBar && (
-                    <div class="seg-group" role="tablist">
-                      {hasExt && (
-                        <button
-                          type="button"
-                          class={`seg-btn ${optTab === 'ext' ? 'active' : ''}`}
-                          onClick={() => setOptTab('ext')}
-                        >
-                          {t('store.tabDetailedSettings')}
-                        </button>
-                      )}
-                      {hasScriptOptsTab && (
-                        <button
-                          type="button"
-                          class={`seg-btn ${optTab === 'settings' ? 'active' : ''}`}
-                          onClick={() => setOptTab('settings')}
-                        >
-                          {hasExt ? t('store.tabBridgeAndShortcuts') : t('store.tabSettings')}
-                        </button>
-                      )}
-                      {hasKbTab && kbData && (
-                        <button
-                          type="button"
-                          class={`seg-btn ${optTab === 'shortcuts' ? 'active' : ''}`}
-                          onClick={() => setOptTab('shortcuts')}
-                        >
-                          {t('store.tabShortcuts', { count: kbData.bindings.length })}
-                        </button>
-                      )}
-                    </div>
-                  )}
-                  <button onClick={() => { setOptForm(null); setOptConflict(null); setKbData(null); setRecordingCmd(null); }}>{t('common.close')}</button>
+                  {showTabBar && (() => {
+                    const optTabIds: Array<'ext' | 'settings' | 'shortcuts'> = [
+                      ...(hasExt ? ['ext' as const] : []),
+                      ...(hasScriptOptsTab ? ['settings' as const] : []),
+                      ...(hasKbTab && kbData ? ['shortcuts' as const] : []),
+                    ];
+                    return (
+                      <div class="seg-group" role="tablist">
+                        {hasExt && (
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={optTab === 'ext' ? 'true' : 'false'}
+                            class={`seg-btn ${optTab === 'ext' ? 'active' : ''}`}
+                            onClick={() => setOptTab('ext')}
+                            onKeyDown={(e) => handleTabListKeyDown(e, optTabIds, optTab, (id) => setOptTab(id as typeof optTab))}
+                          >
+                            {t('store.tabDetailedSettings')}
+                          </button>
+                        )}
+                        {hasScriptOptsTab && (
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={optTab === 'settings' ? 'true' : 'false'}
+                            class={`seg-btn ${optTab === 'settings' ? 'active' : ''}`}
+                            onClick={() => setOptTab('settings')}
+                            onKeyDown={(e) => handleTabListKeyDown(e, optTabIds, optTab, (id) => setOptTab(id as typeof optTab))}
+                          >
+                            {hasExt ? t('store.tabBridgeAndShortcuts') : t('store.tabSettings')}
+                          </button>
+                        )}
+                        {hasKbTab && kbData && (
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={optTab === 'shortcuts' ? 'true' : 'false'}
+                            class={`seg-btn ${optTab === 'shortcuts' ? 'active' : ''}`}
+                            onClick={() => setOptTab('shortcuts')}
+                            onKeyDown={(e) => handleTabListKeyDown(e, optTabIds, optTab, (id) => setOptTab(id as typeof optTab))}
+                          >
+                            {t('store.tabShortcuts', { count: kbData.bindings.length })}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
+                  <button type="button" onClick={() => { setOptForm(null); setOptConflict(null); setKbData(null); setRecordingCmd(null); }}>{t('common.close')}</button>
                 </div>
               </div>
 
@@ -1702,8 +1793,13 @@ export default function StorePanel({
                           : undefined
                     }
                   />
+                ) : extLoadErr ? (
+                  <div class="banner err row between small" role="alert" style={{ flexWrap: 'wrap', gap: '8px' }}>
+                    <span>{t('admin.panelLoadErr', { msg: extLoadErr })}</span>
+                    <button type="button" onClick={loadExtPanel}>{t('common.retry')}</button>
+                  </div>
                 ) : (
-                  <div class="small muted">{t('admin.loadingExt')}</div>
+                  <div class="small muted" role="status" aria-live="polite">{t('admin.loadingExt')}</div>
                 )
               )}
 
@@ -1711,7 +1807,7 @@ export default function StorePanel({
                 <>
 
                   {optConflict && (
-                    <div class="banner err stack">
+                    <div class="banner err stack" role="alert">
                       <div><strong>{t('store.optCasTitle')}</strong>: {t('store.optCasSub')}</div>
                       {optConflict.secretsRedacted ? (
                         <div class="small">{t('store.optCasRedacted')}</div>
@@ -1719,8 +1815,8 @@ export default function StorePanel({
                         <DiffView diff={optConflict.diskDiff} title={t('store.optCasDiff')} />
                       )}
                       <div class="row">
-                        <button onClick={() => void openScriptOpts(optForm.packageId, 'settings')}>{t('store.optCasReload')}</button>
-                        <button class="primary" onClick={() => void saveScriptOpts(optConflict.actualRevision)}>
+                        <button type="button" onClick={() => void openScriptOpts(optForm.packageId, 'settings')}>{t('store.optCasReload')}</button>
+                        <button type="button" class="primary" onClick={() => void saveScriptOpts(optConflict.actualRevision)}>
                           {t('store.optCasForce')}
                         </button>
                       </div>
@@ -1751,6 +1847,7 @@ export default function StorePanel({
                     <div class="row" style={{ paddingTop: '6px' }}>
                       <input
                         type="text"
+                        aria-label={t('store.optRawKeyPlaceholder')}
                         placeholder={t('store.optRawKeyPlaceholder')}
                         value={newOptKey}
                         onInput={(e) => setNewOptKey((e.target as HTMLInputElement).value)}
@@ -1758,12 +1855,14 @@ export default function StorePanel({
                       />
                       <input
                         type="text"
+                        aria-label={t('store.optRawValPlaceholder')}
                         placeholder={t('store.optRawValPlaceholder')}
                         value={newOptVal}
                         onInput={(e) => setNewOptVal((e.target as HTMLInputElement).value)}
                         style={{ maxWidth: '200px' }}
                       />
                       <button
+                        type="button"
                         onClick={() => {
                           const k = newOptKey.trim();
                           if (!k) return;
@@ -1785,7 +1884,7 @@ export default function StorePanel({
 
                   <div class="row between">
                     <span class="small muted">{t('store.optFooterHint')}</span>
-                    <button class="primary" disabled={busy} onClick={() => void saveScriptOpts()}>
+                    <button type="button" class="primary" disabled={busy} onClick={() => void saveScriptOpts()}>
                       {isPro ? t('store.optSaveBtn') : t('store.simpleOptSaveBtn')}
                     </button>
                   </div>
@@ -1825,6 +1924,7 @@ export default function StorePanel({
                                 <>
                                   <input
                                     type="text"
+                                    aria-label={cleanBindingLabel(b, locale)}
                                     disabled={d.disabled}
                                     style={{ width: '130px', fontFamily: 'monospace', fontSize: '12.5px' }}
                                     value={d.disabled ? '' : d.key}
@@ -1887,7 +1987,7 @@ export default function StorePanel({
                             </div>
                           </div>
                           {(extHits.length > 0 || intraHits.length > 0) && (
-                            <div class="banner err small" style={{ padding: '6px 10px' }}>
+                            <div class="banner err small" role="alert" style={{ padding: '6px 10px' }}>
                               {extHits.map((c, idx) => (
                                 <div key={`e-${idx}`}>
                                   {c.source === 'user-input-conf'
@@ -1947,7 +2047,7 @@ export default function StorePanel({
 
       {/* Sub-tab 4: Taps (Pro only) */}
       {isPro && effectiveSubTab === 'taps' && (
-        <div class="stack">
+        <div class="stack" role="tabpanel">
           <div class="card stack">
             <h3 style={{ margin: 0 }}>{t('store.tapsHeading')}</h3>
             {(data?.taps || []).map((tapItem) => (
@@ -1965,7 +2065,7 @@ export default function StorePanel({
                   <div class="small muted">{tapItem.indexUrl}</div>
                 </div>
                 {!tapItem.official && (
-                  <button class="danger" disabled={busy} onClick={() => void removeTap(tapItem.id)}>{t('store.tapRemove')}</button>
+                  <button type="button" class="danger" disabled={busy} onClick={() => void removeTap(tapItem.id)}>{t('store.tapRemove')}</button>
                 )}
               </div>
             ))}
@@ -1976,18 +2076,21 @@ export default function StorePanel({
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
               <input
                 type="text"
+                aria-label={t('store.tapIdPlaceholder')}
                 placeholder={t('store.tapIdPlaceholder')}
                 value={tapForm.id}
                 onInput={(e) => setTapForm({ ...tapForm, id: (e.target as HTMLInputElement).value })}
               />
               <input
                 type="text"
+                aria-label={t('store.tapNamePlaceholder')}
                 placeholder={t('store.tapNamePlaceholder')}
                 value={tapForm.name}
                 onInput={(e) => setTapForm({ ...tapForm, name: (e.target as HTMLInputElement).value })}
               />
               <input
                 type="text"
+                aria-label={t('store.tapUrlPlaceholder')}
                 placeholder={t('store.tapUrlPlaceholder')}
                 style={{ gridColumn: '1 / -1' }}
                 value={tapForm.indexUrl}
@@ -1995,12 +2098,14 @@ export default function StorePanel({
               />
               <input
                 type="text"
+                aria-label={t('store.tapKeyIdPlaceholder')}
                 placeholder={t('store.tapKeyIdPlaceholder')}
                 value={tapForm.keyId}
                 onInput={(e) => setTapForm({ ...tapForm, keyId: (e.target as HTMLInputElement).value })}
               />
               <input
                 type="text"
+                aria-label={t('store.tapPubHexPlaceholder')}
                 placeholder={t('store.tapPubHexPlaceholder')}
                 value={tapForm.publicKeyHex}
                 onInput={(e) => setTapForm({ ...tapForm, publicKeyHex: (e.target as HTMLInputElement).value })}
@@ -2015,7 +2120,7 @@ export default function StorePanel({
               <span>{t('store.tapAllowUnsigned')}</span>
             </label>
             <div class="row">
-              <button class="primary" disabled={busy || !tapForm.id.trim() || !tapForm.indexUrl.trim()} onClick={() => void addTap()}>
+              <button type="button" class="primary" disabled={busy || !tapForm.id.trim() || !tapForm.indexUrl.trim()} onClick={() => void addTap()}>
                 {t('store.tapAddBtn')}
               </button>
             </div>
@@ -2071,15 +2176,18 @@ export default function StorePanel({
                   ? t('store.modalConfirmUpgrade')
                   : t('store.modalConfirmInstall');
         return (
-          <div class="modal-backdrop">
-            <div class="card modal-card stack" role="dialog" aria-modal="true">
-              <div class="row between">
-                <h3 style={{ margin: 0 }}>{modalTitleText}</h3>
-                <button disabled={busy} onClick={() => { setPendingPlan(null); setErrMsg(''); }}>{t('common.cancel')}</button>
-              </div>
+          <ModalDialog
+            labelledBy="store-plan-title"
+            canClose={!busy}
+            onClose={() => { setPendingPlan(null); setErrMsg(''); }}
+          >
+            <div class="row between">
+              <h3 id="store-plan-title" style={{ margin: 0 }}>{modalTitleText}</h3>
+              <button type="button" disabled={busy} onClick={() => { setPendingPlan(null); setErrMsg(''); }}>{t('common.cancel')}</button>
+            </div>
 
               {isInstallOrUpgrade && (
-                <div class={planCaps.length > 0 ? 'banner info stack small' : 'banner ok stack small'} style={{ gap: '6px' }}>
+                <div class={planCaps.length > 0 ? 'banner info stack small' : 'banner ok stack small'} role="status" aria-live="polite" style={{ gap: '6px' }}>
                   <div class="row" style={{ gap: '8px', flexWrap: 'nowrap', alignItems: 'flex-start' }}>
                     <IconShield size={16} />
                     <span>{t('store.noSandboxNotice')}</span>
@@ -2098,7 +2206,7 @@ export default function StorePanel({
               )}
 
               {plan.warnings && plan.warnings.length > 0 && (
-                <div class="banner stack" style={{ gap: '4px' }}>
+                <div class="banner stack" role="status" aria-live="polite" style={{ gap: '4px' }}>
                   {plan.warnings.map((w, i) => <div key={i}>{w}</div>)}
                 </div>
               )}
@@ -2219,24 +2327,25 @@ export default function StorePanel({
               )}
 
               {pendingPlan.resp.previewOnly && !isLocalOnly && (
-                <div class="banner small">
+                <div class="banner small" role="status" aria-live="polite">
                   {isPro ? t('store.modalPreviewNotice') : t('store.simpleModalPreviewNotice')}
                 </div>
               )}
 
               {busy && storeProgress && (
-                <div class="small muted">{t('store.modalProgress', { step: storeProgress.step, detail: storeProgress.detail })}</div>
+                <div class="small muted" role="status" aria-live="polite">{t('store.modalProgress', { step: storeProgress.step, detail: storeProgress.detail })}</div>
               )}
 
               {errMsg && (
-                <div class="banner err small">{errMsg}</div>
+                <div class="banner err small" role="alert">{errMsg}</div>
               )}
 
               <div class="row between" style={{ paddingTop: '6px', borderTop: '1px solid var(--border)' }}>
                 <span class="small muted">{modalFooterText}</span>
                 <div class="row">
-                  <button disabled={busy} onClick={() => { setPendingPlan(null); setErrMsg(''); }}>{t('common.cancel')}</button>
+                  <button type="button" disabled={busy} onClick={() => { setPendingPlan(null); setErrMsg(''); }}>{t('common.cancel')}</button>
                   <button
+                    type="button"
                     class={modalKind === 'remove' ? 'danger' : 'primary'}
                     disabled={busy || (!isLocalOnly && (Boolean(pendingPlan.resp.expired) || Boolean(pendingPlan.resp.previewOnly)))}
                     onClick={() => void confirmApply()}
@@ -2245,8 +2354,7 @@ export default function StorePanel({
                   </button>
                 </div>
               </div>
-            </div>
-          </div>
+          </ModalDialog>
         );
       })()}
     </div>

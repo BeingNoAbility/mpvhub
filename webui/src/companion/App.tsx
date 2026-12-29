@@ -8,20 +8,22 @@ import {
   pairWithCode,
   setCompanionUnauthorizedHandler,
   writeCompanionPrefsCookie,
+  type CompanionShaderPackage,
 } from './api';
 import { hasMaskedRichText, RichTextView } from '../shared/RichTextView';
-import { LocaleSwitcher, onLocaleChange, pickLocalizedField, translate, useI18n } from '../i18n';
+import { isZhLocale, LocaleSwitcher, onLocaleChange, pickLocalizedField, translate, useI18n } from '../i18n';
 import { setThemePersistHandler, ThemeSwitcher } from '../shared/theme';
 import {
   formatTime,
   formatUnixTs,
+  handleTabListKeyDown,
   normalizeOptionChoice,
   pickExtDisplayName,
+  pickShaderPackageName,
   type CompanionPublicInstance,
   type EmptyState,
   type OptionChoice,
   type RichText,
-  type ShaderPackageSummary,
 } from '../shared/types';
 
 // Window playback state owned directly by Studio via mpvSocket (never mixed with plugin state).
@@ -238,7 +240,7 @@ export function App() {
 
   const [mpvState, setMpvState] = useState<MpvWindowState | null>(null);
   const [seekDraft, setSeekDraft] = useState<number | null>(null);
-  const [shaderPkgs, setShaderPkgs] = useState<ShaderPackageSummary[]>([]);
+  const [shaderPkgs, setShaderPkgs] = useState<CompanionShaderPackage[]>([]);
   const [shadersOpen, setShadersOpen] = useState(false);
 
   const [extState, setExtState] = useState<ExtState>({});
@@ -420,8 +422,13 @@ export function App() {
       writeCompanionPrefsCookie({ theme });
     });
     const unsubLocale = onLocaleChange((code) => {
-      if (code === 'en' || code === 'zh-CN') {
-        writeCompanionPrefsCookie({ locale: code });
+      if (isZhLocale(code)) {
+        writeCompanionPrefsCookie({ locale: 'zh-CN' });
+      } else {
+        const norm = code.trim().toLowerCase().replace(/_/g, '-');
+        if (norm === 'en' || norm.startsWith('en-')) {
+          writeCompanionPrefsCookie({ locale: 'en' });
+        }
       }
     });
 
@@ -507,6 +514,19 @@ export function App() {
     }
   }, [activeExt?.pluginId]);
 
+  // Sync document.title and <html lang> dynamically on locale or active playback title changes
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (document.documentElement) {
+      document.documentElement.lang = locale;
+    }
+    const baseTitle = t('comp.pageTitle');
+    const activeTitle = auth === 'ready' && !offlineReading
+      ? (mpvState?.mediaTitle || mpvState?.displayName || activeInstance?.displayName || '').trim()
+      : '';
+    document.title = activeTitle ? `${activeTitle} · ${baseTitle}` : baseTitle;
+  }, [locale, auth, offlineReading, mpvState?.mediaTitle, mpvState?.displayName, activeInstance?.displayName]);
+
   // Load installed shader packs for native Picture Shader Preset hot-switching on this window
   useEffect(() => {
     if (auth !== 'ready' || !selectedId || offlineReading) {
@@ -514,7 +534,7 @@ export function App() {
       return;
     }
     let alive = true;
-    void compGet<{ packages: ShaderPackageSummary[] }>(
+    void compGet<{ packages: CompanionShaderPackage[] }>(
       `/api/companion/instances/${encodeURIComponent(selectedId)}/shaders`,
     )
       .then((res) => { if (alive) setShaderPkgs(res.packages || []); })
@@ -526,7 +546,7 @@ export function App() {
     if (!selectedId || offlineReading) return;
     setActionErr('');
     try {
-      const res = await compPost<{ ok: boolean; packages: ShaderPackageSummary[] }>(
+      const res = await compPost<{ ok: boolean; packages: CompanionShaderPackage[] }>(
         `/api/companion/instances/${encodeURIComponent(selectedId)}/shaders`,
         { packageId, presetId },
       );
@@ -895,7 +915,7 @@ export function App() {
       <div class="small muted">{es?.message || fallbackText || t('comp.emptyFeed')}</div>
       {es?.action && (
         <div>
-          <button class="primary" onClick={() => handleEmptyAction(es)}>
+          <button type="button" class="primary" onClick={() => handleEmptyAction(es)}>
             {es.action.label}
           </button>
         </div>
@@ -969,9 +989,10 @@ export function App() {
             </div>
           </div>
           <div class="small muted">{t('comp.pairDesc')}</div>
-          {pairErr && <div class="banner err small">{pairErr}</div>}
+          {pairErr && <div class="banner err small" role="alert">{pairErr}</div>}
           <input
             type="text"
+            aria-label={t('comp.pairPlaceholder')}
             inputMode="numeric"
             autoComplete="one-time-code"
             pattern="[0-9]{6}"
@@ -1000,13 +1021,15 @@ export function App() {
     <div style={{ maxWidth: '720px', margin: '0 auto', padding: '12px 12px calc(156px + env(safe-area-inset-bottom))' }} class="stack">
       {/* Multi-window switcher bar + theme/language */}
       <div class="row between" style={{ gap: '6px' }}>
-        <div class="row" style={{ overflowX: 'auto', flexWrap: 'nowrap', paddingBottom: '4px', flex: 1 }}>
+        <div class="row" role="group" aria-label={t('comp.windowsLabel')} style={{ overflowX: 'auto', flexWrap: 'nowrap', paddingBottom: '4px', flex: 1 }}>
           {instances.length === 0 ? (
             <span class="badge">{t('comp.noWindows')}</span>
           ) : (
             instances.map((inst) => (
               <button
                 key={inst.instanceId}
+                type="button"
+                aria-pressed={selectedId === inst.instanceId && !offlineReading ? 'true' : 'false'}
                 class={selectedId === inst.instanceId && !offlineReading ? 'primary' : ''}
                 style={{ whiteSpace: 'nowrap' }}
                 onClick={() => {
@@ -1026,6 +1049,8 @@ export function App() {
           {shaderPkgs.length > 0 && !selectedEntry && !offlineReading && (
             <button
               type="button"
+              aria-expanded={shadersOpen ? 'true' : 'false'}
+              aria-controls="comp-shaders-panel"
               class={shadersOpen ? 'primary' : ''}
               style={{ padding: '4px 8px', fontSize: '12px', whiteSpace: 'nowrap' }}
               onClick={() => setShadersOpen((v) => !v)}
@@ -1040,12 +1065,13 @@ export function App() {
 
       {/* Host-owned Native Picture Shaders live preset hot-switch card */}
       {shadersOpen && shaderPkgs.length > 0 && !selectedEntry && !offlineReading && (
-        <div class="card stack" style={{ gap: '8px' }}>
+        <div id="comp-shaders-panel" role="region" aria-label={t('comp.pictureShaders')} class="card stack" style={{ gap: '8px' }}>
           <div class="row between">
             <strong class="small">{t('comp.pictureShaders')}</strong>
             <button type="button" class="small" onClick={() => setShadersOpen(false)}>{t('common.close')}</button>
           </div>
           {shaderPkgs.map((sp) => {
+            const pkgLabel = pickShaderPackageName(sp, locale);
             const choices: Array<{ id: string; label: string }> = [
               { id: 'off', label: t('store.shaderOff') },
               ...(sp.hasPresets && sp.presets?.length
@@ -1055,15 +1081,16 @@ export function App() {
             return (
               <div key={sp.packageId} class="stack" style={{ gap: '6px', paddingTop: '6px', borderTop: '1px solid var(--border)' }}>
                 <div class="row between small">
-                  <strong>{sp.packageId}</strong>
+                  <strong>{pkgLabel}</strong>
                   {sp.hasWhen && <span class="badge">{t('store.shaderAutoRes')}</span>}
                 </div>
                 {choices.length <= 4 ? (
-                  <div class="seg-group full">
+                  <div class="seg-group full" role="group" aria-label={pkgLabel}>
                     {choices.map((c) => (
                       <button
                         key={c.id}
                         type="button"
+                        aria-pressed={sp.activePreset === c.id ? 'true' : 'false'}
                         class={`seg-btn ${sp.activePreset === c.id ? 'active' : ''}`}
                         style={{ flex: 1, fontSize: '12px', padding: '5px 6px' }}
                         onClick={() => void switchPictureShader(sp.packageId, c.id)}
@@ -1074,6 +1101,7 @@ export function App() {
                   </div>
                 ) : (
                   <select
+                    aria-label={pkgLabel}
                     value={sp.activePreset}
                     onChange={(e) => void switchPictureShader(sp.packageId, (e.target as HTMLSelectElement).value)}
                   >
@@ -1088,11 +1116,13 @@ export function App() {
 
       {/* Multi-extension selector */}
       {instanceExts.length > 1 && !selectedEntry && (
-        <div class="row small" style={{ gap: '6px', overflowX: 'auto' }}>
+        <div class="row small" role="group" aria-label={t('comp.extLabel')} style={{ gap: '6px', overflowX: 'auto' }}>
           <span class="muted">{t('comp.extLabel')}</span>
           {instanceExts.map((ext) => (
             <button
               key={ext.pluginId}
+              type="button"
+              aria-pressed={activeExt?.pluginId === ext.pluginId ? 'true' : 'false'}
               class={activeExt?.pluginId === ext.pluginId ? 'primary' : ''}
               onClick={() => setSelectedExtId(ext.pluginId)}
             >
@@ -1103,28 +1133,28 @@ export function App() {
       )}
 
       {sseErr && (
-        <div class="banner err row between small">
+        <div class="banner err row between small" role="alert">
           <span>{sseErr}</span>
-          <button onClick={connectSSE}>{t('comp.retryConnect')}</button>
+          <button type="button" onClick={connectSSE}>{t('comp.retryConnect')}</button>
         </div>
       )}
       {actionErr && (
-        <div class="banner err row between small">
+        <div class="banner err row between small" role="alert">
           <span>{actionErr}</span>
-          <button onClick={() => setActionErr('')}>{t('common.close')}</button>
+          <button type="button" onClick={() => setActionErr('')}>{t('common.close')}</button>
         </div>
       )}
       {actionMsg && (
-        <div class="banner ok row between small">
+        <div class="banner ok row between small" role="status" aria-live="polite">
           <span>{actionMsg}</span>
-          <button onClick={() => setActionMsg('')}>{t('common.close')}</button>
+          <button type="button" onClick={() => setActionMsg('')}>{t('common.close')}</button>
         </div>
       )}
       {offlineReading && (
-        <div class="banner row between small">
+        <div class="banner row between small" role="status" aria-live="polite">
           <span>{t('comp.offlineBanner')}</span>
           {instances[0] && (
-            <button onClick={() => { setOfflineReading(false); setSelectedEntry(null); setSelectedId(instances[0].instanceId); }}>
+            <button type="button" onClick={() => { setOfflineReading(false); setSelectedEntry(null); setSelectedId(instances[0].instanceId); }}>
               {t('comp.switchActive')}
             </button>
           )}
@@ -1133,12 +1163,24 @@ export function App() {
 
       {/* Extension-declared tabs */}
       {manifest && manifest.tabs.length > 0 && !selectedEntry && (
-        <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+        <div class="row" role="tablist" aria-label={t('comp.tabsLabel')} style={{ gap: '6px', flexWrap: 'wrap' }}>
           {manifest.tabs.map((tab) => (
             <button
               key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTabId === tab.id ? 'true' : 'false'}
               class={activeTabId === tab.id ? 'primary' : ''}
               onClick={() => switchTab(tab)}
+              onKeyDown={(e) => handleTabListKeyDown(
+                e,
+                manifest.tabs.map((tb) => tb.id),
+                activeTabId,
+                (nextId) => {
+                  const nextTab = manifest.tabs.find((tb) => tb.id === nextId);
+                  if (nextTab) switchTab(nextTab);
+                },
+              )}
             >
               {tab.label}
             </button>
@@ -1160,9 +1202,9 @@ export function App() {
       {selectedEntry && (
         <div class="card stack">
           <div class="row between">
-            <button onClick={exitDetailView}>{t('comp.backToList')}</button>
+            <button type="button" onClick={exitDetailView}>{t('comp.backToList')}</button>
             {(hasMaskedRichText(selectedEntry.body) || selectedEntry.children?.some((c) => hasMaskedRichText(c.body)) || activeTab?.maskedToggle) && (
-              <button onClick={() => setRevealMasked((v) => !v)}>
+              <button type="button" onClick={() => setRevealMasked((v) => !v)}>
                 {revealMasked ? t('comp.hideMasked') : t('comp.showMasked')}
               </button>
             )}
@@ -1202,7 +1244,7 @@ export function App() {
 
       {/* Primitive 1: controls */}
       {!selectedEntry && activeTab?.primitive === 'controls' && (
-        <div class="card stack">
+        <div class="card stack" role="tabpanel">
           <div class="row between">
             <strong>{activeTab.title || activeTab.label}</strong>
             <div class="row" style={{ gap: '6px' }}>
@@ -1211,6 +1253,7 @@ export function App() {
                 return (
                   <button
                     key={tg.key}
+                    type="button"
                     class={cur ? 'primary' : ''}
                     onClick={() => queueExtTune({ [tg.key]: !cur }, true)}
                   >
@@ -1236,13 +1279,15 @@ export function App() {
             const fallbackMin = Number.isFinite(sl.min) ? sl.min : 0;
             const raw = Number.isFinite(parsed) ? parsed : fallbackMin;
             const display = sl.format === 'percent' ? `${Math.round(raw * 100)}%` : `${raw}${sl.unit || ''}`;
+            const sliderId = `comp-sl-${sl.key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
             return (
               <div key={sl.key} class="stack" style={{ gap: '4px' }}>
                 <div class="row between small">
-                  <span>{sl.label}</span>
+                  <label htmlFor={sliderId}>{sl.label}</label>
                   <span>{display}</span>
                 </div>
                 <input
+                  id={sliderId}
                   type="range"
                   min={sl.min}
                   max={sl.max}
@@ -1257,10 +1302,12 @@ export function App() {
           {(activeTab.selects || []).map((sel) => {
             const opts = (sel.options || []).map(normalizeOptionChoice);
             const cur = String(extState[sel.key] ?? '');
+            const selectId = `comp-sel-${sel.key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
             return (
               <div key={sel.key} class="row between">
-                <span class="small">{sel.label}</span>
+                <label class="small" htmlFor={selectId}>{sel.label}</label>
                 <select
+                  id={selectId}
                   style={{ width: 'auto', minWidth: '140px' }}
                   value={cur}
                   onChange={(e) => {
@@ -1283,8 +1330,8 @@ export function App() {
               <div key={st.key} class="row between">
                 <span class="small">{st.label}: {cur >= 0 ? '+' : ''}{cur.toFixed(1)}{u}</span>
                 <div class="row">
-                  <button onClick={() => void sendExtAction(st.actionId, -st.step)}>-{st.step}{u}</button>
-                  <button onClick={() => void sendExtAction(st.actionId, st.step)}>+{st.step}{u}</button>
+                  <button type="button" onClick={() => void sendExtAction(st.actionId, -st.step)}>-{st.step}{u}</button>
+                  <button type="button" onClick={() => void sendExtAction(st.actionId, st.step)}>+{st.step}{u}</button>
                 </div>
               </div>
             );
@@ -1295,6 +1342,7 @@ export function App() {
               {activeTab.actions.map((act) => (
                 <button
                   key={act.actionId}
+                  type="button"
                   class={act.variant === 'primary' ? 'primary' : act.variant === 'danger' ? 'danger' : ''}
                   onClick={() => void sendExtAction(act.actionId, act.value)}
                 >
@@ -1308,13 +1356,16 @@ export function App() {
 
       {/* Primitive 2: browser */}
       {!selectedEntry && activeTab?.primitive === 'browser' && (
-        <div class="card stack">
+        <div class="card stack" role="tabpanel">
           <div class="row between" style={{ gap: '6px', flexWrap: 'wrap' }}>
-            <div class="row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-              {activeTab.targets && activeTab.targets.length > 0 ? (
-                activeTab.targets.map((tg) => (
+            {activeTab.targets && activeTab.targets.length > 0 ? (
+              <div class="row" role="tablist" aria-label={activeTab.title || activeTab.label} style={{ gap: '6px', flexWrap: 'wrap' }}>
+                {activeTab.targets.map((tg) => (
                   <button
                     key={tg.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeBrowseTarget?.id === tg.id ? 'true' : 'false'}
                     class={activeBrowseTarget?.id === tg.id ? 'primary' : ''}
                     onClick={() => {
                       browseReqSeqRef.current += 1;
@@ -1323,15 +1374,27 @@ export function App() {
                       setBreadcrumbs([]);
                       setBrowseData(null);
                     }}
+                    onKeyDown={(e) => handleTabListKeyDown(
+                      e,
+                      activeTab.targets!.map((x) => x.id),
+                      activeBrowseTarget?.id || '',
+                      (nextId) => {
+                        browseReqSeqRef.current += 1;
+                        setBrowseTarget(nextId);
+                        setBrowseQuery('');
+                        setBreadcrumbs([]);
+                        setBrowseData(null);
+                      },
+                    )}
                   >
                     {tg.label}
                   </button>
-                ))
-              ) : (
-                <strong class="small muted">{activeTab.title || activeTab.label}</strong>
-              )}
-            </div>
-            <button onClick={() => void refreshCurrentTab()}>{t('common.refresh')}</button>
+                ))}
+              </div>
+            ) : (
+              <strong class="small muted">{activeTab.title || activeTab.label}</strong>
+            )}
+            <button type="button" onClick={() => void refreshCurrentTab()}>{t('common.refresh')}</button>
           </div>
 
           {browseSearchable && (
@@ -1345,6 +1408,7 @@ export function App() {
             >
               <input
                 type="search"
+                aria-label={browsePlaceholder}
                 placeholder={browsePlaceholder}
                 value={browseQuery}
                 onInput={(e) => setBrowseQuery((e.target as HTMLInputElement).value)}
@@ -1357,6 +1421,7 @@ export function App() {
           {breadcrumbs.length > 0 && (
             <div class="row small" style={{ gap: '6px', flexWrap: 'wrap' }}>
               <button
+                type="button"
                 onClick={() => {
                   setBreadcrumbs([]);
                   if (browseInitialLoad || browseQuery.trim()) {
@@ -1371,6 +1436,7 @@ export function App() {
               {breadcrumbs.map((bc, idx) => (
                 <button
                   key={bc.id}
+                  type="button"
                   class={idx === breadcrumbs.length - 1 ? 'primary' : ''}
                   onClick={() => {
                     const next = breadcrumbs.slice(0, idx + 1);
@@ -1385,9 +1451,9 @@ export function App() {
           )}
 
           {browseData?.status === 'loading' && (
-            <div class="small muted">{loadingPolls >= MAX_LOADING_POLLS ? t('comp.loadingTimeout') : t('comp.loadingContent')}</div>
+            <div class="small muted" role="status" aria-live="polite">{loadingPolls >= MAX_LOADING_POLLS ? t('comp.loadingTimeout') : t('comp.loadingContent')}</div>
           )}
-          {browseData?.status === 'error' && <div class="banner err small">{browseData.error}</div>}
+          {browseData?.status === 'error' && <div class="banner err small" role="alert">{browseData.error}</div>}
           {browseData?.header && <div class="small muted">{browseData.header}</div>}
           {browseData && (browseData.status === 'empty' || (browseData.status === 'ready' && (browseData.items || []).length === 0)) && (
             renderEmptyState(browseData.emptyState, t('comp.emptyBrowse'))
@@ -1399,6 +1465,7 @@ export function App() {
               return (
                 <div key={node.id} class="row" style={{ gap: '6px', alignItems: 'stretch' }}>
                   <button
+                    type="button"
                     class={node.active ? 'primary' : ''}
                     style={{ textAlign: 'left', flex: 1, minWidth: 0 }}
                     onClick={async () => {
@@ -1441,7 +1508,7 @@ export function App() {
                         {node.badge && <span class="badge">{node.badge}</span>}
                         <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{node.title}</strong>
                       </div>
-                      {node.expandable && <span class="small muted">→</span>}
+                      {node.expandable && <span class="small muted" aria-hidden="true">→</span>}
                     </div>
                     {node.subtitle && <div class="small muted">{node.subtitle}</div>}
                   </button>
@@ -1452,6 +1519,7 @@ export function App() {
                         return (
                           <button
                             key={act.actionId}
+                            type="button"
                             class={act.variant === 'danger' ? 'danger' : act.variant === 'primary' ? 'primary' : ''}
                             disabled={Boolean(busyActionKey)}
                             onClick={(e) => {
@@ -1474,6 +1542,7 @@ export function App() {
             })}
             {browseData?.nextCursor && (
               <button
+                type="button"
                 onClick={() => {
                   const parent = breadcrumbs[breadcrumbs.length - 1];
                   void loadBrowse({
@@ -1493,34 +1562,40 @@ export function App() {
 
       {/* Primitive 3: feed (rich-text feed + optional master-detail reader) */}
       {!selectedEntry && activeTab?.primitive === 'feed' && (
-        <div class="stack">
+        <div class="stack" role="tabpanel">
           <div class="row between">
             <div class="row" style={{ gap: '6px' }}>
               {(activeTab.sortOptions || []).map((opt) => (
-                <button key={opt.value} class={sortMode === opt.value ? 'primary' : ''} onClick={() => setSortMode(opt.value)}>
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-pressed={sortMode === opt.value ? 'true' : 'false'}
+                  class={sortMode === opt.value ? 'primary' : ''}
+                  onClick={() => setSortMode(opt.value)}
+                >
                   {opt.label}
                 </button>
               ))}
             </div>
             <div class="row" style={{ gap: '6px' }}>
               {activeTab.maskedToggle && (
-                <button onClick={() => setRevealMasked((v) => !v)}>
+                <button type="button" onClick={() => setRevealMasked((v) => !v)}>
                   {revealMasked ? t('comp.hideMaskedShort') : t('comp.showMaskedShort')}
                 </button>
               )}
-              <button onClick={() => { setLoadingPolls(0); void loadFeed({ refresh: true }); }}>{t('common.refresh')}</button>
+              <button type="button" onClick={() => { setLoadingPolls(0); void loadFeed({ refresh: true }); }}>{t('common.refresh')}</button>
             </div>
           </div>
 
           {feedData?.status === 'loading' && (
-            <div class="card row between muted">
+            <div class="card row between muted" role="status" aria-live="polite">
               <span>{loadingPolls >= MAX_LOADING_POLLS ? t('comp.loadingTimeout') : t('comp.loadingContent')}</span>
               {loadingPolls >= MAX_LOADING_POLLS && (
-                <button onClick={() => { setLoadingPolls(0); void loadFeed({ refresh: true }); }}>{t('common.retry')}</button>
+                <button type="button" onClick={() => { setLoadingPolls(0); void loadFeed({ refresh: true }); }}>{t('common.retry')}</button>
               )}
             </div>
           )}
-          {feedData?.status === 'error' && <div class="banner err">{feedData.error}</div>}
+          {feedData?.status === 'error' && <div class="banner err" role="alert">{feedData.error}</div>}
           {feedData?.status === 'empty' && renderEmptyState(feedData.emptyState, t('comp.emptyFeed'))}
           {feedData?.status === 'ready' && (
             <div class="stack">
@@ -1534,30 +1609,39 @@ export function App() {
               ) : (
                 (feedData.items || []).map((entry) => {
                   const canOpenDetail = Boolean(activeTab.detailEndpoint && entry.hasDetail !== false);
+                  const openEntryDetail = async () => {
+                    if (!canOpenDetail || !extBase || !activeTab.detailEndpoint) return;
+                    const seq = ++detailReqSeqRef.current;
+                    setActionErr('');
+                    try {
+                      const d = await compGet<FeedDetailResp>(
+                        `${extBase}${activeTab.detailEndpoint}?id=${encodeURIComponent(entry.id)}`,
+                      );
+                      if (seq !== detailReqSeqRef.current) return;
+                      if (d.status === 'ready' && d.entry) {
+                        setSelectedEntry(d.entry);
+                      } else {
+                        setActionErr(t('comp.detailLoadErr', { msg: d.error || 'empty' }));
+                      }
+                    } catch (e) {
+                      if (seq !== detailReqSeqRef.current) return;
+                      setActionErr(t('comp.detailLoadErr', { msg: (e as Error).message }));
+                    }
+                  };
                   return (
                     <div
                       key={entry.id}
+                      role={canOpenDetail ? 'button' : undefined}
+                      tabIndex={canOpenDetail ? 0 : undefined}
                       class="card stack"
                       style={{ gap: '8px', cursor: canOpenDetail ? 'pointer' : 'default' }}
-                      onClick={async () => {
-                        if (!canOpenDetail || !extBase || !activeTab.detailEndpoint) return;
-                        const seq = ++detailReqSeqRef.current;
-                        setActionErr('');
-                        try {
-                          const d = await compGet<FeedDetailResp>(
-                            `${extBase}${activeTab.detailEndpoint}?id=${encodeURIComponent(entry.id)}`,
-                          );
-                          if (seq !== detailReqSeqRef.current) return;
-                          if (d.status === 'ready' && d.entry) {
-                            setSelectedEntry(d.entry);
-                          } else {
-                            setActionErr(t('comp.detailLoadErr', { msg: d.error || 'empty' }));
-                          }
-                        } catch (e) {
-                          if (seq !== detailReqSeqRef.current) return;
-                          setActionErr(t('comp.detailLoadErr', { msg: (e as Error).message }));
+                      onClick={() => void openEntryDetail()}
+                      onKeyDown={canOpenDetail ? (e) => {
+                        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                          e.preventDefault();
+                          void openEntryDetail();
                         }
-                      }}
+                      } : undefined}
                     >
                       {(entry.title || entry.badge) && (
                         <div class="row between" style={{ gap: '6px' }}>
@@ -1595,6 +1679,7 @@ export function App() {
                           {entry.actions.slice(0, 2).map((act) => (
                             <button
                               key={act.actionId}
+                              type="button"
                               class={act.variant === 'danger' ? 'danger' : act.variant === 'primary' ? 'primary' : ''}
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -1612,7 +1697,7 @@ export function App() {
                 })
               )}
               {feedData.nextCursor && (
-                <button onClick={() => void loadFeed({ cursor: feedData.nextCursor })}>{t('comp.loadMore')}</button>
+                <button type="button" onClick={() => void loadFeed({ cursor: feedData.nextCursor })}>{t('comp.loadMore')}</button>
               )}
             </div>
           )}

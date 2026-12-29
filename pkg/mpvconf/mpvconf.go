@@ -449,6 +449,10 @@ func RenderManagedMpvConf(state ManagedState) ([]byte, error) {
 				return sb.String()
 			}
 			baseKey := chainKey(uncond)
+			uncondPaths := make(map[string]bool, len(uncond))
+			for _, u := range uncond {
+				uncondPaths[u.entry.Path] = true
+			}
 			tierIdx := 0
 
 			for i := 0; i < len(pts); i++ {
@@ -483,19 +487,44 @@ func RenderManagedMpvConf(state ManagedState) ([]byte, error) {
 				fmt.Fprintf(&b, "[mpvhub-shaders-tier-%d]\n", tierIdx)
 				fmt.Fprintf(&b, "profile-cond=%s\n", cond)
 				b.WriteString("profile-restore=copy\n")
-				b.WriteString("glsl-shaders=\"\"\n")
+				// NEVER emit bare glsl-shaders="" here: that would wipe user custom glsl-shaders-append
+				// entries from mpv.conf. Instead, remove each baseline unconditional managed shader right
+				// before re-appending it at its exact 5-stage slot so user custom shaders survive entering
+				// and exiting the tier via profile-restore=copy without duplicating unconditional shaders.
+				removed := make(map[string]bool, len(uncondPaths))
 				for _, item := range active {
 					stage := item.entry.Stage
 					if stage == "" {
 						stage = "post-scale"
 					}
 					fmt.Fprintf(&b, "# shader: %s [%s:%d]\n", item.pluginID, stage, item.entry.Order)
+					if uncondPaths[item.entry.Path] && !removed[item.entry.Path] {
+						rmLine, err := formatMpvOptionLine("glsl-shaders-remove", item.entry.Path)
+						if err != nil {
+							return nil, fmt.Errorf("plugin %s shader %q: %w", item.pluginID, item.entry.Path, err)
+						}
+						b.WriteString(rmLine)
+						b.WriteByte('\n')
+						removed[item.entry.Path] = true
+					}
 					line, err := formatMpvOptionLine("glsl-shaders-append", item.entry.Path)
 					if err != nil {
 						return nil, fmt.Errorf("plugin %s shader %q: %w", item.pluginID, item.entry.Path, err)
 					}
 					b.WriteString(line)
 					b.WriteByte('\n')
+				}
+				for _, u := range uncond {
+					if removed[u.entry.Path] {
+						continue
+					}
+					rmLine, err := formatMpvOptionLine("glsl-shaders-remove", u.entry.Path)
+					if err != nil {
+						return nil, fmt.Errorf("plugin %s shader %q: %w", u.pluginID, u.entry.Path, err)
+					}
+					b.WriteString(rmLine)
+					b.WriteByte('\n')
+					removed[u.entry.Path] = true
 				}
 				b.WriteByte('\n')
 			}

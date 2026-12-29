@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -23,7 +24,10 @@ import (
 	"github.com/BeingNoAbility/mpvhub/pkg/watchdog"
 )
 
-const ProtocolVersionV1 = "ext-v1"
+const (
+	ProtocolVersionV1      = "ext-v1"
+	maxHealthResponseBytes = 64 * 1024
+)
 
 var (
 	reValidPluginID       = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9_-]{0,63}$`)
@@ -361,6 +365,13 @@ func instanceFilePath(runtimeDir, instanceID string) string {
 	return filepath.Join(runtimeDir, "instances", instanceID+".json")
 }
 
+func isMatchingInstanceFilename(entryName, instanceID string) bool {
+	if instanceID == "" || strings.ContainsAny(instanceID, `/\.`) {
+		return false
+	}
+	return entryName == instanceID+".json"
+}
+
 func normalizeSocketForOS(sock string) string {
 	s := strings.TrimSpace(sock)
 	if s == "" {
@@ -478,12 +489,15 @@ func ProbeHealth(ctx context.Context, client *http.Client, runtimeDir string, re
 	if err != nil {
 		return HealthResponse{}, err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxHealthResponseBytes))
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode != http.StatusOK {
 		return HealthResponse{}, fmt.Errorf("health endpoint returned HTTP %d", resp.StatusCode)
 	}
 	var body HealthResponse
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxHealthResponseBytes)).Decode(&body); err != nil {
 		return HealthResponse{}, fmt.Errorf("decode /ext/v1/health: %w", err)
 	}
 	if !body.OK || body.ProtocolVersion != ProtocolVersionV1 || body.InstanceID != rec.InstanceID {
@@ -525,6 +539,9 @@ func ListRawRecords(runtimeDir string) ([]InstanceRecord, error) {
 		}
 		var rec InstanceRecord
 		if jerr := json.Unmarshal(raw, &rec); jerr != nil {
+			continue
+		}
+		if !isMatchingInstanceFilename(entry.Name(), rec.InstanceID) {
 			continue
 		}
 		records = append(records, rec)
@@ -661,6 +678,9 @@ func ListWindows(ctx context.Context, runtimeDir string) ([]WindowGroup, error) 
 		var rec InstanceRecord
 		if jerr := json.Unmarshal(raw, &rec); jerr != nil || rec.InstanceID == "" {
 			_ = os.Remove(full)
+			continue
+		}
+		if !isMatchingInstanceFilename(entry.Name(), rec.InstanceID) {
 			continue
 		}
 		if isProcessConfirmedDead(rec) {

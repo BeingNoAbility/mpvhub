@@ -1,3 +1,4 @@
+import { Component, type ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   adminGet,
@@ -13,7 +14,16 @@ import type { PreviewStatus } from './MpvConfPanel';
 import type { StoreProgress } from './StorePanel';
 import type { EnvInfo } from './SettingsPanel';
 import { pickExtDisplayName, type PublicInstance } from '../shared/types';
-import { getLocale, LocaleSwitcher, onLocaleChange, setLocale, translate, useI18n } from '../i18n';
+import {
+  getLocale,
+  hasStoredLocale,
+  LocaleSwitcher,
+  onLocaleChange,
+  setLocale,
+  translate,
+  useI18n,
+  type MessageKey,
+} from '../i18n';
 import { setOnboardingDone, setUiMode, setUiPrefsPersistHandler, UiModeSwitcher, useUiMode } from './uiMode';
 import { setThemePersistHandler, setThemePref, ThemeSwitcher } from '../shared/theme';
 import SetupWizard from './SetupWizard';
@@ -61,6 +71,45 @@ interface AdminStatus {
 }
 
 type NavKey = 'overview' | 'doctor' | 'mpvconf' | 'companion' | 'store' | 'settings' | `ext:${string}`;
+type LazyPanelKey = 'ext' | 'doctor' | 'mpvconf' | 'store' | 'settings';
+
+interface PanelErrorBoundaryProps {
+  resetKey: string;
+  retryLabel: string;
+  formatError: (msg: string) => string;
+  children: ComponentChildren;
+}
+
+class PanelErrorBoundary extends Component<PanelErrorBoundaryProps, { error: string | null; retryCount: number }> {
+  state: { error: string | null; retryCount: number } = { error: null, retryCount: 0 };
+
+  static getDerivedStateFromError(err: unknown) {
+    return { error: err instanceof Error ? err.message : String(err || 'render_error') };
+  }
+
+  componentDidUpdate(prevProps: PanelErrorBoundaryProps) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error !== null) {
+      this.setState({ error: null });
+    }
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div class="card banner err row between" role="alert" style={{ flexWrap: 'wrap', gap: '8px' }}>
+          <span>{this.props.formatError(this.state.error)}</span>
+          <button
+            type="button"
+            onClick={() => this.setState((s) => ({ error: null, retryCount: s.retryCount + 1 }))}
+          >
+            {this.props.retryLabel}
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export function App() {
   const { t, locale } = useI18n();
@@ -97,6 +146,9 @@ export function App() {
   const [MpvConfPanelComp, setMpvConfPanelComp] = useState<MpvConfPanelModule['default'] | null>(null);
   const [StorePanelComp, setStorePanelComp] = useState<StorePanelModule['default'] | null>(null);
   const [SettingsPanelComp, setSettingsPanelComp] = useState<SettingsPanelModule['default'] | null>(null);
+  const [panelLoadErrors, setPanelLoadErrors] = useState<Partial<Record<LazyPanelKey, string>>>({});
+  const [panelRetryNonce, setPanelRetryNonce] = useState<Partial<Record<LazyPanelKey, number>>>({});
+  const inflightPanelsRef = useRef<Set<LazyPanelKey>>(new Set());
   const esRef = useRef<EventSource | null>(null);
   const failCountRef = useRef(0);
   const shutdownRef = useRef(false);
@@ -277,7 +329,7 @@ export function App() {
         setStatus(st);
         hydrateAdminUiPrefs(st.uiPrefs);
         const curLoc = getLocale();
-        if (st.locale && !window.localStorage.getItem('mpvhub_locale')) {
+        if (st.locale && !hasStoredLocale()) {
           void setLocale(st.locale, { silent: true });
         } else if (curLoc && st.locale !== curLoc) {
           void adminPost('/api/admin/locale', { locale: curLoc }).catch(() => { /* ignore */ });
@@ -312,20 +364,83 @@ export function App() {
     }
   }, [activeInstance?.instanceId]);
 
-  // Dynamically load Admin feature chunks on demand so initial bundle stays minimal.
+  const retryLazyPanel = (key: LazyPanelKey) => {
+    inflightPanelsRef.current.delete(key);
+    setPanelLoadErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setPanelRetryNonce((prev) => ({ ...prev, [key]: (prev[key] || 0) + 1 }));
+  };
+
+  // Dynamically load Admin feature chunks on demand with explicit .catch() + Retry recovery.
   useEffect(() => {
-    if (activeNav.startsWith('ext:') && !ExtPanelComp) {
-      void import('./ExtPanel').then((mod) => setExtPanelComp(() => mod.default));
-    } else if (activeNav === 'doctor' && !DoctorPanelComp) {
-      void import('./DoctorPanel').then((mod) => setDoctorPanelComp(() => mod.default));
-    } else if (activeNav === 'mpvconf' && !MpvConfPanelComp) {
-      void import('./MpvConfPanel').then((mod) => setMpvConfPanelComp(() => mod.default));
-    } else if (activeNav === 'store' && !StorePanelComp) {
-      void import('./StorePanel').then((mod) => setStorePanelComp(() => mod.default));
-    } else if (activeNav === 'settings' && !SettingsPanelComp) {
-      void import('./SettingsPanel').then((mod) => setSettingsPanelComp(() => mod.default));
+    const targetKey: LazyPanelKey | null = activeNav.startsWith('ext:')
+      ? 'ext'
+      : activeNav === 'doctor' || activeNav === 'mpvconf' || activeNav === 'store' || activeNav === 'settings'
+        ? activeNav
+        : null;
+    if (!targetKey) return;
+    const loaded = (
+      (targetKey === 'ext' && Boolean(ExtPanelComp))
+      || (targetKey === 'doctor' && Boolean(DoctorPanelComp))
+      || (targetKey === 'mpvconf' && Boolean(MpvConfPanelComp))
+      || (targetKey === 'store' && Boolean(StorePanelComp))
+      || (targetKey === 'settings' && Boolean(SettingsPanelComp))
+    );
+    if (loaded || panelLoadErrors[targetKey] || inflightPanelsRef.current.has(targetKey)) return;
+
+    inflightPanelsRef.current.add(targetKey);
+    const loadPromise = targetKey === 'ext'
+      ? import('./ExtPanel').then((mod) => setExtPanelComp(() => mod.default))
+      : targetKey === 'doctor'
+        ? import('./DoctorPanel').then((mod) => setDoctorPanelComp(() => mod.default))
+        : targetKey === 'mpvconf'
+          ? import('./MpvConfPanel').then((mod) => setMpvConfPanelComp(() => mod.default))
+          : targetKey === 'store'
+            ? import('./StorePanel').then((mod) => setStorePanelComp(() => mod.default))
+            : import('./SettingsPanel').then((mod) => setSettingsPanelComp(() => mod.default));
+
+    void loadPromise
+      .then(() => {
+        inflightPanelsRef.current.delete(targetKey);
+        setPanelLoadErrors((prev) => {
+          if (!prev[targetKey]) return prev;
+          const next = { ...prev };
+          delete next[targetKey];
+          return next;
+        });
+      })
+      .catch((err) => {
+        inflightPanelsRef.current.delete(targetKey);
+        const msg = err instanceof Error ? err.message : String(err || 'load_failed');
+        setPanelLoadErrors((prev) => ({ ...prev, [targetKey]: msg }));
+      });
+  }, [
+    activeNav,
+    ExtPanelComp,
+    DoctorPanelComp,
+    MpvConfPanelComp,
+    StorePanelComp,
+    SettingsPanelComp,
+    panelLoadErrors,
+    panelRetryNonce,
+  ]);
+
+  const renderLazyFallback = (key: LazyPanelKey, loadingKey: MessageKey) => {
+    const err = panelLoadErrors[key];
+    if (err) {
+      return (
+        <div class="card banner err row between" role="alert" style={{ flexWrap: 'wrap', gap: '8px' }}>
+          <span>{t('admin.panelLoadErr', { msg: err })}</span>
+          <button type="button" onClick={() => retryLazyPanel(key)}>{t('common.retry')}</button>
+        </div>
+      );
     }
-  }, [activeNav, ExtPanelComp, DoctorPanelComp, MpvConfPanelComp, StorePanelComp, SettingsPanelComp]);
+    return <div class="card muted" role="status" aria-live="polite">{t(loadingKey)}</div>;
+  };
 
   if (shutdownDone) {
     return (
@@ -420,9 +535,10 @@ export function App() {
             </div>
           </div>
 
-          <nav class="stack" style={{ gap: '3px' }}>
+          <nav class="stack" aria-label={t('admin.navLabel')} style={{ gap: '3px' }}>
             <button
               type="button"
+              aria-current={activeNav === 'overview' ? 'page' : undefined}
               class={`nav-item ${activeNav === 'overview' ? 'active' : ''}`}
               onClick={() => setActiveNav('overview')}
             >
@@ -432,6 +548,7 @@ export function App() {
             </button>
             <button
               type="button"
+              aria-current={activeNav === 'doctor' ? 'page' : undefined}
               class={`nav-item ${activeNav === 'doctor' ? 'active' : ''}`}
               onClick={() => setActiveNav('doctor')}
             >
@@ -440,6 +557,7 @@ export function App() {
             </button>
             <button
               type="button"
+              aria-current={activeNav === 'mpvconf' ? 'page' : undefined}
               class={`nav-item ${activeNav === 'mpvconf' ? 'active' : ''}`}
               onClick={() => setActiveNav('mpvconf')}
             >
@@ -448,6 +566,7 @@ export function App() {
             </button>
             <button
               type="button"
+              aria-current={activeNav === 'store' ? 'page' : undefined}
               class={`nav-item ${activeNav === 'store' ? 'active' : ''}`}
               onClick={() => setActiveNav('store')}
             >
@@ -456,6 +575,7 @@ export function App() {
             </button>
             <button
               type="button"
+              aria-current={activeNav === 'companion' ? 'page' : undefined}
               class={`nav-item ${activeNav === 'companion' ? 'active' : ''}`}
               onClick={() => setActiveNav('companion')}
             >
@@ -465,6 +585,7 @@ export function App() {
             </button>
             <button
               type="button"
+              aria-current={activeNav === 'settings' ? 'page' : undefined}
               class={`nav-item ${activeNav === 'settings' ? 'active' : ''}`}
               onClick={() => setActiveNav('settings')}
             >
@@ -482,6 +603,8 @@ export function App() {
                   {activeExtensions.map((ext) => (
                     <button
                       key={ext.pluginId}
+                      type="button"
+                      aria-current={activeNav === `ext:${ext.pluginId}` ? 'page' : undefined}
                       class={`nav-item ${activeNav === `ext:${ext.pluginId}` ? 'active' : ''}`}
                       onClick={() => setActiveNav(`ext:${ext.pluginId}`)}
                     >
@@ -495,16 +618,19 @@ export function App() {
                 <>
                   <button
                     type="button"
+                    aria-expanded={runningExtsExpanded ? 'true' : 'false'}
                     class="nav-item"
                     onClick={() => setRunningExtsExpanded((v) => !v)}
                   >
                     <IconPuzzle />
                     <span>{t('admin.nav.runningExtsCollapsed', { count: activeExtensions.length })}</span>
-                    <span class="small muted" style={{ marginLeft: 'auto' }}>{runningExtsExpanded ? '▾' : '▸'}</span>
+                    <span class="small muted" style={{ marginLeft: 'auto' }} aria-hidden="true">{runningExtsExpanded ? '▾' : '▸'}</span>
                   </button>
                   {runningExtsExpanded && activeExtensions.map((ext) => (
                     <button
                       key={ext.pluginId}
+                      type="button"
+                      aria-current={activeNav === `ext:${ext.pluginId}` ? 'page' : undefined}
                       class={`nav-item ${activeNav === `ext:${ext.pluginId}` ? 'active' : ''}`}
                       style={{ paddingLeft: '24px' }}
                       onClick={() => setActiveNav(`ext:${ext.pluginId}`)}
@@ -538,19 +664,21 @@ export function App() {
 
       <main class="admin-main stack">
         {sseBanner && (
-          <div class="banner err row between">
+          <div class="banner err row between" role="alert">
             <span>{sseBanner}</span>
-            <button onClick={connectSSE}>{t('common.retry')}</button>
+            <button type="button" onClick={connectSSE}>{t('common.retry')}</button>
           </div>
         )}
 
         {instances.length > 0 && (
           <div class="card row between">
-            <div class="row">
+            <div class="row" role="group" aria-label={t('admin.activeWindows')}>
               <span class="small muted">{t('admin.activeWindows')}</span>
               {instances.map((inst) => (
                 <button
                   key={inst.instanceId}
+                  type="button"
+                  aria-pressed={activeInstance?.instanceId === inst.instanceId ? 'true' : 'false'}
                   class={activeInstance?.instanceId === inst.instanceId ? 'primary' : ''}
                   onClick={() => setSelectedInstanceId(inst.instanceId)}
                 >
@@ -594,7 +722,7 @@ export function App() {
             )}
 
             {showMpvMissingCard && (
-              <div class="banner row between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+              <div class="banner row between" role="status" aria-live="polite" style={{ flexWrap: 'wrap', gap: '8px' }}>
                 <div class="stack" style={{ gap: '2px' }}>
                   <strong>{t('overview.mpvMissingTitle')}</strong>
                   <span class="small">{t('overview.mpvMissingDesc')}</span>
@@ -625,14 +753,14 @@ export function App() {
                     />
                     <span>{t('overview.bridgeBindKey')}</span>
                   </label>
-                  <button class="primary" disabled={bridgeBusy} onClick={() => void installBridge()}>
+                  <button type="button" class="primary" disabled={bridgeBusy} onClick={() => void installBridge()}>
                     {status!.bridge!.installed
                       ? t('overview.bridgeBtnUpdate')
                       : (isPro ? t('overview.bridgeBtnInstall') : t('overview.simpleBridgeBtnInstall'))}
                   </button>
                 </div>
-                {bridgeErr && <div class="banner err small">{bridgeErr}</div>}
-                {bridgeMsg && <div class="banner ok small">{bridgeMsg}</div>}
+                {bridgeErr && <div class="banner err small" role="alert">{bridgeErr}</div>}
+                {bridgeMsg && <div class="banner ok small" role="status" aria-live="polite">{bridgeMsg}</div>}
               </div>
             )}
 
@@ -665,9 +793,9 @@ export function App() {
                 </div>
               )}
 
-              {bridgeErr && !showBridgeCard && <div class="banner err small">{bridgeErr}</div>}
+              {bridgeErr && !showBridgeCard && <div class="banner err small" role="alert">{bridgeErr}</div>}
               {bridgeMsg && status?.bridge?.installed && status.bridge.upToDate && (
-                <div class="banner ok small">{bridgeMsg}</div>
+                <div class="banner ok small" role="status" aria-live="polite">{bridgeMsg}</div>
               )}
 
               {instances.length === 0 ? (
@@ -737,6 +865,7 @@ export function App() {
                         {(inst.extensions || []).filter((e) => e.capabilities?.adminSchema).map((ext) => (
                           <button
                             key={ext.pluginId}
+                            type="button"
                             class="primary"
                             onClick={() => {
                               setSelectedInstanceId(inst.instanceId);
@@ -755,128 +884,135 @@ export function App() {
           </div>
         )}
 
-        {activeNav === 'companion' && (
-          <CompanionPanel
-            status={status?.companion || null}
-            onStatusChange={(next) => setStatus((prev) => prev ? { ...prev, companion: next } : prev)}
-          />
-        )}
+        <PanelErrorBoundary
+          resetKey={activeNav}
+          retryLabel={t('common.retry')}
+          formatError={(msg) => t('admin.panelLoadErr', { msg })}
+        >
+          {activeNav === 'companion' && (
+            <CompanionPanel
+              status={status?.companion || null}
+              onStatusChange={(next) => setStatus((prev) => prev ? { ...prev, companion: next } : prev)}
+            />
+          )}
 
-        {activeNav === 'doctor' && (
-          DoctorPanelComp
-            ? (
-              <DoctorPanelComp
-                onProposeFix={(opts, reason) => {
-                  setPendingFix({ options: opts, reason });
-                  setActiveNav('mpvconf');
-                }}
-              />
-            )
-            : <div class="card muted">{t('admin.loadingDoctor')}</div>
-        )}
+          {activeNav === 'doctor' && (
+            DoctorPanelComp
+              ? (
+                <DoctorPanelComp
+                  onProposeFix={(opts, reason) => {
+                    setPendingFix({ options: opts, reason });
+                    setActiveNav('mpvconf');
+                  }}
+                />
+              )
+              : renderLazyFallback('doctor', 'admin.loadingDoctor')
+          )}
 
-        {activeNav === 'mpvconf' && (
-          MpvConfPanelComp
-            ? (
-              <MpvConfPanelComp
-                instances={instances}
-                activeInstance={activeInstance}
-                telemetry={telemetry}
-                pendingFix={pendingFix}
-                onClearPendingFix={() => setPendingFix(null)}
-                onOpenStore={() => setActiveNav('store')}
-                onOpenDoctor={() => setActiveNav('doctor')}
-              />
-            )
-            : <div class="card muted">{t('admin.loadingMpvConf')}</div>
-        )}
+          {activeNav === 'mpvconf' && (
+            MpvConfPanelComp
+              ? (
+                <MpvConfPanelComp
+                  instances={instances}
+                  activeInstance={activeInstance}
+                  telemetry={telemetry}
+                  pendingFix={pendingFix}
+                  onClearPendingFix={() => setPendingFix(null)}
+                  onOpenStore={() => setActiveNav('store')}
+                  onOpenDoctor={() => setActiveNav('doctor')}
+                />
+              )
+              : renderLazyFallback('mpvconf', 'admin.loadingMpvConf')
+          )}
 
-        {activeNav === 'store' && (
-          StorePanelComp
-            ? (
-              <StorePanelComp
-                storeProgress={storeProgress}
-                storeVersion={storeVersion}
-                instances={instances}
-                activeInstance={activeInstance}
-                lastExtEvent={lastExtEvent}
-                initialConfigPkg={pendingStorePkg}
-                onClearInitialConfigPkg={() => setPendingStorePkg(null)}
-                onOpenSettings={() => setActiveNav('settings')}
-                onApplyOptions={(opts, reason) => {
-                  setPendingFix({ options: opts, reason });
-                  setActiveNav('mpvconf');
-                }}
-              />
-            )
-            : <div class="card muted">{t('admin.loadingStore')}</div>
-        )}
+          {activeNav === 'store' && (
+            StorePanelComp
+              ? (
+                <StorePanelComp
+                  storeProgress={storeProgress}
+                  storeVersion={storeVersion}
+                  instances={instances}
+                  activeInstance={activeInstance}
+                  lastExtEvent={lastExtEvent}
+                  initialConfigPkg={pendingStorePkg}
+                  onClearInitialConfigPkg={() => setPendingStorePkg(null)}
+                  onOpenSettings={() => setActiveNav('settings')}
+                  onApplyOptions={(opts, reason) => {
+                    setPendingFix({ options: opts, reason });
+                    setActiveNav('mpvconf');
+                  }}
+                />
+              )
+              : renderLazyFallback('store', 'admin.loadingStore')
+          )}
 
-        {activeNav === 'settings' && (
-          SettingsPanelComp
-            ? (
-              <SettingsPanelComp
-                onQuitStudio={() => void quitStudio()}
-                onSettingsSaved={(nextEnv, ver, nextBridge, optCount) => setStatus((prev) => prev ? {
-                  ...prev,
-                  env: nextEnv,
-                  mpvConfigDir: nextEnv.configDir || prev.mpvConfigDir,
-                  bridge: (nextBridge as BridgeStatus | undefined) ?? prev.bridge,
-                  capabilities: !nextEnv.mpvFound
-                    ? null
-                    : (ver || optCount)
-                      ? {
-                        ...(prev.capabilities || {}),
-                        ...(ver ? { version: ver } : {}),
-                        ...(optCount ? { optionCount: optCount } : {}),
-                      }
-                      : prev.capabilities,
-                } : prev)}
-              />
-            )
-            : <div class="card muted">{t('admin.loadingSettings')}</div>
-        )}
+          {activeNav === 'settings' && (
+            SettingsPanelComp
+              ? (
+                <SettingsPanelComp
+                  onQuitStudio={() => void quitStudio()}
+                  onSettingsSaved={(nextEnv, ver, nextBridge, optCount) => setStatus((prev) => prev ? {
+                    ...prev,
+                    env: nextEnv,
+                    mpvConfigDir: nextEnv.configDir || prev.mpvConfigDir,
+                    bridge: (nextBridge as BridgeStatus | undefined) ?? prev.bridge,
+                    capabilities: !nextEnv.mpvFound
+                      ? null
+                      : (ver || optCount)
+                        ? {
+                          ...(prev.capabilities || {}),
+                          ...(ver ? { version: ver } : {}),
+                          ...(optCount ? { optionCount: optCount } : {}),
+                        }
+                        : prev.capabilities,
+                  } : prev)}
+                />
+              )
+              : renderLazyFallback('settings', 'admin.loadingSettings')
+          )}
 
-        {activeNav.startsWith('ext:') && (
-          activeInstance && selectedExt
-            ? (
-              ExtPanelComp
-                ? (
-                  <ExtPanelComp
-                    instanceId={activeInstance.instanceId}
-                    ext={selectedExt}
-                    mode="live"
-                    hasRunningWindows={instances.length > 0}
-                    extEvent={lastExtEvent}
-                    onOpenBridgeSettings={() => {
-                      setPendingStorePkg({ pkgId: selectedExt.pluginId, tab: 'settings', seq: Date.now() });
-                      setActiveNav('store');
-                    }}
-                  />
-                )
-                : <div class="card muted">{t('admin.loadingExt')}</div>
-            )
-            : (
-              <div class="card stack">
-                <strong>{t('admin.extOfflineTitle')}</strong>
-                <div class="small muted">{t('admin.extOfflineDesc')}</div>
-                <div class="row">
-                  {selectedExtId && (
-                    <button
-                      class="primary"
-                      onClick={() => {
-                        setPendingStorePkg({ pkgId: selectedExtId, tab: 'ext', seq: Date.now() });
+          {activeNav.startsWith('ext:') && (
+            activeInstance && selectedExt
+              ? (
+                ExtPanelComp
+                  ? (
+                    <ExtPanelComp
+                      instanceId={activeInstance.instanceId}
+                      ext={selectedExt}
+                      mode="live"
+                      hasRunningWindows={instances.length > 0}
+                      extEvent={lastExtEvent}
+                      onOpenBridgeSettings={() => {
+                        setPendingStorePkg({ pkgId: selectedExt.pluginId, tab: 'settings', seq: Date.now() });
                         setActiveNav('store');
                       }}
-                    >
-                      {t('ext.modeOfflineBadge')}
-                    </button>
-                  )}
-                  <button onClick={() => setActiveNav('overview')}>{t('admin.backOverview')}</button>
+                    />
+                  )
+                  : renderLazyFallback('ext', 'admin.loadingExt')
+              )
+              : (
+                <div class="card stack">
+                  <strong>{t('admin.extOfflineTitle')}</strong>
+                  <div class="small muted">{t('admin.extOfflineDesc')}</div>
+                  <div class="row">
+                    {selectedExtId && (
+                      <button
+                        type="button"
+                        class="primary"
+                        onClick={() => {
+                          setPendingStorePkg({ pkgId: selectedExtId, tab: 'ext', seq: Date.now() });
+                          setActiveNav('store');
+                        }}
+                      >
+                        {t('ext.modeOfflineBadge')}
+                      </button>
+                    )}
+                    <button type="button" onClick={() => setActiveNav('overview')}>{t('admin.backOverview')}</button>
+                  </div>
                 </div>
-              </div>
-            )
-        )}
+              )
+          )}
+        </PanelErrorBoundary>
       </main>
     </div>
   );

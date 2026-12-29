@@ -22,7 +22,11 @@ import (
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/security"
 )
 
-const PluginID = "uvu/uvu-anime"
+const (
+	PluginID      = "uvu/uvu-anime"
+	DisplayNameEN = "UvU Anime"
+	DisplayNameZH = "UvU 弹幕与 Bangumi 评论"
+)
 
 // RPCServer exposes a strictly local-only, zero-config-write endgame ext-v1 RPC server
 // for one 1:1 anime engine attached to an mpv window (or isolated --admin-only offline mode).
@@ -246,14 +250,14 @@ func (s *RPCServer) RPCAddr() string    { return s.rpcAddr }
 
 func (s *RPCServer) extensionDecl() runtimehub.ExtensionDecl {
 	l10n := map[string]string{
-		"zh-CN": "UvU 弹幕与评论",
-		"en":    "UvU Anime",
+		"en":    DisplayNameEN,
+		"zh-CN": DisplayNameZH,
 	}
 	if s.adminOnly {
 		return runtimehub.ExtensionDecl{
 			ProtocolVersion: runtimehub.ProtocolVersionV1,
 			PluginID:        PluginID,
-			DisplayName:     "UvU Anime",
+			DisplayName:     DisplayNameEN,
 			DisplayNameL10n: l10n,
 			ConfigFile:      "script-opts/uvu_plugin.json",
 			ConfigMode:      "0600",
@@ -268,7 +272,7 @@ func (s *RPCServer) extensionDecl() runtimehub.ExtensionDecl {
 	return runtimehub.ExtensionDecl{
 		ProtocolVersion: runtimehub.ProtocolVersionV1,
 		PluginID:        PluginID,
-		DisplayName:     "UvU Anime",
+		DisplayName:     DisplayNameEN,
 		DisplayNameL10n: l10n,
 		ConfigFile:      "script-opts/uvu_plugin.json",
 		ConfigMode:      "0600",
@@ -642,7 +646,7 @@ func (s *RPCServer) handleAdminSchema(w http.ResponseWriter, r *http.Request) {
 		"protocolVersion": runtimehub.ProtocolVersionV1,
 		"schemaVersion":   1,
 		"pluginId":        PluginID,
-		"displayName":     pickLoc(zh, "UvU 弹幕与评论", "UvU Danmaku & Comments"),
+		"displayName":     pickLoc(zh, DisplayNameZH, DisplayNameEN),
 		"configFile":      "script-opts/uvu_plugin.json",
 		"configMode":      "0600",
 		"statusItems":     statusItems,
@@ -1093,7 +1097,7 @@ func (s *RPCServer) handleCompanionManifest(w http.ResponseWriter, r *http.Reque
 		"protocolVersion": runtimehub.ProtocolVersionV1,
 		"schemaVersion":   1,
 		"pluginId":        PluginID,
-		"displayName":     pickLoc(zh, "Bangumi 评论 & 弹幕", "Bangumi Comments & Danmaku"),
+		"displayName":     pickLoc(zh, DisplayNameZH, DisplayNameEN),
 		"statusMetric":    map[string]any{"key": "danmakuCount", "label": pickLoc(zh, "弹幕", "Danmaku")},
 		"quickActions": []map[string]any{
 			{"actionId": "toggle_danmaku", "key": "danmakuEnabled", "onLabel": pickLoc(zh, "关弹", "Hide"), "offLabel": pickLoc(zh, "开弹", "Show")},

@@ -8,6 +8,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 PLUGIN_ID = "mpvhub/file-remote"
+DISPLAY_NAME_EN = "Remote Media Browser"
+DISPLAY_NAME_ZH = "手机远程选片"
 CONFIG_REL = "script-opts/mpvhub_file_remote.conf"
 DEFAULT_EXTS = ["mkv", "mp4", "webm", "avi", "mov", "flac", "mp3", "m4a", "opus"]
 MAX_BODY_BYTES = 1024 * 1024
@@ -983,10 +985,10 @@ def make_handler(app: FileRemoteApp, instance_id: str = INSTANCE_ID, started_at:
                 ext_decl = {
                     "protocolVersion": "ext-v1",
                     "pluginId": PLUGIN_ID,
-                    "displayName": "File Remote",
+                    "displayName": DISPLAY_NAME_EN,
                     "displayNameL10n": {
-                        "zh-CN": "手机远程选片",
-                        "en": "File Remote",
+                        "en": DISPLAY_NAME_EN,
+                        "zh-CN": DISPLAY_NAME_ZH,
                     },
                     "configFile": CONFIG_REL,
                     "configMode": "0644",
@@ -1017,7 +1019,7 @@ def make_handler(app: FileRemoteApp, instance_id: str = INSTANCE_ID, started_at:
                 live_flag = not app.admin_only
                 self._send(200, {
                     "protocolVersion": "ext-v1", "schemaVersion": 1, "pluginId": PLUGIN_ID,
-                    "displayName": "手机远程选片" if zh else "Phone File Remote",
+                    "displayName": DISPLAY_NAME_ZH if zh else DISPLAY_NAME_EN,
                     "configFile": CONFIG_REL, "configMode": "0644",
                     "statusItems": [
                         {"label": "浏览根目录" if zh else "Root Folder", "value": root_status},
@@ -1041,7 +1043,7 @@ def make_handler(app: FileRemoteApp, instance_id: str = INSTANCE_ID, started_at:
             elif not app.admin_only and u.path == "/ext/v1/companion/manifest":
                 self._send(200, {
                     "protocolVersion": "ext-v1", "schemaVersion": 1, "pluginId": PLUGIN_ID,
-                    "displayName": "手机远程选片" if zh else "File Remote",
+                    "displayName": DISPLAY_NAME_ZH if zh else DISPLAY_NAME_EN,
                     "statusMetric": {"key": "rootLabel", "label": "目录" if zh else "Folder"},
                     "quickActions": [{"actionId": "toggle_loop", "key": "loopFile", "onLabel": "循环:开" if zh else "Loop:On", "offLabel": "循环:关" if zh else "Loop:Off"}],
                     "tabs": [

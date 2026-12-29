@@ -465,3 +465,63 @@ func TestIntrospectDoesNotCacheCanceledOrFailedProbes(t *testing.T) {
 		t.Fatalf("unexpected introspected caps: %+v", caps)
 	}
 }
+
+func TestStageIsolatedConfigDirWritablePermissionsAndCleanRemoval(t *testing.T) {
+	realCfg := t.TempDir()
+	if err := os.WriteFile(filepath.Join(realCfg, "extra.conf"), []byte("keep-open=yes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realCfg, "custom.glsl"), []byte("//!HOOK MAIN\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(realCfg, "shaders"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realCfg, "shaders", "sample.glsl"), []byte("//!HOOK MAIN\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	parent := t.TempDir()
+	dstDir := filepath.Join(parent, "staged-cfg")
+	if err := mpvenv.StageIsolatedConfigDir(realCfg, dstDir, "vo=gpu\n", "deband=yes\n"); err != nil {
+		t.Fatalf("StageIsolatedConfigDir failed: %v", err)
+	}
+
+	// Staged top-level .conf/.glsl and managed files MUST be owner-writable (0600, never read-only 0400)
+	// so Windows & Unix cleanup via os.RemoveAll never fails with Access Denied.
+	for _, rel := range []string{"extra.conf", "custom.glsl", "mpv.conf", filepath.Join(".mpvhub", "managed.mpv.conf")} {
+		p := filepath.Join(dstDir, rel)
+		st, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("expected staged file %s: %v", rel, err)
+		}
+		if st.Mode().Perm()&0o200 == 0 {
+			t.Fatalf("staged file %s is read-only (%04o); expected owner-writable 0600", rel, st.Mode().Perm())
+		}
+		if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
+			t.Fatalf("staged file %s mode=%04o, want 0600", rel, st.Mode().Perm())
+		}
+	}
+
+	// If shaders/ was copied via fallback (not symlinked), verify copied files are also writable 0600.
+	stagedShadersDir := filepath.Join(dstDir, "shaders")
+	if lst, err := os.Lstat(stagedShadersDir); err == nil && lst.Mode()&os.ModeSymlink == 0 {
+		st, serr := os.Stat(filepath.Join(stagedShadersDir, "sample.glsl"))
+		if serr != nil {
+			t.Fatalf("expected copied shaders/sample.glsl: %v", serr)
+		}
+		if st.Mode().Perm()&0o200 == 0 {
+			t.Fatalf("copied shaders/sample.glsl is read-only (%04o); expected owner-writable 0600", st.Mode().Perm())
+		}
+		if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
+			t.Fatalf("copied shaders/sample.glsl mode=%04o, want 0600", st.Mode().Perm())
+		}
+	}
+
+	if err := os.RemoveAll(dstDir); err != nil {
+		t.Fatalf("os.RemoveAll on staged isolated config dir failed: %v", err)
+	}
+	if _, err := os.Stat(dstDir); !os.IsNotExist(err) {
+		t.Fatalf("expected staged dir %s to be completely removed, stat err=%v", dstDir, err)
+	}
+}

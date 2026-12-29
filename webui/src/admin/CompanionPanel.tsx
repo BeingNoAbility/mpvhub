@@ -132,13 +132,13 @@ export function CompanionPanel({
   const networkControls = status && (
     <div class="stack" style={{ gap: '10px', marginTop: isPro ? 0 : '10px' }}>
       {isSelectedVirtual && selectedIface && (
-        <div class="banner small">
+        <div class="banner small" role="status" aria-live="polite">
           {t('compAdmin.virtualNicWarn', { ip: selectedIface.ip, name: selectedIface.name })}
         </div>
       )}
       <div class="stack" style={{ gap: '6px' }}>
-        <label class="small muted">{t('compAdmin.selectLan')}</label>
-        <select value={effectiveIp} onChange={(e) => void refreshForIp((e.target as HTMLSelectElement).value)}>
+        <label class="small muted" htmlFor="comp-lan-select">{t('compAdmin.selectLan')}</label>
+        <select id="comp-lan-select" value={effectiveIp} onChange={(e) => void refreshForIp((e.target as HTMLSelectElement).value)}>
           {(status.lanInterfaces || []).map((ni) => (
             <option key={ni.ip} value={ni.ip}>
               {ni.ip} ({ni.name}){ni.default ? t('compAdmin.defaultNic') : ''}{ni.virtual ? t('compAdmin.virtualNicTag') : ''}
@@ -161,7 +161,7 @@ export function CompanionPanel({
           <span class={status?.running ? 'badge ok' : 'badge'}>
             {status?.running ? t('compAdmin.running', { port: status.port }) : t('compAdmin.stopped')}
           </span>
-          <button class={status?.running ? 'danger' : 'primary'} onClick={() => void toggleCompanion()} disabled={busy}>
+          <button type="button" class={status?.running ? 'danger' : 'primary'} onClick={() => void toggleCompanion()} disabled={busy}>
             {status?.running
               ? (isPro ? t('compAdmin.btnStop') : t('compAdmin.simpleBtnStop'))
               : (isPro ? t('compAdmin.btnStart') : t('compAdmin.simpleBtnStart'))}
@@ -169,7 +169,15 @@ export function CompanionPanel({
         </div>
       </div>
 
-      {msg && <div class={msg.kind === 'err' ? 'banner err' : 'banner ok'}>{msg.text}</div>}
+      {msg && (
+        <div
+          class={msg.kind === 'err' ? 'banner err' : 'banner ok'}
+          role={msg.kind === 'err' ? 'alert' : 'status'}
+          aria-live={msg.kind === 'err' ? undefined : 'polite'}
+        >
+          {msg.text}
+        </div>
+      )}
 
       {!status?.running && (
         <div class="card companion-showcase">
@@ -214,7 +222,7 @@ export function CompanionPanel({
                 {t('compAdmin.qrExpired')}
               </div>
             )}
-            <button onClick={() => void refreshPairing()} disabled={busy} style={{ width: '100%' }}>
+            <button type="button" onClick={() => void refreshPairing()} disabled={busy} style={{ width: '100%' }}>
               {t('compAdmin.refreshCode')}
             </button>
           </div>
@@ -234,14 +242,14 @@ export function CompanionPanel({
 
             {status.baseUrl && (
               <div class="stack" style={{ gap: '4px' }}>
-                <label class="small muted">{t('compAdmin.phoneUrl')}</label>
-                <input type="text" readOnly value={status.baseUrl} onClick={(e) => (e.target as HTMLInputElement).select()} />
+                <label class="small muted" htmlFor="comp-phone-url">{t('compAdmin.phoneUrl')}</label>
+                <input id="comp-phone-url" type="text" readOnly value={status.baseUrl} onClick={(e) => (e.target as HTMLInputElement).select()} />
               </div>
             )}
 
             <div class="row between">
               <span class="small muted">{t('compAdmin.pairedDevices', { count: status.activeDevices })}</span>
-              <button class="danger" onClick={() => void revokeAll()} disabled={busy}>
+              <button type="button" class="danger" onClick={() => void revokeAll()} disabled={busy}>
                 {t('compAdmin.revokeAll')}
               </button>
             </div>

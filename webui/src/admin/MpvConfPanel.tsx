@@ -1,11 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { adminGet, adminPost } from './api';
 import { DiffView } from './DiffView';
-import { useI18n, type MessageKey } from '../i18n';
+import { isZhLocale, useI18n, type MessageKey } from '../i18n';
 import { useUiMode } from './uiMode';
 import { IconBolt, IconRefresh, IconShield } from '../shared/Icons';
-import { ToggleSwitch } from '../shared/Controls';
-import type { CASConflictPayload, FileRevision, PublicInstance } from '../shared/types';
+import { ModalDialog, ToggleSwitch } from '../shared/Controls';
+import {
+  handleTabListKeyDown,
+  type CASConflictPayload,
+  type FileRevision,
+  type PublicInstance,
+} from '../shared/types';
 
 function cleanDraftOptions(raw: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
@@ -16,7 +21,7 @@ function cleanDraftOptions(raw: Record<string, string>): Record<string, string> 
 }
 
 function formatChoiceLabel(c: ChoiceOption, locale: string, isSimple: boolean): string {
-  const full = locale === 'en' ? (c.labelEn || c.value) : c.label;
+  const full = isZhLocale(locale) ? (c.label || c.labelEn || c.value) : (c.labelEn || c.label || c.value);
   if (!isSimple) return full;
   const m = full.match(/\(([^)]+)\)/);
   if (m && m[1]) {
@@ -470,10 +475,13 @@ export default function MpvConfPanel({
     });
   }, [data, effectiveTier, group, query, isPro, modifiedOnly, draft]);
 
-  if (loading) return <div class="card muted">{t('mpvconf.loading')}</div>;
-  if (!data) return <div class="card banner err">{msg?.text || t('mpvconf.loadEmpty')}</div>;
+  if (loading) return <div class="card muted" role="status" aria-live="polite">{t('mpvconf.loading')}</div>;
+  if (!data) return <div class="card banner err" role="alert">{msg?.text || t('mpvconf.loadEmpty')}</div>;
 
+  const isZh = isZhLocale(locale);
   const showPreviewBar = isPro || preview.active || Boolean(targetInstance);
+  const tierIds = ['basic', 'standard', 'all'] as const;
+  const groupIds = GROUPS.map((g) => g.id);
 
   return (
     <div class="stack">
@@ -502,9 +510,11 @@ export default function MpvConfPanel({
               </button>
             )}
             {isPro && (
-              <button onClick={() => setShowSnaps((v) => !v)}>{t('mpvconf.snapshotsBtn', { count: data.snapshots?.length || 0 })}</button>
+              <button type="button" aria-expanded={showSnaps ? 'true' : 'false'} onClick={() => setShowSnaps((v) => !v)}>
+                {t('mpvconf.snapshotsBtn', { count: data.snapshots?.length || 0 })}
+              </button>
             )}
-            <button class="primary" onClick={() => void runStage()} disabled={busy}>
+            <button type="button" class="primary" onClick={() => void runStage()} disabled={busy}>
               {isPro ? t('mpvconf.stageBtn') : t('mpvconf.simpleStageBtn')}
             </button>
           </div>
@@ -535,13 +545,13 @@ export default function MpvConfPanel({
               {!preview.active ? (
                 <>
                   {targetInstance && (
-                    <button disabled={previewBusy} onClick={() => void attachPreview()}>
+                    <button type="button" disabled={previewBusy} onClick={() => void attachPreview()}>
                       <IconBolt size={13} />
                       <span>{t('mpvconf.attachBtn', { name: targetInstance.displayName }).replace(/^⚡\s*/, '')}</span>
                     </button>
                   )}
                   {isPro && (
-                    <button disabled={previewBusy} onClick={() => void startSandboxPreview()}>
+                    <button type="button" disabled={previewBusy} onClick={() => void startSandboxPreview()}>
                       <IconRefresh size={13} />
                       <span>{t('mpvconf.sandboxBtn').replace(/^🔄\s*/, '')}</span>
                     </button>
@@ -550,12 +560,12 @@ export default function MpvConfPanel({
               ) : (
                 <>
                   {isPro && preview.mode === 'external' && (
-                    <button disabled={previewBusy} onClick={() => void startSandboxPreview()}>
+                    <button type="button" disabled={previewBusy} onClick={() => void startSandboxPreview()}>
                       <IconRefresh size={13} />
                       <span>{t('mpvconf.sandboxBtn').replace(/^🔄\s*/, '')}</span>
                     </button>
                   )}
-                  <button class="danger" disabled={previewBusy} onClick={() => void stopPreview()}>
+                  <button type="button" class="danger" disabled={previewBusy} onClick={() => void stopPreview()}>
                     {t('mpvconf.stopBtn')}
                   </button>
                 </>
@@ -565,12 +575,21 @@ export default function MpvConfPanel({
         )}
       </div>
 
-      {msg && <div class={msg.kind === 'err' ? 'banner err' : 'banner ok'}>{msg.text}</div>}
+      {msg && (
+        <div
+          class={msg.kind === 'err' ? 'banner err' : 'banner ok'}
+          role={msg.kind === 'err' ? 'alert' : 'status'}
+          aria-live={msg.kind === 'err' ? undefined : 'polite'}
+        >
+          {msg.text}
+        </div>
+      )}
 
       {showStoreNext && onOpenStore && (
-        <div class="card inset row between" style={{ padding: '10px 14px' }}>
+        <div class="card inset row between" role="status" aria-live="polite" style={{ padding: '10px 14px' }}>
           <span class="small">{t('mpvconf.wizardNextStore')}</span>
           <button
+            type="button"
             class="primary small"
             onClick={() => {
               setShowStoreNext(false);
@@ -583,7 +602,7 @@ export default function MpvConfPanel({
       )}
 
       {showDoctorReturn && onOpenDoctor && (
-        <div class="card inset row between" style={{ padding: '10px 14px' }}>
+        <div class="card inset row between" role="status" aria-live="polite" style={{ padding: '10px 14px' }}>
           <span class="small">{isPro ? t('mpvconf.doctorReturnHint') : t('mpvconf.simpleDoctorReturnHint')}</span>
           <button
             type="button"
@@ -603,7 +622,7 @@ export default function MpvConfPanel({
         <div class="card stack">
           <div class="row between">
             <strong>{t('mpvconf.snapsTitle')}</strong>
-            <button class="ghost small" onClick={() => setShowSnaps(false)}>{t('common.collapse')}</button>
+            <button type="button" class="ghost small" onClick={() => setShowSnaps(false)}>{t('common.collapse')}</button>
           </div>
           {!data.snapshots?.length ? (
             <div class="small muted">{t('mpvconf.snapsEmpty')}</div>
@@ -612,6 +631,7 @@ export default function MpvConfPanel({
               <div key={sn.id} class="row between small card inset" style={{ padding: '8px 12px' }}>
                 <div><strong>{sn.id}</strong> · <span class="muted">{sn.reason}</span></div>
                 <button
+                  type="button"
                   onClick={async () => {
                     setBusy(true);
                     try {
@@ -633,72 +653,77 @@ export default function MpvConfPanel({
 
       {/* CAS 409 Conflict 3-Option Draft-Preserving Centered Modal */}
       {conflict && (
-        <div class="modal-backdrop">
-          <div class="card modal-card stack" role="dialog" aria-modal="true" style={{ borderColor: 'var(--warn)' }}>
-            <div class="row between">
-              <strong>{t('mpvconf.casTitle', { file: conflict.conflictFile ? ` · ${conflict.conflictFile}` : '' })}</strong>
-              <button type="button" class="ghost small" disabled={busy} onClick={() => setConflict(null)}>
-                {t('common.close')}
-              </button>
-            </div>
-            <div class="small muted">{t('mpvconf.casDesc')}</div>
-            {conflict.diskDiffFromExpected?.trim() ? (
-              <DiffView diff={conflict.diskDiffFromExpected} title={t('mpvconf.casDiffTitle')} />
-            ) : (
-              <pre class="small" style={{ background: 'var(--diff-bg)', padding: '10px', borderRadius: '8px', overflow: 'auto', maxHeight: '180px' }}>
-                {conflict.currentDiskText || t('mpvconf.casEmptyDisk')}
-              </pre>
-            )}
-            {staged?.managedDiff?.trim() && (
-              <details class="disclosure">
-                <summary>▸ {t('mpvconf.casStagedDiffTitle')}</summary>
-                <div style={{ marginTop: '8px' }}>
-                  <DiffView diff={staged.managedDiff} title={t('mpvconf.managedDiffTitle')} />
-                </div>
-              </details>
-            )}
-            <div class="row" style={{ flexWrap: 'wrap' }}>
-              <button disabled={busy} onClick={() => void loadConf()}>{t('mpvconf.casReload')}</button>
-              <button
-                class="primary"
-                disabled={busy}
-                onClick={() => void runCommit({
-                  mpvConf: conflict.actualMpvConfRevision ?? (conflict.conflictFile === 'mpv.conf' ? conflict.actualRevision : data.mpvConfRevision),
-                  managed: conflict.actualManagedRevision ?? (conflict.conflictFile !== 'mpv.conf' ? conflict.actualRevision : data.managedRevision),
-                })}
-              >
-                {t('mpvconf.casForce')}
-              </button>
-              <button
-                onClick={() => {
-                  const snippet = staged?.stagedManagedText || Object.entries(cleanDraft).map(([k, v]) => `${k}=${v}`).join('\n');
-                  const notifyCopied = () => setMsg({ kind: 'ok', text: t('mpvconf.casCopied') });
-                  if (navigator.clipboard?.writeText) {
-                    void navigator.clipboard.writeText(snippet).then(notifyCopied).catch(() => {
-                      const ta = document.createElement('textarea');
-                      ta.value = snippet;
-                      document.body.appendChild(ta);
-                      ta.select();
-                      document.execCommand('copy');
-                      document.body.removeChild(ta);
-                      notifyCopied();
-                    });
-                    return;
-                  }
-                  const ta = document.createElement('textarea');
-                  ta.value = snippet;
-                  document.body.appendChild(ta);
-                  ta.select();
-                  document.execCommand('copy');
-                  document.body.removeChild(ta);
-                  notifyCopied();
-                }}
-              >
-                {t('mpvconf.casCopy')}
-              </button>
-            </div>
+        <ModalDialog
+          labelledBy="mpvconf-cas-title"
+          canClose={!busy}
+          onClose={() => setConflict(null)}
+          style={{ borderColor: 'var(--warn)' }}
+        >
+          <div class="row between">
+            <strong id="mpvconf-cas-title">{t('mpvconf.casTitle', { file: conflict.conflictFile ? ` · ${conflict.conflictFile}` : '' })}</strong>
+            <button type="button" class="ghost small" disabled={busy} onClick={() => setConflict(null)}>
+              {t('common.close')}
+            </button>
           </div>
-        </div>
+          <div class="small muted">{t('mpvconf.casDesc')}</div>
+          {conflict.diskDiffFromExpected?.trim() ? (
+            <DiffView diff={conflict.diskDiffFromExpected} title={t('mpvconf.casDiffTitle')} />
+          ) : (
+            <pre class="small" style={{ background: 'var(--diff-bg)', padding: '10px', borderRadius: '8px', overflow: 'auto', maxHeight: '180px' }}>
+              {conflict.currentDiskText || t('mpvconf.casEmptyDisk')}
+            </pre>
+          )}
+          {staged?.managedDiff?.trim() && (
+            <details class="disclosure">
+              <summary>▸ {t('mpvconf.casStagedDiffTitle')}</summary>
+              <div style={{ marginTop: '8px' }}>
+                <DiffView diff={staged.managedDiff} title={t('mpvconf.managedDiffTitle')} />
+              </div>
+            </details>
+          )}
+          <div class="row" style={{ flexWrap: 'wrap' }}>
+            <button type="button" disabled={busy} onClick={() => void loadConf()}>{t('mpvconf.casReload')}</button>
+            <button
+              type="button"
+              class="primary"
+              disabled={busy}
+              onClick={() => void runCommit({
+                mpvConf: conflict.actualMpvConfRevision ?? (conflict.conflictFile === 'mpv.conf' ? conflict.actualRevision : data.mpvConfRevision),
+                managed: conflict.actualManagedRevision ?? (conflict.conflictFile !== 'mpv.conf' ? conflict.actualRevision : data.managedRevision),
+              })}
+            >
+              {t('mpvconf.casForce')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const snippet = staged?.stagedManagedText || Object.entries(cleanDraft).map(([k, v]) => `${k}=${v}`).join('\n');
+                const notifyCopied = () => setMsg({ kind: 'ok', text: t('mpvconf.casCopied') });
+                if (navigator.clipboard?.writeText) {
+                  void navigator.clipboard.writeText(snippet).then(notifyCopied).catch(() => {
+                    const ta = document.createElement('textarea');
+                    ta.value = snippet;
+                    document.body.appendChild(ta);
+                    ta.select();
+                    document.execCommand('copy');
+                    document.body.removeChild(ta);
+                    notifyCopied();
+                  });
+                  return;
+                }
+                const ta = document.createElement('textarea');
+                ta.value = snippet;
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                document.body.removeChild(ta);
+                notifyCopied();
+              }}
+            >
+              {t('mpvconf.casCopy')}
+            </button>
+          </div>
+        </ModalDialog>
       )}
 
       {/* Filter Bar: Pro Tier Segmented Control + Search + Groups */}
@@ -706,14 +731,42 @@ export default function MpvConfPanel({
         <div class="row between" style={{ gap: '10px' }}>
           {isPro ? (
             <div class="row" style={{ gap: '8px' }}>
-              <div class="seg-group">
-                <button type="button" class={`seg-btn ${tier === 'basic' ? 'active' : ''}`} onClick={() => setTier('basic')}>{t('mpvconf.tierBasic')}</button>
-                <button type="button" class={`seg-btn ${tier === 'standard' ? 'active' : ''}`} onClick={() => setTier('standard')}>{t('mpvconf.tierStandard')}</button>
-                <button type="button" class={`seg-btn ${tier === 'all' ? 'active' : ''}`} onClick={() => setTier('all')}>{t('mpvconf.tierAll')}</button>
+              <div class="seg-group" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tier === 'basic' ? 'true' : 'false'}
+                  class={`seg-btn ${tier === 'basic' ? 'active' : ''}`}
+                  onClick={() => setTier('basic')}
+                  onKeyDown={(e) => handleTabListKeyDown(e, tierIds, tier, (id) => setTier(id as 'basic' | 'standard' | 'all'))}
+                >
+                  {t('mpvconf.tierBasic')}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tier === 'standard' ? 'true' : 'false'}
+                  class={`seg-btn ${tier === 'standard' ? 'active' : ''}`}
+                  onClick={() => setTier('standard')}
+                  onKeyDown={(e) => handleTabListKeyDown(e, tierIds, tier, (id) => setTier(id as 'basic' | 'standard' | 'all'))}
+                >
+                  {t('mpvconf.tierStandard')}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tier === 'all' ? 'true' : 'false'}
+                  class={`seg-btn ${tier === 'all' ? 'active' : ''}`}
+                  onClick={() => setTier('all')}
+                  onKeyDown={(e) => handleTabListKeyDown(e, tierIds, tier, (id) => setTier(id as 'basic' | 'standard' | 'all'))}
+                >
+                  {t('mpvconf.tierAll')}
+                </button>
               </div>
               {tier !== 'all' && (
                 <button
                   type="button"
+                  aria-pressed={modifiedOnly ? 'true' : 'false'}
                   class={modifiedOnly ? 'primary' : 'ghost small'}
                   onClick={() => setModifiedOnly((v) => !v)}
                 >
@@ -722,14 +775,17 @@ export default function MpvConfPanel({
               )}
             </div>
           ) : (
-            <div class="row" style={{ gap: '6px' }}>
+            <div class="row" role="tablist" style={{ gap: '6px' }}>
               {GROUPS.map((g) => (
                 <button
                   key={g.id}
                   type="button"
+                  role="tab"
+                  aria-selected={group === g.id ? 'true' : 'false'}
                   class={group === g.id ? 'primary' : 'ghost'}
                   style={{ padding: '5px 10px', fontSize: '12.5px' }}
                   onClick={() => setGroup(g.id)}
+                  onKeyDown={(e) => handleTabListKeyDown(e, groupIds, group, setGroup)}
                 >
                   {t(g.labelKey)}
                 </button>
@@ -740,6 +796,7 @@ export default function MpvConfPanel({
             <input
               ref={searchRef}
               type="search"
+              aria-label={isPro ? t('mpvconf.searchPlaceholder') : t('mpvconf.simpleSearchPlaceholder')}
               placeholder={isPro ? t('mpvconf.searchPlaceholder') : t('mpvconf.simpleSearchPlaceholder')}
               value={query}
               onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
@@ -747,14 +804,17 @@ export default function MpvConfPanel({
           </div>
         </div>
         {isPro && effectiveTier !== 'all' && (
-          <div class="row" style={{ gap: '6px' }}>
+          <div class="row" role="tablist" style={{ gap: '6px' }}>
             {GROUPS.map((g) => (
               <button
                 key={g.id}
                 type="button"
+                role="tab"
+                aria-selected={group === g.id ? 'true' : 'false'}
                 class={group === g.id ? 'primary' : 'ghost'}
                 style={{ padding: '5px 10px', fontSize: '12.5px' }}
                 onClick={() => setGroup(g.id)}
+                onKeyDown={(e) => handleTabListKeyDown(e, groupIds, group, setGroup)}
               >
                 {t(g.labelKey)}
               </button>
@@ -803,8 +863,15 @@ export default function MpvConfPanel({
                     : 'badge';
             const parsedNum = Number(curVal);
             const sliderVal = curVal !== '' && Number.isFinite(parsedNum) ? parsedNum : (opt.min ?? 0);
-            const primaryLabel = locale === 'en' ? opt.labelEn : opt.labelZh;
-            const desc = locale === 'en' ? (opt.descriptionEn || '') : opt.description;
+            const primaryLabel = isZh ? opt.labelZh : opt.labelEn;
+            const desc = isZh ? opt.description : (opt.descriptionEn || '');
+            const choices = opt.choices || [];
+            const useSegSelect = opt.control === 'select'
+              && choices.length >= 2 && choices.length <= 3
+              && choices.some((c) => c.value === curVal)
+              && choices.every((c) => formatChoiceLabel(c, locale, isSimple).length <= 14);
+            const controlInputId = `mpvopt-${opt.key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+            const hasDirectInput = opt.control === 'number' || opt.control === 'string' || (opt.control === 'select' && !useSegSelect);
 
             return (
               <div
@@ -820,7 +887,11 @@ export default function MpvConfPanel({
                 <div class="stack" style={{ gap: '6px' }}>
                   <div class="row between" style={{ flexWrap: 'nowrap', alignItems: 'flex-start', gap: '8px' }}>
                     <div style={{ minWidth: 0, flex: 1 }}>
-                      <strong style={{ display: 'block' }}>{primaryLabel}</strong>
+                      {hasDirectInput ? (
+                        <label htmlFor={controlInputId} style={{ display: 'block', fontWeight: 700 }}>{primaryLabel}</label>
+                      ) : (
+                        <strong style={{ display: 'block' }}>{primaryLabel}</strong>
+                      )}
                       {isPro && (
                         <div class="small muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           <code>{opt.key}</code>
@@ -839,6 +910,7 @@ export default function MpvConfPanel({
                           type="button"
                           class="ghost"
                           title={t('mpvconf.tipUnmanage')}
+                          aria-label={`${t('mpvconf.tipUnmanage')}: ${primaryLabel}`}
                           style={{ padding: '2px 6px', lineHeight: 1 }}
                           onClick={() => setOptValue(opt, '', true)}
                         >
@@ -866,35 +938,29 @@ export default function MpvConfPanel({
                       onChange={(on) => setOptValue(opt, on ? 'yes' : 'no')}
                     />
                   )}
-                  {opt.control === 'select' && (() => {
-                    const choices = opt.choices || [];
-                    const useSeg = choices.length >= 2 && choices.length <= 3
-                      && choices.some((c) => c.value === curVal)
-                      && choices.every((c) => formatChoiceLabel(c, locale, isSimple).length <= 14);
-                    if (useSeg) {
-                      return (
-                        <div class="seg-group full" role="group" aria-label={primaryLabel}>
-                          {choices.map((c) => {
-                            const cLabel = formatChoiceLabel(c, locale, isSimple);
-                            const unReason = locale === 'en' ? (c.unsupportedReasonEn || c.unsupportedReason || '') : (c.unsupportedReason || '');
-                            return (
-                              <button
-                                key={c.value}
-                                type="button"
-                                class={`seg-btn ${curVal === c.value ? 'active' : ''}`}
-                                disabled={!opt.supportedByMpv || !c.supported}
-                                title={!c.supported ? unReason : c.value}
-                                onClick={() => setOptValue(opt, c.value)}
-                              >
-                                {cLabel}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      );
-                    }
-                    return (
-                      <select value={curVal} disabled={!opt.supportedByMpv} onChange={(e) => setOptValue(opt, (e.target as HTMLSelectElement).value)}>
+                  {opt.control === 'select' && (
+                    useSegSelect ? (
+                      <div class="seg-group full" role="group" aria-label={primaryLabel}>
+                        {choices.map((c) => {
+                          const cLabel = formatChoiceLabel(c, locale, isSimple);
+                          const unReason = isZh ? (c.unsupportedReason || c.unsupportedReasonEn || '') : (c.unsupportedReasonEn || c.unsupportedReason || '');
+                          return (
+                            <button
+                              key={c.value}
+                              type="button"
+                              aria-pressed={curVal === c.value ? 'true' : 'false'}
+                              class={`seg-btn ${curVal === c.value ? 'active' : ''}`}
+                              disabled={!opt.supportedByMpv || !c.supported}
+                              title={!c.supported ? unReason : c.value}
+                              onClick={() => setOptValue(opt, c.value)}
+                            >
+                              {cLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <select id={controlInputId} value={curVal} disabled={!opt.supportedByMpv} onChange={(e) => setOptValue(opt, (e.target as HTMLSelectElement).value)}>
                         {curVal === '' && !choices.some((c) => c.value === '') && (
                           <option value="">{t('mpvconf.mpvDefaultOption')}</option>
                         )}
@@ -903,7 +969,7 @@ export default function MpvConfPanel({
                         )}
                         {choices.map((c) => {
                           const cLabel = formatChoiceLabel(c, locale, isSimple);
-                          const unReason = locale === 'en' ? (c.unsupportedReasonEn || c.unsupportedReason || '') : (c.unsupportedReason || '');
+                          const unReason = isZh ? (c.unsupportedReason || c.unsupportedReasonEn || '') : (c.unsupportedReasonEn || c.unsupportedReason || '');
                           return (
                             <option key={c.value} value={c.value} disabled={!c.supported}>
                               {cLabel}{!c.supported ? t('mpvconf.unavailable', { reason: unReason }) : ''}
@@ -911,11 +977,12 @@ export default function MpvConfPanel({
                           );
                         })}
                       </select>
-                    );
-                  })()}
+                    )
+                  )}
                   {opt.control === 'number' && (
                     <div class="row">
                       <input
+                        id={controlInputId}
                         type="range"
                         disabled={!opt.supportedByMpv}
                         min={opt.min ?? 0}
@@ -930,6 +997,7 @@ export default function MpvConfPanel({
                   )}
                   {opt.control === 'string' && (
                     <input
+                      id={controlInputId}
                       type="text"
                       disabled={!opt.supportedByMpv}
                       value={curVal}
@@ -953,11 +1021,13 @@ export default function MpvConfPanel({
           {allOpts.map((o) => (
             <div key={o.name} class="row between small" style={{ borderBottom: '1px solid var(--border)', paddingBottom: '8px' }}>
               <div>
-                <code>--{o.name}</code> {o.deprecated && <span class="badge warn">{t('mpvconf.deprecated')}</span>}
+                <label htmlFor={`mpvall-${o.name}`}><code>--{o.name}</code></label>{' '}
+                {o.deprecated && <span class="badge warn">{t('mpvconf.deprecated')}</span>}
                 <div class="muted">{o.rawSpec}</div>
               </div>
               <div class="row" style={{ minWidth: '220px' }}>
                 <input
+                  id={`mpvall-${o.name}`}
                   type="text"
                   placeholder={o.default || t('mpvconf.enterValPlaceholder')}
                   value={draft[o.name] || ''}
@@ -979,127 +1049,130 @@ export default function MpvConfPanel({
 
       {/* Centered Modal: Staging Diff & Real mpv Dry-run (never jumps/pushes the option grid!) */}
       {staged && !conflict && (
-        <div class="modal-backdrop">
-          <div class="card modal-card stack" role="dialog" aria-modal="true">
-            <div class="row between">
-              <div class="row">
-                <h3 style={{ margin: 0 }}>{isPro ? t('mpvconf.stageTitle') : t('mpvconf.simpleModalTitle')}</h3>
-                {staged.dryRun && (
-                  <span class={staged.dryRun.ok ? 'badge ok' : 'badge err'}>
-                    {staged.dryRun.ok && <IconShield size={12} />}
-                    {staged.dryRun.ok
-                      ? (isPro ? t('mpvconf.dryRunOk') : t('mpvconf.simpleDryRunOk'))
-                      : t('mpvconf.dryRunFail', { count: staged.dryRun.issues?.length || 1 })}
-                  </span>
-                )}
-              </div>
-              <button class="ghost small" onClick={closeStageModal}>{t('common.close')}</button>
+        <ModalDialog
+          labelledBy="mpvconf-stage-title"
+          canClose={!busy}
+          onClose={closeStageModal}
+        >
+          <div class="row between">
+            <div class="row">
+              <h3 id="mpvconf-stage-title" style={{ margin: 0 }}>{isPro ? t('mpvconf.stageTitle') : t('mpvconf.simpleModalTitle')}</h3>
+              {staged.dryRun && (
+                <span class={staged.dryRun.ok ? 'badge ok' : 'badge err'}>
+                  {staged.dryRun.ok && <IconShield size={12} />}
+                  {staged.dryRun.ok
+                    ? (isPro ? t('mpvconf.dryRunOk') : t('mpvconf.simpleDryRunOk'))
+                    : t('mpvconf.dryRunFail', { count: staged.dryRun.issues?.length || 1 })}
+                </span>
+              )}
             </div>
+            <button type="button" class="ghost small" disabled={busy} onClick={closeStageModal}>{t('common.close')}</button>
+          </div>
 
-            {staged.dryRun?.issues && staged.dryRun.issues.length > 0 && (
-              <div class="banner err stack small" style={{ gap: '4px' }}>
-                {staged.dryRun.issues.map((iss, idx) => (
-                  <div key={idx}>[{iss.severity}] {iss.file ? `${iss.file}:L${iss.line} ` : ''}{iss.message}</div>
-                ))}
+          {staged.dryRun?.issues && staged.dryRun.issues.length > 0 && (
+            <div class="banner err stack small" role="alert" style={{ gap: '4px' }}>
+              {staged.dryRun.issues.map((iss, idx) => (
+                <div key={idx}>[{iss.severity}] {iss.file ? `${iss.file}:L${iss.line} ` : ''}{iss.message}</div>
+              ))}
+            </div>
+          )}
+
+          {isSimple ? (
+            <div class="stack">
+              <div class="small muted">
+                {draftDelta.total > 0
+                  ? t('mpvconf.simpleDeltaSummary', {
+                    added: draftDelta.added.length,
+                    modified: draftDelta.modified.length,
+                    removed: draftDelta.removed.length,
+                  })
+                  : t('mpvconf.simpleNoDelta')}
               </div>
-            )}
-
-            {isSimple ? (
-              <div class="stack">
-                <div class="small muted">
-                  {draftDelta.total > 0
-                    ? t('mpvconf.simpleDeltaSummary', {
-                      added: draftDelta.added.length,
-                      modified: draftDelta.modified.length,
-                      removed: draftDelta.removed.length,
-                    })
-                    : t('mpvconf.simpleNoDelta')}
+              {draftDelta.added.length > 0 && (
+                <div class="card inset stack" style={{ gap: '6px', padding: '12px' }}>
+                  <strong class="small" style={{ color: 'var(--ok-text)' }}>
+                    {t('mpvconf.deltaAddedHeading', { count: draftDelta.added.length })}
+                  </strong>
+                  {draftDelta.added.map(({ key, next }) => {
+                    const opt = catalogByKey[key];
+                    const lbl = opt ? (isZh ? opt.labelZh : opt.labelEn) : key;
+                    return (
+                      <div key={key} class="row between small">
+                        <span>{lbl}</span>
+                        <span class="badge ok">+ {next}</span>
+                      </div>
+                    );
+                  })}
                 </div>
-                {draftDelta.added.length > 0 && (
-                  <div class="card inset stack" style={{ gap: '6px', padding: '12px' }}>
-                    <strong class="small" style={{ color: 'var(--ok-text)' }}>
-                      {t('mpvconf.deltaAddedHeading', { count: draftDelta.added.length })}
-                    </strong>
-                    {draftDelta.added.map(({ key, next }) => {
-                      const opt = catalogByKey[key];
-                      const lbl = opt ? (locale === 'en' ? opt.labelEn : opt.labelZh) : key;
-                      return (
-                        <div key={key} class="row between small">
-                          <span>{lbl}</span>
-                          <span class="badge ok">+ {next}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-                {draftDelta.modified.length > 0 && (
-                  <div class="card inset stack" style={{ gap: '6px', padding: '12px' }}>
-                    <strong class="small" style={{ color: 'var(--warn-text)' }}>
-                      {t('mpvconf.deltaModifiedHeading', { count: draftDelta.modified.length })}
-                    </strong>
-                    {draftDelta.modified.map(({ key, prev, next }) => {
-                      const opt = catalogByKey[key];
-                      const lbl = opt ? (locale === 'en' ? opt.labelEn : opt.labelZh) : key;
-                      return (
-                        <div key={key} class="row between small">
-                          <span>{lbl}</span>
-                          <span class="row" style={{ gap: '6px' }}>
-                            <span class="badge">{prev}</span>
-                            <span class="muted">→</span>
-                            <span class="badge warn">{next}</span>
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-                {draftDelta.removed.length > 0 && (
-                  <div class="card inset stack" style={{ gap: '6px', padding: '12px' }}>
-                    <strong class="small" style={{ color: 'var(--err-text)' }}>
-                      {t('mpvconf.deltaRemovedHeading', { count: draftDelta.removed.length })}
-                    </strong>
-                    {draftDelta.removed.map(({ key, prev }) => {
-                      const opt = catalogByKey[key];
-                      const lbl = opt ? (locale === 'en' ? opt.labelEn : opt.labelZh) : key;
-                      return (
-                        <div key={key} class="row between small">
-                          <span>{lbl}</span>
-                          <span class="badge err">- {prev}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-                <details class="disclosure">
-                  <summary>▸ {t('mpvconf.showRawDiff')}</summary>
-                  <div class="stack" style={{ marginTop: '10px' }}>
-                    <DiffView diff={staged.mpvConfDiff} title={t('mpvconf.mpvConfDiffTitle')} />
-                    <DiffView diff={staged.managedDiff} title={t('mpvconf.managedDiffTitle')} />
-                  </div>
-                </details>
-              </div>
-            ) : (
-              <div class="stack">
-                <DiffView diff={staged.mpvConfDiff} title={t('mpvconf.mpvConfDiffTitle')} />
-                <DiffView diff={staged.managedDiff} title={t('mpvconf.managedDiffTitle')} />
-              </div>
-            )}
+              )}
+              {draftDelta.modified.length > 0 && (
+                <div class="card inset stack" style={{ gap: '6px', padding: '12px' }}>
+                  <strong class="small" style={{ color: 'var(--warn-text)' }}>
+                    {t('mpvconf.deltaModifiedHeading', { count: draftDelta.modified.length })}
+                  </strong>
+                  {draftDelta.modified.map(({ key, prev, next }) => {
+                    const opt = catalogByKey[key];
+                    const lbl = opt ? (isZh ? opt.labelZh : opt.labelEn) : key;
+                    return (
+                      <div key={key} class="row between small">
+                        <span>{lbl}</span>
+                        <span class="row" style={{ gap: '6px' }}>
+                          <span class="badge">{prev}</span>
+                          <span class="muted">→</span>
+                          <span class="badge warn">{next}</span>
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              {draftDelta.removed.length > 0 && (
+                <div class="card inset stack" style={{ gap: '6px', padding: '12px' }}>
+                  <strong class="small" style={{ color: 'var(--err-text)' }}>
+                    {t('mpvconf.deltaRemovedHeading', { count: draftDelta.removed.length })}
+                  </strong>
+                  {draftDelta.removed.map(({ key, prev }) => {
+                    const opt = catalogByKey[key];
+                    const lbl = opt ? (isZh ? opt.labelZh : opt.labelEn) : key;
+                    return (
+                      <div key={key} class="row between small">
+                        <span>{lbl}</span>
+                        <span class="badge err">- {prev}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              <details class="disclosure">
+                <summary>▸ {t('mpvconf.showRawDiff')}</summary>
+                <div class="stack" style={{ marginTop: '10px' }}>
+                  <DiffView diff={staged.mpvConfDiff} title={t('mpvconf.mpvConfDiffTitle')} />
+                  <DiffView diff={staged.managedDiff} title={t('mpvconf.managedDiffTitle')} />
+                </div>
+              </details>
+            </div>
+          ) : (
+            <div class="stack">
+              <DiffView diff={staged.mpvConfDiff} title={t('mpvconf.mpvConfDiffTitle')} />
+              <DiffView diff={staged.managedDiff} title={t('mpvconf.managedDiffTitle')} />
+            </div>
+          )}
 
-            <div class="row between" style={{ paddingTop: '6px', borderTop: '1px solid var(--border)' }}>
-              <span class="small muted">{isPro ? t('store.modalFooterHint') : t('mpvconf.simpleModalFooter')}</span>
-              <div class="row">
-                <button disabled={busy} onClick={closeStageModal}>{t('common.cancel')}</button>
-                <button
-                  class="primary"
-                  disabled={busy || (staged.dryRun && !staged.dryRun.ok)}
-                  onClick={() => void runCommit()}
-                >
-                  {busy ? t('common.saving') : (isPro ? t('mpvconf.commitBtn') : t('mpvconf.simpleCommitBtn'))}
-                </button>
-              </div>
+          <div class="row between" style={{ paddingTop: '6px', borderTop: '1px solid var(--border)' }}>
+            <span class="small muted">{isPro ? t('store.modalFooterHint') : t('mpvconf.simpleModalFooter')}</span>
+            <div class="row">
+              <button type="button" disabled={busy} onClick={closeStageModal}>{t('common.cancel')}</button>
+              <button
+                type="button"
+                class="primary"
+                disabled={busy || (staged.dryRun && !staged.dryRun.ok)}
+                onClick={() => void runCommit()}
+              >
+                {busy ? t('common.saving') : (isPro ? t('mpvconf.commitBtn') : t('mpvconf.simpleCommitBtn'))}
+              </button>
             </div>
           </div>
-        </div>
+        </ModalDialog>
       )}
     </div>
   );

@@ -126,6 +126,7 @@ export function ThemeSwitcher({ compact = false }: { compact?: boolean }) {
     <div class="seg-group full" role="group" aria-label={t('theme.label')}>
       <button
         type="button"
+        aria-pressed={pref === 'auto' ? 'true' : 'false'}
         class={`seg-btn ${pref === 'auto' ? 'active' : ''}`}
         title={t('theme.auto')}
         onClick={() => change('auto')}
@@ -135,6 +136,7 @@ export function ThemeSwitcher({ compact = false }: { compact?: boolean }) {
       </button>
       <button
         type="button"
+        aria-pressed={pref === 'light' ? 'true' : 'false'}
         class={`seg-btn ${pref === 'light' ? 'active' : ''}`}
         title={t('theme.light')}
         onClick={() => change('light')}
@@ -144,6 +146,7 @@ export function ThemeSwitcher({ compact = false }: { compact?: boolean }) {
       </button>
       <button
         type="button"
+        aria-pressed={pref === 'dark' ? 'true' : 'false'}
         class={`seg-btn ${pref === 'dark' ? 'active' : ''}`}
         title={t('theme.dark')}
         onClick={() => change('dark')}

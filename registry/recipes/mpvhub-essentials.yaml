@@ -22,7 +22,7 @@ options:
   vo: gpu-next
 osOptions:
   darwin:
-    gpu-api: vulkan
+    gpu-api: auto
     sub-font: PingFang SC
   linux:
     gpu-api: vulkan

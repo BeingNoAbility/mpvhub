@@ -406,7 +406,7 @@ func StageIsolatedConfigDir(realConfigDir, dstDir, mpvConfContent, managedConfCo
 				}
 				if strings.HasSuffix(low, ".conf") || strings.HasSuffix(low, ".glsl") {
 					if raw, rerr := os.ReadFile(src); rerr == nil && len(raw) <= 2*1024*1024 {
-						_ = os.WriteFile(dst, raw, 0o400)
+						_ = os.WriteFile(dst, raw, 0o600)
 					}
 				}
 			}
@@ -443,7 +443,8 @@ func copyDirReadOnly(srcDir, dstDir string, maxFiles int) error {
 		}
 		count++
 		if raw, rerr := os.ReadFile(p); rerr == nil && len(raw) <= 4*1024*1024 {
-			_ = os.WriteFile(target, raw, 0o400)
+			// Use owner-writable 0600 so os.RemoveAll teardown succeeds cleanly on Windows & Unix.
+			_ = os.WriteFile(target, raw, 0o600)
 		}
 		return nil
 	})

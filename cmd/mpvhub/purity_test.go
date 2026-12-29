@@ -10,8 +10,8 @@ import (
 
 // TestMPVHubPurityGate enforces mpvhub's strict compile-time and source neutrality boundaries:
 // 1) Root go.mod must contain ZERO external require or replace directives;
-// 2) cmd/mpvhub, internal/studio, and pkg/... must NEVER transitively import any package under plugins/;
-// 3) Neutral mpvhub core sources (cmd/mpvhub, internal/studio, lua, webui/src, pkg except registry catalog)
+// 2) cmd/mpvhub, cmd/mpvhub-regtool, internal/studio, and pkg/... must NEVER transitively import any package under plugins/;
+// 3) Neutral mpvhub core sources (cmd/mpvhub, cmd/mpvhub-regtool, internal/studio, lua, webui/src, pkg except registry catalog)
 //    must NEVER hardcode plugin-specific brand identifiers.
 func TestMPVHubPurityGate(t *testing.T) {
 	rootDir := filepath.Join("..", "..")
@@ -28,7 +28,7 @@ func TestMPVHubPurityGate(t *testing.T) {
 		}
 	}
 
-	cmd := exec.Command("go", "list", "-deps", "./cmd/mpvhub", "./internal/studio", "./pkg/...")
+	cmd := exec.Command("go", "list", "-deps", "./cmd/mpvhub", "./cmd/mpvhub-regtool", "./internal/studio", "./pkg/...")
 	cmd.Dir = rootDir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -47,6 +47,7 @@ func TestMPVHubPurityGate(t *testing.T) {
 	// Verify neutral source trees have ZERO hardcoded plugin-specific brand identifiers.
 	neutralDirs := []string{
 		filepath.Join(rootDir, "cmd", "mpvhub"),
+		filepath.Join(rootDir, "cmd", "mpvhub-regtool"),
 		filepath.Join(rootDir, "internal", "studio"),
 		filepath.Join(rootDir, "lua"),
 		filepath.Join(rootDir, "webui", "src"),

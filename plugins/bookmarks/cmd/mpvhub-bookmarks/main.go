@@ -27,10 +27,11 @@ import (
 )
 
 const (
-	pluginID    = "mpvhub/bookmarks"
-	displayName = "时间书签与片段循环"
-	configRel   = "script-opts/mpvhub_bookmarks.json"
-	envSyncTok  = "MPVHUB_BOOKMARKS_SYNC_TOKEN"
+	pluginID      = "mpvhub/bookmarks"
+	displayNameEN = "Bookmarks & A-B Loop"
+	displayNameZH = "时间书签与片段循环"
+	configRel     = "script-opts/mpvhub_bookmarks.json"
+	envSyncTok    = "MPVHUB_BOOKMARKS_SYNC_TOKEN"
 )
 
 type Config struct {
@@ -626,10 +627,10 @@ func buildHTTPHandler(app *App, instID string, startedAt int64, rpcSecret string
 	extDecl := runtimehub.ExtensionDecl{
 		ProtocolVersion: runtimehub.ProtocolVersionV1,
 		PluginID:        pluginID,
-		DisplayName:     "Time Bookmarks & A-B Loop",
+		DisplayName:     displayNameEN,
 		DisplayNameL10n: map[string]string{
-			"zh-CN": displayName,
-			"en":    "Time Bookmarks & A-B Loop",
+			"en":    displayNameEN,
+			"zh-CN": displayNameZH,
 		},
 		ConfigFile: configRel,
 		ConfigMode: "0600",
@@ -775,7 +776,7 @@ func buildHTTPHandler(app *App, instID string, startedAt int64, rpcSecret string
 		liveFlag := !adminOnly
 		writeJSON(w, 200, map[string]any{
 			"protocolVersion": "ext-v1", "schemaVersion": 1, "pluginId": pluginID,
-			"displayName": pick(displayName, "Time Bookmarks & A-B Loop"),
+			"displayName": pick(displayNameZH, displayNameEN),
 			"configFile":  configRel, "configMode": "0600",
 			"statusItems": statusItems,
 			"actions":     actions,
@@ -974,7 +975,7 @@ func buildHTTPHandler(app *App, instID string, startedAt int64, rpcSecret string
 			}
 			writeJSON(w, 200, map[string]any{
 				"protocolVersion": "ext-v1", "schemaVersion": 1, "pluginId": pluginID,
-				"displayName":  pick(displayName, "Bookmarks & A-B Loop"),
+				"displayName":  pick(displayNameZH, displayNameEN),
 				"statusMetric": map[string]any{"key": "bookmarkCount", "label": pick("书签", "Bookmarks")},
 				"quickActions": []map[string]any{{"actionId": "add_bookmark", "onLabel": pick("+书签", "+Mark")}},
 				"tabs": []map[string]any{

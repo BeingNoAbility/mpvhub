@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -1321,4 +1322,209 @@ func TestRedactDoctorReportRawLogAndWindowsCaseInsensitivity(t *testing.T) {
 	if !strings.Contains(rep.DryRun.RawLog, "Alice") {
 		t.Fatal("RedactDoctorReport mutated original DryRun.RawLog")
 	}
+}
+
+func TestRenderManagedMpvConfConditionalTiersPreserveUserShaders(t *testing.T) {
+	// 1. Mixed unconditional (pre-scale + sharpen) and conditional (luma-upscale <= 1080, post-scale <= 720):
+	//    MUST NEVER emit glsl-shaders="" (which wipes user custom shaders in mpv.conf); MUST remove
+	//    baseline unconditional shaders before re-appending in exact 5-stage order!
+	rendered, err := mpvconf.RenderManagedMpvConf(mpvconf.ManagedState{
+		GlobalOptions: map[string]string{"deband": "yes"},
+		PluginPatches: []mpvconf.PluginPatch{
+			{
+				PluginID: "demo/uncond-pre",
+				Shaders:  []mpvconf.ShaderEntry{{Path: "~~/shaders/uncond_pre.glsl", Stage: "pre-scale", Order: 10}},
+			},
+			{
+				PluginID: "demo/uncond-sharpen",
+				Shaders:  []mpvconf.ShaderEntry{{Path: "~~/shaders/uncond_sharpen.glsl", Stage: "sharpen", Order: 10}},
+			},
+			{
+				PluginID: "demo/cond-pack",
+				Shaders: []mpvconf.ShaderEntry{
+					{Path: "~~/shaders/cond_1080.glsl", Stage: "luma-upscale", Order: 10, When: &mpvconf.ShaderWhen{MaxHeight: 1080}},
+					{Path: "~~/shaders/cond_720.glsl", Stage: "post-scale", Order: 10, When: &mpvconf.ShaderWhen{MaxHeight: 720}},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RenderManagedMpvConf failed: %v", err)
+	}
+	txt := string(rendered)
+	if strings.Contains(txt, `glsl-shaders=""`) || strings.Contains(txt, "glsl-shaders-clr") {
+		t.Fatalf("conditional shader tier MUST NOT wipe user shaders with glsl-shaders=\"\" or glsl-shaders-clr:\n%s", txt)
+	}
+	idxTier1 := strings.Index(txt, "[mpvhub-shaders-tier-1]")
+	idxTier2 := strings.Index(txt, "[mpvhub-shaders-tier-2]")
+	if idxTier1 < 0 || idxTier2 <= idxTier1 {
+		t.Fatalf("expected [mpvhub-shaders-tier-1] and [mpvhub-shaders-tier-2]:\n%s", txt)
+	}
+	tier1 := txt[idxTier1:idxTier2]
+	if !strings.Contains(tier1, "profile-cond=height > 0 and height <= 720") || !strings.Contains(tier1, "profile-restore=copy") {
+		t.Fatalf("tier-1 missing profile-cond or profile-restore=copy:\n%s", tier1)
+	}
+	if !strings.Contains(tier1, "glsl-shaders-remove=~~/shaders/uncond_pre.glsl\nglsl-shaders-append=~~/shaders/uncond_pre.glsl") ||
+		!strings.Contains(tier1, "glsl-shaders-remove=~~/shaders/uncond_sharpen.glsl\nglsl-shaders-append=~~/shaders/uncond_sharpen.glsl") {
+		t.Fatalf("tier-1 must remove+reappend baseline uncond shaders:\n%s", tier1)
+	}
+	if strings.Contains(tier1, "glsl-shaders-remove=~~/shaders/cond_") {
+		t.Fatalf("tier-1 must not emit glsl-shaders-remove for conditional-only shaders:\n%s", tier1)
+	}
+	// Verify exact 5-stage ordering in tier-1: uncond_pre < cond_1080 < cond_720 < uncond_sharpen
+	pPre := strings.Index(tier1, "glsl-shaders-append=~~/shaders/uncond_pre.glsl")
+	p1080 := strings.Index(tier1, "glsl-shaders-append=~~/shaders/cond_1080.glsl")
+	p720 := strings.Index(tier1, "glsl-shaders-append=~~/shaders/cond_720.glsl")
+	pSharp := strings.Index(tier1, "glsl-shaders-append=~~/shaders/uncond_sharpen.glsl")
+	if !(pPre > 0 && p1080 > pPre && p720 > p1080 && pSharp > p720) {
+		t.Fatalf("tier-1 violated 5-stage ordering (%d,%d,%d,%d):\n%s", pPre, p1080, p720, pSharp, tier1)
+	}
+
+	// ParseManagedMpvConf must continue ignoring [mpvhub-shaders-tier-*] while preserving GlobalOptions and uncond shaders.
+	reparsed := mpvconf.ParseManagedMpvConf(rendered)
+	if len(reparsed.Profiles) != 0 || reparsed.GlobalOptions["deband"] != "yes" {
+		t.Fatalf("ParseManagedMpvConf failed round-trip with glsl-shaders-remove tiers: %+v", reparsed)
+	}
+
+	// 2. Conditional-only shaders (no baseline uncond): zero glsl-shaders-remove and zero glsl-shaders="".
+	condOnly, err := mpvconf.RenderManagedMpvConf(mpvconf.ManagedState{
+		PluginPatches: []mpvconf.PluginPatch{
+			{
+				PluginID: "demo/cond-only",
+				Shaders:  []mpvconf.ShaderEntry{{Path: "~~/shaders/cond_1080.glsl", Stage: "luma-upscale", Order: 10, When: &mpvconf.ShaderWhen{MaxHeight: 1080}}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RenderManagedMpvConf condOnly failed: %v", err)
+	}
+	coTxt := string(condOnly)
+	if strings.Contains(coTxt, `glsl-shaders=""`) || strings.Contains(coTxt, "glsl-shaders-remove") {
+		t.Fatalf("conditional-only tier should emit only glsl-shaders-append:\n%s", coTxt)
+	}
+	if !strings.Contains(coTxt, "glsl-shaders-append=~~/shaders/cond_1080.glsl") {
+		t.Fatalf("conditional-only tier missing glsl-shaders-append:\n%s", coTxt)
+	}
+}
+
+func TestConditionalShaderTiersRealMpvPreservesUserShaders(t *testing.T) {
+	mpvBin, ok := mpvenv.DiscoverBinary("")
+	if !ok {
+		t.Skip("mpv binary not installed")
+	}
+	if mpvenv.IsFlatpakBinary(mpvBin) {
+		t.Skip("skipping lavfi probe on Flatpak mpv")
+	}
+
+	cfgDir := t.TempDir()
+	for _, sub := range []string{"shaders", "scripts", ".mpvhub"} {
+		if err := os.MkdirAll(filepath.Join(cfgDir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stubGLSL := []byte("//!HOOK MAIN\n//!BIND HOOKED\nvec4 hook() { return HOOKED_tex(HOOKED_pos); }\n")
+	for _, fn := range []string{"user_custom.glsl", "uncond_sharpen.glsl", "cond_upscale.glsl"} {
+		if err := os.WriteFile(filepath.Join(cfgDir, "shaders", fn), stubGLSL, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	userMpvConf := mpvconf.MountManagedAnchor([]byte("glsl-shaders-append=\"~~/shaders/user_custom.glsl\"\n"))
+	managedBytes, err := mpvconf.RenderManagedMpvConf(mpvconf.ManagedState{
+		PluginPatches: []mpvconf.PluginPatch{
+			{
+				PluginID: "demo/sharpen",
+				Shaders:  []mpvconf.ShaderEntry{{Path: "~~/shaders/uncond_sharpen.glsl", Stage: "sharpen", Order: 10}},
+			},
+			{
+				PluginID: "demo/upscale",
+				Shaders:  []mpvconf.ShaderEntry{{Path: "~~/shaders/cond_upscale.glsl", Stage: "luma-upscale", Order: 10, When: &mpvconf.ShaderWhen{MaxHeight: 1080}}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RenderManagedMpvConf: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "mpv.conf"), userMpvConf, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, ".mpvhub", "managed.mpv.conf"), managedBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	probeLog := filepath.Join(cfgDir, "probe.jsonl")
+	luaScript := strings.Join([]string{
+		"local mp = require 'mp'",
+		"local utils = require 'mp.utils'",
+		"local out = assert(io.open(" + jsonQuote(filepath.ToSlash(probeLog)) + ", 'w'))",
+		"mp.register_event('file-loaded', function()",
+		"  mp.add_timeout(0.25, function()",
+		"    local h = mp.get_property_number('height', -1)",
+		"    local sh = mp.get_property_native('glsl-shaders')",
+		"    out:write(utils.format_json({height=h, shaders=sh}) .. '\\n')",
+		"    out:flush()",
+		"    mp.command('playlist-next')",
+		"  end)",
+		"end)",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(cfgDir, "scripts", "probe.lua"), []byte(luaScript), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, mpvBin,
+		"--config-dir="+cfgDir,
+		"--vo=null", "--ao=null", "--idle=no", "--force-window=no",
+		"--msg-level=all=warn",
+		"av://lavfi:color=c=blue:s=3840x2160:d=2",
+		"av://lavfi:color=c=green:s=1280x720:d=2",
+		"av://lavfi:color=c=red:s=3840x2160:d=2",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		if strings.Contains(strings.ToLower(string(out)), "lavfi") || strings.Contains(strings.ToLower(string(out)), "no protocol handler") {
+			t.Skipf("mpv build lacks av://lavfi support: %s", string(out))
+		}
+		t.Fatalf("real mpv shader tier test failed: %v\noutput:\n%s", err, string(out))
+	}
+	rawLog, err := os.ReadFile(probeLog)
+	if err != nil {
+		t.Fatalf("probe.jsonl not written (mpv output: %s): %v", string(out), err)
+	}
+	type step struct {
+		Height  int      `json:"height"`
+		Shaders []string `json:"shaders"`
+	}
+	var steps []step
+	for _, line := range strings.Split(strings.TrimSpace(string(rawLog)), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var s step
+		if err := json.Unmarshal([]byte(line), &s); err != nil {
+			t.Fatalf("invalid probe json %q: %v", line, err)
+		}
+		steps = append(steps, s)
+	}
+	if len(steps) != 3 {
+		t.Fatalf("expected 3 playlist probe steps (2160p -> 720p -> 2160p), got %d: %+v", len(steps), steps)
+	}
+	wantBase := []string{"~~/shaders/user_custom.glsl", "~~/shaders/uncond_sharpen.glsl"}
+	wantTier := []string{"~~/shaders/user_custom.glsl", "~~/shaders/cond_upscale.glsl", "~~/shaders/uncond_sharpen.glsl"}
+	if strings.Join(steps[0].Shaders, "|") != strings.Join(wantBase, "|") {
+		t.Fatalf("step 0 (2160p baseline) mismatch: got %v, want %v", steps[0].Shaders, wantBase)
+	}
+	if strings.Join(steps[1].Shaders, "|") != strings.Join(wantTier, "|") {
+		t.Fatalf("step 1 (720p tier enter) mismatch: got %v, want %v", steps[1].Shaders, wantTier)
+	}
+	if strings.Join(steps[2].Shaders, "|") != strings.Join(wantBase, "|") {
+		t.Fatalf("step 2 (2160p tier exit via profile-restore=copy) mismatch: got %v, want %v", steps[2].Shaders, wantBase)
+	}
+}
+
+func jsonQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }

@@ -61,6 +61,7 @@ class MockElement extends MockNode {
     this.dataset = Object.create(null);
     this.style = Object.create(null);
     this.onclick = null;
+    this.onkeydown = null;
     this._domEvents = new Map();
   }
   get className() {
@@ -70,14 +71,45 @@ class MockElement extends MockNode {
     if (v === '' || v == null) delete this.attributes.class;
     else this.attributes.class = String(v);
   }
+  get tabIndex() {
+    return this.attributes.tabindex !== undefined ? Number(this.attributes.tabindex) : -1;
+  }
+  set tabIndex(v) {
+    if (v === null || v === undefined) delete this.attributes.tabindex;
+    else this.attributes.tabindex = String(v);
+  }
+  focus() {
+    if (globalThis.document) globalThis.document.activeElement = this;
+  }
+  contains(node) {
+    let cur = node;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const wantButtons = sel.includes('button');
+    findElements(this, (el) => {
+      if (wantButtons && el.localName === 'button' && el.getAttribute('disabled') === null) return true;
+      return false;
+    }, out);
+    return out;
+  }
+  querySelector(sel) {
+    return this.querySelectorAll(sel)[0] || null;
+  }
   setAttribute(name, value) {
-    this.attributes[name] = String(value);
+    this.attributes[String(name).toLowerCase()] = String(value);
   }
   getAttribute(name) {
-    return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null;
+    const key = String(name).toLowerCase();
+    return Object.prototype.hasOwnProperty.call(this.attributes, key) ? this.attributes[key] : null;
   }
   removeAttribute(name) {
-    delete this.attributes[name];
+    delete this.attributes[String(name).toLowerCase()];
   }
   appendChild(child) {
     return this.insertBefore(child, null);
@@ -143,12 +175,32 @@ function findElements(root, pred, out = []) {
 
 function installMockDom() {
   const docEl = new MockElement('html');
+  const docEvents = new Map();
   const mockDoc = {
     documentElement: docEl,
+    activeElement: null,
+    title: '',
     cookie: '',
     createElement: (tag) => new MockElement(tag),
     createElementNS: (_ns, tag) => new MockElement(tag),
     createTextNode: (txt) => new MockText(txt),
+    addEventListener(type, fn) {
+      const key = String(type).toLowerCase();
+      if (!docEvents.has(key)) docEvents.set(key, new Set());
+      docEvents.get(key).add(fn);
+    },
+    removeEventListener(type, fn) {
+      const key = String(type).toLowerCase();
+      docEvents.get(key)?.delete(fn);
+    },
+    dispatchEvent(ev) {
+      const key = String(ev.type).toLowerCase();
+      const handlers = docEvents.get(key);
+      if (handlers) {
+        for (const fn of [...handlers]) fn.call(mockDoc, ev);
+      }
+      return true;
+    },
   };
   const storage = new Map();
   const mockWin = {
@@ -188,11 +240,14 @@ before(async () => {
         export { h, render, options } from 'preact';
         export {
           pickExtDisplayName,
+          pickShaderPackageName,
           eventToMpvKey,
           normalizeKeyToken,
           formatMpvKeyDisplay,
         } from './src/shared/types.ts';
+        export { isZhLocale, matchSupportedLocale, pickLocalizedField } from './src/i18n/index.tsx';
         export { RichTextView, hasMaskedRichText } from './src/shared/RichTextView.tsx';
+        export { ModalDialog } from './src/shared/Controls.tsx';
         export { adminPost, setAdminCsrf, getAdminCsrf } from './src/admin/api.ts';
         export { compPost, clearCompanionCsrf } from './src/companion/api.ts';
         export { default as en } from './src/i18n/locales/en.ts';
@@ -213,7 +268,7 @@ before(async () => {
   });
   mod = await import(pathToFileURL(bundlePath).href);
   mod.options.debounceRendering = (fn) => fn();
-  mod.options.requestAnimationFrame = (fn) => fn();
+  mod.options.requestAnimationFrame = (fn) => queueMicrotask(fn);
 });
 
 after(() => {
@@ -222,7 +277,7 @@ after(() => {
   }
 });
 
-test('pickExtDisplayName resolves exact, case-insensitive exact, base prefix, and fallback', () => {
+test('pickExtDisplayName resolves exact, case-insensitive exact, base prefix, zh-* variants, and fallback', () => {
   const { pickExtDisplayName } = mod;
   const ext = {
     displayName: 'Fallback Extension',
@@ -237,9 +292,66 @@ test('pickExtDisplayName resolves exact, case-insensitive exact, base prefix, an
   assert.equal(pickExtDisplayName(ext, 'zh-cn'), '简体扩展');
   assert.equal(pickExtDisplayName(ext, 'ZH-tw'), '繁體擴展');
   assert.equal(pickExtDisplayName(ext, 'zh-HK'), '中文通用');
+  assert.equal(pickExtDisplayName(ext, 'zh-Hans'), '中文通用');
+  assert.equal(pickExtDisplayName(ext, 'zh'), '中文通用');
   assert.equal(pickExtDisplayName(ext, 'ja-JP'), '日本語拡張');
   assert.equal(pickExtDisplayName(ext, 'en'), 'Fallback Extension');
   assert.equal(pickExtDisplayName({ displayName: 'Plain' }, 'zh-CN'), 'Plain');
+
+  // When only zh-CN is declared, all Chinese tags (zh-TW, zh-HK, zh-Hans, zh-SG, zh) resolve to zh-CN
+  const zhOnlyExt = {
+    displayName: 'Remote Media Browser',
+    displayNameL10n: { 'zh-CN': '手机远程选片' },
+  };
+  for (const tag of ['zh', 'zh-CN', 'zh-Hans', 'zh-SG', 'zh-TW', 'zh-HK', 'ZH-tw', 'zh_CN']) {
+    assert.equal(pickExtDisplayName(zhOnlyExt, tag), '手机远程选片', `Failed for tag ${tag}`);
+  }
+  assert.equal(pickExtDisplayName(zhOnlyExt, 'en'), 'Remote Media Browser');
+});
+
+test('pickShaderPackageName & pickLocalizedField resolve exact locale first then generalized zh* fallback', () => {
+  const { pickShaderPackageName, pickLocalizedField, isZhLocale, matchSupportedLocale } = mod;
+
+  for (const tag of ['zh', 'zh-CN', 'zh-Hans', 'zh-SG', 'zh-TW', 'zh-HK', 'ZH-HK']) {
+    assert.equal(isZhLocale(tag), true, `isZhLocale(${tag})`);
+    assert.equal(matchSupportedLocale(tag), 'zh-CN', `matchSupportedLocale(${tag})`);
+  }
+  assert.equal(isZhLocale('en'), false);
+  assert.equal(isZhLocale('en-US'), false);
+  assert.equal(isZhLocale('ja'), false);
+
+  const shaderPkg = {
+    packageId: 'mpvhub/anime4k',
+    name: 'Anime4K',
+    l10n: {
+      'zh-CN': { name: 'Anime4K 动漫超分' },
+      'zh-TW': { name: 'Anime4K 動漫超分' },
+    },
+  };
+  // Exact match wins over zh-CN fallback
+  assert.equal(pickShaderPackageName(shaderPkg, 'zh-TW'), 'Anime4K 動漫超分');
+  assert.equal(pickShaderPackageName(shaderPkg, 'ZH-tw'), 'Anime4K 動漫超分');
+  assert.equal(pickShaderPackageName(shaderPkg, 'zh-CN'), 'Anime4K 动漫超分');
+  // Other Chinese variants fall back cleanly to zh-CN
+  assert.equal(pickShaderPackageName(shaderPkg, 'zh-HK'), 'Anime4K 动漫超分');
+  assert.equal(pickShaderPackageName(shaderPkg, 'zh-Hans'), 'Anime4K 动漫超分');
+  assert.equal(pickShaderPackageName(shaderPkg, 'zh-SG'), 'Anime4K 动漫超分');
+  assert.equal(pickShaderPackageName(shaderPkg, 'zh'), 'Anime4K 动漫超分');
+  // English & non-Chinese fall back to pkg.name
+  assert.equal(pickShaderPackageName(shaderPkg, 'en'), 'Anime4K');
+  assert.equal(pickShaderPackageName(shaderPkg, 'en-US'), 'Anime4K');
+  // Graceful fallback when l10n or name is absent
+  assert.equal(pickShaderPackageName({ packageId: 'mpvhub/fsr', name: 'AMD FSR' }, 'zh-CN'), 'AMD FSR');
+  assert.equal(pickShaderPackageName({ packageId: 'mpvhub/fsr' }, 'zh-CN'), 'mpvhub/fsr');
+  assert.equal(pickShaderPackageName({ packageId: 'mpvhub/fsr' }, 'en'), 'mpvhub/fsr');
+
+  // pickLocalizedField generalized zh* resolution
+  const l10nMap = { 'zh-CN': { label: '画质增强' }, 'zh-TW': { label: '畫質增強' } };
+  assert.equal(pickLocalizedField('Quality', l10nMap, 'label', 'zh-TW'), '畫質增強');
+  assert.equal(pickLocalizedField('Quality', l10nMap, 'label', 'zh-HK'), '画质增强');
+  assert.equal(pickLocalizedField('Quality', l10nMap, 'label', 'zh-Hans'), '画质增强');
+  assert.equal(pickLocalizedField('Quality', l10nMap, 'label', 'zh'), '画质增强');
+  assert.equal(pickLocalizedField('Quality', l10nMap, 'label', 'en'), 'Quality');
 });
 
 test('eventToMpvKey handles shifted punctuation, SHARP, macOS Option/Dead fallback, and non-QWERTY layouts', () => {
@@ -326,35 +438,114 @@ test('RichTextView enforces https: image guard, renders link.text, and toggles M
   assert.equal(links[0].textContent, 'Episode 1');
   assert.ok(root.textContent.includes('No Link Here'));
 
-  // MaskedSpan starts hidden when globalReveal === false and toggles on click
+  // MaskedSpan starts hidden when globalReveal === false, exposes button ARIA + toggles on click & Enter/Space
   let spoilers = findElements(root, (el) => el.className.includes('spoiler'));
   assert.equal(spoilers.length, 1);
   assert.equal(spoilers[0].className, 'spoiler');
+  assert.equal(spoilers[0].getAttribute('role'), 'button');
+  assert.equal(spoilers[0].getAttribute('tabindex'), '0');
+  assert.equal(spoilers[0].getAttribute('aria-pressed'), 'false');
+
+  // Toggle via Enter key
+  let enterPrevented = false;
+  spoilers[0].dispatchEvent({
+    type: 'keydown',
+    key: 'Enter',
+    preventDefault() { enterPrevented = true; },
+    stopPropagation() {},
+    target: spoilers[0],
+    currentTarget: spoilers[0],
+  });
+  await flushEffects();
+  assert.equal(enterPrevented, true);
+  assert.equal(spoilers[0].className, 'spoiler revealed');
+  assert.equal(spoilers[0].getAttribute('aria-pressed'), 'true');
+
+  // Toggle back via Space key (preventing page scroll)
+  let spacePrevented = false;
+  spoilers[0].dispatchEvent({
+    type: 'keydown',
+    key: ' ',
+    preventDefault() { spacePrevented = true; },
+    stopPropagation() {},
+    target: spoilers[0],
+    currentTarget: spoilers[0],
+  });
+  await flushEffects();
+  assert.equal(spacePrevented, true);
+  assert.equal(spoilers[0].className, 'spoiler');
+  assert.equal(spoilers[0].getAttribute('aria-pressed'), 'false');
+
+  // Click toggle still works identically
   spoilers[0].click();
   await flushEffects();
   assert.equal(spoilers[0].className, 'spoiler revealed');
+  assert.equal(spoilers[0].getAttribute('aria-pressed'), 'true');
   spoilers[0].click();
   await flushEffects();
   assert.equal(spoilers[0].className, 'spoiler');
+  assert.equal(spoilers[0].getAttribute('aria-pressed'), 'false');
 
   // Switch globalReveal === true -> reveals MaskedSpan, AND clicking it still hides it individually!
   render(h(RichTextView, { value: rich, revealMasked: true }), root);
   await flushEffects();
   spoilers = findElements(root, (el) => el.className.includes('spoiler'));
   assert.equal(spoilers[0].className, 'spoiler revealed');
+  assert.equal(spoilers[0].getAttribute('aria-pressed'), 'true');
 
   spoilers[0].click();
   await flushEffects();
   assert.equal(spoilers[0].className, 'spoiler');
+  assert.equal(spoilers[0].getAttribute('aria-pressed'), 'false');
 
   spoilers[0].click();
   await flushEffects();
   assert.equal(spoilers[0].className, 'spoiler revealed');
+  assert.equal(spoilers[0].getAttribute('aria-pressed'), 'true');
 
   // Toggling globalReveal back to false resets localOverride so it obeys globalReveal again
   render(h(RichTextView, { value: rich, revealMasked: false }), root);
   await flushEffects();
   assert.equal(spoilers[0].className, 'spoiler');
+  assert.equal(spoilers[0].getAttribute('aria-pressed'), 'false');
+
+  render(null, root);
+});
+
+test('ModalDialog sets WCAG dialog ARIA attributes, moves focus, and handles Escape cleanly', async () => {
+  const { h, render, ModalDialog } = mod;
+  const root = document.createElement('div');
+  let closed = 0;
+
+  render(
+    h(
+      ModalDialog,
+      { labelledBy: 'dlg-title', onClose: () => { closed += 1; } },
+      [
+        h('h3', { id: 'dlg-title' }, 'Confirm Action'),
+        h('button', { type: 'button', id: 'dlg-close' }, 'Close'),
+      ],
+    ),
+    root,
+  );
+  await flushEffects();
+
+  const dialogs = findElements(root, (el) => el.getAttribute('role') === 'dialog');
+  assert.equal(dialogs.length, 1);
+  assert.equal(dialogs[0].getAttribute('aria-modal'), 'true');
+  assert.equal(dialogs[0].getAttribute('aria-labelledby'), 'dlg-title');
+  assert.equal(document.activeElement?.getAttribute('id'), 'dlg-close');
+
+  // Escape closes dialog
+  let escPrevented = false;
+  document.dispatchEvent({
+    type: 'keydown',
+    key: 'Escape',
+    preventDefault() { escPrevented = true; },
+    stopPropagation() {},
+  });
+  assert.equal(escPrevented, true);
+  assert.equal(closed, 1);
 
   render(null, root);
 });
@@ -444,6 +635,38 @@ test('EN/ZH i18n dictionaries maintain 100% key and placeholder parity with zero
   for (const k of Object.keys(adminEn)) {
     assert.equal(sharedSet.has(k), false, `Duplicate i18n key across shared and admin catalogs: ${k}`);
   }
+
+  // Verify zero unused i18n keys (accounting for known dynamic prefix `doctor.rule.*`) and zero `写只保护` typo
+  const walkSrc = (dir) => {
+    const out = [];
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) out.push(...walkSrc(full));
+      else if (/\.(ts|tsx)$/.test(ent.name)) out.push(full);
+    }
+    return out;
+  };
+  const localeDir = path.join(webuiDir, 'src', 'i18n', 'locales');
+  for (const f of fs.readdirSync(localeDir)) {
+    const txt = fs.readFileSync(path.join(localeDir, f), 'utf8');
+    assert.equal(txt.includes('写只保护'), false, `Typo '写只保护' found in ${f}`);
+  }
+  assert.ok(zhCN['ext.secretNewPlaceholder'].includes('只写保护'), 'Expected corrected 只写保护 in zh-CN');
+
+  const nonLocaleSources = walkSrc(path.join(webuiDir, 'src'))
+    .filter((f) => !f.startsWith(localeDir))
+    .map((f) => fs.readFileSync(f, 'utf8'));
+
+  const knownDynamicPrefixes = ['doctor.rule.'];
+  const allKeys = [...Object.keys(en), ...Object.keys(adminEn)];
+  const unusedKeys = [];
+  for (const k of allKeys) {
+    if (knownDynamicPrefixes.some((p) => k.startsWith(p))) continue;
+    if (!nonLocaleSources.some((src) => src.includes(`'${k}'`) || src.includes(`"${k}"`))) {
+      unusedKeys.push(k);
+    }
+  }
+  assert.deepEqual(unusedKeys, [], `Unused i18n keys detected: ${unusedKeys.join(', ')}`);
 });
 
 test('Static guards: zero class="seg", zero dangerouslySetInnerHTML, and WCAG 2.1 AA contrast >= 4.5:1', () => {
@@ -462,10 +685,18 @@ test('Static guards: zero class="seg", zero dangerouslySetInnerHTML, and WCAG 2.
   for (const f of srcFiles) {
     const txt = fs.readFileSync(f, 'utf8');
     assert.equal(txt.includes('dangerouslySetInnerHTML'), false, `Forbidden dangerouslySetInnerHTML in ${f}`);
+    assert.equal(txt.includes('写只保护'), false, `Typo 写只保护 in ${f}`);
     if (/\.(ts|tsx)$/.test(f)) {
       assert.equal(/class\s*=\s*["']seg(?:\s|["'])/.test(txt), false, `Forbidden undefined class="seg" in ${f}`);
+      for (const m of txt.matchAll(/<button\b([^>]*)>/g)) {
+        assert.match(m[1], /\btype\s*=/, `Missing explicit type attribute on <button> in ${f}`);
+      }
     }
   }
+
+  // Companion HTML ships with a clean neutral default title
+  const compHtml = fs.readFileSync(path.join(webuiDir, 'companion.html'), 'utf8');
+  assert.match(compHtml, /<title>mpvhub Companion<\/title>/);
 
   // Verify WCAG 2.1 AA >= 4.5:1 across light and dark palette tokens in styles.css
   const css = fs.readFileSync(path.join(webuiDir, 'src', 'shared', 'styles.css'), 'utf8');

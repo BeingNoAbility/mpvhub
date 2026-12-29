@@ -17,5 +17,5 @@ vec4 hook() {
     vec3 blur = (n.rgb + s.rgb + w.rgb + e.rgb) * 0.25;
     vec3 detail = c.rgb - blur;
     vec3 sharpened = c.rgb + clamp(detail * STRENGTH, -CLAMP_LIMIT, CLAMP_LIMIT);
-    return vec4(clamp(sharpened, 0.0, 1.0), c.a);
+    return vec4(max(sharpened, vec3(0.0)), c.a);
 }

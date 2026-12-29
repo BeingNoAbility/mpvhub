@@ -155,7 +155,7 @@ mpvhub ext-serve \
   - `event: state.changed` → `{"pluginId":"acme/my-plugin","revision":12,"patch":{"opacity":0.75}}`
   - `event: view.invalidated` → `{"pluginId":"acme/my-plugin","viewIds":["feed_main"]}`
   - `event: schema.invalidated` → `{"pluginId":"acme/my-plugin"}`
-- **宿主合流架构**：Studio 仅在存在活跃前端订阅时按需为每个扩展维持 **1 条**上游 SSE，并合流转推至现有单条 `/api/admin/events` 与 `/api/companion/events` 总线，绝不让浏览器直连扩展；未启用 `events` 的简单扩展零成本回退轮询 + `refreshView: true`。
+- **宿主合流架构**：Studio 仅在存在活跃前端订阅时按需为每个扩展维持 **1 条**上游 SSE，并合流转推至现有单条 `/api/events` 与 `/api/companion/events` 总线，绝不让浏览器直连扩展；未启用 `events` 的简单扩展零成本回退轮询 + `refreshView: true`。
 
 ---
 

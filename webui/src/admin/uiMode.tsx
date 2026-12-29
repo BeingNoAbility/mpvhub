@@ -86,6 +86,7 @@ export function UiModeSwitcher() {
     <div class="seg-group full" role="group" aria-label={t('mode.label')}>
       <button
         type="button"
+        aria-pressed={mode === 'simple' ? 'true' : 'false'}
         class={`seg-btn ${mode === 'simple' ? 'active' : ''}`}
         onClick={() => change('simple')}
       >
@@ -93,6 +94,7 @@ export function UiModeSwitcher() {
       </button>
       <button
         type="button"
+        aria-pressed={mode === 'pro' ? 'true' : 'false'}
         class={`seg-btn ${mode === 'pro' ? 'active' : ''}`}
         onClick={() => change('pro')}
       >

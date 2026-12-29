@@ -307,7 +307,7 @@ def main():
     # 3-platform (linux, darwin, windows) dual-track zero-hotkey-conflict CI gate:
     # Covers BOTH Track A (inputBindings merged with osOverrides[os].inputBindings) AND Track B (optionsSchema type == "keybinding").
     # 0) No single package may declare two conflicting default hotkeys on the same platform.
-    # 1) All first-party `mpvhub/*` packages must never collide on any platform.
+    # 1) All first-party packages (`mpvhub/*` and `uvu/uvu-anime`) must never collide on any platform.
     # 2) Every package inside the same Starter Recipe must never collide on any platform.
     for target_os in TARGET_OSES:
         for pkg in packages:
@@ -322,7 +322,7 @@ def main():
 
         fp_keys = {}
         for pkg in packages:
-            if not pkg["id"].startswith("mpvhub/"):
+            if not (pkg["id"].startswith("mpvhub/") or pkg["id"] == "uvu/uvu-anime"):
                 continue
             for raw_k, nk, src in effective_keys_for_os(pkg, target_os):
                 if nk in fp_keys and fp_keys[nk][0] != pkg["id"]:

@@ -338,6 +338,17 @@ func downloadArtifact(ctx context.Context, source TapConfig, art ArtifactSpec, d
 	return lastErr
 }
 
+func clonePackageL10n(src map[string]PackageL10n) map[string]PackageL10n {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]PackageL10n, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
 func cloneLockfile(lf Lockfile) Lockfile {
 	raw, err := json.Marshal(lf)
 	if err != nil {
@@ -687,6 +698,12 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 		if pkg, hasManifest := byID[act.PackageID]; hasManifest {
 			reqs = pkg.Requires
 			lp.Requires = append([]string(nil), pkg.Requires...)
+			if lp.Name == "" && strings.TrimSpace(pkg.Name) != "" {
+				lp.Name = strings.TrimSpace(pkg.Name)
+			}
+			if len(lp.L10n) == 0 && len(pkg.L10n) > 0 {
+				lp.L10n = clonePackageL10n(pkg.L10n)
+			}
 		}
 		lf.Packages[act.PackageID] = lp
 		if len(reqs) > 0 {
@@ -1013,6 +1030,8 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 		}
 		lp := LockedPackage{
 			ID:             pkg.ID,
+			Name:           strings.TrimSpace(pkg.Name),
+			L10n:           clonePackageL10n(pkg.L10n),
 			Version:        pkg.Version,
 			SourceID:       source.ID,
 			Status:         "enabled",

@@ -46,6 +46,7 @@
      ```bash
      xattr -dr com.apple.quarantine /path/to/mpvhub
      ```
+     - **右 Option 键触发 `Alt+...` 快捷键提示**：macOS 上 `mpv` 默认将右 Option 键当作 `AltGr`（用于输入特殊字符），而非 `Alt` 修饰键。如果希望右 Option 键也能与左 Option 键一样触发插件的 `Alt+...` 快捷键，请在 `mpv.conf` 中添加 `input-right-alt-gr=no`。
    - **Linux**（`x64` / `ARM64`）：解压后运行 `./mpvhub`（需安装原版 `mpv >= 0.37` 或 Flatpak 版 `io.mpv.Mpv`）。
 2. **跟着浏览器里的 3 步向导走一遍**（支持 **简体中文 / English** 一键切换，自带 **浅色 / 深色** 柔和主题）。
 3. **可选：在 `mpv` 里一键呼出**：在页面里点击「接入 mpv」（或终端运行 `mpvhub init`），之后看片时按 `Ctrl+,` 就能直接呼出 `mpvhub` 控制面板。

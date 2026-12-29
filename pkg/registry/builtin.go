@@ -17,6 +17,10 @@ func zhOpt(label string) map[string]OptionL10n {
 	return map[string]OptionL10n{"zh-CN": {Label: label}}
 }
 
+func zhBind(comment string) map[string]mpvconf.InputBindingL10n {
+	return map[string]mpvconf.InputBindingL10n{"zh-CN": {Comment: comment}}
+}
+
 func strOpts(vals ...string) []OptionChoice {
 	out := make([]OptionChoice, 0, len(vals))
 	for _, v := range vals {
@@ -170,6 +174,11 @@ func BuiltinPreviewIndex() RegistryIndex {
 				L10n:    zhPkg("睡前定时与渐弱暂停", "支持 15/30/45/60 分钟睡前倒计时与播完当前集自动停止，到期前渐弱音量再暂停，取消或续播自动恢复原音量"),
 				Category: "script", Version: "1.0.1", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/sleep-timer", License: "MIT",
 				Provides: []string{"slot:mpvhub.sleep-timer"}, ScriptOptsName: "sleep_timer",
+				InputBindings: []mpvconf.InputBinding{
+					{Key: "Alt+t", Command: "script-message mpvhub-sleep-timer-cycle", Comment: "! Playback > Sleep Timer (Cycle Presets)", L10n: zhBind("循环切换睡前定时档位")},
+					{Key: "Alt+Shift+t", Command: "script-message mpvhub-sleep-timer-end-of-file", Comment: "! Playback > Sleep After Current Episode", L10n: zhBind("播完当前集后自动停止")},
+					{Key: "Alt+x", Command: "script-message mpvhub-sleep-timer-cancel", Comment: "! Playback > Cancel Sleep Timer", L10n: zhBind("取消睡前定时")},
+				},
 			},
 			{
 				SchemaVersion: 1, ID: "mpvhub/sub-pause", Name: "Language Listening Assistant",
@@ -205,7 +214,7 @@ func BuiltinPreviewIndex() RegistryIndex {
 					ConfigMode: "0644",
 					AdminEntry: &AdminEntrySpec{Kind: "python", Path: "scripts/mpvhub_file_remote/file_remote_server.py"},
 				},
-				Capabilities: []string{"fs-write", "subprocess"},
+				Capabilities: []string{"fs-write", "native-binary", "subprocess"},
 			},
 			{
 				SchemaVersion: 1, ID: "mpvhub/bookmarks", Name: "Bookmarks & A-B Loop",
@@ -299,7 +308,7 @@ func BuiltinPreviewIndex() RegistryIndex {
 				},
 				OSOptions: map[string]map[string]string{
 					"windows": {"gpu-api": "d3d11", "sub-font": "Microsoft YaHei UI"},
-					"darwin":  {"gpu-api": "vulkan", "sub-font": "PingFang SC"},
+					"darwin":  {"gpu-api": "auto", "sub-font": "PingFang SC"},
 					"linux":   {"gpu-api": "vulkan"},
 				},
 			},
@@ -314,7 +323,7 @@ func BuiltinPreviewIndex() RegistryIndex {
 				},
 				OSOptions: map[string]map[string]string{
 					"windows": {"gpu-api": "d3d11", "sub-font": "Microsoft YaHei UI"},
-					"darwin":  {"gpu-api": "vulkan", "sub-font": "PingFang SC"},
+					"darwin":  {"gpu-api": "auto", "sub-font": "PingFang SC"},
 					"linux":   {"gpu-api": "vulkan"},
 				},
 			},
@@ -334,7 +343,7 @@ func BuiltinPreviewIndex() RegistryIndex {
 				},
 				OSOptions: map[string]map[string]string{
 					"windows": {"gpu-api": "d3d11", "sub-font": "Microsoft YaHei UI"},
-					"darwin":  {"gpu-api": "vulkan", "sub-font": "PingFang SC"},
+					"darwin":  {"gpu-api": "auto", "sub-font": "PingFang SC"},
 					"linux":   {"gpu-api": "vulkan"},
 				},
 			},
@@ -350,7 +359,7 @@ func BuiltinPreviewIndex() RegistryIndex {
 				},
 				OSOptions: map[string]map[string]string{
 					"windows": {"gpu-api": "d3d11"},
-					"darwin":  {"gpu-api": "vulkan"},
+					"darwin":  {"gpu-api": "auto"},
 					"linux":   {"gpu-api": "vulkan"},
 				},
 			},
@@ -376,7 +385,7 @@ func BuiltinPreviewIndex() RegistryIndex {
 				},
 				OSOptions: map[string]map[string]string{
 					"windows": {"gpu-api": "d3d11", "sub-font": "Microsoft YaHei UI"},
-					"darwin":  {"gpu-api": "vulkan", "sub-font": "PingFang SC"},
+					"darwin":  {"gpu-api": "auto", "sub-font": "PingFang SC"},
 					"linux":   {"gpu-api": "vulkan"},
 				},
 				ScriptOptsDefaults: map[string]map[string]string{
@@ -394,7 +403,7 @@ func BuiltinPreviewIndex() RegistryIndex {
 				},
 				OSOptions: map[string]map[string]string{
 					"windows": {"gpu-api": "d3d11", "sub-font": "Microsoft YaHei UI"},
-					"darwin":  {"gpu-api": "vulkan", "sub-font": "PingFang SC"},
+					"darwin":  {"gpu-api": "auto", "sub-font": "PingFang SC"},
 					"linux":   {"gpu-api": "vulkan"},
 				},
 				ScriptOptsDefaults: map[string]map[string]string{

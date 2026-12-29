@@ -286,6 +286,9 @@ func (idx *RuntimeIndex) runScan(call *indexRefreshCall, myGen uint64, force boo
 			_ = os.Remove(full)
 			continue
 		}
+		if !isMatchingInstanceFilename(entry.Name(), rec.InstanceID) {
+			continue
+		}
 		if isProcessConfirmedDead(rec) {
 			Unregister(idx.runtimeDir, rec.InstanceID, rec.RPCNetwork, rec.RPCAddr)
 			continue
