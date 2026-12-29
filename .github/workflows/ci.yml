@@ -37,7 +37,7 @@ jobs:
       - name: Install mpv, ffmpeg, zip, python3-yaml, python3-jsonschema, and luacheck
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mpv ffmpeg zip python3-yaml python3-jsonschema luacheck
+          sudo apt-get install -y --no-install-recommends mpv ffmpeg zip python3-yaml python3-jsonschema lua-check
 
       - name: Verify zero compiled binaries tracked in Git & zero external Go dependencies
         run: |
