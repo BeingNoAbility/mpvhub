@@ -96,8 +96,8 @@ export function CompanionHeader({
     <>
       {/* Compact 2-row header: Row 1 status/count + controls; Row 2 wrapped window pills */}
       <div class="stack" style={{ gap: '8px' }}>
-        <div class="row between" style={{ gap: '6px' }}>
-          <div class="row" style={{ gap: '6px', minWidth: 0 }}>
+        <div class="row between comp-header-row">
+          <div class="row" style={{ gap: '4px', minWidth: 0 }}>
             {instances.length === 0 ? (
               <span class="badge">{t('comp.noWindows')}</span>
             ) : (
@@ -111,14 +111,13 @@ export function CompanionHeader({
               </span>
             )}
           </div>
-          <div class="row" style={{ gap: '6px', flexWrap: 'nowrap', marginLeft: 'auto' }}>
+          <div class="row comp-header-actions">
             {shaderPkgs.length > 0 && !hasSelectedEntry && !offlineReading && (
               <button
                 type="button"
                 aria-expanded={shadersOpen ? 'true' : 'false'}
                 aria-controls="comp-shaders-panel"
-                class={shadersOpen ? 'primary' : ''}
-                style={{ padding: '4px 8px', fontSize: '12px', whiteSpace: 'nowrap' }}
+                class={shadersOpen ? 'primary compact-ctrl' : 'compact-ctrl'}
                 onClick={() => setShadersOpen((v) => !v)}
               >
                 {t('comp.pictureShaders')}

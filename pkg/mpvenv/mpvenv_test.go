@@ -125,6 +125,36 @@ func TestParseVersionOutputHandlesOptionalVPrefix(t *testing.T) {
 			wantLibplacebo: "v7.387.0",
 			wantFFmpeg:     "N-124455-g3f894b8cc6",
 		},
+		{
+			name: "windows_037_git_hash_copyright",
+			raw: strings.Join([]string{
+				"mpv 1c9c2f5 Copyright © 2000-2023 mpv/MPlayer/mplayer2 projects",
+				" built on Sun Nov 26 20:09:49 2023",
+				"libplacebo version: v6.338.1",
+				"FFmpeg version: N-112840-g8a1b2c3",
+			}, "\r\n"),
+			wantVersion:    "1c9c2f5",
+			wantLibplacebo: "v6.338.1",
+			wantFFmpeg:     "N-112840-g8a1b2c3",
+		},
+		{
+			name: "leading_warning_then_git_hash_copyright",
+			raw: strings.Join([]string{
+				"MESA: warning: Vulkan ICD fallback",
+				"mpv 1c9c2f5 Copyright © 2000-2023 mpv/MPlayer/mplayer2 projects",
+			}, "\n"),
+			wantVersion: "1c9c2f5",
+		},
+		{
+			name:        "bare_git_hash_without_copyright",
+			raw:         "mpv 1c9c2f5-dirty\n",
+			wantVersion: "1c9c2f5-dirty",
+		},
+		{
+			name:        "git_prefixed_token_without_copyright",
+			raw:         "mpv git-2024-01-15-abcdef1\n",
+			wantVersion: "git-2024-01-15-abcdef1",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -138,10 +168,20 @@ func TestParseVersionOutputHandlesOptionalVPrefix(t *testing.T) {
 		})
 	}
 
-	// Fallback when no semver line exists: versionLine uses first non-empty line, version stays empty.
+	// Fallback when no semver or strict mpv git-hash line exists: versionLine uses first non-empty line, version stays empty.
 	vl, ver, lp, ff := mpvenv.ParseVersionOutput("\n  custom-mpv-dev-build  \nlibplacebo version: v7.0.0\n")
 	if vl != "custom-mpv-dev-build" || ver != "" || lp != "v7.0.0" || ff != "" {
 		t.Fatalf("ParseVersionOutput fallback mismatch: line=%q ver=%q lp=%q ff=%q", vl, ver, lp, ff)
+	}
+	// Random stderr lines starting with "mpv" must never false-match as a version token.
+	for _, bad := range []string{
+		"mpv failed to initialize audio driver\n",
+		"mpv: error while loading shared libraries\n",
+		"mpv deadbeefsomething not a hash\n",
+	} {
+		if _, gotVer, _, _ := mpvenv.ParseVersionOutput(bad); gotVer != "" {
+			t.Fatalf("random stderr line %q must not match version, got %q", bad, gotVer)
+		}
 	}
 }
 

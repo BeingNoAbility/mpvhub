@@ -429,11 +429,15 @@ func parseStudioFlags(args []string, errHandling flag.ErrorHandling, out io.Writ
 
 func formatDoctorReportText(w io.Writer, rep mpvconf.DoctorReport, effLocale string) {
 	isZh := strings.HasPrefix(strings.ToLower(strings.TrimSpace(effLocale)), "zh")
+	mpvLabel := rep.MpvVersion
+	if mpvLabel == "" && rep.MpvFound {
+		mpvLabel = "detected"
+	}
 	if isZh {
-		_, _ = fmt.Fprintf(w, "mpvhub 配置体检 (mpv=%s, configDir=%s)\n", rep.MpvVersion, rep.ConfigDir)
+		_, _ = fmt.Fprintf(w, "mpvhub 配置体检 (mpv=%s, configDir=%s)\n", mpvLabel, rep.ConfigDir)
 		_, _ = fmt.Fprintf(w, "汇总：%d 个错误，%d 个警告，%d 条提示\n", rep.ErrorCount, rep.WarningCount, rep.InfoCount)
 	} else {
-		_, _ = fmt.Fprintf(w, "mpvhub Config Doctor (mpv=%s, configDir=%s)\n", rep.MpvVersion, rep.ConfigDir)
+		_, _ = fmt.Fprintf(w, "mpvhub Config Doctor (mpv=%s, configDir=%s)\n", mpvLabel, rep.ConfigDir)
 		_, _ = fmt.Fprintf(w, "Summary: %d error(s), %d warning(s), %d info\n", rep.ErrorCount, rep.WarningCount, rep.InfoCount)
 	}
 	for _, f := range rep.Findings {

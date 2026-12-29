@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -170,5 +172,117 @@ func TestCompanionShadersEndpointExposesLocalizedNamesAndBuiltinFallback(t *test
 	}
 	if p := got["mpvhub/sharpen-lite"]; p.Name != "Sharpen Lite" || p.L10n["zh-CN"].Name != "轻度画面锐化" {
 		t.Fatalf("wire response missing builtin fallback shader name/l10n: %+v", p)
+	}
+}
+
+func TestPreferSiblingGUIExe(t *testing.T) {
+	dir := t.TempDir()
+	comPath := filepath.Join(dir, "mpvhub.com")
+	comUpper := filepath.Join(dir, "MPVHUB.COM")
+	exePath := filepath.Join(dir, "mpvhub.exe")
+	if err := os.WriteFile(comPath, []byte("cui"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without sibling mpvhub.exe, keeps mpvhub.com.
+	if got := preferSiblingGUIExe(comPath, "windows"); got != comPath {
+		t.Fatalf("missing sibling exe: got %q, want %q", got, comPath)
+	}
+
+	// When mpvhub.exe is a directory (not a file), keeps mpvhub.com.
+	if err := os.Mkdir(exePath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := preferSiblingGUIExe(comPath, "windows"); got != comPath {
+		t.Fatalf("directory named mpvhub.exe must not match: got %q, want %q", got, comPath)
+	}
+	if err := os.Remove(exePath); err != nil {
+		t.Fatal(err)
+	}
+
+	// With sibling mpvhub.exe file, Windows .com resolves to sibling mpvhub.exe (case-insensitive).
+	if err := os.WriteFile(exePath, []byte("gui"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := preferSiblingGUIExe(comPath, "windows"); got != exePath {
+		t.Fatalf("windows .com -> sibling .exe failed: got %q, want %q", got, exePath)
+	}
+	if got := preferSiblingGUIExe(comUpper, "windows"); got != exePath {
+		t.Fatalf("windows .COM -> sibling .exe failed: got %q, want %q", got, exePath)
+	}
+	// Already .exe stays untouched; non-Windows stays untouched.
+	if got := preferSiblingGUIExe(exePath, "windows"); got != exePath {
+		t.Fatalf("windows .exe changed unexpectedly: got %q", got)
+	}
+	if got := preferSiblingGUIExe(comPath, "linux"); got != comPath {
+		t.Fatalf("non-windows must not rewrite .com: got %q, want %q", got, comPath)
+	}
+}
+
+func TestCompanionLoopbackBindDisplaysLoopbackBaseURL(t *testing.T) {
+	td := t.TempDir()
+	cfgDir := filepath.Join(td, "mpv_cfg")
+	rtDir := newShortRuntimeDir(t)
+	t.Setenv("MPVHUB_SETTINGS_PATH", filepath.Join(td, "settings.json"))
+	t.Setenv("MPVHUB_CACHE_DIR", filepath.Join(td, "cache"))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv, _, err := StartForTest(ctx, Options{
+		MpvConfigDir: cfgDir,
+		RuntimeDir:   rtDir,
+		NoBrowser:    true,
+		NoIdleExit:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	// Explicit 127.0.0.1 bind (as used by `mpvhub companion -addr 127.0.0.1:... -lan=false`) MUST pin 127.0.0.1.
+	port, err := srv.StartCompanion("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("StartCompanion(127.0.0.1:0) failed: %v", err)
+	}
+	wantBase := fmt.Sprintf("http://127.0.0.1:%d/companion/", port)
+	for _, pref := range []string{"", "192.168.1.99"} {
+		st := srv.buildCompanionStatusPayload(pref)
+		if st["selectedIp"] != "127.0.0.1" {
+			t.Fatalf("pref=%q: selectedIp = %v, want 127.0.0.1", pref, st["selectedIp"])
+		}
+		if st["baseUrl"] != wantBase {
+			t.Fatalf("pref=%q: baseUrl = %v, want %q", pref, st["baseUrl"], wantBase)
+		}
+		pairing, ok := st["pairing"].(map[string]any)
+		if !ok {
+			t.Fatalf("pref=%q: expected pairing payload, got %+v", pref, st)
+		}
+		if pairURL, _ := pairing["pairUrl"].(string); !strings.HasPrefix(pairURL, wantBase+"#pair=") {
+			t.Fatalf("pref=%q: pairUrl = %q, want prefix %q", pref, pairURL, wantBase+"#pair=")
+		}
+	}
+
+	// Stopping companion clears companionBindIP.
+	srv.stopCompanion()
+	srv.companionMu.Lock()
+	cleared := srv.companionBindIP == nil
+	srv.companionMu.Unlock()
+	if !cleared {
+		t.Fatal("stopCompanion must clear companionBindIP")
+	}
+
+	// IPv6 loopback bind formats bracketed host:port safely via net.JoinHostPort.
+	if probeLn, perr := net.Listen("tcp", "[::1]:0"); perr == nil {
+		_ = probeLn.Close()
+		port6, err := srv.StartCompanion("[::1]:0")
+		if err != nil {
+			t.Fatalf("StartCompanion([::1]:0) failed: %v", err)
+		}
+		st6 := srv.buildCompanionStatusPayload("")
+		wantBase6 := "http://" + net.JoinHostPort("::1", strconv.Itoa(port6)) + "/companion/"
+		if st6["selectedIp"] != "::1" || st6["baseUrl"] != wantBase6 {
+			t.Fatalf("IPv6 loopback payload mismatch: selectedIp=%v baseUrl=%v want=%q", st6["selectedIp"], st6["baseUrl"], wantBase6)
+		}
+		srv.stopCompanion()
 	}
 }

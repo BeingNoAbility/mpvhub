@@ -68,7 +68,7 @@ func (s *Server) handleAdminInit(w http.ResponseWriter, r *http.Request) {
 		bindKey = strings.TrimSpace(*req.BindKey)
 	}
 	env, _ := s.resolveEnvAndCaps(r.Context())
-	exe, _ := os.Executable()
+	exe := resolveHostBinaryPath()
 	s.writeMu.Lock()
 	st, err := mpvconf.InitBridge(env.ConfigDir, exe, bindKey, luabridge.MpvhubLua)
 	if err == nil {
@@ -270,6 +270,7 @@ func (s *Server) StartCompanion(bindAddr string) (int, error) {
 	s.companionLn = ln
 	s.companionServer = srv
 	s.companionPort = tcpAddr.Port
+	s.companionBindIP = tcpAddr.IP
 	s.companionGuard.GeneratePairing()
 	s.idleCtrl.SetCompanionRunning(true)
 
@@ -284,6 +285,7 @@ func (s *Server) stopCompanion() {
 	s.companionServer = nil
 	s.companionLn = nil
 	s.companionPort = 0
+	s.companionBindIP = nil
 	s.companionMu.Unlock()
 
 	if s.companionSSE != nil {
@@ -302,23 +304,28 @@ func (s *Server) buildCompanionStatusPayload(preferredIP string) map[string]any 
 	s.companionMu.Lock()
 	running := s.companionServer != nil
 	port := s.companionPort
+	bindIP := s.companionBindIP
 	s.companionMu.Unlock()
 
 	ips := websec.DetectLANIPs()
 	selectedIP := ""
-	if preferredIP != "" {
-		for _, item := range ips {
-			if item.IP == preferredIP {
-				selectedIP = preferredIP
-				break
+	if running && bindIP != nil && !bindIP.IsUnspecified() {
+		selectedIP = bindIP.String()
+	} else {
+		if preferredIP != "" {
+			for _, item := range ips {
+				if item.IP == preferredIP {
+					selectedIP = preferredIP
+					break
+				}
 			}
 		}
-	}
-	if selectedIP == "" && len(ips) > 0 {
-		selectedIP = ips[0].IP
-	}
-	if selectedIP == "" {
-		selectedIP = "127.0.0.1"
+		if selectedIP == "" && len(ips) > 0 {
+			selectedIP = ips[0].IP
+		}
+		if selectedIP == "" {
+			selectedIP = "127.0.0.1"
+		}
 	}
 
 	payload := map[string]any{
@@ -329,7 +336,7 @@ func (s *Server) buildCompanionStatusPayload(preferredIP string) map[string]any 
 		"activeDevices": s.companionGuard.ActiveDeviceCount(),
 	}
 	if running {
-		baseURL := fmt.Sprintf("http://%s:%d/companion/", selectedIP, port)
+		baseURL := "http://" + net.JoinHostPort(selectedIP, strconv.Itoa(port)) + "/companion/"
 		payload["baseUrl"] = baseURL
 		if p, ok := s.companionGuard.CurrentPairing(); ok {
 			pairURL := baseURL + "#pair=" + p.QRToken

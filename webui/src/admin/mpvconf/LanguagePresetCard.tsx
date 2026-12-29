@@ -69,6 +69,10 @@ export const FALLBACK_LANGUAGE_PRESETS: readonly LanguagePreset[] = [
   },
 ];
 
+export function formatWrappableLangList(raw: string): string {
+  return raw.replace(/,/g, ',\u200B');
+}
+
 export function normalizeLangList(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
@@ -163,11 +167,11 @@ export function LanguagePresetCard({
               <span class="small muted">{isZh ? p.descZh : p.descEn}</span>
               {isPro && (
                 <div class="stack small muted" style={{ gap: '2px', marginTop: '4px', width: '100%' }}>
-                  <code style={{ wordBreak: 'break-all' }}>
-                    {t('mpvconf.langAlangShort', { val: p.alang })}
+                  <code style={{ overflowWrap: 'anywhere' }}>
+                    {t('mpvconf.langAlangShort', { val: formatWrappableLangList(p.alang) })}
                   </code>
-                  <code style={{ wordBreak: 'break-all' }}>
-                    {t('mpvconf.langSlangShort', { val: p.slang })}
+                  <code style={{ overflowWrap: 'anywhere' }}>
+                    {t('mpvconf.langSlangShort', { val: formatWrappableLangList(p.slang) })}
                   </code>
                 </div>
               )}

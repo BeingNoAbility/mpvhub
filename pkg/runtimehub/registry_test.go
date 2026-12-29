@@ -238,14 +238,33 @@ func TestListWindowsAggregatesMultipleConcurrentExtensionsOnSingleMpvWindow(t *t
 		t.Fatalf("expected 2nd health probe after eviction, got %d", hits1.Load())
 	}
 
-	// Verify CompanionPublicInstance strips ALL Admin-private fields (configFile, configMode, admin caps)
-	compPub := wins[0].ToCompanionPublic()
-	rawComp, _ := json.Marshal(compPub)
-	if strings.Contains(string(rawComp), "script-opts/alpha.json") || strings.Contains(string(rawComp), "0600") || strings.Contains(string(rawComp), "adminSchema") {
-		t.Fatalf("CompanionPublicInstance leaked Admin-only fields: %s", string(rawComp))
+	// Verify CompanionPublicInstance strips ALL Admin-private fields structurally (never substring-matching startedAt).
+	rawComp, merr := json.Marshal(wins[0].ToCompanionPublic())
+	if merr != nil {
+		t.Fatalf("marshal CompanionPublicInstance: %v", merr)
 	}
-	if !strings.Contains(string(rawComp), `"events":true`) {
-		t.Fatalf("CompanionPublicInstance should expose events capability: %s", string(rawComp))
+	var compObj map[string]any
+	if uerr := json.Unmarshal(rawComp, &compObj); uerr != nil {
+		t.Fatalf("unmarshal CompanionPublicInstance: %v", uerr)
+	}
+	for _, k := range []string{"mpvSocket", "mpvConfigDir", "rpcNetwork", "rpcAddr", "rpcSecret", "socketPath", "adminToken", "perm", "mode"} {
+		if _, leaked := compObj[k]; leaked {
+			t.Fatalf("CompanionPublicInstance leaked field %q: %s", k, string(rawComp))
+		}
+	}
+	extsAny, _ := compObj["extensions"].([]any)
+	hasEvents := false
+	for _, item := range extsAny {
+		extObj, _ := item.(map[string]any)
+		for _, k := range []string{"configFile", "configMode", "adminSchema", "adminTune", "adminSave", "adminAction", "perm", "mode"} {
+			if _, leaked := extObj[k]; leaked {
+				t.Fatalf("CompanionExtensionDecl leaked field %q: %s", k, string(rawComp))
+			}
+		}
+		hasEvents = hasEvents || (extObj["pluginId"] == "dev/plugin-alpha" && extObj["events"] == true)
+	}
+	if len(extsAny) != 2 || !hasEvents {
+		t.Fatalf("CompanionPublicInstance missing expected extensions/events: %s", string(rawComp))
 	}
 }
 

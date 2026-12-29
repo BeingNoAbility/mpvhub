@@ -34,6 +34,13 @@ export interface UserAndPluginBindingsProps {
   onOpenSettings?: () => void;
 }
 
+export function formatBindingComment(comment: string): string {
+  const trimmed = comment.trimStart();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('!') || /^menu:/i.test(trimmed)) return `#${trimmed}`;
+  return `# ${trimmed}`;
+}
+
 function UserBindingRow({
   row,
   conflict,
@@ -62,6 +69,14 @@ function UserBindingRow({
   const { t } = useI18n();
   const isDeleted = row.pendingKind === 'deleted';
   const winner = conflict?.winner;
+  const formattedComment = formatBindingComment(row.comment);
+  const shadowedByUserLine = Boolean(
+    winner &&
+      winner.source === 'user-input-conf' &&
+      winner.lineNo &&
+      row.lineNo &&
+      winner.lineNo !== row.lineNo,
+  );
   const patch = (next: Partial<{ key: string; command: string; section: string; comment: string }>) =>
     onUpdateRow(row, {
       key: next.key ?? row.key,
@@ -99,18 +114,20 @@ function UserBindingRow({
               <code class={isDeleted ? 'ic-deleted-strike' : undefined} style={{ wordBreak: 'break-all' }}>
                 {row.command}
               </code>
-              {row.comment && <span class="muted">#{row.comment}</span>}
+              {formattedComment && <span class="muted">{formattedComment}</span>}
             </div>
           )}
           {winner && !isDeleted && (
             <span
-              class={winner.source === 'user-input-conf' ? 'badge ok' : 'badge warn'}
+              class={winner.source === 'user-input-conf' && !shadowedByUserLine ? 'badge ok' : 'badge warn'}
               style={{ alignSelf: 'flex-start' }}
             >
-              {t('inputconf.conflictWinner', {
-                owner: winner.owner,
-                source: t(sourceLabelKey(winner.source)),
-              })}
+              {shadowedByUserLine
+                ? t('inputconf.conflictShadowedLine', { line: winner.lineNo ?? 0 })
+                : t('inputconf.conflictWinner', {
+                    owner: winner.owner,
+                    source: t(sourceLabelKey(winner.source)),
+                  })}
             </span>
           )}
         </div>

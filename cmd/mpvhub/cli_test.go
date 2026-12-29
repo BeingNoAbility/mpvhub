@@ -150,4 +150,23 @@ func TestFormatDoctorReportTextLocale(t *testing.T) {
 	if strings.Contains(zhOut, "English error title") || strings.Contains(zhOut, "Summary:") {
 		t.Fatalf("ZH doctor output leaked English header/finding text:\n%s", zhOut)
 	}
+
+	// When MpvFound is true and MpvVersion is empty, display "detected" instead of empty "mpv=".
+	detectedRep := mpvconf.DoctorReport{MpvFound: true, ConfigDir: "/cfg"}
+	var detEN, detZH bytes.Buffer
+	formatDoctorReportText(&detEN, detectedRep, "en")
+	formatDoctorReportText(&detZH, detectedRep, "zh-CN")
+	if !strings.Contains(detEN.String(), "(mpv=detected, configDir=/cfg)") {
+		t.Fatalf("expected mpv=detected in EN doctor summary, got:\n%s", detEN.String())
+	}
+	if !strings.Contains(detZH.String(), "(mpv=detected, configDir=/cfg)") {
+		t.Fatalf("expected mpv=detected in ZH doctor summary, got:\n%s", detZH.String())
+	}
+
+	// When MpvFound is false and MpvVersion is empty, do not claim detected.
+	var missingBuf bytes.Buffer
+	formatDoctorReportText(&missingBuf, mpvconf.DoctorReport{MpvFound: false, ConfigDir: "/cfg"}, "en")
+	if !strings.Contains(missingBuf.String(), "(mpv=, configDir=/cfg)") {
+		t.Fatalf("expected empty mpv= when not found, got:\n%s", missingBuf.String())
+	}
 }

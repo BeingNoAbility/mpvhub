@@ -75,6 +75,8 @@ var (
 	reDefaultVal          = regexp.MustCompile(`\(default:\s*(.*?)\)\s*$`)
 	reAliasFor            = regexp.MustCompile(`alias(?:\s+\[deprecated\])?\s+for\s+([a-zA-Z0-9_-]+)`)
 	reSemver              = regexp.MustCompile(`mpv\s+v?([0-9]+\.[0-9]+(?:\.[0-9]+)?[^\s]*)`)
+	reVersionCopyright    = regexp.MustCompile(`^mpv\s+([A-Za-z0-9][A-Za-z0-9._+-]*)\s+Copyright\b`)
+	reVersionGitToken     = regexp.MustCompile(`^mpv\s+([0-9a-fA-F]{7,40}(?:-[^\s]+)?|git-[^\s]+)\b`)
 	reLogError            = regexp.MustCompile(`(?i)(Error parsing option|setting option .* failed|Error in |missing closing|unparsable|Failed to open|Option .* was removed|File not found|Cannot open file|unknown profile)`)
 	reLogWarning          = regexp.MustCompile(`(?i)(Warning:.*deprecated|is deprecated|was deprecated)`)
 	reFileLineRef         = regexp.MustCompile(`([^/\\\s:]+\.conf):(\d+)`)
@@ -237,9 +239,12 @@ func runQuickCmd(ctx context.Context, bin string, args ...string) (string, error
 // ParseVersionOutput extracts the mpv version line, normalized semver/git tag (with optional
 // leading 'v' stripped, as emitted by mpv 0.42+ / shinchiro builds), libplacebo, and FFmpeg versions.
 // It scans all non-empty lines until the first mpv semver match (tolerating leading Flatpak/Mesa/Vulkan
-// stderr warnings) and falls back to the first non-empty line only when no semver line matches.
+// stderr warnings), falls back strictly to `mpv <token> Copyright` or a git-hash/git-prefixed build token
+// (e.g. official Windows mpv 0.37 `mpv 1c9c2f5 Copyright ...`), and finally uses the first non-empty line.
 func ParseVersionOutput(raw string) (versionLine, version, libplacebo, ffmpeg string) {
 	firstNonEmpty := ""
+	var fallbackCopyLine, fallbackCopyVer string
+	var fallbackGitLine, fallbackGitVer string
 	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -254,12 +259,35 @@ func ParseVersionOutput(raw string) (versionLine, version, libplacebo, ffmpeg st
 				version = m[1]
 				continue
 			}
+			if fallbackCopyVer == "" {
+				if m := reVersionCopyright.FindStringSubmatch(line); m != nil {
+					fallbackCopyLine = line
+					fallbackCopyVer = m[1]
+					continue
+				}
+			}
+			if fallbackGitVer == "" {
+				if m := reVersionGitToken.FindStringSubmatch(line); m != nil {
+					fallbackGitLine = line
+					fallbackGitVer = m[1]
+					continue
+				}
+			}
 		}
 		low := strings.ToLower(line)
 		if libplacebo == "" && strings.HasPrefix(low, "libplacebo version:") {
 			libplacebo = strings.TrimSpace(strings.SplitN(line, ":", 2)[1])
 		} else if ffmpeg == "" && strings.HasPrefix(low, "ffmpeg version:") {
 			ffmpeg = strings.TrimSpace(strings.SplitN(line, ":", 2)[1])
+		}
+	}
+	if version == "" {
+		if fallbackCopyVer != "" {
+			versionLine = fallbackCopyLine
+			version = fallbackCopyVer
+		} else if fallbackGitVer != "" {
+			versionLine = fallbackGitLine
+			version = fallbackGitVer
 		}
 	}
 	if versionLine == "" {

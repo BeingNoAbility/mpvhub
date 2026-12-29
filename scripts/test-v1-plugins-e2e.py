@@ -303,6 +303,7 @@ def _phase3_real_mpv_l1_l2_shader(mpv_bin, cfg_dir, rt_dir, td, media, env, admi
             "media_exts=mkv,mp4,webm,flac\nshow_hidden=no\nsort_by=name\nloop_file=no\nspeed=1.00\n"
         )
     sock1 = os.path.join(td, "mpv_l1l2.sock")
+    log1 = os.path.join(td, "mpv_l1l2.log")
     p_mpv1 = popen_mpv(
         [
             mpv_bin,
@@ -311,6 +312,7 @@ def _phase3_real_mpv_l1_l2_shader(mpv_bin, cfg_dir, rt_dir, td, media, env, admi
             "--ao=null",
             "--keep-open=yes",
             f"--input-ipc-server={sock1}",
+            f"--log-file={log1}",
             media["sub_mkv"],
         ],
         env,
@@ -345,6 +347,15 @@ def _phase3_real_mpv_l1_l2_shader(mpv_bin, cfg_dir, rt_dir, td, media, env, admi
         p_mpv1 = None
     finally:
         stop_proc(p_mpv1)
+
+    with open(log1, encoding="utf-8", errors="replace") as fh:
+        mpv1_log = fh.read()
+    bad_cs_logs = [
+        ln
+        for ln in mpv1_log.splitlines()
+        if "[e][chapter_skip]" in ln or "Command 'escape-ass' not found" in ln
+    ]
+    assert not bad_cs_logs, f"chapter_skip emitted error log lines: {bad_cs_logs}"
 
     def instances_empty():
         http_req(admin_host, "GET", "/api/admin/instances", headers={"Cookie": admin_ck})

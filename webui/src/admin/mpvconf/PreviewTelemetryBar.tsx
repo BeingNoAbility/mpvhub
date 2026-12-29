@@ -3,7 +3,12 @@ import { useI18n } from '../../i18n';
 import { IconBolt, IconRefresh } from '../../shared/Icons';
 import type { PublicInstance } from '../../shared/types';
 import { adminPost } from '../api';
-import { cleanDraftOptions, type MpvConfResp, type PreviewStatus } from './mpvConfHelpers';
+import {
+  cleanDraftOptions,
+  type MpvConfResp,
+  type PreviewStatus,
+  resolveDetectedMpvVersion,
+} from './mpvConfHelpers';
 
 export interface PreviewTelemetryBarProps {
   data: MpvConfResp;
@@ -136,6 +141,11 @@ export function PreviewTelemetryBar({
   const { t } = useI18n();
   const [previewBusy, setPreviewBusy] = useState(false);
   const showPreviewBar = isPro || preview.active || Boolean(targetInstance);
+  const resolvedVer =
+    resolveDetectedMpvVersion(data.capabilities?.version, data.capabilities?.versionLine) ||
+    (data.env.mpvFound || (data.capabilities?.optionCount || 0) > 0
+      ? t('doctor.detected')
+      : t('mpvconf.unknownVer'));
 
   const runPreviewAction = async (
     path: string,
@@ -195,7 +205,7 @@ export function PreviewTelemetryBar({
               {isPro
                 ? t('mpvconf.subtitle', {
                     dir: data.env.configDir,
-                    ver: data.capabilities?.version || t('mpvconf.unknownVer'),
+                    ver: resolvedVer,
                     count: data.capabilities?.optionCount || 0,
                   })
                 : t('mpvconf.simpleSubtitle')}

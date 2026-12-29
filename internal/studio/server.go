@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -86,6 +87,7 @@ type Server struct {
 	companionLn     net.Listener
 	companionServer *http.Server
 	companionPort   int
+	companionBindIP net.IP
 
 	assetsFS  fs.FS
 	runCtx    context.Context
@@ -309,11 +311,37 @@ func startOwnedServer(parentCtx context.Context, rtDir string, lock *singleinst.
 	return s, nil
 }
 
+// resolveHostBinaryPath returns the current mpvhub executable path, preferring a sibling
+// mpvhub.exe when invoked via the Windows CUI shim (mpvhub.com) so script-opts/mpvhub.conf
+// and host.json never record the console wrapper.
+func resolveHostBinaryPath() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return preferSiblingGUIExe(exe, runtime.GOOS)
+}
+
+func preferSiblingGUIExe(exe, goos string) string {
+	exe = strings.TrimSpace(exe)
+	if exe == "" || goos != "windows" {
+		return exe
+	}
+	if !strings.EqualFold(filepath.Ext(exe), ".com") {
+		return exe
+	}
+	cand := filepath.Join(filepath.Dir(exe), "mpvhub.exe")
+	if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+		return cand
+	}
+	return exe
+}
+
 // publishHostInfoBestEffort writes ~~/.mpvhub/host.json so Lua bridges can locate `mpvhub ext-serve` on Windows without PATH.
 // Uses fast mpvenv.Discover (never blocking startup on synchronous mpv --list-options introspection).
 func (s *Server) publishHostInfoBestEffort(loadedSettings settings.Settings) {
-	exe, eerr := os.Executable()
-	if eerr != nil || exe == "" {
+	exe := resolveHostBinaryPath()
+	if exe == "" {
 		return
 	}
 	cfgDir := strings.TrimSpace(s.mpvConfigDir)

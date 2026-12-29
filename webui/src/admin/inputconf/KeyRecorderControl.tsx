@@ -5,9 +5,17 @@ import {
   formatMpvKeyDisplay,
   getMpvKeyWarning,
   MPV_QUICK_PICK_KEYS,
+  type MpvKeyWarningCode,
   type MpvQuickPickKey,
   shouldShowKeyDisplayHint,
 } from '../../shared/mpvKeys';
+
+function detectRecordedShiftWarning(ev: KeyboardEvent, mapped: string): MpvKeyWarningCode | null {
+  if (!ev.shiftKey) return null;
+  if (ev.code === 'Space' || ev.key === ' ' || /(?:^|\+)SPACE$/.test(mapped)) return 'shift_space';
+  if (/(?:^|\+)[0-9]$/.test(mapped)) return 'shift_digit';
+  return null;
+}
 
 const QUICK_PICK_LABELS: Record<MpvQuickPickKey, MessageKey> = {
   ESC: 'inputconf.quickEsc',
@@ -48,9 +56,25 @@ export function KeyRecorderControl({
   const { t } = useI18n();
   const [internalRec, setInternalRec] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
+  const [recWarning, setRecWarning] = useState<MpvKeyWarningCode | null>(null);
   const triggerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const prevValueRef = useRef(value);
+  const capturedValueRef = useRef<string | null>(null);
   const isControlled = recording !== undefined;
   const isRecording = isControlled ? recording : internalRec;
+
+  useEffect(() => {
+    const prev = prevValueRef.current;
+    prevValueRef.current = value;
+    if (value !== prev) {
+      if (capturedValueRef.current !== null && value === capturedValueRef.current) {
+        capturedValueRef.current = null;
+      } else {
+        capturedValueRef.current = null;
+        setRecWarning(null);
+      }
+    }
+  }, [value]);
 
   const setRec = useCallback(
     (next: boolean) => {
@@ -82,6 +106,8 @@ export function KeyRecorderControl({
         setStatusMsg(tRef.current('inputconf.recCancelled'));
         restoreFocus();
       } else if (mapped) {
+        capturedValueRef.current = mapped;
+        setRecWarning(detectRecordedShiftWarning(ev, mapped));
         onChangeRef.current(mapped);
         setRec(false);
         setStatusMsg(tRef.current('inputconf.recCaptured', { key: mapped }));
@@ -112,10 +138,12 @@ export function KeyRecorderControl({
     };
   }, [isRecording, setRec, restoreFocus]);
 
-  const warningCode = disabled ? null : getMpvKeyWarning(value);
+  const warningCode = disabled ? null : (getMpvKeyWarning(value) ?? recWarning);
   const displayKey = disabled ? '—' : value ? formatMpvKeyDisplay(value) : '—';
 
   const pickChip = (chip: MpvQuickPickKey) => {
+    capturedValueRef.current = null;
+    setRecWarning(null);
     onChange(chip);
     setRec(false);
     setStatusMsg(t('inputconf.recCaptured', { key: chip }));
@@ -135,7 +163,11 @@ export function KeyRecorderControl({
               disabled={disabled || busy}
               placeholder={placeholder || 'Ctrl+k'}
               value={disabled ? '' : value}
-              onInput={(e) => onChange((e.target as HTMLInputElement).value)}
+              onInput={(e) => {
+                capturedValueRef.current = null;
+                setRecWarning(null);
+                onChange((e.target as HTMLInputElement).value);
+              }}
             />
             {!disabled && shouldShowKeyDisplayHint(value) && (
               <span class="badge small key-pill">{formatMpvKeyDisplay(value)}</span>
@@ -156,6 +188,8 @@ export function KeyRecorderControl({
               setStatusMsg(t('inputconf.recCancelled'));
               restoreFocus();
             } else {
+              capturedValueRef.current = null;
+              setRecWarning(null);
               setRec(true);
             }
           }}

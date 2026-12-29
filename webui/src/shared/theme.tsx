@@ -123,11 +123,10 @@ export function ThemeSwitcher({ compact = false }: { compact?: boolean }) {
     return (
       <button
         type="button"
-        class="ghost small"
+        class="ghost small compact-ctrl"
         title={t('theme.switchTip')}
         aria-label={`${shortLabel} — ${t('theme.label')}: ${label}`}
         onClick={cycle}
-        style={{ padding: '5px 8px', whiteSpace: 'nowrap' }}
       >
         {pref === 'light' ? (
           <IconSun size={14} />

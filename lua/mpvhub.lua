@@ -9,6 +9,7 @@ local opts = {
     mpvhub_bin = "",
     open_key = "",
     locale = "",
+    auto_ipc = true,
 }
 
 local function normalize_locale(raw)
@@ -58,6 +59,12 @@ local function file_exists(p)
     if not p or p == "" then return false end
     local info = utils.file_info(p)
     return info ~= nil and not info.is_dir
+end
+
+local function dir_exists(p)
+    if not p or p == "" then return false end
+    local info = utils.file_info(p)
+    return info ~= nil and info.is_dir
 end
 
 local function detect_flatpak()
@@ -232,13 +239,22 @@ local function ensure_ipc_socket(bin)
     if is_windows then
         sock = string.format("\\\\.\\pipe\\mpvhub-%d", pid)
     else
-        local res = run_host_sync({ bin, "print-runtime-dir" }, true)
-        if not res or res.status ~= 0 or not res.stdout then return nil end
-        local base = res.stdout:gsub("%s+$", ""):gsub("/+$", "")
-        if base == "" then return nil end
+        local base = ""
+        local env_rt = os.getenv("MPVHUB_RUNTIME_DIR")
+        if env_rt and env_rt ~= "" and dir_exists(env_rt) then
+            base = env_rt:gsub("/+$", "")
+        end
+        if base == "" then
+            local res = run_host_sync({ bin, "print-runtime-dir" }, true)
+            if not res or res.status ~= 0 or not res.stdout then return nil end
+            base = res.stdout:gsub("%s+$", ""):gsub("/+$", "")
+            if base == "" then return nil end
+        end
         sock = string.format("%s/m-%d.sock", base, pid)
     end
-    mp.set_property("input-ipc-server", sock)
+    if not mp.set_property("input-ipc-server", sock) then
+        return nil
+    end
     return sock
 end
 
@@ -296,10 +312,11 @@ local function open_studio()
 end
 
 -- Keep title synchronized for plain mpv instances when switching files,
--- and register automatically if input-ipc-server is already configured at startup.
+-- register automatically if input-ipc-server is already configured at startup,
+-- and auto-create an IPC socket when auto_ipc=yes (opt-out via auto_ipc=no).
 local registered_once = false
-local function sync_mpv_registration()
-    local bin = find_mpvhub_bin()
+local function sync_mpv_registration(resolved_bin)
+    local bin = resolved_bin or find_mpvhub_bin()
     local sock = normalize_ipc_socket(mp.get_property("input-ipc-server"))
     local pid = current_pid()
     if sock == "" or pid <= 0 then return end
@@ -318,9 +335,31 @@ local function sync_mpv_registration()
     run_host_async(args, true)
 end
 
+local function try_auto_ipc_register()
+    if registered_once or not opts.auto_ipc then return end
+    if normalize_ipc_socket(mp.get_property("input-ipc-server")) ~= "" then return end
+    local bin = find_mpvhub_bin()
+    if not (is_flatpak or file_exists(bin)) then return end
+    local sock = ensure_ipc_socket(bin)
+    if sock and sock ~= "" then
+        sync_mpv_registration(bin)
+    end
+end
+
 mp.register_event("file-loaded", function()
     if registered_once or normalize_ipc_socket(mp.get_property("input-ipc-server")) ~= "" then
         sync_mpv_registration()
+    else
+        try_auto_ipc_register()
+    end
+end)
+
+mp.add_timeout(0.1, function()
+    if registered_once then return end
+    if normalize_ipc_socket(mp.get_property("input-ipc-server")) ~= "" then
+        sync_mpv_registration()
+    else
+        try_auto_ipc_register()
     end
 end)
 

@@ -231,8 +231,9 @@ export function LocaleSwitcher({ compact = false }: { compact?: boolean }) {
     <select
       aria-label={t('common.language')}
       value={locale}
+      class={compact ? 'compact-ctrl' : undefined}
       onChange={(e) => void change((e.target as HTMLSelectElement).value)}
-      style={compact ? { padding: '4px 8px', fontSize: '12px', width: 'auto' } : { width: '100%' }}
+      style={compact ? undefined : { width: '100%' }}
     >
       {locales.map((l) => (
         <option key={l.code} value={l.code}>

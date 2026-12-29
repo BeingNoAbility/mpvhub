@@ -182,8 +182,7 @@ func SetBridgeLocale(configDir, locale string) error {
 	if string(nextConf) == string(curConf) {
 		return nil
 	}
-	snapRoot := SnapshotsDir(configDir)
-	_, conflict, werr := AtomicWriteWithCAS(configDir, confPath, snapRoot, "bridge-locale", nextConf, &curRev)
+	_, conflict, werr := AtomicWriteWithCAS(configDir, confPath, "", "bridge-locale", nextConf, &curRev)
 	if werr != nil {
 		return werr
 	}

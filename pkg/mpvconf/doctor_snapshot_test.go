@@ -793,9 +793,37 @@ func TestRunDoctorMpvOutdatedRule(t *testing.T) {
 			t.Fatalf("mpv-outdated finding must mention Flatpak install command: %+v", f)
 		}
 	}
-	for _, okVer := range []string{"0.37.0", "0.42.0-3-g902818753", "", "custom-git-build", "<nil>"} {
+	for _, okVer := range []string{"0.37.0", "0.42.0-3-g902818753", "1c9c2f5", "", "custom-git-build", "<nil>"} {
 		if f, found := hasOutdated(okVer); found {
 			t.Fatalf("version %q must NOT trigger mpv-outdated, got %+v", okVer, f)
 		}
+	}
+}
+
+func TestRunDoctorGitHashVersionAndMpvFound(t *testing.T) {
+	cfgDir := t.TempDir()
+	vl, ver, _, _ := mpvenv.ParseVersionOutput("mpv 1c9c2f5 Copyright © 2000-2023 mpv/MPlayer/mplayer2 projects\n")
+	if ver != "1c9c2f5" {
+		t.Fatalf("ParseVersionOutput git hash = %q, want 1c9c2f5", ver)
+	}
+	caps := &mpvenv.Capabilities{VersionLine: vl, Version: ver, OptionCount: 756}
+	rep := mpvconf.RunDoctor(context.Background(), mpvenv.EnvInfo{ConfigDir: cfgDir, MpvFound: true}, caps)
+	if !rep.MpvFound || rep.MpvVersion != "1c9c2f5" {
+		t.Fatalf("expected MpvFound=true and MpvVersion=1c9c2f5, got found=%v ver=%q", rep.MpvFound, rep.MpvVersion)
+	}
+	for _, f := range rep.Findings {
+		if f.ID == "mpv-outdated" || f.ID == "mpv-not-found" {
+			t.Fatalf("git-hash mpv 0.37 build must not emit %s: %+v", f.ID, f)
+		}
+	}
+
+	// MpvFound is also true when caps has VersionLine/Options even if Version is empty, and false when absent.
+	repLineOnly := mpvconf.RunDoctor(context.Background(), mpvenv.EnvInfo{ConfigDir: cfgDir, MpvFound: false}, &mpvenv.Capabilities{VersionLine: "custom-mpv"})
+	if !repLineOnly.MpvFound || repLineOnly.MpvVersion != "" {
+		t.Fatalf("expected MpvFound=true when caps.VersionLine is set, got found=%v ver=%q", repLineOnly.MpvFound, repLineOnly.MpvVersion)
+	}
+	repNone := mpvconf.RunDoctor(context.Background(), mpvenv.EnvInfo{ConfigDir: cfgDir, MpvFound: false}, nil)
+	if repNone.MpvFound {
+		t.Fatal("expected MpvFound=false when env.MpvFound=false and caps=nil")
 	}
 }

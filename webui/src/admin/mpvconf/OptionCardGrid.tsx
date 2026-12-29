@@ -57,11 +57,14 @@ function OptionSelectControl({
     isZh
       ? c.unsupportedReason || c.unsupportedReasonEn || ''
       : c.unsupportedReasonEn || c.unsupportedReason || '';
+  const visibleChoices = isSimple
+    ? meta.choices.filter((c) => c.supported || c.value === meta.curVal)
+    : meta.choices;
 
   if (meta.useSegSelect) {
     return (
       <fieldset class="seg-group full" aria-label={meta.primaryLabel}>
-        {meta.choices.map((c) => (
+        {visibleChoices.map((c) => (
           <button
             key={c.value}
             type="button"
@@ -84,13 +87,13 @@ function OptionSelectControl({
       disabled={!opt.supportedByMpv}
       onChange={(e) => onSetOptValue(opt, (e.target as HTMLSelectElement).value)}
     >
-      {meta.curVal === '' && !meta.choices.some((c) => c.value === '') && (
+      {meta.curVal === '' && !visibleChoices.some((c) => c.value === '') && (
         <option value="">{t('mpvconf.mpvDefaultOption')}</option>
       )}
-      {!meta.choices.some((c) => c.value === meta.curVal) && meta.curVal && (
+      {!visibleChoices.some((c) => c.value === meta.curVal) && meta.curVal && (
         <option value={meta.curVal}>{t('mpvconf.currentVal', { val: meta.curVal })}</option>
       )}
-      {meta.choices.map((c) => (
+      {visibleChoices.map((c) => (
         <option key={c.value} value={c.value} disabled={!c.supported}>
           {formatChoiceLabel(c, locale, isSimple)}
           {!c.supported ? t('mpvconf.unavailable', { reason: reasonOf(c) }) : ''}

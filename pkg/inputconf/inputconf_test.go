@@ -551,35 +551,48 @@ func TestCatalogDefaultsAndConflictPrecedence(t *testing.T) {
 }
 
 func TestCapabilityFilteredCatalogAndBuiltInBindings(t *testing.T) {
-	hasContextMenuAlt := func(cat []inputconf.CatalogAction) bool {
+	findMbtnRight := func(cat []inputconf.CatalogAction) inputconf.CatalogAction {
+		t.Helper()
 		for _, a := range cat {
-			if a.ID != "mbtn-right" {
-				continue
-			}
-			for _, alt := range a.AltCommands {
-				if alt.Command == "script-binding select/context-menu" {
-					return true
-				}
+			if a.ID == "mbtn-right" {
+				return a
 			}
 		}
-		return false
+		t.Fatal("mbtn-right action missing from catalog")
+		return inputconf.CatalogAction{}
 	}
 
-	// nil opts preserves backward-compatible modern catalog & defaults.
-	if !hasContextMenuAlt(inputconf.ActionCatalogForOptions(nil)) {
-		t.Fatal("nil opts ActionCatalogForOptions must include select/context-menu")
+	// nil opts preserves backward-compatible modern catalog & defaults (context-menu primary & first).
+	mbtnNil := findMbtnRight(inputconf.ActionCatalogForOptions(nil))
+	if mbtnNil.Command != "script-binding select/context-menu" {
+		t.Fatalf("nil opts mbtn-right Command = %q, want script-binding select/context-menu", mbtnNil.Command)
+	}
+	if len(mbtnNil.AltCommands) != 3 ||
+		mbtnNil.AltCommands[0].Command != "script-binding select/context-menu" ||
+		mbtnNil.AltCommands[0].LabelEN != "Context Menu (Default)" ||
+		mbtnNil.AltCommands[1].Command != "cycle pause" ||
+		mbtnNil.AltCommands[1].LabelEN != "Play / Pause" {
+		t.Fatalf("nil opts mbtn-right AltCommands mismatch: %+v", mbtnNil.AltCommands)
 	}
 	if got := inputconf.DefaultBuiltInBindingsForOptions(nil)["mbtn_right"].Command; got != "script-binding select/context-menu" {
 		t.Fatalf("nil opts MBTN_RIGHT default = %q, want script-binding select/context-menu", got)
 	}
 
-	// mpv 0.37 option map (no load-context-menu): MBTN_RIGHT -> cycle pause, omit context-menu variant.
+	// mpv 0.37 option map (no load-context-menu): MBTN_RIGHT -> cycle pause, Play / Pause (Default) first, omit context-menu.
 	opts037 := map[string]bool{
 		"load-stats-overlay": true,
 		"load-osd-console":   true,
 	}
-	if hasContextMenuAlt(inputconf.ActionCatalogForOptions(opts037)) {
-		t.Fatal("0.37 ActionCatalogForOptions must omit script-binding select/context-menu")
+	mbtn037 := findMbtnRight(inputconf.ActionCatalogForOptions(opts037))
+	if mbtn037.Command != "cycle pause" {
+		t.Fatalf("0.37 mbtn-right Command = %q, want cycle pause", mbtn037.Command)
+	}
+	if len(mbtn037.AltCommands) != 2 ||
+		mbtn037.AltCommands[0].Command != "cycle pause" ||
+		mbtn037.AltCommands[0].LabelEN != "Play / Pause (Default)" ||
+		mbtn037.AltCommands[0].LabelZH != "播放 / 暂停（默认）" ||
+		mbtn037.AltCommands[1].Command != "ignore" {
+		t.Fatalf("0.37 mbtn-right AltCommands mismatch: %+v", mbtn037.AltCommands)
 	}
 	defs037 := inputconf.DefaultBuiltInBindingsForOptions(opts037)
 	if defs037["mbtn_right"].Command != "cycle pause" {
@@ -589,7 +602,7 @@ func TestCapabilityFilteredCatalogAndBuiltInBindings(t *testing.T) {
 		t.Fatalf("0.37 stats/console defaults unexpectedly missing: i=%+v `=%+v", defs037["i"], defs037["`"])
 	}
 
-	// mpv 0.42 option map (with load-context-menu): MBTN_RIGHT -> script-binding select/context-menu, catalog includes it.
+	// mpv 0.42 option map (with load-context-menu): MBTN_RIGHT -> script-binding select/context-menu, Context Menu (Default) first.
 	opts042 := map[string]bool{
 		"load-stats-overlay": true,
 		"load-console":       true,
@@ -597,8 +610,17 @@ func TestCapabilityFilteredCatalogAndBuiltInBindings(t *testing.T) {
 		"load-positioning":   true,
 		"load-context-menu":  true,
 	}
-	if !hasContextMenuAlt(inputconf.ActionCatalogForOptions(opts042)) {
-		t.Fatal("0.42 ActionCatalogForOptions must include script-binding select/context-menu")
+	mbtn042 := findMbtnRight(inputconf.ActionCatalogForOptions(opts042))
+	if mbtn042.Command != "script-binding select/context-menu" {
+		t.Fatalf("0.42 mbtn-right Command = %q, want script-binding select/context-menu", mbtn042.Command)
+	}
+	if len(mbtn042.AltCommands) != 3 ||
+		mbtn042.AltCommands[0].Command != "script-binding select/context-menu" ||
+		mbtn042.AltCommands[0].LabelEN != "Context Menu (Default)" ||
+		mbtn042.AltCommands[0].LabelZH != "内置右键菜单（默认）" ||
+		mbtn042.AltCommands[1].Command != "cycle pause" ||
+		mbtn042.AltCommands[1].LabelEN != "Play / Pause" {
+		t.Fatalf("0.42 mbtn-right AltCommands mismatch: %+v", mbtn042.AltCommands)
 	}
 	defs042 := inputconf.DefaultBuiltInBindingsForOptions(opts042)
 	if defs042["mbtn_right"].Command != "script-binding select/context-menu" {

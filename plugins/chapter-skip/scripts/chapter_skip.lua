@@ -81,11 +81,26 @@ local function strip_literal(s, sub)
     return (s:gsub(pat, ""))
 end
 
+local HAS_ESCAPE_ASS = false
+do
+    local cmds = mp.get_property_native("command-list")
+    if type(cmds) == "table" then
+        for _, c in ipairs(cmds) do
+            if type(c) == "table" and c.name == "escape-ass" then
+                HAS_ESCAPE_ASS = true
+                break
+            end
+        end
+    end
+end
+
 local function escape_ass(s)
     local clean = tostring(s or ""):gsub("[\r\n]+", " ")
-    local ok, res = pcall(mp.command_native, { "escape-ass", clean })
-    if ok and type(res) == "string" then
-        return res
+    if HAS_ESCAPE_ASS then
+        local ok, res = pcall(mp.command_native, { "escape-ass", clean })
+        if ok and type(res) == "string" then
+            return res
+        end
     end
     -- Fallback for mpv 0.37 without built-in escape-ass command
     clean = clean:gsub("\\", "\\\226\129\160"):gsub("{", "\\{")

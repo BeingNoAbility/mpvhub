@@ -275,6 +275,7 @@ const HARNESS_ENTRY = `
   export {
     pickExtDisplayName,
     pickShaderPackageName,
+    formatUnixTs,
     eventToMpvKey,
     normalizeKeyToken,
     formatMpvKeyDisplay,
@@ -295,15 +296,27 @@ const HARNESS_ENTRY = `
   export { adminPost, setAdminCsrf, getAdminCsrf } from './src/admin/api.ts';
   export { compPost, clearCompanionCsrf } from './src/companion/api.ts';
   export { default as ExtPanel } from './src/admin/ExtPanel.tsx';
+  export { default as DoctorPanel } from './src/admin/DoctorPanel.tsx';
+  export { default as SettingsPanel } from './src/admin/SettingsPanel.tsx';
   export { default as InputConfPanel } from './src/admin/InputConfPanel.tsx';
   export { KeyRecorderControl } from './src/admin/inputconf/KeyRecorderControl.tsx';
+  export {
+    UserAndPluginBindings,
+    formatBindingComment,
+  } from './src/admin/inputconf/UserAndPluginBindings.tsx';
+  export { HighRiskConfirmModal } from './src/admin/inputconf/HighRiskConfirmModal.tsx';
+  export { LiveBindingsInspector } from './src/admin/inputconf/LiveBindingsInspector.tsx';
+  export { InputConfModals } from './src/admin/inputconf/InputConfModals.tsx';
   export { resolvePresetState } from './src/admin/inputconf/inputConfHelpers.ts';
   export {
     LanguagePresetCard,
     FALLBACK_LANGUAGE_PRESETS,
+    formatWrappableLangList,
     matchLanguagePreset,
     normalizeLangList,
   } from './src/admin/mpvconf/LanguagePresetCard.tsx';
+  export { PreviewTelemetryBar } from './src/admin/mpvconf/PreviewTelemetryBar.tsx';
+  export { CompanionHeader } from './src/companion/CompanionHeader.tsx';
   export { hasConfigurableOptions } from './src/admin/StorePanel.tsx';
   export { OptionCardGrid } from './src/admin/mpvconf/OptionCardGrid.tsx';
   export { StoreCatalogTab } from './src/admin/store/StoreCatalogTab.tsx';
@@ -323,6 +336,7 @@ const HARNESS_ENTRY = `
     cleanDraftOptions,
     computeDraftDelta,
     formatChoiceLabel,
+    resolveDetectedMpvVersion,
     resolveFallbackValue,
     updateDynamicDraftOption,
     collectRevertPreviewPatches,

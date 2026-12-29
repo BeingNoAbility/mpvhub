@@ -66,14 +66,18 @@ export function HighRiskConfirmModal({ payload, busy, onClose, onConfirm }: High
           </div>
         ))}
       </div>
-      <label htmlFor="ic-hr-ack-check" class="row small" style={{ alignItems: 'flex-start', gap: '8px' }}>
+      <label
+        htmlFor="ic-hr-ack-check"
+        class="row small"
+        style={{ flexWrap: 'nowrap', alignItems: 'flex-start', gap: '8px' }}
+      >
         <input
           id="ic-hr-ack-check"
           type="checkbox"
           checked={ack}
           disabled={busy}
           onChange={(e) => setAck((e.target as HTMLInputElement).checked)}
-          style={{ width: 'auto', marginTop: '3px' }}
+          style={{ width: 'auto', flexShrink: 0, marginTop: '2px' }}
         />
         <span>{t('inputconf.hrCheckLabel')}</span>
       </label>

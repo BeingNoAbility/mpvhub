@@ -57,6 +57,9 @@ export default function InputConfPanel({
     );
   }
 
+  const searchPlaceholder =
+    isPro && proTab === 'live' ? t('inputconf.liveSearchPlaceholder') : t('inputconf.searchPlaceholder');
+
   return (
     <div class="stack">
       <div class="card stack" style={{ gap: '12px' }}>
@@ -134,8 +137,8 @@ export default function InputConfPanel({
           <div style={{ minWidth: '220px', flex: '1 1 260px', maxWidth: '340px' }}>
             <input
               type="search"
-              aria-label={t('inputconf.searchPlaceholder')}
-              placeholder={t('inputconf.searchPlaceholder')}
+              aria-label={searchPlaceholder}
+              placeholder={searchPlaceholder}
               value={query}
               onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
             />
@@ -231,7 +234,11 @@ export default function InputConfPanel({
       )}
 
       {isPro && proTab === 'live' && (
-        <LiveBindingsInspector attachedWindows={ctrl.data.attachedWindows} instances={instances} />
+        <LiveBindingsInspector
+          attachedWindows={ctrl.data.attachedWindows}
+          instances={instances}
+          query={query}
+        />
       )}
     </div>
   );

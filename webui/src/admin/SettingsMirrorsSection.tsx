@@ -15,7 +15,7 @@ export interface SettingsResp {
   proxyHasAuth?: boolean;
   settingsPath?: string;
   env: EnvInfo;
-  capabilities?: { version?: string; optionCount?: number } | null;
+  capabilities?: { version?: string; versionLine?: string; optionCount?: number } | null;
   bridge?: unknown;
   systemProxyDetected?: string;
   idleExitCliDisabled?: boolean;

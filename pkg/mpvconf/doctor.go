@@ -41,6 +41,7 @@ type DoctorOptions struct {
 // DoctorReport is the complete zero-write Config Doctor result.
 type DoctorReport struct {
 	ConfigDir        string               `json:"configDir"`
+	MpvFound         bool                 `json:"mpvFound,omitempty"`
 	MpvVersion       string               `json:"mpvVersion,omitempty"`
 	ErrorCount       int                  `json:"errorCount"`
 	WarningCount     int                  `json:"warningCount"`
@@ -115,6 +116,7 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 func RunDoctorWithOptions(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilities, opts DoctorOptions) DoctorReport {
 	rep := DoctorReport{
 		ConfigDir: env.ConfigDir,
+		MpvFound:  env.MpvFound || (caps != nil && (caps.Version != "" || caps.VersionLine != "" || len(caps.Options) > 0 || caps.OptionCount > 0)),
 	}
 	if caps != nil {
 		rep.MpvVersion = caps.Version

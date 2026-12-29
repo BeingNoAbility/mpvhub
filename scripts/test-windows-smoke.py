@@ -7,9 +7,10 @@ Verifies:
   2. mpvhub.com (-tags "cui_shim embed_webui") `version` reports `embeddedWebUI=true`;
   3. Shorthand pipe `mpvsocket` normalization & multi-extension aggregation on real mpv.exe;
   4. `file-remote` drive root `C:\\` browse + UNC/Companion `/tune` rejection + real mpv.exe Named Pipe IPC;
-  5. `smart-pause` auto-resume & `auto-crop` temp `hwdec=auto-copy` swap on real mpv.exe.
+  5. `smart-pause` auto-resume & `auto-crop` temp `hwdec=auto-copy` swap on real mpv.exe;
+  6. Plain mpv.exe (no `--input-ipc-server`) auto-IPC pipe creation, registration, cleanup & `auto_ipc=no`.
 
-Cleanly skips real-mpv.exe checks (3-5) with an explicit SKIP notice when mpv.exe is absent,
+Cleanly skips real-mpv.exe checks (3-6) with an explicit SKIP notice when mpv.exe is absent,
 unless `--require-mpv` is passed.
 """
 
@@ -30,6 +31,7 @@ if _SCRIPTS_DIR not in sys.path:
 
 from mpv_e2e_harness import (  # noqa: E402
     WinPipeIpcClient,
+    assert_stays,
     http_req,
     is_win_pid_alive,
     normalize_win_pipe,
@@ -200,7 +202,7 @@ def create_sample_media(td: str, media_root: str) -> tuple[str, str]:
 
 def verify_check_1_fresh_appdata_discovery(mpvhub_com: str, td: str):
     print(
-        "[1/5] Verifying fresh %APPDATA%\\mpv discovery "
+        "[1/6] Verifying fresh %APPDATA%\\mpv discovery "
         "(never Program Files\\...\\portable_config or WinGet shims)..."
     )
     fake_appdata = os.path.join(td, "fresh_appdata")
@@ -240,18 +242,18 @@ def verify_check_1_fresh_appdata_discovery(mpvhub_com: str, td: str):
             f"Fresh Windows discovery failed for {label}: expected {expected_cfg!r}, got {got_cfg!r}"
         )
         assert "portable_config" not in got_cfg, f"Discovery wrongly selected portable_config: {got_cfg!r}"
-    print(f"  PASS [1/5] Fresh discovery resolved cleanly to {os.path.join(fake_appdata, 'mpv')}")
+    print(f"  PASS [1/6] Fresh discovery resolved cleanly to {os.path.join(fake_appdata, 'mpv')}")
 
 
 def verify_check_2_mpvhub_com_embedded_webui(mpvhub_com: str):
-    print("[2/5] Verifying mpvhub.com (-tags 'cui_shim embed_webui') version reports embeddedWebUI=true...")
+    print("[2/6] Verifying mpvhub.com (-tags 'cui_shim embed_webui') version reports embeddedWebUI=true...")
     out = subprocess.check_output(
         [mpvhub_com, "version"], text=True, encoding="utf-8", errors="replace"
     ).strip()
     assert "embeddedWebUI=true" in out, (
         f"Expected embeddedWebUI=true in mpvhub.com version output, got: {out!r}"
     )
-    print(f"  PASS [2/5] mpvhub.com version -> {out}")
+    print(f"  PASS [2/6] mpvhub.com version -> {out}")
 
 
 def _prepare_win_smoke_config(mpvhub_com: str, bookmarks_exe: str, root: str, cfg_dir: str, media_root: str):
@@ -347,7 +349,7 @@ def _verify_check_3_pipe_aggregation(
         f"Shorthand pipe split window into {len(win_matches)} instances: {win_matches}"
     )
     print(
-        f"  PASS [3/5] Shorthand pipe {short_pipe!r} -> {full_pipe!r} normalized across "
+        f"  PASS [3/6] Shorthand pipe {short_pipe!r} -> {full_pipe!r} normalized across "
         f"{mpv_rec_count} mpv + 2 extension records & aggregated into 1 window (ext-check 2/2)"
     )
     return win["instanceId"], daemon_pids
@@ -444,7 +446,7 @@ def verify_checks_3_and_4_pipe_and_file_remote(
     media_root: str,
 ):
     print(
-        "[3/5 & 4/5] Verifying shorthand pipe normalization, multi-extension aggregation, "
+        "[3/6 & 4/6] Verifying shorthand pipe normalization, multi-extension aggregation, "
         "C:\\ browse, UNC/Companion /tune rejection & real mpv.exe Named Pipe IPC..."
     )
     cfg_dir, rt_dir = os.path.join(td, "win_mpv_cfg"), os.path.join(td, "win_rt")
@@ -491,7 +493,7 @@ def verify_checks_3_and_4_pipe_and_file_remote(
             timeout=8.0,
         )
         print(
-            "  PASS [4/5] file-remote C:\\ browse, UNC & Companion /tune rejection, "
+            "  PASS [4/6] file-remote C:\\ browse, UNC & Companion /tune rejection, "
             "real mpv.exe Named Pipe IPC & clean teardown"
         )
     finally:
@@ -608,7 +610,7 @@ def _try_autocrop_real_gpu(mpv_bin: str, ac_script: str, letterbox_media: str) -
                 f"hwdec not restored to auto-safe: {ipc.get_prop('hwdec')!r}"
             )
             print(
-                f"  PASS [5/5] smart-pause auto-resume + auto-crop real GPU "
+                f"  PASS [5/6] smart-pause auto-resume + auto-crop real GPU "
                 f"({hw_cur} -> auto-copy -> restored auto-safe, crop=640x240+0+60)"
             )
         ipc.cmd("quit")
@@ -683,7 +685,7 @@ def _verify_autocrop_headless_harness(mpv_bin: str, ac_script: str, td: str, let
         p_ac.wait(timeout=6)
         p_ac = None
         print(
-            "  PASS [5/5] smart-pause auto-resume + auto-crop temp hwdec=auto-copy swap/restore "
+            "  PASS [5/6] smart-pause auto-resume + auto-crop temp hwdec=auto-copy swap/restore "
             "(headless VM mode, crop=640x240+0+60)"
         )
     finally:
@@ -691,11 +693,124 @@ def _verify_autocrop_headless_harness(mpv_bin: str, ac_script: str, td: str, let
 
 
 def verify_check_5_smart_pause_and_auto_crop(mpv_bin: str, root: str, td: str, letterbox_media: str):
-    print("[5/5] Verifying smart-pause auto-resume & auto-crop temp hwdec=auto-copy swap on real mpv.exe...")
+    print("[5/6] Verifying smart-pause auto-resume & auto-crop temp hwdec=auto-copy swap on real mpv.exe...")
     _verify_smart_pause_windows(mpv_bin, root)
     ac_script = os.path.join(root, "plugins", "auto-crop", "scripts", "auto_crop.lua")
     if not _try_autocrop_real_gpu(mpv_bin, ac_script, letterbox_media):
         _verify_autocrop_headless_harness(mpv_bin, ac_script, td, letterbox_media)
+
+
+def _find_mpv_instance_record(reg_dir: str, mpv_pid: int):
+    if not os.path.isdir(reg_dir):
+        return None
+    for fn in os.listdir(reg_dir):
+        if not fn.endswith(".json"):
+            continue
+        with (
+            contextlib.suppress(OSError, json.JSONDecodeError),
+            open(os.path.join(reg_dir, fn), encoding="utf-8") as fh,
+        ):
+            rec = json.load(fh)
+            if rec.get("role") == "mpv" and rec.get("mpvPid") == mpv_pid:
+                return rec
+    return None
+
+
+def verify_check_6_plain_mpv_auto_ipc(mpv_bin: str, mpvhub_exe: str, td: str):
+    print(
+        "[6/6] Verifying plain mpv.exe (no --input-ipc-server) auto-creates pipe, "
+        "registers/unregisters cleanly, and respects auto_ipc=no..."
+    )
+    cfg_dir, rt_dir = os.path.join(td, "win_auto_ipc_cfg"), os.path.join(td, "win_auto_ipc_rt")
+    reg_dir = os.path.join(rt_dir, "instances")
+    os.makedirs(rt_dir, exist_ok=True)
+    subprocess.run(
+        [mpvhub_exe, "init", f"--mpv-config-dir={cfg_dir}"],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    env = os.environ.copy()
+    env["MPVHUB_RUNTIME_DIR"] = rt_dir
+    env.pop("MPVHUB_BIN", None)
+
+    p_mpv = None
+    try:
+        p_mpv = subprocess.Popen(
+            [
+                mpv_bin,
+                f"--config-dir={cfg_dir}",
+                "--vo=null",
+                "--ao=null",
+                "--pause=yes",
+                "--keep-open=yes",
+                "av://lavfi:color=c=navy:s=320x180:d=15:r=24",
+            ],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        mpv_pid = p_mpv.pid
+        expected_pipe = f"\\\\.\\pipe\\mpvhub-{mpv_pid}"
+        ipc = WinPipeIpcClient(expected_pipe, timeout=12.0)
+        assert ipc.get_prop("pid") == mpv_pid
+        assert str(ipc.get_prop("input-ipc-server") or "").lower() == expected_pipe.lower()
+
+        rec = wait_until(
+            lambda: _find_mpv_instance_record(reg_dir, mpv_pid),
+            f"auto-registered role=mpv record for pid={mpv_pid}",
+            timeout=10.0,
+        )
+        assert str(rec.get("mpvSocket") or "").lower() == expected_pipe.lower(), (
+            f"Unexpected auto-IPC mpvSocket: {rec!r}"
+        )
+
+        ipc.cmd("quit")
+        p_mpv.wait(timeout=8)
+        p_mpv = None
+        wait_until(
+            lambda: _find_mpv_instance_record(reg_dir, mpv_pid) is None,
+            f"auto-IPC instance record cleanup on quit (pid={mpv_pid})",
+            timeout=8.0,
+        )
+    finally:
+        stop_proc(p_mpv)
+
+    p_optout = None
+    try:
+        p_optout = subprocess.Popen(
+            [
+                mpv_bin,
+                f"--config-dir={cfg_dir}",
+                "--script-opts=mpvhub-auto_ipc=no",
+                "--vo=null",
+                "--ao=null",
+                "--pause=yes",
+                "--keep-open=yes",
+                "av://lavfi:color=c=navy:s=64x64:d=10:r=10",
+            ],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        optout_pid = p_optout.pid
+        optout_pipe = f"\\\\.\\pipe\\mpvhub-{optout_pid}"
+        assert_stays(
+            lambda: (
+                (not pipe_exists(optout_pipe)) and (_find_mpv_instance_record(reg_dir, optout_pid) is None)
+            ),
+            0.6,
+            "auto_ipc=no must not create pipe or register instance",
+        )
+    finally:
+        stop_proc(p_optout)
+
+    print(
+        f"  PASS [6/6] Plain mpv.exe auto-created {expected_pipe!r}, registered/unregistered cleanly, "
+        "and respected auto_ipc=no"
+    )
 
 
 def _resolve_or_build_win_bins(args, root: str, td: str) -> tuple[str, str]:
@@ -735,7 +850,7 @@ def main():
     ap.add_argument(
         "--require-mpv",
         action="store_true",
-        help="Fail instead of skipping checks 3-5 if mpv.exe is not found",
+        help="Fail instead of skipping checks 3-6 if mpv.exe is not found",
     )
     ap.add_argument("--mpv-bin", default="", help="Explicit path to mpv.exe")
     ap.add_argument("--mpvhub-exe", default="", help="Optional prebuilt mpvhub.exe (-tags embed_webui)")
@@ -758,12 +873,12 @@ def main():
         verify_check_2_mpvhub_com_embedded_webui(mpvhub_com)
 
         if not mpv_bin:
-            msg = "SKIP [3/5..5/5]: mpv.exe not found in PATH or standard Windows install locations."
+            msg = "SKIP [3/6..6/6]: mpv.exe not found in PATH or standard Windows install locations."
             if args.require_mpv:
                 raise SystemExit("ERROR: --require-mpv set, but " + msg)
             print(msg)
             print(
-                "WINDOWS SMOKE CHECKS [1/5..2/5] PASSED "
+                "WINDOWS SMOKE CHECKS [1/6..2/6] PASSED "
                 "(real-mpv checks skipped; pass --require-mpv to enforce)."
             )
             return
@@ -788,8 +903,9 @@ def main():
             mpv_bin, mpvhub_exe, mpvhub_com, bookmarks_exe, root, td, sample_media, media_root
         )
         verify_check_5_smart_pause_and_auto_crop(mpv_bin, root, td, letterbox_media)
+        verify_check_6_plain_mpv_auto_ipc(mpv_bin, mpvhub_exe, td)
 
-    print("\nALL 5 WINDOWS SMOKE CHECKS PASSED ON REAL MPV.EXE!")
+    print("\nALL 6 WINDOWS SMOKE CHECKS PASSED ON REAL MPV.EXE!")
 
 
 if __name__ == "__main__":

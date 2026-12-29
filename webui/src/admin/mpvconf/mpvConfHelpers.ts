@@ -74,7 +74,7 @@ export interface PreviewStatus {
 
 export interface MpvConfResp {
   env: { configDir: string; mpvBin: string; mpvFound: boolean; configSource: string };
-  capabilities?: { version: string; optionCount: number };
+  capabilities?: { version: string; versionLine?: string; optionCount: number };
   catalog: EnrichedOption[];
   managedState: { globalOptions: Record<string, string> };
   mpvConfRevision: FileRevision;
@@ -133,6 +133,13 @@ export const GROUPS: { id: string; labelKey: MessageKey }[] = [
   { id: 'cache', labelKey: 'mpvconf.group.cache' },
   { id: 'ui', labelKey: 'mpvconf.group.ui' },
 ];
+
+export function resolveDetectedMpvVersion(version?: string, versionLine?: string): string {
+  const trimmed = (version || '').trim();
+  if (trimmed) return trimmed;
+  const m = /^mpv\s+([A-Za-z0-9._+-]+)/i.exec((versionLine || '').trim());
+  return m?.[1] || '';
+}
 
 export function cleanDraftOptions(raw: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};

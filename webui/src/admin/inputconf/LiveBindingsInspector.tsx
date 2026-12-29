@@ -8,6 +8,7 @@ import type { AttachedWindowInfo, LiveBindingsResp } from './inputConfTypes';
 export interface LiveBindingsInspectorProps {
   attachedWindows?: AttachedWindowInfo[];
   instances: PublicInstance[];
+  query?: string;
 }
 
 interface WindowOption {
@@ -15,7 +16,11 @@ interface WindowOption {
   label: string;
 }
 
-export function LiveBindingsInspector({ attachedWindows, instances }: LiveBindingsInspectorProps) {
+export function LiveBindingsInspector({
+  attachedWindows,
+  instances,
+  query = '',
+}: LiveBindingsInspectorProps) {
   const { t } = useI18n();
   const windowOptions = useMemo<WindowOption[]>(() => {
     const src = attachedWindows && attachedWindows.length > 0 ? attachedWindows : instances;
@@ -33,7 +38,6 @@ export function LiveBindingsInspector({ attachedWindows, instances }: LiveBindin
   const [liveData, setLiveData] = useState<LiveBindingsResp | null>(null);
   const [loading, setLoading] = useState(false);
   const [errMsg, setErrMsg] = useState('');
-  const [filter, setFilter] = useState('');
 
   useEffect(() => {
     if (!selectedId && windowOptions[0]?.id) {
@@ -66,7 +70,7 @@ export function LiveBindingsInspector({ attachedWindows, instances }: LiveBindin
 
   const filteredBindings = useMemo(() => {
     const list = liveData?.bindings || [];
-    const q = filter.trim().toLowerCase();
+    const q = query.trim().toLowerCase();
     if (!q) return list;
     return list.filter((b) => {
       const cmd = (b.cmd ?? b.command ?? '').toLowerCase();
@@ -78,7 +82,7 @@ export function LiveBindingsInspector({ attachedWindows, instances }: LiveBindin
         (b.comment || '').toLowerCase().includes(q)
       );
     });
-  }, [liveData, filter]);
+  }, [liveData, query]);
 
   if (windowOptions.length === 0) {
     return <div class="card small muted">{t('inputconf.liveNoWindows')}</div>;
@@ -121,14 +125,6 @@ export function LiveBindingsInspector({ attachedWindows, instances }: LiveBindin
           {errMsg}
         </div>
       )}
-
-      <input
-        type="search"
-        aria-label={t('inputconf.liveSearchPlaceholder')}
-        placeholder={t('inputconf.liveSearchPlaceholder')}
-        value={filter}
-        onInput={(e) => setFilter((e.target as HTMLInputElement).value)}
-      />
 
       {loading ? (
         <div class="small muted" role="status" aria-live="polite">

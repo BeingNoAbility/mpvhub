@@ -53,6 +53,7 @@ const SEVERITY_ORDER: Record<DoctorFinding['severity'], number> = {
 interface DoctorReport {
   configDir: string;
   mpvVersion?: string;
+  mpvFound?: boolean;
   errorCount: number;
   warningCount: number;
   infoCount: number;
@@ -200,6 +201,8 @@ function DoctorHeaderCard({
   onRefresh: () => void;
 }) {
   const { t } = useI18n();
+  const resolvedVer =
+    report.mpvVersion?.trim() || (report.mpvFound ? t('doctor.detected') : t('doctor.notDetected'));
   return (
     <div class="card row between">
       <div>
@@ -208,7 +211,7 @@ function DoctorHeaderCard({
           {isPro
             ? t('doctor.subtitle', {
                 dir: report.configDir || '(?)',
-                ver: report.mpvVersion || t('doctor.notDetected'),
+                ver: resolvedVer,
               })
             : t('doctor.simpleSubtitle')}
         </div>

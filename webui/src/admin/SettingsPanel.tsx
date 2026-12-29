@@ -4,6 +4,7 @@ import { ToggleSwitch } from '../shared/Controls';
 import { IconCheck, IconPower } from '../shared/Icons';
 import { ThemeSwitcher } from '../shared/theme';
 import { adminGet, adminPost } from './api';
+import { resolveDetectedMpvVersion } from './mpvconf/mpvConfHelpers';
 import {
   resolveConfigSourceKey,
   resolveIdleSec,
@@ -338,7 +339,11 @@ export default function SettingsPanel({
       const resp = await adminPost<SettingsResp>('/api/admin/settings', target);
       hydrateResp(resp);
       setMsg({ kind: 'ok', text: t('settings.savedOk', { path: resp.settingsPath || 'settings.json' }) });
-      onSettingsSaved?.(resp.env, resp.capabilities?.version, resp.bridge, resp.capabilities?.optionCount);
+      const detectedVer = resolveDetectedMpvVersion(
+        resp.capabilities?.version,
+        resp.capabilities?.versionLine,
+      );
+      onSettingsSaved?.(resp.env, detectedVer || undefined, resp.bridge, resp.capabilities?.optionCount);
     } catch (e) {
       setMsg({ kind: 'err', text: (e as Error).message });
     } finally {
@@ -383,16 +388,17 @@ export default function SettingsPanel({
       const res = await adminPost<{
         ok: boolean;
         env: EnvInfo;
-        capabilities?: { version?: string; optionCount?: number };
+        capabilities?: { version?: string; versionLine?: string; optionCount?: number };
         bridge?: unknown;
       }>('/api/admin/env/install-mpv', {});
+      const detectedVer = resolveDetectedMpvVersion(res.capabilities?.version, res.capabilities?.versionLine);
       setData((prev) =>
         prev ? { ...prev, env: res.env, capabilities: res.capabilities, bridge: res.bridge } : prev,
       );
-      onSettingsSaved?.(res.env, res.capabilities?.version, res.bridge, res.capabilities?.optionCount);
+      onSettingsSaved?.(res.env, detectedVer || undefined, res.bridge, res.capabilities?.optionCount);
       setMsg({
         kind: 'ok',
-        text: t('wizard.s0.detectedOk', { ver: res.capabilities?.version || 'mpv', path: res.env.mpvBin }),
+        text: t('wizard.s0.detectedOk', { ver: detectedVer || 'mpv', path: res.env.mpvBin }),
       });
     } catch (e) {
       setMsg({ kind: 'err', text: (e as Error).message });
@@ -455,7 +461,7 @@ export default function SettingsPanel({
 
       <SettingsEnvCard
         env={data?.env}
-        mpvVersion={data?.capabilities?.version}
+        mpvVersion={resolveDetectedMpvVersion(data?.capabilities?.version, data?.capabilities?.versionLine)}
         draft={draft}
         isPro={isPro}
         busy={busy}

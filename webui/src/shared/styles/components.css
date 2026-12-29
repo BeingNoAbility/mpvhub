@@ -264,3 +264,32 @@ button.spoiler.revealed > span {
   text-decoration: underline;
   word-break: break-all;
 }
+
+.compact-ctrl {
+  width: auto;
+  padding: 4px 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.comp-header-row {
+  gap: 4px;
+}
+.comp-header-row .badge {
+  padding: 3px 7px;
+  font-size: 11px;
+  gap: 4px;
+}
+.comp-header-actions {
+  gap: 4px;
+  flex-wrap: nowrap;
+  margin-left: auto;
+  min-width: 0;
+}
+.comp-header-actions .compact-ctrl {
+  padding: 3px 6px;
+  font-size: 11.5px;
+  gap: 4px;
+}
+.comp-header-actions select.compact-ctrl {
+  padding: 3px 4px;
+}

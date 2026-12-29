@@ -151,8 +151,8 @@ var curatedActionCatalog = []CatalogAction{
 		LabelEN: "Right-Click Mouse", LabelZH: "鼠标右键点击",
 		DescEN: "Action when right-clicking the video canvas.", DescZH: "右键点击视频画面时触发的动作。",
 		AltCommands: []CatalogVariant{
-			{Command: "cycle pause", LabelEN: "Play / Pause", LabelZH: "播放 / 暂停"},
 			{Command: "script-binding select/context-menu", LabelEN: "Context Menu (Default)", LabelZH: "内置右键菜单（默认）"},
+			{Command: "cycle pause", LabelEN: "Play / Pause", LabelZH: "播放 / 暂停"},
 			{Command: "ignore", LabelEN: "Disabled (ignore)", LabelZH: "禁用（ignore）"},
 		},
 	},
@@ -230,6 +230,9 @@ func ActionCatalogForOptions(opts map[string]bool) []CatalogAction {
 	hasContextMenu := opts == nil || opts["load-context-menu"]
 	out := make([]CatalogAction, len(curatedActionCatalog))
 	for i, a := range curatedActionCatalog {
+		if hasContextMenu && a.ID == "mbtn-right" {
+			a.Command = "script-binding select/context-menu"
+		}
 		if len(a.AltCommands) > 0 {
 			alts := make([]CatalogVariant, 0, len(a.AltCommands))
 			for _, v := range a.AltCommands {
