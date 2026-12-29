@@ -67,7 +67,7 @@ func TestDryRunInputConfRealMPVCatchesErrorsAndDiffDowngradesPreExisting(t *test
 	var validLines []string
 	validLines = append(validLines,
 		`SPACE cycle pause #! Play/Pause`,
-		`UP {discnav} discnav up`,
+		`UP {customsec} seek 5`,
 		`; show-text semi`,
 		`Ctrl+; show-text ctrl-semi`,
 		`g-T seek 5`,
