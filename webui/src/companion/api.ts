@@ -109,6 +109,7 @@ export function applyCompanionServerDefaults(defaults?: CompanionDefaults | null
 
 let companionCsrf = '';
 let onCompanionUnauth: (() => void) | null = null;
+let inflightCompCsrfRefresh: Promise<boolean> | null = null;
 
 export function setCompanionUnauthorizedHandler(fn: (() => void) | null) {
   onCompanionUnauth = fn;
@@ -116,6 +117,27 @@ export function setCompanionUnauthorizedHandler(fn: (() => void) | null) {
 
 export function clearCompanionCsrf() {
   companionCsrf = '';
+}
+
+async function refreshCompanionCsrf(): Promise<boolean> {
+  if (inflightCompCsrfRefresh) return inflightCompCsrfRefresh;
+  inflightCompCsrfRefresh = (async () => {
+    try {
+      const sess = await fetch('/api/companion/session', { cache: 'no-store' });
+      if (!sess.ok) return false;
+      const data = await sess.json().catch(() => null);
+      if (data && typeof data.csrfToken === 'string' && data.csrfToken) {
+        companionCsrf = data.csrfToken;
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      inflightCompCsrfRefresh = null;
+    }
+  })();
+  return inflightCompCsrfRefresh;
 }
 
 export async function bootstrapCompanionSession(): Promise<
@@ -145,7 +167,7 @@ export async function bootstrapCompanionSession(): Promise<
       return { ok: false, error: err.error };
     }
 
-    const sess = await fetch('/api/companion/session');
+    const sess = await fetch('/api/companion/session', { cache: 'no-store' });
     if (sess.ok) {
       const data = await sess.json();
       companionCsrf = data.csrfToken || '';
@@ -203,16 +225,27 @@ export async function compGet<T>(url: string): Promise<T> {
 }
 
 export async function compPost<T>(url: string, body: unknown): Promise<T> {
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-CSRF-Token': companionCsrf,
-      'X-Mpvhub-Locale': getLocale(),
-    },
-    body: JSON.stringify(body),
-  });
-  const data = await resp.json().catch(() => ({ error: resp.statusText }));
+  const send = async () => {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': companionCsrf,
+        'X-Mpvhub-Locale': getLocale(),
+      },
+      body: JSON.stringify(body),
+    });
+    const data = await resp.json().catch(() => ({ error: resp.statusText }));
+    return { resp, data };
+  };
+
+  let { resp, data } = await send();
+  if (!resp.ok && resp.status === 403 && data?.error === 'invalid_csrf_token') {
+    const refreshed = await refreshCompanionCsrf();
+    if (refreshed) {
+      ({ resp, data } = await send());
+    }
+  }
   if (!resp.ok) {
     if (resp.status === 401 && onCompanionUnauth) {
       companionCsrf = '';

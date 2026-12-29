@@ -244,7 +244,7 @@ func (s *Server) handleAdminExt(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			var schemaObj map[string]any
-			if json.Unmarshal(raw, &schemaObj) == nil {
+			if status == http.StatusOK && json.Unmarshal(raw, &schemaObj) == nil {
 				s.setExtSchemaHasSecrets(svc.InstanceID, pluginID, schemaObjHasSecretField(schemaObj))
 				if ext.ConfigFile != "" {
 					cfgDir := s.resolveConfigDirForWindow(win, &svc)
@@ -480,10 +480,6 @@ func (s *Server) handleAdminExtSave(w http.ResponseWriter, r *http.Request, win 
 // whose resolved canonical extension.configFile matches targetPath.
 // When onlyPluginID is empty, any matching extension sharing that canonical config file reloads.
 func (s *Server) broadcastReloadForConfigPath(ctx context.Context, targetPath, onlyPluginID string) (int, []string) {
-	canonTarget, _ := filepath.EvalSymlinks(targetPath)
-	if canonTarget == "" {
-		canonTarget = filepath.Clean(targetPath)
-	}
 	reloadedCount := 0
 	var reloadErrors []string
 	reloadPayload, _ := json.Marshal(map[string]string{"configPath": targetPath})
@@ -503,11 +499,7 @@ func (s *Server) broadcastReloadForConfigPath(ctx context.Context, targetPath, o
 				if perr != nil {
 					continue
 				}
-				canonInst, _ := filepath.EvalSymlinks(instPath)
-				if canonInst == "" {
-					canonInst = filepath.Clean(instPath)
-				}
-				if canonInst != canonTarget {
+				if !samePath(instPath, targetPath) {
 					continue
 				}
 				st, _, rerr := s.doExtRPC(ctx, b.Service, decl.PluginID, locale, http.MethodPost, "/ext/v1/admin/reload", reloadPayload)
@@ -634,6 +626,9 @@ func (s *Server) resolveConfigDirForWindow(win *runtimehub.WindowGroup, svc *run
 	}
 	if strings.TrimSpace(s.mpvConfigDir) != "" {
 		return strings.TrimSpace(s.mpvConfigDir)
+	}
+	if cfgDir := strings.TrimSpace(s.getSettings().MpvConfigDir); cfgDir != "" {
+		return cfgDir
 	}
 	return mpvenv.Discover("", "").ConfigDir
 }

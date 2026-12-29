@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { adminGet, adminPost } from './api';
 import { DiffView } from './DiffView';
 import { pickLocalizedField, translate, useI18n } from '../i18n';
@@ -414,6 +414,7 @@ export default function StorePanel({
   storeProgress,
   storeVersion,
   instances = [],
+  activeInstance = null,
   lastExtEvent,
   initialConfigPkg,
   onClearInitialConfigPkg,
@@ -423,6 +424,7 @@ export default function StorePanel({
   storeProgress?: StoreProgress | null;
   storeVersion?: number;
   instances?: PublicInstance[];
+  activeInstance?: PublicInstance | null;
   lastExtEvent?: ExtEventSignal | null;
   initialConfigPkg?: { pkgId: string; tab?: 'ext' | 'settings' | 'shortcuts'; seq: number } | null;
   onClearInitialConfigPkg?: () => void;
@@ -462,7 +464,10 @@ export default function StorePanel({
   const [extSessionMode, setExtSessionMode] = useState<'live' | 'offline'>('offline');
   const [ExtPanelComp, setExtPanelComp] = useState<ExtPanelModule['default'] | null>(null);
   const [optDraft, setOptDraft] = useState<Record<string, string>>({});
+  const [optSavedDraft, setOptSavedDraft] = useState<Record<string, string>>({});
   const [optClearSecrets, setOptClearSecrets] = useState<Record<string, boolean>>({});
+  const [optOpenSeq, setOptOpenSeq] = useState(0);
+  const optEditorRef = useRef<HTMLDivElement | null>(null);
   const [newOptKey, setNewOptKey] = useState('');
   const [newOptVal, setNewOptVal] = useState('');
   const [optConflict, setOptConflict] = useState<{
@@ -650,7 +655,15 @@ export default function StorePanel({
   };
 
   const findLiveExtension = (pkgId: string): { instanceId: string; ext: ExtensionDecl } | null => {
+    if (activeInstance) {
+      for (const e of activeInstance.extensions || []) {
+        if (e.pluginId === pkgId && e.capabilities?.adminSchema) {
+          return { instanceId: activeInstance.instanceId, ext: e };
+        }
+      }
+    }
     for (const inst of instances) {
+      if (activeInstance && inst.instanceId === activeInstance.instanceId) continue;
       for (const e of inst.extensions || []) {
         if (e.pluginId === pkgId && e.capabilities?.adminSchema) {
           return { instanceId: inst.instanceId, ext: e };
@@ -667,6 +680,7 @@ export default function StorePanel({
       draft[f.key] = f.type === 'secret' ? '' : (f.value ?? f.default ?? '');
     }
     setOptDraft(draft);
+    setOptSavedDraft({ ...draft });
     setOptClearSecrets({});
     setOptConflict(null);
   };
@@ -687,6 +701,7 @@ export default function StorePanel({
     setErrMsg('');
     setOptConflict(null);
     setKbPreviewDiff(null);
+    setRecordingCmd(null);
     setExtSessionMode(findLiveExtension(pkgId) ? 'live' : 'offline');
     const lp = lockedMap[pkgId];
     const hasExt = Boolean(lp?.extension);
@@ -694,15 +709,31 @@ export default function StorePanel({
       void import('./ExtPanel').then((mod) => setExtPanelComp(() => mod.default));
     }
     try {
+      let scriptOptsErr = '';
       const [form, kb] = await Promise.all([
         adminGet<ScriptOptsForm>(
           `/api/admin/store/script-opts?packageId=${encodeURIComponent(pkgId)}&tap=${encodeURIComponent(tapId)}`,
-        ),
+        ).catch((e) => {
+          scriptOptsErr = (e as Error).message || t('store.optLoadErr');
+          return null;
+        }),
         adminGet<KeybindingsResponse>(
           `/api/admin/store/keybindings?packageId=${encodeURIComponent(pkgId)}`,
         ).catch(() => null),
       ]);
-      hydrateOptForm(form);
+      const hasKbTab = (kb?.bindings || []).length > 0;
+      if (!form && !hasExt && !hasKbTab) {
+        setErrMsg(scriptOptsErr || t('store.optLoadErr'));
+        return;
+      }
+      const effectiveForm: ScriptOptsForm = form || {
+        packageId: pkgId,
+        scriptOptsName: lp?.scriptOptsName || '',
+        confPath: '',
+        fileRevision: { path: '', exists: false, mtimeUnixMilli: 0, sha256: '' },
+        fields: [],
+      };
+      hydrateOptForm(effectiveForm);
       if (kb) {
         hydrateKeybindings(kb);
       } else {
@@ -711,11 +742,10 @@ export default function StorePanel({
       }
       const isSameExtConf = Boolean(
         lp?.extension?.configFile
-        && form.scriptOptsName
-        && lp.extension.configFile === `script-opts/${form.scriptOptsName}.conf`,
+        && effectiveForm.scriptOptsName
+        && lp.extension.configFile === `script-opts/${effectiveForm.scriptOptsName}.conf`,
       );
-      const allowScriptOptsTab = (form.fields || []).length > 0 && (!hasExt || isPro || !isSameExtConf);
-      const hasKbTab = (kb?.bindings || []).length > 0;
+      const allowScriptOptsTab = (effectiveForm.fields || []).length > 0 && (!hasExt || isPro || !isSameExtConf);
       if (preferredTab) {
         if (preferredTab === 'settings' && !allowScriptOptsTab) {
           setOptTab(hasKbTab ? 'shortcuts' : (hasExt ? 'ext' : 'settings'));
@@ -730,12 +760,28 @@ export default function StorePanel({
         setOptTab('settings');
       }
       setSubTab('installed');
+      setOptOpenSeq((n) => n + 1);
     } catch (e) {
       setErrMsg((e as Error).message || t('store.optLoadErr'));
     } finally {
       setBusy(false);
     }
   };
+
+  // Auto-scroll and focus the plugin configuration editor when opened
+  useEffect(() => {
+    if (!optForm || optOpenSeq === 0) return;
+    const raf = window.requestAnimationFrame(() => {
+      optEditorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      optEditorRef.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [optForm?.packageId, optOpenSeq]);
+
+  // Clear shortcut recording on tab switch or editor close/switch
+  useEffect(() => {
+    setRecordingCmd(null);
+  }, [optTab, subTab, optForm?.packageId]);
 
   // Keep extSessionMode accurate when mpv exits so subsequent offline edits are NEVER wiped if mpv restarts.
   useEffect(() => {
@@ -745,7 +791,7 @@ export default function StorePanel({
     if (!findLiveExtension(optForm.packageId)) {
       setExtSessionMode('offline');
     }
-  }, [optForm?.packageId, extSessionMode, instances]);
+  }, [optForm?.packageId, extSessionMode, instances, activeInstance?.instanceId]);
 
   // Guard against landing on a hidden same-.conf settings tab (e.g. toggling Pro -> Simple mode).
   useEffect(() => {
@@ -787,8 +833,13 @@ export default function StorePanel({
       setKbPreviewDiff(null);
       setRecordingCmd(null);
     };
+    const onBlur = () => setRecordingCmd(null);
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('blur', onBlur);
+    };
   }, [recordingCmd]);
 
   const submitKeybindings = async (dryRun: boolean, resetAll = false) => {
@@ -830,18 +881,35 @@ export default function StorePanel({
 
   const saveScriptOpts = async (overrideRev?: FileRevision) => {
     if (!optForm) return;
+    const clearList = Object.entries(optClearSecrets)
+      .filter(([, on]) => on)
+      .map(([k]) => k);
+    const secretKeys = new Set(
+      (optForm.fields || []).filter((f) => f.type === 'secret').map((f) => f.key),
+    );
+    const changedUpdates: Record<string, string> = {};
+    for (const [k, v] of Object.entries(optDraft)) {
+      if (secretKeys.has(k)) {
+        if (v.trim() !== '') changedUpdates[k] = v;
+        continue;
+      }
+      if (!Object.prototype.hasOwnProperty.call(optSavedDraft, k) || optSavedDraft[k] !== v) {
+        changedUpdates[k] = v;
+      }
+    }
+    if (Object.keys(changedUpdates).length === 0 && clearList.length === 0 && !overrideRev) {
+      setOkMsg(t('common.noChanges'));
+      return;
+    }
     setBusy(true);
     setErrMsg('');
     setOkMsg('');
     try {
-      const clearList = Object.entries(optClearSecrets)
-        .filter(([, on]) => on)
-        .map(([k]) => k);
       const next = await adminPost<ScriptOptsForm>('/api/admin/store/script-opts', {
         packageId: optForm.packageId,
         tapId,
         scriptOptsName: optForm.scriptOptsName,
-        updates: optDraft,
+        updates: changedUpdates,
         clearSecrets: clearList.length > 0 ? clearList : undefined,
         expectedRevision: overrideRev || optForm.fileRevision,
       });
@@ -1184,7 +1252,7 @@ export default function StorePanel({
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   class="small"
-                                  style={{ color: 'var(--accent)', textDecoration: 'none' }}
+                                  style={{ color: 'var(--accent-soft)', textDecoration: 'none' }}
                                 >
                                   {t('store.viewUpstream')} ↗
                                 </a>
@@ -1562,7 +1630,7 @@ export default function StorePanel({
             const activeExtDecl = (useLiveMode ? liveExt?.ext : null) || syntheticOfflineExt;
 
             return (
-            <div class="card stack">
+            <div ref={optEditorRef} tabIndex={-1} class="card stack" style={{ outline: 'none' }}>
               <div class="row between" style={{ flexWrap: 'wrap', gap: '8px' }}>
                 <div>
                   <h3 style={{ margin: 0 }}>
@@ -1623,6 +1691,7 @@ export default function StorePanel({
                     mode={useLiveMode && liveExt ? 'live' : 'offline'}
                     embedded
                     liveAvailable={Boolean(liveExt)}
+                    hasRunningWindows={instances.length > 0}
                     extEvent={lastExtEvent}
                     onSwitchToLive={() => setExtSessionMode('live')}
                     onOpenBridgeSettings={

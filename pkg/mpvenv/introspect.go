@@ -2,6 +2,7 @@ package mpvenv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -76,7 +77,7 @@ var (
 	reSemver      = regexp.MustCompile(`mpv\s+v?([0-9]+\.[0-9]+(?:\.[0-9]+)?[^\s]*)`)
 	reLogError    = regexp.MustCompile(`(?i)(Error parsing option|setting option .* failed|Error in |missing closing|unparsable|Failed to open|Option .* was removed|File not found|Cannot open file|unknown profile)`)
 	reLogWarning  = regexp.MustCompile(`(?i)(Warning:.*deprecated|is deprecated|was deprecated)`)
-	reFileLineRef  = regexp.MustCompile(`([^/\s:]+\.conf):(\d+)`)
+	reFileLineRef  = regexp.MustCompile(`([^/\\\s:]+\.conf):(\d+)`)
 	reDryRunTmp    = regexp.MustCompile(`mpvhub-dryrun-[^/\\\s:]+`)
 	reLogTimestamp = regexp.MustCompile(`^\[\s*\d+\.\d+\]`)
 )
@@ -217,11 +218,17 @@ func ParseHwdecHelp(raw string) []string {
 	return out
 }
 
-func runQuickCmd(ctx context.Context, bin string, args ...string) string {
+func runQuickCmd(ctx context.Context, bin string, args ...string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, _ := BuildMpvCommand(cctx, bin, nil, args...).CombinedOutput()
-	return string(out)
+	out, err := BuildMpvCommand(cctx, bin, nil, args...).CombinedOutput()
+	if cctx.Err() != nil {
+		return string(out), cctx.Err()
+	}
+	return string(out), err
 }
 
 // ParseVersionOutput extracts the mpv version line, normalized semver/git tag (with optional
@@ -260,6 +267,12 @@ func ParseVersionOutput(raw string) (versionLine, version, libplacebo, ffmpeg st
 
 // Introspect queries the local mpv binary (native or Flatpak) and caches results by binary identity.
 func Introspect(ctx context.Context, mpvBin string) (*Capabilities, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(mpvBin) == "" {
 		var ok bool
 		mpvBin, ok = DiscoverBinary("")
@@ -285,10 +298,26 @@ func Introspect(ctx context.Context, mpvBin string) (*Capabilities, error) {
 	}
 	capCacheMu.Unlock()
 
-	verOut := runQuickCmd(ctx, mpvBin, "--version")
-	listOut := runQuickCmd(ctx, mpvBin, "--list-options")
-	voOut := runQuickCmd(ctx, mpvBin, "--vo=help")
-	hwOut := runQuickCmd(ctx, mpvBin, "--hwdec=help")
+	verOut, verErr := runQuickCmd(ctx, mpvBin, "--version")
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	listOut, listErr := runQuickCmd(ctx, mpvBin, "--list-options")
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	voOut, voErr := runQuickCmd(ctx, mpvBin, "--vo=help")
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	hwOut, hwErr := runQuickCmd(ctx, mpvBin, "--hwdec=help")
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	if verErr != nil && listErr != nil && voErr != nil && hwErr != nil {
+		return nil, fmt.Errorf("mpv introspection failed: %w", verErr)
+	}
 
 	caps := &Capabilities{
 		MpvBin:   mpvBin,
@@ -301,9 +330,21 @@ func Introspect(ctx context.Context, mpvBin string) (*Capabilities, error) {
 
 	caps.VersionLine, caps.Version, caps.Libplacebo, caps.FFmpeg = ParseVersionOutput(verOut)
 
-	capCacheMu.Lock()
-	capCache[key] = caps
-	capCacheMu.Unlock()
+	anyTimeout := errors.Is(verErr, context.DeadlineExceeded) ||
+		errors.Is(listErr, context.DeadlineExceeded) ||
+		errors.Is(voErr, context.DeadlineExceeded) ||
+		errors.Is(hwErr, context.DeadlineExceeded)
+	hasUsefulData := caps.OptionCount > 0 || caps.Version != "" || len(caps.VOs) > 0 || len(caps.Hwdecs) > 0
+	if !hasUsefulData {
+		return nil, fmt.Errorf("mpv introspection returned empty capabilities")
+	}
+
+	// Never poison capCache with canceled, timed-out, or empty probe snapshots.
+	if ctx.Err() == nil && !anyTimeout && (caps.OptionCount > 0 || caps.Version != "") {
+		capCacheMu.Lock()
+		capCache[key] = caps
+		capCacheMu.Unlock()
+	}
 	return caps, nil
 }
 

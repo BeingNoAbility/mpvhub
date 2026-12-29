@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
 	"github.com/BeingNoAbility/mpvhub/pkg/registry"
 )
 
@@ -135,7 +135,7 @@ srv.serve_forever()
 `
 
 func TestOfflineExtLifecycleSecurityAndZeroInstancePollution(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil {
+	if _, _, ok := mpvenv.DiscoverPython3(); !ok {
 		t.Skip("python3 not available in test environment")
 	}
 	rtDir := t.TempDir()
@@ -335,7 +335,7 @@ func TestOfflineExtLifecycleSecurityAndZeroInstancePollution(t *testing.T) {
 }
 
 func TestOfflineExtInflightStopCancelRace(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil {
+	if _, _, ok := mpvenv.DiscoverPython3(); !ok {
 		t.Skip("python3 not available in test environment")
 	}
 	rtDir := t.TempDir()

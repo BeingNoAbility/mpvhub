@@ -76,6 +76,7 @@ func (s *Server) buildCompanionMux() http.Handler {
 			writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
+		s.pruneSessionShaders(wins)
 		pub := make([]runtimehub.CompanionPublicInstance, 0, len(wins))
 		for _, win := range wins {
 			pub = append(pub, win.ToCompanionPublic())
@@ -335,6 +336,29 @@ func (s *Server) effectiveCompanionShaderStore(windowID, configDir string) regis
 	return base
 }
 
+func (s *Server) pruneSessionShaders(liveWins []runtimehub.WindowGroup) {
+	s.sessionShadersMu.Lock()
+	defer s.sessionShadersMu.Unlock()
+	if len(s.sessionShaders) == 0 {
+		return
+	}
+	live := make(map[string]bool, len(liveWins))
+	for _, w := range liveWins {
+		live[w.WindowID] = true
+	}
+	for winID := range s.sessionShaders {
+		if !live[winID] {
+			delete(s.sessionShaders, winID)
+		}
+	}
+}
+
+func (s *Server) deleteSessionShadersForWindow(windowID string) {
+	s.sessionShadersMu.Lock()
+	delete(s.sessionShaders, windowID)
+	s.sessionShadersMu.Unlock()
+}
+
 func (s *Server) handleCompanionInstance(w http.ResponseWriter, r *http.Request) {
 	trimmed := strings.TrimPrefix(r.URL.Path, "/api/companion/instances/")
 	parts := strings.SplitN(trimmed, "/", 2)
@@ -388,6 +412,7 @@ func (s *Server) handleCompanionInstance(w http.ResponseWriter, r *http.Request)
 		case sub == "shaders" && r.Method == http.MethodGet:
 			win, err := s.rtIndex.FindWindow(r.Context(), windowID)
 			if err != nil {
+				s.deleteSessionShadersForWindow(windowID)
 				writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "instance_offline"})
 				return
 			}
@@ -402,6 +427,7 @@ func (s *Server) handleCompanionInstance(w http.ResponseWriter, r *http.Request)
 		case sub == "shaders" && r.Method == http.MethodPost:
 			win, err := s.rtIndex.FindWindow(r.Context(), windowID)
 			if err != nil {
+				s.deleteSessionShadersForWindow(windowID)
 				writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "instance_offline"})
 				return
 			}
@@ -426,6 +452,18 @@ func (s *Server) handleCompanionInstance(w http.ResponseWriter, r *http.Request)
 				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_shader_preset"})
 				return
 			}
+
+			sp := s.effectiveCompanionShaderStore(win.WindowID, cfgDir)
+			if sp.Active == nil {
+				sp.Active = make(map[string]string)
+			}
+			sp.Active[pkgID] = presetID
+			videoH, appliedPaths, perr := pushShadersToMpvWindow(r.Context(), win.MpvSocket, lf, sp)
+			if perr != nil {
+				writeJSONResp(w, http.StatusBadGateway, map[string]string{"error": perr.Error()})
+				return
+			}
+
 			s.sessionShadersMu.Lock()
 			if s.sessionShaders == nil {
 				s.sessionShaders = make(map[string]map[string]string)
@@ -436,12 +474,6 @@ func (s *Server) handleCompanionInstance(w http.ResponseWriter, r *http.Request)
 			s.sessionShaders[win.WindowID][pkgID] = presetID
 			s.sessionShadersMu.Unlock()
 
-			sp := s.effectiveCompanionShaderStore(win.WindowID, cfgDir)
-			videoH, appliedPaths, perr := pushShadersToMpvWindow(r.Context(), win.MpvSocket, lf, sp)
-			if perr != nil {
-				writeJSONResp(w, http.StatusBadGateway, map[string]string{"error": perr.Error()})
-				return
-			}
 			writeJSONResp(w, http.StatusOK, map[string]any{
 				"ok":          true,
 				"windowId":    win.WindowID,

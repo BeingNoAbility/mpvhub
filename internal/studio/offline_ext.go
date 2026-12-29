@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -16,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
 	"github.com/BeingNoAbility/mpvhub/pkg/procguard"
 	"github.com/BeingNoAbility/mpvhub/pkg/registry"
 	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
@@ -646,51 +646,17 @@ func verifyOfflineAdminEntry(pkgID, canonCfgDir string) (verifiedAdminTarget, er
 	}, nil
 }
 
-// discoverPythonCommand locates a genuine Python 3 interpreter, skipping Windows Microsoft Store
-// App Execution Alias stubs under \Microsoft\WindowsApps\.
-func discoverPythonCommand(ctx context.Context) (string, []string, error) {
-	type cand struct {
-		bin  string
-		args []string
-	}
-	var cands []cand
-	if envBin := strings.TrimSpace(os.Getenv("MPVHUB_PYTHON_BIN")); envBin != "" {
-		cands = append(cands, cand{bin: envBin})
-	}
-	if runtime.GOOS == "windows" {
-		cands = append(cands,
-			cand{bin: "py", args: []string{"-3"}},
-			cand{bin: "python"},
-			cand{bin: "python3"},
-		)
-	} else {
-		cands = append(cands,
-			cand{bin: "python3"},
-			cand{bin: "python"},
-		)
-	}
-	for _, c := range cands {
-		resolved, err := exec.LookPath(c.bin)
+func readReadyFileSafe(path string) ([]byte, error) {
+	if runtime.GOOS != "windows" {
+		st, err := os.Lstat(path)
 		if err != nil {
-			continue
+			return nil, err
 		}
-		if runtime.GOOS == "windows" {
-			low := strings.ToLower(filepath.Clean(resolved))
-			if strings.Contains(low, `\microsoft\windowsapps\`) {
-				continue
-			}
-		}
-		pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		checkArgs := append(append([]string(nil), c.args...), "--version")
-		cmd := exec.CommandContext(pctx, resolved, checkArgs...)
-		procguard.Prepare(cmd)
-		out, cerr := cmd.CombinedOutput()
-		cancel()
-		if cerr == nil && strings.Contains(strings.ToLower(string(out)), "python 3.") {
-			return resolved, c.args, nil
+		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+			return nil, fmt.Errorf("ready file %q is not a regular non-symlink file", path)
 		}
 	}
-	return "", nil, errors.New("python3 not found")
+	return os.ReadFile(path)
 }
 
 func (m *offlineExtManager) launchEntry(ctx context.Context, pkgID, canonCfgDir string, target verifiedAdminTarget) (*offlineExtEntry, error) {
@@ -706,8 +672,8 @@ func (m *offlineExtManager) launchEntry(ctx context.Context, pkgID, canonCfgDir 
 	var bin string
 	var args []string
 	if target.kind == "python" {
-		pyBin, pyPrefix, perr := discoverPythonCommand(ctx)
-		if perr != nil {
+		pyBin, pyPrefix, ok := mpvenv.DiscoverPython3Context(ctx)
+		if !ok {
 			return nil, &offlineExtError{
 				Status:  http.StatusServiceUnavailable,
 				Code:    "missing_runtime",
@@ -727,12 +693,10 @@ func (m *offlineExtManager) launchEntry(ctx context.Context, pkgID, canonCfgDir 
 	rpcSecret := runtimehub.NewID(32)
 	startedAt := time.Now().UnixMilli()
 
+	// Do NOT pre-create empty readyPath: on Windows, polling os.ReadFile against an existing
+	// empty file opens it without FILE_SHARE_DELETE and triggers ERROR_ACCESS_DENIED during
+	// the child's atomic os.replace(tmp, readyPath).
 	readyPath := filepath.Join(rtDir, "offline-ready-"+instanceID+".json")
-	rf, err := os.OpenFile(readyPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return nil, &offlineExtError{Status: http.StatusInternalServerError, Code: "ready_file_failed", Message: "failed to create ready handshake file", Detail: err.Error()}
-	}
-	_ = rf.Close()
 
 	cmd := exec.Command(bin, args...)
 	stdinR, stdinW, pipeErr := os.Pipe()
@@ -808,7 +772,7 @@ func (m *offlineExtManager) launchEntry(ctx context.Context, pkgID, canonCfgDir 
 	deadline := time.Now().Add(readyTimeout)
 	var ready offlineReadyPayload
 	for {
-		if raw, rerr := os.ReadFile(readyPath); rerr == nil && len(strings.TrimSpace(string(raw))) > 0 {
+		if raw, rerr := readReadyFileSafe(readyPath); rerr == nil && len(strings.TrimSpace(string(raw))) > 0 {
 			var parsed offlineReadyPayload
 			if jerr := json.Unmarshal(raw, &parsed); jerr == nil && parsed.RPCNetwork != "" && parsed.RPCAddr != "" {
 				ready = parsed

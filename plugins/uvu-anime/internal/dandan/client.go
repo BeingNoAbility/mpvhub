@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/config"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/security"
 )
@@ -152,6 +153,7 @@ type Client struct {
 
 	diskMu   sync.Mutex
 	bgmMu    sync.Mutex
+	nowFunc  func() time.Time
 	bgmCache map[int64]cachedBangumiAnime
 	bgmOrder []int64
 }
@@ -275,6 +277,7 @@ func NewClient(cfg config.Config) *Client {
 		diskCacheDir:      diskDir,
 		diskCacheEnabled:  cfg.DanmakuDiskCacheEnabled && diskDir != "",
 		httpClient:        config.BuildHTTPClient(timeout, cfg.NetworkProxyURL),
+		nowFunc:           time.Now,
 		bgmCache:          make(map[int64]cachedBangumiAnime),
 	}
 	cli.chConvert.Store(int32(chConvert))
@@ -290,6 +293,23 @@ func (c *Client) SetChConvert(mode int) {
 		mode = 1
 	}
 	c.chConvert.Store(int32(mode))
+}
+
+func (c *Client) SetNowFuncForTest(fn func() time.Time) {
+	c.bgmMu.Lock()
+	defer c.bgmMu.Unlock()
+	if fn == nil {
+		c.nowFunc = time.Now
+	} else {
+		c.nowFunc = fn
+	}
+}
+
+func (c *Client) now() time.Time {
+	if c.nowFunc != nil {
+		return c.nowFunc()
+	}
+	return time.Now()
 }
 
 // CacheStats returns the number of cached episode danmaku files on disk and whether disk caching is enabled.
@@ -333,7 +353,7 @@ func (c *Client) ClearCache() {
 			continue
 		}
 		name := de.Name()
-		if strings.HasSuffix(name, ".json") || strings.HasSuffix(name, ".tmp") {
+		if strings.HasSuffix(name, ".json") || strings.HasSuffix(name, ".tmp") || strings.Contains(name, ".json.tmp.") {
 			_ = os.Remove(filepath.Join(c.diskCacheDir, name))
 		}
 	}
@@ -609,6 +629,8 @@ func (c *Client) loadDiskCache(episodeID int64, withRelated bool) ([]CommentEntr
 	if !c.diskCacheEnabled || c.diskCacheDir == "" || episodeID <= 0 {
 		return nil, false
 	}
+	c.diskMu.Lock()
+	defer c.diskMu.Unlock()
 	p := c.diskCachePath(episodeID, withRelated)
 	raw, err := os.ReadFile(p)
 	if err != nil {
@@ -642,16 +664,13 @@ func (c *Client) saveDiskCache(episodeID int64, withRelated bool, entries []Comm
 		return
 	}
 	dst := c.diskCachePath(episodeID, withRelated)
-	tmp := dst + ".tmp"
+	tmp := dst + ".tmp." + runtimehub.NewID(4)
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return
 	}
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Remove(dst)
-		if rerr := os.Rename(tmp, dst); rerr != nil {
-			_ = os.WriteFile(dst, data, 0o600)
-			_ = os.Remove(tmp)
-		}
+	if err := runtimehub.AtomicReplaceFile(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return
 	}
 	c.trimDiskCacheLocked()
 }
@@ -752,16 +771,34 @@ func (c *Client) SearchAnime(ctx context.Context, keyword string) ([]AnimeSummar
 	return resp.Animes, nil
 }
 
+func (c *Client) removeFromBgmOrderLocked(animeID int64) {
+	if len(c.bgmOrder) == 0 {
+		return
+	}
+	n := 0
+	for _, id := range c.bgmOrder {
+		if id != animeID {
+			c.bgmOrder[n] = id
+			n++
+		}
+	}
+	c.bgmOrder = c.bgmOrder[:n]
+}
+
 func (c *Client) Bangumi(ctx context.Context, animeID int64) (*BangumiAnime, error) {
-	now := time.Now()
 	c.bgmMu.Lock()
+	now := c.now()
 	if c.bgmCache != nil {
 		if entry, ok := c.bgmCache[animeID]; ok {
 			if now.Before(entry.expiresAt) {
+				// Promote to most-recently-used position so hot anime entries are not evicted prematurely.
+				c.removeFromBgmOrderLocked(animeID)
+				c.bgmOrder = append(c.bgmOrder, animeID)
 				c.bgmMu.Unlock()
 				return entry.anime, nil
 			}
 			delete(c.bgmCache, animeID)
+			c.removeFromBgmOrderLocked(animeID)
 		}
 	}
 	c.bgmMu.Unlock()
@@ -779,17 +816,17 @@ func (c *Client) Bangumi(ctx context.Context, animeID int64) (*BangumiAnime, err
 		if c.bgmCache == nil {
 			c.bgmCache = make(map[int64]cachedBangumiAnime)
 		}
-		if _, exists := c.bgmCache[animeID]; !exists {
-			if len(c.bgmOrder) >= 64 {
-				evict := c.bgmOrder[0]
-				c.bgmOrder = c.bgmOrder[1:]
-				delete(c.bgmCache, evict)
-			}
-			c.bgmOrder = append(c.bgmOrder, animeID)
+		// Always strip any existing/duplicate key before inserting at the tail.
+		c.removeFromBgmOrderLocked(animeID)
+		for len(c.bgmOrder) >= 64 {
+			evict := c.bgmOrder[0]
+			c.bgmOrder = c.bgmOrder[1:]
+			delete(c.bgmCache, evict)
 		}
+		c.bgmOrder = append(c.bgmOrder, animeID)
 		c.bgmCache[animeID] = cachedBangumiAnime{
 			anime:     resp.Bangumi,
-			expiresAt: time.Now().Add(10 * time.Minute),
+			expiresAt: c.now().Add(10 * time.Minute),
 		}
 		c.bgmMu.Unlock()
 	}

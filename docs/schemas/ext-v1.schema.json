@@ -344,11 +344,14 @@
     },
     "adminReloadResponse": {
       "type": "object",
+      "description": "Response for POST /ext/v1/admin/reload. Optional revision and state may be included; state MUST contain zero secrets.",
       "additionalProperties": false,
       "required": ["ok"],
       "properties": {
         "ok": { "type": "boolean" },
-        "message": { "type": "string" }
+        "message": { "type": "string" },
+        "revision": { "type": "integer", "minimum": 0 },
+        "state": { "type": "object" }
       }
     },
     "adminActionRequest": {

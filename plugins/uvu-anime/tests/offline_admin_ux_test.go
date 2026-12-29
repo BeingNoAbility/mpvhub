@@ -592,7 +592,7 @@ func TestReloadCredentialsAutoRetriesUnmatchedActiveVideoAndBrowseEmptyStateSche
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
-	sockPath := filepath.Join(sockDir, "m.sock")
+	sockPath := mockMpvSocketAddr(t, sockDir, "m.sock")
 	mpvMock := newMockMpvServer(t, sockPath, videoPath)
 
 	ctx, cancel := context.WithCancel(context.Background())

@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"os"
 	"os/user"
+	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -15,9 +17,8 @@ import (
 const errorAlreadyExists = syscall.Errno(183)
 
 var (
-	kernel32          = syscall.NewLazyDLL("kernel32.dll")
-	procCreateMutexW  = kernel32.NewProc("CreateMutexW")
-	procReleaseMutex  = kernel32.NewProc("ReleaseMutex")
+	kernel32         = syscall.NewLazyDLL("kernel32.dll")
+	procCreateMutexW = kernel32.NewProc("CreateMutexW")
 )
 
 type Lock struct {
@@ -32,17 +33,20 @@ func mutexNameForDir(runtimeDir string) string {
 	if u, err := user.Current(); err == nil && u.Username != "" {
 		who = u.Username
 	}
-	sum := sha256.Sum256([]byte(who + "|" + runtimeDir))
+	normDir := strings.ToLower(filepath.Clean(runtimeDir))
+	sum := sha256.Sum256([]byte(who + "|" + normDir))
 	return "Local\\mpvhub-studio-" + hex.EncodeToString(sum[:8])
 }
 
-// TryAcquire acquires a Windows Named Mutex scoped to the current user and runtime directory.
+// TryAcquire acquires a Windows Named Mutex scoped to the current user and normalized runtime directory.
+// Passing bInitialOwner=0 uses kernel object existence (ERROR_ALREADY_EXISTS) rather than thread ownership,
+// avoiding cross-thread ReleaseMutex ERROR_NOT_OWNER failures in Go's M:N scheduler.
 func TryAcquire(runtimeDir string) (*Lock, bool, error) {
 	namePtr, err := syscall.UTF16PtrFromString(mutexNameForDir(runtimeDir))
 	if err != nil {
 		return nil, false, err
 	}
-	r1, _, callErr := procCreateMutexW.Call(0, 1, uintptr(unsafe.Pointer(namePtr)))
+	r1, _, callErr := procCreateMutexW.Call(0, 0, uintptr(unsafe.Pointer(namePtr)))
 	if r1 == 0 {
 		return nil, false, callErr
 	}
@@ -54,7 +58,7 @@ func TryAcquire(runtimeDir string) (*Lock, bool, error) {
 	return &Lock{runtimeDir: runtimeDir, handle: h}, true, nil
 }
 
-// Release deletes studio.json before releasing and closing the Windows mutex.
+// Release deletes studio.json before closing the Windows mutex handle.
 func (l *Lock) Release() {
 	if l == nil {
 		return
@@ -65,7 +69,6 @@ func (l *Lock) Release() {
 		return
 	}
 	_ = os.Remove(descriptorPath(l.runtimeDir))
-	_, _, _ = procReleaseMutex.Call(uintptr(l.handle))
 	_ = syscall.CloseHandle(l.handle)
 	l.handle = 0
 }

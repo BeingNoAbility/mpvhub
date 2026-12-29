@@ -12,12 +12,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvipc"
 	"github.com/BeingNoAbility/mpvhub/pkg/watchdog"
 )
 
@@ -359,11 +361,23 @@ func instanceFilePath(runtimeDir, instanceID string) string {
 	return filepath.Join(runtimeDir, "instances", instanceID+".json")
 }
 
+func normalizeSocketForOS(sock string) string {
+	s := strings.TrimSpace(sock)
+	if s == "" {
+		return ""
+	}
+	if runtime.GOOS == "windows" {
+		return mpvipc.NormalizeWindowsPipeName(s)
+	}
+	return s
+}
+
 // Register atomically writes the transport-only instance record with 0600 permissions inside runtimeDir/instances/.
 func Register(runtimeDir string, rec InstanceRecord) (string, error) {
 	if rec.InstanceID == "" || strings.ContainsAny(rec.InstanceID, `/\.`) {
 		return "", fmt.Errorf("runtimehub: invalid instanceId %q", rec.InstanceID)
 	}
+	rec.MpvSocket = normalizeSocketForOS(rec.MpvSocket)
 	switch rec.Role {
 	case "mpv":
 		if rec.MpvPID <= 0 || strings.TrimSpace(rec.MpvSocket) == "" {
@@ -555,7 +569,7 @@ func aggregateWindows(items []liveEntry) []WindowGroup {
 			wg = &WindowGroup{
 				WindowID:      winID,
 				MpvPID:        rec.MpvPID,
-				MpvSocket:     strings.TrimSpace(rec.MpvSocket),
+				MpvSocket:     normalizeSocketForOS(rec.MpvSocket),
 				MpvConfigDir:  strings.TrimSpace(rec.MpvConfigDir),
 				MediaTitle:    strings.TrimSpace(rec.MediaTitle),
 				SanitizedPath: strings.TrimSpace(rec.SanitizedPath),
@@ -564,8 +578,8 @@ func aggregateWindows(items []liveEntry) []WindowGroup {
 			byKey[winID] = wg
 			order = append(order, winID)
 		} else {
-			if wg.MpvSocket == "" && strings.TrimSpace(rec.MpvSocket) != "" {
-				wg.MpvSocket = strings.TrimSpace(rec.MpvSocket)
+			if wg.MpvSocket == "" && normalizeSocketForOS(rec.MpvSocket) != "" {
+				wg.MpvSocket = normalizeSocketForOS(rec.MpvSocket)
 			}
 			if wg.MpvConfigDir == "" && strings.TrimSpace(rec.MpvConfigDir) != "" {
 				wg.MpvConfigDir = strings.TrimSpace(rec.MpvConfigDir)

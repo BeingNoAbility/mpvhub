@@ -7,7 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -105,8 +105,9 @@ func TestDanmakuASSAndOSDFrameBottomAvoidance(t *testing.T) {
 	if f1.Data == f2.Data {
 		t.Fatal("expected scroll x position to advance between t=2s and t=3s")
 	}
-	if !strings.Contains(f1.Data, `\pos(`) || !strings.Contains(f1.Data, `\1c&H0088FF&`) || !strings.Contains(f1.Data, `\fnsans-serif`) {
-		t.Fatalf("missing inline ASS tags or unified font in osd frame: %s", f1.Data)
+	wantFontTag := `\fn` + config.DefaultFontNameForOS()
+	if !strings.Contains(f1.Data, `\pos(`) || !strings.Contains(f1.Data, `\1c&H0088FF&`) || !strings.Contains(f1.Data, wantFontTag) {
+		t.Fatalf("missing inline ASS tags or unified font (%s) in osd frame: %s", wantFontTag, f1.Data)
 	}
 }
 
@@ -168,7 +169,7 @@ func TestWatchdogExitsWhenParentPIDDead(t *testing.T) {
 // mockMpvServer emulates vanilla mpv JSON IPC for end-to-end Engine verification.
 type mockMpvServer struct {
 	mu               sync.Mutex
-	conn             net.Conn
+	conn             io.ReadWriteCloser
 	props            map[string]any
 	commands         []string
 	setPropHistory   []string
@@ -181,11 +182,7 @@ type mockMpvServer struct {
 
 func newMockMpvServer(t *testing.T, sockPath, videoPath string) *mockMpvServer {
 	t.Helper()
-	ln, err := net.Listen("unix", sockPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
+	ln := listenMockMpvIPC(t, sockPath)
 
 	m := &mockMpvServer{
 		props: map[string]any{
@@ -201,6 +198,16 @@ func newMockMpvServer(t *testing.T, sockPath, videoPath string) *mockMpvServer {
 		overlays:    make(map[int]string),
 		debugEvents: make(chan string, 64),
 	}
+	t.Cleanup(func() {
+		_ = ln.Close()
+		m.mu.Lock()
+		c := m.conn
+		m.conn = nil
+		m.mu.Unlock()
+		if c != nil {
+			_ = c.Close()
+		}
+	})
 
 	go func() {
 		conn, err := ln.Accept()
@@ -401,7 +408,7 @@ func TestEngineEndToEndWithMockMPVandHTTP(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	sockPath := filepath.Join(td, "mpv.sock")
+	sockPath := mockMpvSocketAddr(t, td, "mpv.sock")
 	mpvMock := newMockMpvServer(t, sockPath, videoPath)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -575,7 +582,7 @@ func TestApplyTrackListClearsStaleSidAndReselectsIfNo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sockPath := filepath.Join(td, "mpv.sock")
+	sockPath := mockMpvSocketAddr(t, td, "mpv.sock")
 	mpvMock := newMockMpvServer(t, sockPath, videoPath)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -698,7 +705,7 @@ func TestAutoSidDefersSubAddUntilResolved(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sockPath := filepath.Join(td, "mpv.sock")
+	sockPath := mockMpvSocketAddr(t, td, "mpv.sock")
 	mpvMock := newMockMpvServer(t, sockPath, videoPath)
 	mpvMock.mu.Lock()
 	mpvMock.props["sid"] = "auto"
@@ -773,7 +780,7 @@ func TestDefaultDebugStateDisabledEmitsZeroDebugIPC(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sockPath := filepath.Join(td, "mpv.sock")
+	sockPath := mockMpvSocketAddr(t, td, "mpv.sock")
 	mpvMock := newMockMpvServer(t, sockPath, videoPath)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -851,7 +858,7 @@ func TestManualSearchEpochDropsStaleOutOfOrderResponse(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	sockPath := filepath.Join(td, "mpv.sock")
+	sockPath := mockMpvSocketAddr(t, td, "mpv.sock")
 	mpvMock := newMockMpvServer(t, sockPath, videoPath)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -940,7 +947,7 @@ func TestFileSwitchCancelsInFlightManualSearchContext(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	sockPath := filepath.Join(td, "mpv.sock")
+	sockPath := mockMpvSocketAddr(t, td, "mpv.sock")
 	mpvMock := newMockMpvServer(t, sockPath, video1)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1070,7 +1077,7 @@ func TestManualHUDFullPaginationAndCommentsViewportAnchoring(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	sockPath := filepath.Join(td, "mpv.sock")
+	sockPath := mockMpvSocketAddr(t, td, "mpv.sock")
 	mpvMock := newMockMpvServer(t, sockPath, videoPath)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1164,7 +1171,7 @@ func TestSecondarySidTeardownAndFallback(t *testing.T) {
 	defer srv.Close()
 
 	// 1) Verify track-list=[] emitted BEFORE end-file still resets secondary-sid="no" & secondary-sub-ass-override="strip"
-	sock1 := filepath.Join(sockDir, "t1.sock")
+	sock1 := mockMpvSocketAddr(t, sockDir, "t1.sock")
 	mpv1 := newMockMpvServer(t, sock1, videoPath)
 	mpv1.mu.Lock()
 	mpv1.props["secondary-sub-ass-override"] = "strip"
@@ -1216,7 +1223,7 @@ func TestSecondarySidTeardownAndFallback(t *testing.T) {
 	cancel1()
 
 	// 2) Verify applySecondarySubASS failure restores secondary-sub-ass-override, removes track, and falls back to osd-pos
-	sock2 := filepath.Join(sockDir, "t2.sock")
+	sock2 := mockMpvSocketAddr(t, sockDir, "t2.sock")
 	mpv2 := newMockMpvServer(t, sock2, videoPath)
 	mpv2.mu.Lock()
 	mpv2.failSecondarySid = true

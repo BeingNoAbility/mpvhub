@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
 )
 
 const (
@@ -176,17 +178,12 @@ func (c *LocalCache) saveAtomic(path string, v any) {
 	if err != nil {
 		return
 	}
-	tmp := path + ".tmp"
+	tmp := path + ".tmp." + runtimehub.NewID(4)
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		// Windows-safe replace fallback when target exists
-		_ = os.Remove(path)
-		if rerr := os.Rename(tmp, path); rerr != nil {
-			_ = os.WriteFile(path, data, 0o600)
-			_ = os.Remove(tmp)
-		}
+	if err := runtimehub.AtomicReplaceFile(tmp, path); err != nil {
+		_ = os.Remove(tmp)
 	}
 }
 

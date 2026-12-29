@@ -525,7 +525,7 @@ func TestReloadCommentsHUDPreservesRealCategorySignals(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	sockPath := filepath.Join(td, "mpv.sock")
+	sockPath := mockMpvSocketAddr(t, td, "mpv.sock")
 	mpvMock := newMockMpvServer(t, sockPath, videoPath)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -955,7 +955,7 @@ func TestMediaPipelineShortCircuitsOnDandan503(t *testing.T) {
 		security.OfficialGatewayAPIKey = origKey
 	}()
 
-	sockPath := filepath.Join(td, "mpv.sock")
+	sockPath := mockMpvSocketAddr(t, td, "mpv.sock")
 	mpvMock := newMockMpvServer(t, sockPath, videoPath)
 
 	ctx, cancel := context.WithCancel(context.Background())

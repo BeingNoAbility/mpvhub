@@ -395,6 +395,24 @@ def default_media_root() -> str:
     return ""
 
 
+def _parse_mpv_loop_file(val) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val > 0
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in ("", "no", "false", "0"):
+            return False
+        if low in ("inf", "yes", "true", "force"):
+            return True
+        try:
+            return int(low) > 0
+        except ValueError:
+            return False
+    return False
+
+
 class FileRemoteApp:
     def __init__(self, mpv_socket: str, config_path: str, cli_root: str, admin_only: bool = False):
         self.lock = threading.Lock()
@@ -412,9 +430,105 @@ class FileRemoteApp:
             "speed": 1.0,
         }
         self.current_file = ""
+        self.current_file_display = ""
         self.reload_from_disk(config_path)
         if cli_root:
             self.cfg["rootDir"] = cli_root
+
+    def sync_live_mpv_state(self, timeout: float = 0.35) -> None:
+        """Best-effort on-demand sync of live mpv path, speed, and loop-file in online mode."""
+        if self.admin_only or not self.mpv_socket:
+            return
+        sock = self.mpv_socket
+
+        speed_known = False
+        new_speed = None
+        loop_known = False
+        new_loop = None
+        path_known = False
+        live_path = ""
+
+        try:
+            resp = mpv_ipc_cmd(sock, ["get_property", "speed"], timeout=timeout)
+            val = resp.get("data")
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
+                new_speed = max(0.25, min(4.0, round(float(val), 4)))
+                speed_known = True
+        except (OSError, TimeoutError):
+            return
+        except RuntimeError:
+            pass
+
+        try:
+            resp = mpv_ipc_cmd(sock, ["get_property", "loop-file"], timeout=timeout)
+            new_loop = _parse_mpv_loop_file(resp.get("data"))
+            loop_known = True
+        except (OSError, TimeoutError):
+            return
+        except RuntimeError:
+            pass
+
+        try:
+            resp = mpv_ipc_cmd(sock, ["get_property", "path"], timeout=timeout)
+            raw_path = resp.get("data")
+            if isinstance(raw_path, str):
+                live_path = raw_path.strip()
+            else:
+                live_path = ""
+            path_known = True
+        except (OSError, TimeoutError):
+            return
+        except RuntimeError as exc:
+            if "property unavailable" in str(exc).lower():
+                live_path = ""
+                path_known = True
+
+        new_rel = ""
+        new_display = ""
+        if path_known and live_path:
+            if "://" in live_path:
+                parsed_path = urlparse(live_path).path
+                new_display = os.path.basename(parsed_path.rstrip("/")) or live_path
+            else:
+                resolved_input = live_path
+                if not os.path.isabs(resolved_input):
+                    try:
+                        wd_resp = mpv_ipc_cmd(sock, ["get_property", "working-directory"], timeout=timeout)
+                        wd = wd_resp.get("data")
+                        if isinstance(wd, str) and wd.strip():
+                            resolved_input = os.path.join(wd.strip(), resolved_input)
+                    except (OSError, TimeoutError, RuntimeError):
+                        pass
+                real_path = os.path.realpath(resolved_input)
+                new_display = os.path.basename(real_path) or os.path.basename(live_path)
+                with self.lock:
+                    raw_root = str(self.cfg.get("rootDir") or "").strip()
+                if raw_root and not _has_ctrl_newline_or_nul(raw_root):
+                    root = os.path.realpath(os.path.expanduser(raw_root))
+                    try:
+                        common = os.path.commonpath([os.path.normcase(root), os.path.normcase(real_path)])
+                        if common == os.path.normcase(root) and os.path.normcase(real_path) != os.path.normcase(root):
+                            new_rel = os.path.relpath(real_path, root).replace("\\", "/")
+                    except ValueError:
+                        pass
+
+        with self.lock:
+            changed = False
+            if path_known:
+                if self.current_file != new_rel or self.current_file_display != new_display:
+                    self.current_file = new_rel
+                    self.current_file_display = new_display
+                    changed = True
+            if speed_known and new_speed is not None:
+                if abs(float(self.cfg["speed"]) - new_speed) > 1e-4:
+                    self.cfg["speed"] = new_speed
+                    changed = True
+            if loop_known and new_loop is not None:
+                if bool(self.cfg["loopFile"]) != new_loop:
+                    self.cfg["loopFile"] = new_loop
+                    changed = True
+            if changed:
+                self.revision += 1
 
     def reload_from_disk(self, path: str):
         if path and not self.config_path:
@@ -512,6 +626,7 @@ class FileRemoteApp:
 
     def browse(self, parent_id: str, query: str, locale: str) -> dict:
         zh = is_zh(locale)
+        self.sync_live_mpv_state()
         with self.lock:
             raw_root = str(self.cfg.get("rootDir") or "").strip()
             if not raw_root:
@@ -565,7 +680,7 @@ class FileRemoteApp:
                             "subtitle": f"{size_mb:.1f} MiB" if size_mb >= 0.1 else f"{st.st_size} B",
                             "badge": ext.upper() if ext else "FILE",
                             "expandable": False,
-                            "active": rel == cur_file,
+                            "active": bool(cur_file) and os.path.normcase(rel) == os.path.normcase(cur_file),
                             "actions": [{"actionId": "enqueue_file", "label": "+队列" if zh else "+Queue"}],
                         }))
         except OSError as exc:
@@ -592,8 +707,9 @@ class FileRemoteApp:
         mpv_ipc_cmd(self.mpv_socket, ["loadfile", abs_path, "replace"])
         with self.lock:
             self.current_file = rel_id
+            self.current_file_display = os.path.basename(abs_path)
             self.revision += 1
-        rev, st = self.state_envelope()
+        rev, st = self.state_envelope(sync=False)
         name = title or os.path.basename(abs_path)
         return {
             "ok": True,
@@ -622,15 +738,18 @@ class FileRemoteApp:
         return os.path.basename(os.path.normpath(raw)) or os.path.splitdrive(raw)[0] or raw
 
     def _state_dict_locked(self) -> dict:
+        cur_name = os.path.basename(self.current_file) if self.current_file else (self.current_file_display or "-")
         return {
             "rootLabel": self._root_label(),
-            "currentFile": os.path.basename(self.current_file) if self.current_file else "-",
+            "currentFile": cur_name,
             "loopFile": self.cfg["loopFile"],
             "speed": self.cfg["speed"],
             "sortBy": self.cfg["sortBy"],
         }
 
-    def state_envelope(self) -> tuple[int, dict]:
+    def state_envelope(self, sync: bool = True) -> tuple[int, dict]:
+        if sync:
+            self.sync_live_mpv_state()
         with self.lock:
             return self.revision, self._state_dict_locked()
 
@@ -695,7 +814,7 @@ class FileRemoteApp:
             self.revision += 1
         for op in ipc_ops:
             mpv_ipc_cmd(self.mpv_socket, op)
-        rev, st = self.state_envelope()
+        rev, st = self.state_envelope(sync=False)
         return {"ok": True, "stale": False, "clientSeq": self.last_seq, "revision": rev, "state": st}
 
     def tune(self, patch: dict) -> dict:
@@ -748,7 +867,7 @@ class FileRemoteApp:
             self.revision += 1
         for op in ipc_ops:
             mpv_ipc_cmd(self.mpv_socket, op)
-        rev, st = self.state_envelope()
+        rev, st = self.state_envelope(sync=False)
         return {"ok": True, "stale": False, "clientSeq": self.last_seq, "revision": rev, "state": st}
 
     def validate_and_render(self, req: dict, locale: str) -> tuple[int, dict]:
@@ -1008,7 +1127,7 @@ def make_handler(app: FileRemoteApp, instance_id: str = INSTANCE_ID, started_at:
                 self._send(code, res)
             elif p == "/ext/v1/admin/reload":
                 app.reload_from_disk(body.get("configPath") or app.config_path)
-                rev, st = app.state_envelope()
+                rev, st = app.state_envelope(sync=False)
                 self._send(200, {"ok": True, "revision": rev, "state": st})
             elif p == "/ext/v1/admin/action":
                 if body.get("actionId") == "validate_root":
@@ -1054,6 +1173,7 @@ def make_handler(app: FileRemoteApp, instance_id: str = INSTANCE_ID, started_at:
                 aid = body.get("actionId")
                 try:
                     if aid == "toggle_loop":
+                        app.sync_live_mpv_state()
                         with app.lock:
                             next_loop = not app.cfg["loopFile"]
                         res = app.tune_companion({"loopFile": next_loop})

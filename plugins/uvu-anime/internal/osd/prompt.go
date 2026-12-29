@@ -27,6 +27,7 @@ func PromptCustomKeywordLocalized(ctx context.Context, initial string, _ string,
 		} else {
 			cmd = exec.CommandContext(ctx, "sh", "-c", envCmd)
 		}
+		configurePromptCmd(cmd)
 		cmd.Env = append(cmd.Environ(), "UVU_PROMPT_INITIAL="+initial)
 		var out bytes.Buffer
 		cmd.Stdout = &out
@@ -86,6 +87,7 @@ func PromptCustomKeywordLocalized(ctx context.Context, initial string, _ string,
 	case "windows":
 		psScript := `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.Interaction]::InputBox('` + promptMsg + `', '` + title + `', $env:UVU_PROMPT_INITIAL)`
 		cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript)
+		configurePromptCmd(cmd)
 		cmd.Env = append(cmd.Environ(), "UVU_PROMPT_INITIAL="+initial)
 		var out bytes.Buffer
 		cmd.Stdout = &out

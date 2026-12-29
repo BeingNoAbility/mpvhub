@@ -35,12 +35,24 @@ func (g *Guard) KillTree(waitDone <-chan struct{}) {
 	if g == nil || g.pgid <= 0 {
 		return
 	}
+	if waitDone != nil {
+		select {
+		case <-waitDone:
+			return
+		default:
+		}
+	}
 	_ = syscall.Kill(-g.pgid, syscall.SIGTERM)
 	if waitDone != nil {
 		select {
 		case <-waitDone:
 			return
 		case <-time.After(2 * time.Second):
+		}
+		select {
+		case <-waitDone:
+			return
+		default:
 		}
 	}
 	_ = syscall.Kill(-g.pgid, syscall.SIGKILL)

@@ -22,6 +22,8 @@ import (
 	"github.com/BeingNoAbility/mpvhub/lua"
 	"github.com/BeingNoAbility/mpvhub/pkg/browser"
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvconf"
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvipc"
 	"github.com/BeingNoAbility/mpvhub/pkg/qrcode"
 	"github.com/BeingNoAbility/mpvhub/pkg/registry"
 	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
@@ -269,6 +271,11 @@ func startOwnedServer(parentCtx context.Context, rtDir string, lock *singleinst.
 		s.idleCtrl.SetAdminSSECount(n)
 		s.reconcileExtEventsAsync()
 	})
+	s.companionGuard.OnStatusChange = func() {
+		if s.adminSSE != nil {
+			s.adminSSE.Publish("companion.status", s.buildCompanionStatusPayload(""))
+		}
+	}
 	s.companionSSE = ssehub.NewHub(func() any { return s.companionSnapshot() }, func(_ int) {
 		s.reconcileExtEventsAsync()
 	})
@@ -307,8 +314,17 @@ func startOwnedServer(parentCtx context.Context, rtDir string, lock *singleinst.
 	}
 
 	// Best-effort publish ~~/.mpvhub/host.json so Lua bridges can locate `mpvhub ext-serve` on Windows without PATH.
+	// Use fast mpvenv.Discover (never blocking startup on synchronous mpv --list-options introspection).
 	if exe, eerr := os.Executable(); eerr == nil && exe != "" {
-		env, _ := s.resolveEnvAndCaps(runCtx)
+		cfgDir := strings.TrimSpace(s.mpvConfigDir)
+		if cfgDir == "" {
+			cfgDir = strings.TrimSpace(loadedSettings.MpvConfigDir)
+		}
+		mpvBin := strings.TrimSpace(s.mpvBin)
+		if mpvBin == "" {
+			mpvBin = strings.TrimSpace(loadedSettings.MpvBin)
+		}
+		env := mpvenv.Discover(cfgDir, mpvBin)
 		if env.ConfigDir != "" {
 			_ = mpvconf.WriteHostInfo(env.ConfigDir, exe)
 		}
@@ -477,15 +493,19 @@ func StopRunning(ctx context.Context, runtimeDir string) (int, error) {
 // so vanilla mpvhub users can attach live hot-preview, control playback from Companion, and co-host
 // any number of independent L3 extension processes sharing the same MpvPID.
 func RegisterPlainMpvInstance(runtimeDir string, mpvPID int, mpvSocket, mpvConfigDir, title string) error {
-	if runtimeDir == "" || mpvPID <= 0 || strings.TrimSpace(mpvSocket) == "" {
+	sock := strings.TrimSpace(mpvSocket)
+	if runtimeDir == "" || mpvPID <= 0 || sock == "" {
 		return errors.New("missing runtimeDir, mpvPID, or mpvSocket")
+	}
+	if runtime.GOOS == "windows" {
+		sock = mpvipc.NormalizeWindowsPipeName(sock)
 	}
 	rec := runtimehub.InstanceRecord{
 		InstanceID:   fmt.Sprintf("mpv-%d", mpvPID),
 		Role:         "mpv",
 		PID:          mpvPID,
 		MpvPID:       mpvPID,
-		MpvSocket:    strings.TrimSpace(mpvSocket),
+		MpvSocket:    sock,
 		MpvConfigDir: strings.TrimSpace(mpvConfigDir),
 		MediaTitle:   strings.TrimSpace(title),
 		StartedAt:    time.Now().UnixMilli(),
@@ -705,6 +725,62 @@ func (s *Server) reconcileExtEventsAsync() {
 	}()
 }
 
+func (s *Server) watchInstancesStep(ctx context.Context, prevAdminHash, prevCompHash *string) {
+	adminActive := s.adminSSE != nil && s.adminSSE.ActiveCount() > 0
+	compActive := s.companionSSE != nil && s.companionSSE.ActiveCount() > 0
+	if !adminActive && prevAdminHash != nil {
+		*prevAdminHash = ""
+	}
+	if !compActive && prevCompHash != nil {
+		*prevCompHash = ""
+	}
+	if !adminActive && !compActive {
+		if s.extEvents != nil {
+			s.extEvents.Reconcile(nil, false, false)
+		}
+		return
+	}
+	lctx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+	wins, err := s.rtIndex.Refresh(lctx)
+	cancel()
+	if err != nil {
+		return
+	}
+	s.pruneSessionShaders(wins)
+	if s.extEvents != nil {
+		s.extEvents.Reconcile(wins, adminActive, compActive)
+	}
+	if s.offlineExt != nil {
+		for _, win := range wins {
+			for _, ext := range win.Extensions {
+				s.offlineExt.StopIfIdle(ext.Decl.PluginID)
+			}
+		}
+	}
+	if adminActive {
+		pub := make([]runtimehub.PublicInstance, 0, len(wins))
+		for _, win := range wins {
+			pub = append(pub, win.ToAdminPublic())
+		}
+		raw, _ := json.Marshal(pub)
+		if cur := string(raw); prevAdminHash != nil && cur != *prevAdminHash {
+			*prevAdminHash = cur
+			s.adminSSE.Publish("instances.changed", map[string]any{"instances": pub})
+		}
+	}
+	if compActive {
+		cpub := make([]runtimehub.CompanionPublicInstance, 0, len(wins))
+		for _, win := range wins {
+			cpub = append(cpub, win.ToCompanionPublic())
+		}
+		raw, _ := json.Marshal(cpub)
+		if cur := string(raw); prevCompHash != nil && cur != *prevCompHash {
+			*prevCompHash = cur
+			s.companionSSE.Publish("instances.changed", map[string]any{"instances": cpub})
+		}
+	}
+}
+
 func (s *Server) watchInstancesLoop(ctx context.Context) {
 	ticker := time.NewTicker(1500 * time.Millisecond)
 	defer ticker.Stop()
@@ -714,52 +790,7 @@ func (s *Server) watchInstancesLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			adminActive := s.adminSSE != nil && s.adminSSE.ActiveCount() > 0
-			compActive := s.companionSSE != nil && s.companionSSE.ActiveCount() > 0
-			if !adminActive && !compActive {
-				if s.extEvents != nil {
-					s.extEvents.Reconcile(nil, false, false)
-				}
-				continue
-			}
-			lctx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
-			wins, err := s.rtIndex.Refresh(lctx)
-			cancel()
-			if err != nil {
-				continue
-			}
-			if s.extEvents != nil {
-				s.extEvents.Reconcile(wins, adminActive, compActive)
-			}
-			if s.offlineExt != nil {
-				for _, win := range wins {
-					for _, ext := range win.Extensions {
-						s.offlineExt.StopIfIdle(ext.Decl.PluginID)
-					}
-				}
-			}
-			if adminActive {
-				pub := make([]runtimehub.PublicInstance, 0, len(wins))
-				for _, win := range wins {
-					pub = append(pub, win.ToAdminPublic())
-				}
-				raw, _ := json.Marshal(pub)
-				if cur := string(raw); cur != prevAdminHash {
-					prevAdminHash = cur
-					s.adminSSE.Publish("instances.changed", map[string]any{"instances": pub})
-				}
-			}
-			if compActive {
-				cpub := make([]runtimehub.CompanionPublicInstance, 0, len(wins))
-				for _, win := range wins {
-					cpub = append(cpub, win.ToCompanionPublic())
-				}
-				raw, _ := json.Marshal(cpub)
-				if cur := string(raw); cur != prevCompHash {
-					prevCompHash = cur
-					s.companionSSE.Publish("instances.changed", map[string]any{"instances": cpub})
-				}
-			}
+			s.watchInstancesStep(ctx, &prevAdminHash, &prevCompHash)
 		}
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvipc"
 	"github.com/BeingNoAbility/mpvhub/pkg/procguard"
 	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
@@ -26,12 +27,13 @@ import (
 )
 
 type extServeOptions struct {
-	RuntimeDir   string
-	MpvPID       int
-	MpvSocket    string
-	MpvConfigDir string
-	ReadyTimeout time.Duration
-	Command      []string
+	RuntimeDir        string
+	MpvPID            int
+	MpvSocket         string
+	MpvConfigDir      string
+	ReadyTimeout      time.Duration
+	IPCConnectTimeout time.Duration
+	Command           []string
 }
 
 type readyFilePayload struct {
@@ -95,6 +97,108 @@ func runExtServe(args []string) {
 	}
 }
 
+func isBarePythonCommand(bin string) (string, bool) {
+	b := strings.TrimSpace(bin)
+	if b == "" || strings.ContainsAny(b, `/\`) {
+		return "", false
+	}
+	low := strings.ToLower(strings.TrimSuffix(b, ".exe"))
+	switch low {
+	case "python", "python3", "py":
+		return low, true
+	default:
+		return "", false
+	}
+}
+
+func inspectPythonArgs(args []string) (hasI, hasB, isPyScript bool) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			if i+1 < len(args) {
+				isPyScript = strings.HasSuffix(strings.ToLower(args[i+1]), ".py")
+			}
+			return
+		}
+		if a == "-c" || a == "-m" {
+			return hasI, hasB, false
+		}
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			if a == "-W" || a == "-X" || a == "--check-hash-based-pycs" {
+				i++
+				continue
+			}
+			if !strings.HasPrefix(a, "--") {
+				for j := 1; j < len(a); j++ {
+					ch := a[j]
+					if ch == 'c' || ch == 'm' {
+						return hasI, hasB, false
+					}
+					if ch == 'W' || ch == 'X' {
+						break
+					}
+					if ch == 'I' {
+						hasI = true
+					}
+					if ch == 'B' {
+						hasB = true
+					}
+				}
+			}
+			continue
+		}
+		isPyScript = strings.HasSuffix(strings.ToLower(a), ".py")
+		return
+	}
+	return
+}
+
+// resolveExtServeCommand resolves bare python/python3/py commands through mpvenv.DiscoverPython3Context
+// (skipping WindowsApps stubs) and injects -I -B ONLY when launching a .py script and not already passed.
+func resolveExtServeCommand(ctx context.Context, command []string) (string, []string, error) {
+	if len(command) == 0 {
+		return "", nil, errors.New("missing child command")
+	}
+	lowPy, isPy := isBarePythonCommand(command[0])
+	if !isPy {
+		return command[0], append([]string(nil), command[1:]...), nil
+	}
+	pyBin, pyPrefix, ok := mpvenv.DiscoverPython3Context(ctx)
+	if !ok {
+		return "", nil, fmt.Errorf("python 3 interpreter not found for %q", command[0])
+	}
+	rest := append([]string(nil), command[1:]...)
+	if lowPy == "py" && len(rest) > 0 && rest[0] == "-3" {
+		rest = rest[1:]
+	}
+	hasI, hasB, isPyScript := inspectPythonArgs(rest)
+	finalArgs := make([]string, 0, len(pyPrefix)+2+len(rest))
+	finalArgs = append(finalArgs, pyPrefix...)
+	if isPyScript {
+		if !hasI {
+			finalArgs = append(finalArgs, "-I")
+		}
+		if !hasB {
+			finalArgs = append(finalArgs, "-B")
+		}
+	}
+	finalArgs = append(finalArgs, rest...)
+	return pyBin, finalArgs, nil
+}
+
+func readExtReadyFileSafe(path string) ([]byte, error) {
+	if runtime.GOOS != "windows" {
+		st, err := os.Lstat(path)
+		if err != nil {
+			return nil, err
+		}
+		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+			return nil, fmt.Errorf("ready file %q is not a regular non-symlink file", path)
+		}
+	}
+	return os.ReadFile(path)
+}
+
 func executeExtServe(parentCtx context.Context, opts extServeOptions) error {
 	if len(opts.Command) == 0 {
 		return errors.New("missing child command")
@@ -119,24 +223,29 @@ func executeExtServe(parentCtx context.Context, opts extServeOptions) error {
 	if readyTimeout <= 0 {
 		readyTimeout = 10 * time.Second
 	}
+	ipcConnectTimeout := opts.IPCConnectTimeout
+	if ipcConnectTimeout <= 0 {
+		ipcConnectTimeout = 5 * time.Second
+	}
 
 	instanceID := runtimehub.NewID(8)
 	rpcSecret := runtimehub.NewID(32)
 	startedAt := time.Now().UnixMilli()
 
-	// Create 0600 temp ready file strictly inside runtimeDir
+	// Do NOT pre-create empty readyPath: on Windows, polling os.ReadFile against an existing
+	// empty file opens it without FILE_SHARE_DELETE and causes ERROR_ACCESS_DENIED during
+	// the child's atomic rename/os.replace(tmp, readyPath).
 	readyPath := filepath.Join(rtDir, "ready-"+instanceID+".json")
-	rf, err := os.OpenFile(readyPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return fmt.Errorf("create ready file: %w", err)
-	}
-	_ = rf.Close()
 	defer os.Remove(readyPath)
 
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
-	cmd := exec.Command(opts.Command[0], opts.Command[1:]...)
+	cmdBin, cmdArgs, err := resolveExtServeCommand(ctx, opts.Command)
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(cmdBin, cmdArgs...)
 	// Never let the grandchild inherit mpv's raw stdout/stderr pipe FDs directly (which could block mpv quit if
 	// a plugin launches ext-serve with detach=false on POSIX); forward stderr via a lightweight Go pipe instead,
 	// and hold a dedicated stdin pipe open so children on any OS can detect supervisor death via stdin EOF.
@@ -220,10 +329,18 @@ func executeExtServe(parentCtx context.Context, opts extServeOptions) error {
 		if opts.MpvSocket == "" {
 			return
 		}
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(ipcConnectTimeout)
 		backoff := 100 * time.Millisecond
 		for time.Now().Before(deadline) && ctx.Err() == nil {
-			cctx, ccancel := context.WithTimeout(ctx, 1*time.Second)
+			rem := time.Until(deadline)
+			attemptTimeout := 1 * time.Second
+			if rem < attemptTimeout {
+				attemptTimeout = rem
+			}
+			if attemptTimeout <= 0 {
+				break
+			}
+			cctx, ccancel := context.WithTimeout(ctx, attemptTimeout)
 			cl, cerr := mpvipc.Connect(cctx, opts.MpvSocket)
 			ccancel()
 			if cerr == nil {
@@ -251,6 +368,11 @@ func executeExtServe(parentCtx context.Context, opts extServeOptions) error {
 				backoff *= 2
 			}
 		}
+		// If MpvPID == 0 and IPC never connected within ipcConnectTimeout, signal ipcDone
+		// so watchdog.Monitor cancels ctx instead of hanging forever without a parent PID.
+		if opts.MpvPID <= 0 && ctx.Err() == nil {
+			closeIPCDone()
+		}
 	}()
 	if opts.MpvPID > 0 || opts.MpvSocket != "" {
 		go watchdog.Monitor(ctx, cancel, ipcDone, opts.MpvPID, 250*time.Millisecond)
@@ -265,7 +387,7 @@ func executeExtServe(parentCtx context.Context, opts extServeOptions) error {
 	readyDeadline := time.Now().Add(readyTimeout)
 	var ready readyFilePayload
 	for {
-		if raw, rerr := os.ReadFile(readyPath); rerr == nil && len(strings.TrimSpace(string(raw))) > 0 {
+		if raw, rerr := readExtReadyFileSafe(readyPath); rerr == nil && len(strings.TrimSpace(string(raw))) > 0 {
 			var parsed readyFilePayload
 			if jerr := json.Unmarshal(raw, &parsed); jerr == nil && parsed.RPCNetwork != "" && parsed.RPCAddr != "" {
 				ready = parsed

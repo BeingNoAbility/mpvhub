@@ -3,11 +3,11 @@ package registry
 import (
 	"errors"
 	"fmt"
-	"os/exec"
 	"sort"
 	"strings"
 
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvconf"
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
 )
 
 // ChangeAction describes one atomic package mutation inside a ChangePlan.
@@ -75,21 +75,6 @@ func SelectArtifact(pkg PackageManifest, goos, goarch string) (*ArtifactSpec, er
 		return nil, fmt.Errorf("package %s has no compatible artifact for %s/%s", pkg.ID, goos, goarch)
 	}
 	return best, nil
-}
-
-func lookPathSystemDep(dep, goos string) bool {
-	if _, err := exec.LookPath(dep); err == nil {
-		return true
-	}
-	if goos == "windows" && strings.EqualFold(dep, "python3") {
-		if _, err := exec.LookPath("python"); err == nil {
-			return true
-		}
-		if _, err := exec.LookPath("py"); err == nil {
-			return true
-		}
-	}
-	return false
 }
 
 // PlanInstall resolves transitive dependencies (SemVer ranges + slot:*), pairwise conflicts,
@@ -342,28 +327,39 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 			}
 		}
 	}
-	if err := checkDisabledDependents(lock, disabledSet); err != nil {
+	if err := checkDisabledDependents(lock, disabledSet, requestedSlots); err != nil {
 		return plan, err
 	}
 
-	// Enforce explicit pairwise conflicts (incoming vs incoming AND incoming vs remaining enabled packages)
+	// Enforce explicit pairwise conflicts AND existing dependent Requires (SemVer + slot:*)
+	// across the complete post-plan enabled set so upgrading a dependency never breaks dependents.
 	postVersions := make(map[string]string)
 	postConflicts := make(map[string][]string)
+	postRequires := make(map[string][]string)
+	postProvides := make(map[string][]string)
 	for _, id := range lockKeysSorted {
 		lp := lock.Packages[id]
 		if lp.Status == "enabled" && !disabledSet[id] {
 			postVersions[id] = lp.Version
 			postConflicts[id] = lp.Conflicts
+			postRequires[id] = lp.Requires
+			postProvides[id] = lp.Provides
 		}
 	}
 	for _, id := range order {
 		pkg := byID[id]
 		postVersions[id] = pkg.Version
 		postConflicts[id] = pkg.Conflicts
+		postRequires[id] = pkg.Requires
+		postProvides[id] = pkg.Provides
 	}
 	var postIDs []string
+	postSlots := make(map[string]bool)
 	for id := range postVersions {
 		postIDs = append(postIDs, id)
+		for _, sl := range postProvides[id] {
+			postSlots[sl] = true
+		}
 	}
 	sort.Strings(postIDs)
 	for _, id := range postIDs {
@@ -375,6 +371,31 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 			if otherVer, exists := postVersions[dc.PackageID]; exists && dc.PackageID != id {
 				if matched, merr := dc.MatchesVersion(otherVer); merr == nil && matched {
 					return plan, fmt.Errorf("package conflict: %s conflicts with %s (%s)", id, dc.PackageID, otherVer)
+				}
+			}
+		}
+		for _, rawReq := range postRequires[id] {
+			dc, rerr := ParseDepConstraint(rawReq, true)
+			if rerr != nil {
+				continue
+			}
+			if dc.IsSlot {
+				if !postSlots[dc.Slot] {
+					return plan, fmt.Errorf("dependency broken: %s requires %s which has no enabled provider after this change", id, dc.Slot)
+				}
+				continue
+			}
+			depVer, exists := postVersions[dc.PackageID]
+			if !exists {
+				return plan, fmt.Errorf("dependency broken: %s requires %s which would not be enabled after this change", id, dc.Raw)
+			}
+			if len(dc.Comparators) > 0 {
+				matched, merr := dc.MatchesVersion(depVer)
+				if merr != nil {
+					return plan, fmt.Errorf("dependency version check failed for %s -> %s: %w", id, dc.Raw, merr)
+				}
+				if !matched {
+					return plan, fmt.Errorf("dependency conflict: %s requires %s, incompatible with %s@%s", id, dc.Raw, dc.PackageID, depVer)
 				}
 			}
 		}
@@ -435,7 +456,7 @@ func PlanInstall(index RegistryIndex, lock Lockfile, pkgIDs []string, recipe *Re
 		}
 		effSysDeps, _, _ := ResolveEffectiveOSManifest(pkg, goos)
 		for _, sysDep := range effSysDeps {
-			if !lookPathSystemDep(sysDep, goos) {
+			if !mpvenv.CheckSystemDep(sysDep) {
 				plan.Warnings = append(plan.Warnings, fmt.Sprintf("插件 %s 声明外部命令依赖 %q，当前系统 PATH 未检测到（不阻断安装；请确认已安装或在插件配置中手动指定路径）", id, sysDep))
 			}
 		}
@@ -576,14 +597,89 @@ func PlanToggle(lock Lockfile, pkgID string, enable bool, pctx ...PlanContext) (
 	var toEnable []string
 	enablingSet := make(map[string]bool)
 	visiting := make(map[string]bool)
-	var collectDeps func(id string)
-	collectDeps = func(id string) {
+	var allLockIDs []string
+	for id := range lock.Packages {
+		allLockIDs = append(allLockIDs, id)
+	}
+	sort.Strings(allLockIDs)
+
+	var collectDeps func(id string) error
+	collectDeps = func(id string) error {
 		if enablingSet[id] || visiting[id] {
-			return
+			return nil
+		}
+		cur, exists := lock.Packages[id]
+		if !exists {
+			return fmt.Errorf("cannot enable %s: required package %s is not installed", pkgID, id)
 		}
 		visiting[id] = true
+
+		// 1. Validate persisted LockedPackage.Requires (direct SemVer constraints + slot:*)
+		for _, rawReq := range cur.Requires {
+			dc, rerr := ParseDepConstraint(rawReq, true)
+			if rerr != nil {
+				continue
+			}
+			if dc.IsSlot {
+				satisfied := false
+				for _, otherID := range allLockIDs {
+					if otherID == id {
+						continue
+					}
+					other := lock.Packages[otherID]
+					if (other.Status == "enabled" || enablingSet[otherID]) && containsStr(other.Provides, dc.Slot) {
+						satisfied = true
+						break
+					}
+				}
+				if satisfied {
+					continue
+				}
+				var disabledProviders []string
+				for _, otherID := range allLockIDs {
+					if otherID == id {
+						continue
+					}
+					other := lock.Packages[otherID]
+					if other.Status == "disabled" && containsStr(other.Provides, dc.Slot) {
+						disabledProviders = append(disabledProviders, otherID)
+					}
+				}
+				if len(disabledProviders) == 1 {
+					if err := collectDeps(disabledProviders[0]); err != nil {
+						return err
+					}
+					continue
+				}
+				if len(disabledProviders) > 1 {
+					return fmt.Errorf("cannot enable %s: required virtual slot %s has multiple disabled providers (%s); enable one explicitly first", pkgID, dc.Slot, strings.Join(disabledProviders, ", "))
+				}
+				return fmt.Errorf("cannot enable %s: required virtual slot %s has no installed provider", pkgID, dc.Slot)
+			}
+			dep, ok := lock.Packages[dc.PackageID]
+			if !ok {
+				return fmt.Errorf("cannot enable %s: required dependency %s is not installed", pkgID, dc.Raw)
+			}
+			if len(dc.Comparators) > 0 {
+				matched, merr := dc.MatchesVersion(dep.Version)
+				if merr != nil {
+					return fmt.Errorf("cannot enable %s: dependency %s version check failed: %w", pkgID, dc.Raw, merr)
+				}
+				if !matched {
+					return fmt.Errorf("cannot enable %s: installed dependency %s@%s does not satisfy %s", pkgID, dc.PackageID, dep.Version, dc.RangeString())
+				}
+			}
+			if dep.Status == "disabled" {
+				if err := collectDeps(dc.PackageID); err != nil {
+					return err
+				}
+			}
+		}
+
+		// 2. Legacy lockfiles without persisted Requires: fall back to reverse RequiredBy links
 		var depIDs []string
-		for otherID, other := range lock.Packages {
+		for _, otherID := range allLockIDs {
+			other := lock.Packages[otherID]
 			if otherID == id || other.Status != "disabled" {
 				continue
 			}
@@ -591,15 +687,19 @@ func PlanToggle(lock Lockfile, pkgID string, enable bool, pctx ...PlanContext) (
 				depIDs = append(depIDs, otherID)
 			}
 		}
-		sort.Strings(depIDs)
 		for _, depID := range depIDs {
-			collectDeps(depID)
+			if err := collectDeps(depID); err != nil {
+				return err
+			}
 		}
 		visiting[id] = false
 		enablingSet[id] = true
 		toEnable = append(toEnable, id)
+		return nil
 	}
-	collectDeps(pkgID)
+	if err := collectDeps(pkgID); err != nil {
+		return ChangePlan{}, err
+	}
 
 	requestedSlots := make(map[string]string)
 	for _, id := range toEnable {
@@ -622,11 +722,7 @@ func PlanToggle(lock Lockfile, pkgID string, enable bool, pctx ...PlanContext) (
 		slotKeys = append(slotKeys, s)
 	}
 	sort.Strings(slotKeys)
-	var otherIDs []string
-	for otherID := range lock.Packages {
-		otherIDs = append(otherIDs, otherID)
-	}
-	sort.Strings(otherIDs)
+	otherIDs := allLockIDs
 	for _, slot := range slotKeys {
 		incomingID := requestedSlots[slot]
 		for _, otherID := range otherIDs {
@@ -650,19 +746,29 @@ func PlanToggle(lock Lockfile, pkgID string, enable bool, pctx ...PlanContext) (
 			}
 		}
 	}
-	if err := checkDisabledDependents(lock, disabledSet); err != nil {
+	if err := checkDisabledDependents(lock, disabledSet, requestedSlots); err != nil {
 		return ChangePlan{}, err
 	}
 
-	// Enforce pairwise conflicts when re-enabling
+	// Enforce pairwise conflicts AND Requires invariants across post-toggle enabled packages
 	postActive := make(map[string]LockedPackage)
+	postActiveSlots := make(map[string]bool)
 	for _, id := range otherIDs {
 		cur := lock.Packages[id]
 		if (cur.Status == "enabled" && !disabledSet[id]) || enablingSet[id] {
 			postActive[id] = cur
+			for _, sl := range cur.Provides {
+				postActiveSlots[sl] = true
+			}
 		}
 	}
-	for id, cur := range postActive {
+	var postActiveIDs []string
+	for id := range postActive {
+		postActiveIDs = append(postActiveIDs, id)
+	}
+	sort.Strings(postActiveIDs)
+	for _, id := range postActiveIDs {
+		cur := postActive[id]
 		for _, rawConf := range cur.Conflicts {
 			dc, cerr := ParseDepConstraint(rawConf, false)
 			if cerr != nil {
@@ -671,6 +777,28 @@ func PlanToggle(lock Lockfile, pkgID string, enable bool, pctx ...PlanContext) (
 			if other, exists := postActive[dc.PackageID]; exists && dc.PackageID != id {
 				if matched, merr := dc.MatchesVersion(other.Version); merr == nil && matched {
 					return ChangePlan{}, fmt.Errorf("cannot enable %s: conflicts with enabled package %s (%s)", pkgID, dc.PackageID, other.Version)
+				}
+			}
+		}
+		for _, rawReq := range cur.Requires {
+			dc, rerr := ParseDepConstraint(rawReq, true)
+			if rerr != nil {
+				continue
+			}
+			if dc.IsSlot {
+				if !postActiveSlots[dc.Slot] {
+					return ChangePlan{}, fmt.Errorf("cannot enable %s: %s requires %s which has no enabled provider", pkgID, id, dc.Slot)
+				}
+				continue
+			}
+			dep, exists := postActive[dc.PackageID]
+			if !exists {
+				return ChangePlan{}, fmt.Errorf("cannot enable %s: %s requires %s which would not be enabled", pkgID, id, dc.Raw)
+			}
+			if len(dc.Comparators) > 0 {
+				matched, merr := dc.MatchesVersion(dep.Version)
+				if merr != nil || !matched {
+					return ChangePlan{}, fmt.Errorf("cannot enable %s: %s requires %s, incompatible with %s@%s", pkgID, id, dc.Raw, dc.PackageID, dep.Version)
 				}
 			}
 		}
@@ -695,7 +823,7 @@ func PlanToggle(lock Lockfile, pkgID string, enable bool, pctx ...PlanContext) (
 	return plan, nil
 }
 
-func checkDisabledDependents(lock Lockfile, disabledSet map[string]bool) error {
+func checkDisabledDependents(lock Lockfile, disabledSet map[string]bool, requestedSlots map[string]string) error {
 	var ids []string
 	for id := range disabledSet {
 		ids = append(ids, id)
@@ -708,9 +836,33 @@ func checkDisabledDependents(lock Lockfile, disabledSet map[string]bool) error {
 			if disabledSet[req] {
 				continue
 			}
-			if dep, exists := lock.Packages[req]; exists && dep.Status == "enabled" {
-				activeDeps = append(activeDeps, req)
+			dep, exists := lock.Packages[req]
+			if !exists || dep.Status != "enabled" {
+				continue
 			}
+			// If dep has persisted Requires and ONLY depends on lockedID via a slot:* that is
+			// being seamlessly replaced by requestedSlots, allow the slot provider swap.
+			if len(dep.Requires) > 0 && len(requestedSlots) > 0 {
+				stillBroken := false
+				for _, rawReq := range dep.Requires {
+					dc, rerr := ParseDepConstraint(rawReq, true)
+					if rerr != nil {
+						continue
+					}
+					if !dc.IsSlot && dc.PackageID == lockedID {
+						stillBroken = true
+						break
+					}
+					if dc.IsSlot && containsStr(lp.Provides, dc.Slot) && requestedSlots[dc.Slot] == "" {
+						stillBroken = true
+						break
+					}
+				}
+				if !stillBroken {
+					continue
+				}
+			}
+			activeDeps = append(activeDeps, req)
 		}
 		if len(activeDeps) > 0 {
 			sort.Strings(activeDeps)

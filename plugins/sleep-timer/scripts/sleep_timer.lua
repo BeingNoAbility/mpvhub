@@ -247,6 +247,7 @@ local function execute_finish()
         pcall(mp.set_property_number, "volume", 0)
     end
     pcall(mp.set_property_bool, "pause", true)
+    restore_keep_open()
     state.fading = false
     state.preset_index = 0
     if state.saved_volume ~= nil then
@@ -474,8 +475,11 @@ mp.register_event("start-file", function()
         state.mode = "off"
         publish_state()
     elseif state.mode == "eof" then
-        -- User manually switched to another file while eof mode was armed: keep clean state.
-        state.prev_keep_open = nil
+        -- User manually switched to another file while eof mode was armed:
+        -- preserve prev_keep_open (capture baseline if unset) before re-arming keep-open=always.
+        if state.prev_keep_open == nil then
+            state.prev_keep_open = mp.get_property("keep-open", "no")
+        end
         restore_volume_if_needed(true)
         state.notified_fade = false
         pcall(mp.set_property, "file-local-options/keep-open", "always")

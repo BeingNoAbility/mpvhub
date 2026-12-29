@@ -300,9 +300,27 @@ export function formatMpvKeyDisplay(k: string): string {
   return mods.length > 0 ? `${mods.join('+')}+${last}` : last;
 }
 
+const MODIFIER_ONLY_KEYS = new Set([
+  'Control', 'Alt', 'Shift', 'Meta', 'CapsLock', 'NumLock', 'ScrollLock',
+  'AltGraph', 'OS', 'Fn', 'Super', 'Hyper',
+]);
+
+const CODE_PUNCT_FALLBACK: Record<string, string> = {
+  Minus: '-',
+  Equal: '=',
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backslash: '\\',
+  Quote: "'",
+  Backquote: '`',
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+};
+
 export function eventToMpvKey(ev: KeyboardEvent): string | null {
   if (ev.key === 'Escape') return '__CANCEL__';
-  if (['Control', 'Alt', 'Shift', 'Meta', 'Dead', 'Unidentified'].includes(ev.key)) return null;
+  if (MODIFIER_ONLY_KEYS.has(ev.key)) return null;
   const special: Record<string, string> = {
     ' ': 'SPACE',
     ArrowRight: 'RIGHT',
@@ -319,25 +337,48 @@ export function eventToMpvKey(ev: KeyboardEvent): string | null {
     PageDown: 'PGDWN',
     Insert: 'INS',
   };
+  const hasNonShiftMod = Boolean(ev.altKey || ev.ctrlKey || ev.metaKey);
   let key = special[ev.key] || '';
   let shiftedPunctuation = false;
+
   if (!key) {
     if (/^F([1-9]|1[0-2])$/.test(ev.key)) {
       key = ev.key;
-    } else if (ev.code.startsWith('Key') && ev.code.length === 4) {
-      key = ev.code[3].toLowerCase();
-    } else if (ev.code.startsWith('Digit') && ev.code.length === 6) {
-      key = ev.code[5];
-    } else if (ev.key.length === 1 && !/[\s#;]/.test(ev.key)) {
-      key = ev.key;
-      // For shifted punctuation (e.g. Shift+[ -> "{", Shift+/ -> "?"), the character itself already reflects Shift.
-      if (ev.shiftKey && !/^[a-zA-Z0-9]$/.test(ev.key)) {
-        shiftedPunctuation = true;
+    } else if (ev.key.length === 1 && ev.key >= '!' && ev.key <= '~') {
+      // Prefer ev.key for printable ASCII so non-QWERTY layouts (AZERTY/Dvorak/QWERTZ)
+      // and shifted punctuation (Shift+1 -> "!", Shift+/ -> "?", Shift+[ -> "{") record accurately.
+      if (ev.key === ';') return null;
+      if (ev.key === '#') {
+        key = 'SHARP';
+        if (ev.shiftKey) shiftedPunctuation = true;
+      } else if (/^[a-zA-Z]$/.test(ev.key)) {
+        key = ev.key.toLowerCase();
+      } else if (/^[0-9]$/.test(ev.key)) {
+        key = ev.key;
+      } else {
+        key = ev.key;
+        if (ev.shiftKey) shiftedPunctuation = true;
+      }
+    } else if (hasNonShiftMod) {
+      // macOS Option+key (e.g. Option+e -> "Dead", Option+a -> "å", Option+Space -> NBSP)
+      // and Ctrl/Meta with non-Latin IME layouts fall back to physical ev.code.
+      const code = ev.code || '';
+      if (code.startsWith('Key') && code.length === 4) {
+        key = code[3].toLowerCase();
+      } else if (code.startsWith('Digit') && code.length === 6) {
+        key = code[5];
+      } else if (code === 'Space') {
+        key = 'SPACE';
+      } else if (CODE_PUNCT_FALLBACK[code]) {
+        key = CODE_PUNCT_FALLBACK[code];
+      } else {
+        return null;
       }
     } else {
       return null;
     }
   }
+
   const mods: string[] = [];
   if (ev.ctrlKey) mods.push('Ctrl');
   if (ev.altKey) mods.push('Alt');

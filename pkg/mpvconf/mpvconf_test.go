@@ -180,15 +180,16 @@ func TestSnapshotAndRollbackByteIdenticalAndSymlinkSafe(t *testing.T) {
 
 	realConf := filepath.Join(realDir, "mpv.conf")
 	origBytes := []byte("# original\nvo=gpu\n")
-	_ = os.WriteFile(realConf, origBytes, 0o644)
 
 	linkConf := filepath.Join(cfgDir, "mpv.conf")
 	if runtime.GOOS != "windows" {
+		_ = os.WriteFile(realConf, origBytes, 0o644)
 		if err := os.Symlink(realConf, linkConf); err != nil {
 			t.Fatal(err)
 		}
 	} else {
-		linkConf = realConf
+		_ = os.WriteFile(linkConf, origBytes, 0o644)
+		realConf = linkConf
 	}
 
 	snap, err := mpvconf.CreateSnapshot(cfgDir, "", "test-commit", []string{"mpv.conf", mpvconf.ManagedRelPath})
@@ -1185,5 +1186,139 @@ func TestBuildEnrichedCatalogRealMpvAndPluginProvenance(t *testing.T) {
 	}
 	if of := byKey["osd-font-size"]; of.Default != "30" || of.MpvDefault != "30" {
 		t.Fatalf("osd-font-size default mismatch: %+v", of)
+	}
+}
+
+func TestRollbackSnapshotPreserves0600ModeOnDeletedSecretFile(t *testing.T) {
+	cfgDir := t.TempDir()
+	secretRel := "script-opts/secret_creds.json"
+	secretPath := filepath.Join(cfgDir, filepath.FromSlash(secretRel))
+	if err := os.MkdirAll(filepath.Dir(secretPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	orig := []byte(`{"apiKey":"top-secret-token"}`)
+	if err := os.WriteFile(secretPath, orig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(secretPath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	snap, err := mpvconf.CreateSnapshot(cfgDir, "", "secret-backup", []string{secretRel})
+	if err != nil {
+		t.Fatalf("CreateSnapshot failed: %v", err)
+	}
+	if len(snap.Files) != 1 || snap.Files[0].Mode == 0 {
+		t.Fatalf("expected SnapshotFileRef.Mode to be recorded, got %+v", snap.Files)
+	}
+	if runtime.GOOS != "windows" && snap.Files[0].Mode != 0o600 {
+		t.Fatalf("expected recorded mode 0600, got %04o", snap.Files[0].Mode)
+	}
+
+	// Delete the secret file entirely before rolling back!
+	if err := os.Remove(secretPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mpvconf.RollbackSnapshot(cfgDir, snap.ID); err != nil {
+		t.Fatalf("RollbackSnapshot failed: %v", err)
+	}
+	got, err := os.ReadFile(secretPath)
+	if err != nil || !bytes.Equal(got, orig) {
+		t.Fatalf("restored secret mismatch: got=%q err=%v", got, err)
+	}
+	if runtime.GOOS != "windows" {
+		st, serr := os.Stat(secretPath)
+		if serr != nil || st.Mode().Perm() != 0o600 {
+			t.Fatalf("deleted 0600 secret file MUST roll back with 0600 permissions (never 0644), got %04o err=%v", st.Mode().Perm(), serr)
+		}
+	}
+}
+
+func TestCreateSnapshotErrorsPropagateInAtomicWriteWithCASMode(t *testing.T) {
+	cfgDir := t.TempDir()
+	target := filepath.Join(cfgDir, "mpv.conf")
+	orig := []byte("vo=gpu-next\n")
+	if err := os.WriteFile(target, orig, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, rev, err := mpvconf.ReadFileWithRevision(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Place a regular file at snapshotRoot so CreateSnapshot fails to MkdirAll inside it.
+	blockedSnapRoot := filepath.Join(cfgDir, "blocked-snaps")
+	if err := os.WriteFile(blockedSnapRoot, []byte("not-a-dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := mpvconf.AtomicWriteWithCASMode(cfgDir, target, blockedSnapRoot, "should-fail", []byte("vo=gpu\n"), &rev, 0, false); err == nil {
+		t.Fatal("expected AtomicWriteWithCASMode to propagate CreateSnapshot error instead of swallowing it")
+	}
+	// Target file MUST remain untouched when snapshot backup failed.
+	got, _ := os.ReadFile(target)
+	if !bytes.Equal(got, orig) {
+		t.Fatalf("target file was overwritten despite snapshot failure: got %q", got)
+	}
+}
+
+func TestRedactDoctorReportRawLogAndWindowsCaseInsensitivity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", `C:\Users\Alice`)
+	} else {
+		t.Setenv("HOME", `/Users/Alice`)
+	}
+	rep := mpvconf.DoctorReport{
+		ConfigDir: `c:\users\ALICE\AppData\Roaming\mpv`,
+		Findings: []mpvconf.DoctorFinding{
+			{
+				ID:       "f1",
+				Severity: "warning",
+				Title:    `Issue in C:\Users\Alice\AppData\Roaming\mpv\mpv.conf`,
+				Detail:   `Also saw \Users\Alice\videos and D:\Users\alice\clip.mkv and c:/users/ALICE/sub.conf`,
+				Source:   `\Users\ALICE\mpv.conf:L3`,
+			},
+		},
+		DryRun: &mpvenv.DryRunResult{
+			OK: false,
+			RawLog: strings.Join([]string{
+				`[0.001][e] C:\Users\Alice\AppData\Roaming\mpv\mpv.conf:3: unknown option`,
+				`[0.002][e] c:\users\alice\AppData\Roaming\mpv\extra.conf:9: parse error`,
+				`[0.003][w] \Users\ALICE\shaders\custom.glsl failed`,
+				`[0.004][w] /Users/alice/.config/mpv/mpv.conf deprecated`,
+			}, "\n"),
+			Issues: []mpvenv.DryRunIssue{
+				{
+					Severity: "error",
+					File:     `C:\Users\ALICE\mpv.conf`,
+					Message:  `Failed at c:\users\alice\AppData\Roaming\mpv\mpv.conf:3`,
+				},
+			},
+		},
+	}
+
+	redacted := mpvconf.RedactDoctorReport(rep)
+	for name, val := range map[string]string{
+		"ConfigDir":       redacted.ConfigDir,
+		"Finding.Title":   redacted.Findings[0].Title,
+		"Finding.Detail":  redacted.Findings[0].Detail,
+		"Finding.Source":  redacted.Findings[0].Source,
+		"DryRun.RawLog":   redacted.DryRun.RawLog,
+		"DryRun.File":     redacted.DryRun.Issues[0].File,
+		"DryRun.Message":  redacted.DryRun.Issues[0].Message,
+	} {
+		if strings.Contains(strings.ToLower(val), "alice") {
+			t.Fatalf("%s leaked username after RedactDoctorReport: %q", name, val)
+		}
+	}
+	if !strings.Contains(redacted.DryRun.RawLog, `~\AppData\Roaming\mpv\mpv.conf:3`) ||
+		!strings.Contains(redacted.DryRun.RawLog, `~\shaders\custom.glsl`) {
+		t.Fatalf("expected tilde replacement in DryRun.RawLog, got:\n%s", redacted.DryRun.RawLog)
+	}
+	// Original report must not be mutated.
+	if !strings.Contains(rep.DryRun.RawLog, "Alice") {
+		t.Fatal("RedactDoctorReport mutated original DryRun.RawLog")
 	}
 }

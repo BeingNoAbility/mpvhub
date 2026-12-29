@@ -44,11 +44,18 @@ type companionSession struct {
 type CompanionGuard struct {
 	nowFunc            func() time.Time
 	ExtraSessionFields func() map[string]any
+	OnStatusChange     func()
 
 	mu           sync.Mutex
 	pairing      *activePairing
 	sessionEpoch int64
 	sessions     map[string]companionSession
+}
+
+func (g *CompanionGuard) notifyStatusChange() {
+	if fn := g.OnStatusChange; fn != nil {
+		fn()
+	}
 }
 
 func NewCompanionGuard() *CompanionGuard {
@@ -231,6 +238,7 @@ func (g *CompanionGuard) HandlePair(w http.ResponseWriter, r *http.Request) {
 		if g.pairing.globalFailures >= maxGlobalPairFailures {
 			g.pairing = nil
 			g.mu.Unlock()
+			g.notifyStatusChange()
 			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "pairing_invalidated"})
 			return
 		}
@@ -254,6 +262,7 @@ func (g *CompanionGuard) HandlePair(w http.ResponseWriter, r *http.Request) {
 		expiresAt: exp,
 	}
 	g.mu.Unlock()
+	g.notifyStatusChange()
 
 	// LAN Companion runs over plain HTTP; explicitly omit Secure flag while enforcing HttpOnly + SameSite=Strict.
 	http.SetCookie(w, &http.Cookie{
@@ -347,6 +356,7 @@ func (g *CompanionGuard) HandleLogout(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		delete(g.sessions, sid)
 		g.mu.Unlock()
+		g.notifyStatusChange()
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     CompanionCookieName,

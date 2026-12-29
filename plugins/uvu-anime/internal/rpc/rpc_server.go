@@ -44,6 +44,8 @@ type RPCServer struct {
 	listener net.Listener
 	server   *http.Server
 
+	tuneSem chan struct{}
+
 	mu       sync.Mutex
 	closed   bool
 	revision int64
@@ -161,6 +163,7 @@ func StartRPCServer(opts ServerOptions) (*RPCServer, error) {
 		rpcAddr:      rpcAddr,
 		rpcSecret:    rpcSecret,
 		listener:     ln,
+		tuneSem:      make(chan struct{}, 1),
 		revision:     1,
 		sseSubs:      make(map[chan string]struct{}),
 	}
@@ -213,11 +216,16 @@ func StartRPCServer(opts ServerOptions) (*RPCServer, error) {
 		return s, nil
 	}
 
-	// Hook lightweight non-blocking SSE notifications when hotkeys/matching mutate plugin state.
+	// Hook lightweight non-blocking SSE notifications when hotkeys/matching/file-switches mutate plugin state.
 	opts.Engine.SetStateObserver(func(event string) {
 		switch event {
+		case "anime.state":
+			s.bumpRevisionAndNotify(extensionStatePatch(opts.Engine.LatestExtensionState()), nil)
+		case "anime.file":
+			s.bumpRevisionAndNotify(extensionStatePatch(opts.Engine.LatestExtensionState()), []string{"comments", "reviews"})
+			s.emitSchemaInvalidated()
 		case "anime.comments":
-			s.bumpRevisionAndNotify(nil, []string{"comments", "reviews"})
+			s.bumpRevisionAndNotify(extensionStatePatch(opts.Engine.LatestExtensionState()), []string{"comments", "reviews"})
 		case "anime.schema":
 			s.emitSchemaInvalidated()
 		}
@@ -903,6 +911,31 @@ func (s *RPCServer) handleAdminSchema(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func extensionStatePatch(extSt app.ExtensionStateSnapshot) map[string]any {
+	patch := map[string]any{
+		"renderMode":          extSt.RenderMode,
+		"danmakuEnabled":      extSt.DanmakuEnabled,
+		"danmakuCount":        extSt.DanmakuCount,
+		"danmakuOpacity":      extSt.DanmakuOpacity,
+		"danmakuFontSize":     extSt.DanmakuFontSize,
+		"offsetSec":           extSt.OffsetSec,
+		"matchTitle":          extSt.MatchTitle,
+		"matchMethod":         extSt.MatchMethod,
+		"bangumiSubjectId":    extSt.BangumiSubjectID,
+		"bangumiSubjectTitle": extSt.BangumiSubjectTitle,
+		"bangumiEpisodeId":    extSt.BangumiEpisodeID,
+		"bangumiEpisodeTitle": extSt.BangumiEpisodeTitle,
+		"bangumiConflict":     extSt.BangumiConflict,
+		"bangumiLoading":      extSt.BangumiLoading,
+	}
+	if extSt.BangumiEpisodeSort != nil {
+		patch["bangumiEpisodeSort"] = *extSt.BangumiEpisodeSort
+	} else {
+		patch["bangumiEpisodeSort"] = nil
+	}
+	return patch
+}
+
 func (s *RPCServer) applyTuneWithSeq(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "method_not_allowed"})
@@ -913,6 +946,18 @@ func (s *RPCServer) applyTuneWithSeq(w http.ResponseWriter, r *http.Request) {
 		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_json", "error": "invalid_json"})
 		return
 	}
+
+	// Strictly serialize clientSeq check + ApplyLiveDanmakuTune + lastSeq update so concurrent
+	// /tune requests can never apply out of order (and release s.mu before calling into Engine
+	// so SetStateObserver callbacks never deadlock).
+	select {
+	case s.tuneSem <- struct{}{}:
+		defer func() { <-s.tuneSem }()
+	case <-r.Context().Done():
+		writeRPCJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "request_canceled", "error": r.Context().Err().Error()})
+		return
+	}
+
 	s.mu.Lock()
 	if patch.ClientSeq > 0 && patch.ClientSeq <= s.lastSeq {
 		last := s.lastSeq
@@ -932,10 +977,7 @@ func (s *RPCServer) applyTuneWithSeq(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if patch.ClientSeq > s.lastSeq {
-		s.lastSeq = patch.ClientSeq
-	}
-	last := s.lastSeq
+	revBefore := s.revision
 	s.mu.Unlock()
 
 	snap, err := s.engine.ApplyLiveDanmakuTune(r.Context(), patch)
@@ -943,13 +985,19 @@ func (s *RPCServer) applyTuneWithSeq(w http.ResponseWriter, r *http.Request) {
 		writeRPCJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "engine_unavailable", "error": err.Error()})
 		return
 	}
+
+	s.mu.Lock()
+	if patch.ClientSeq > s.lastSeq {
+		s.lastSeq = patch.ClientSeq
+	}
+	last := s.lastSeq
+	rev := s.revision
+	s.mu.Unlock()
+
 	extSt := snap.ToExtensionState()
-	rev := s.bumpRevisionAndNotify(map[string]any{
-		"danmakuEnabled":  extSt.DanmakuEnabled,
-		"danmakuOpacity":  extSt.DanmakuOpacity,
-		"danmakuFontSize": extSt.DanmakuFontSize,
-		"offsetSec":       extSt.OffsetSec,
-	}, nil)
+	if rev == revBefore {
+		rev = s.bumpRevisionAndNotify(extensionStatePatch(extSt), nil)
+	}
 	writeRPCJSON(w, http.StatusOK, map[string]any{
 		"ok":        true,
 		"stale":     false,
@@ -1013,6 +1061,7 @@ func (s *RPCServer) handleAdminReload(w http.ResponseWriter, r *http.Request) {
 	if cfgPath == "" {
 		cfgPath = s.configPath
 	}
+	revBefore := s.currentRevision()
 	snap, err := s.engine.ReloadConfigFromFile(r.Context(), cfgPath)
 	if err != nil {
 		writeRPCJSON(w, http.StatusInternalServerError, map[string]string{"code": "reload_failed", "error": err.Error()})
@@ -1023,12 +1072,10 @@ func (s *RPCServer) handleAdminReload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	extSt := snap.ToExtensionState()
-	rev := s.bumpRevisionAndNotify(map[string]any{
-		"danmakuEnabled":  extSt.DanmakuEnabled,
-		"danmakuOpacity":  extSt.DanmakuOpacity,
-		"danmakuFontSize": extSt.DanmakuFontSize,
-		"offsetSec":       extSt.OffsetSec,
-	}, nil)
+	rev := s.currentRevision()
+	if rev == revBefore {
+		rev = s.bumpRevisionAndNotify(extensionStatePatch(extSt), nil)
+	}
 	writeRPCJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"revision": rev,
@@ -1151,16 +1198,17 @@ func (s *RPCServer) handleCompanionAction(w http.ResponseWriter, r *http.Request
 		return
 	}
 	act.Locale = r.Header.Get("X-Mpvhub-Locale")
+	revBefore := s.currentRevision()
 	snap, msg, err := s.engine.ExecuteExtensionAction(r.Context(), act)
 	if err != nil {
 		writeRPCJSON(w, http.StatusBadRequest, map[string]string{"code": "action_failed", "error": err.Error()})
 		return
 	}
 	extSt := snap.ToExtensionState()
-	rev := s.bumpRevisionAndNotify(map[string]any{
-		"danmakuEnabled": extSt.DanmakuEnabled,
-		"offsetSec":      extSt.OffsetSec,
-	}, nil)
+	rev := s.currentRevision()
+	if rev == revBefore {
+		rev = s.bumpRevisionAndNotify(extensionStatePatch(extSt), nil)
+	}
 	writeRPCJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"message":  msg,
@@ -1542,17 +1590,44 @@ func (s *RPCServer) handleSelect(w http.ResponseWriter, r *http.Request) {
 	}
 	var parentID int64
 	if strings.TrimSpace(wire.ParentID) != "" {
-		parentID, _ = strconv.ParseInt(strings.TrimSpace(wire.ParentID), 10, 64)
+		parsedParent, perr := strconv.ParseInt(strings.TrimSpace(wire.ParentID), 10, 64)
+		if perr != nil || parsedParent <= 0 {
+			writeRPCJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_parent_id", "error": "invalid_parent_id"})
+			return
+		}
+		parentID = parsedParent
 	}
 	req := app.MatchSelectRequest{
-		Target:       wire.Target,
-		SubjectID:    itemID,
-		AnimeID:      parentID,
-		AnimeTitle:   wire.ParentTitle,
-		EpisodeID:    itemID,
-		EpisodeNum:   wire.Badge,
-		EpisodeTitle: wire.Title,
+		Target: wire.Target,
 	}
+	switch wire.Target {
+	case "bangumi":
+		req.SubjectID = itemID
+		req.EpisodeTitle = wire.Title
+	case "danmaku":
+		if parentID > 0 {
+			// Level-2 episode node
+			req.AnimeID = parentID
+			req.AnimeTitle = wire.ParentTitle
+			req.EpisodeID = itemID
+			req.EpisodeNum = wire.Badge
+			req.EpisodeTitle = wire.Title
+		} else {
+			// Level-1 anime node: leave EpisodeID == 0 so SelectMatch auto-locates episode
+			// or returns HTTP 409 episode_pick_required.
+			req.AnimeID = itemID
+			req.AnimeTitle = wire.Title
+			req.EpisodeID = 0
+		}
+	default:
+		req.SubjectID = itemID
+		req.AnimeID = parentID
+		req.AnimeTitle = wire.ParentTitle
+		req.EpisodeID = itemID
+		req.EpisodeNum = wire.Badge
+		req.EpisodeTitle = wire.Title
+	}
+	revBefore := s.currentRevision()
 	snap, err := s.engine.SelectMatch(r.Context(), req)
 	if err != nil {
 		if err.Error() == "episode_pick_required" {
@@ -1571,10 +1646,10 @@ func (s *RPCServer) handleSelect(w http.ResponseWriter, r *http.Request) {
 		msg = fmt.Sprintf(pickLoc(zh, "已切换弹幕源：%s", "Switched danmaku: %s"), snap.MatchTitle)
 	}
 	extSt := snap.ToExtensionState()
-	rev := s.bumpRevisionAndNotify(map[string]any{
-		"danmakuCount": extSt.DanmakuCount,
-		"matchTitle":   extSt.MatchTitle,
-	}, inv)
+	rev := s.currentRevision()
+	if rev == revBefore {
+		rev = s.bumpRevisionAndNotify(extensionStatePatch(extSt), inv)
+	}
 	writeRPCJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"message":  msg,

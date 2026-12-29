@@ -36,10 +36,12 @@ var isPeeking = false;
 var peekTimer = null;
 
 var lastSubText = "";
-var lastSubStart = 0;
+var lastSubStartMedia = null;
 var currentLinePos = null;
 var prevLinePos = null;
 var prevLineText = "";
+var pausedLinePos = null;
+var sawAutoPause = false;
 var suppressedUntil = 0;
 
 var boundKeys = {
@@ -123,24 +125,35 @@ function nowSec() {
     return mp.get_time();
 }
 
+function mediaPos() {
+    var pt = mp.get_property_number("playback-time");
+    if (typeof pt === "number" && isFinite(pt) && pt >= 0) {
+        return pt;
+    }
+    var tp = mp.get_property_number("time-pos");
+    if (typeof tp === "number" && isFinite(tp) && tp >= 0) {
+        return tp;
+    }
+    return null;
+}
+
 function captureCurrentLinePos() {
     var subStart = mp.get_property_number("sub-start");
     if (typeof subStart === "number" && isFinite(subStart) && subStart >= 0) {
         return subStart;
     }
-    var pos = mp.get_property_number("time-pos");
-    if (typeof pos === "number" && isFinite(pos) && pos >= 0) {
-        return pos;
-    }
-    return null;
+    return mediaPos();
 }
 
 function onSubTextChange(_, val) {
     var text = (typeof val === "string") ? val.replace(/^\s+|\s+$/g, "") : "";
     var t = nowSec();
+    var mNow = mediaPos();
+    var completedPos = null;
 
     if (lastSubText !== "" && text !== lastSubText) {
         if (currentLinePos !== null) {
+            completedPos = currentLinePos;
             prevLinePos = currentLinePos;
             prevLineText = lastSubText;
         }
@@ -148,9 +161,10 @@ function onSubTextChange(_, val) {
 
     if (!enabled) {
         if (text !== "" && text !== lastSubText) {
-            lastSubStart = t;
+            lastSubStartMedia = mNow;
             currentLinePos = captureCurrentLinePos();
         } else if (text === "") {
+            lastSubStartMedia = null;
             currentLinePos = null;
         }
         lastSubText = text;
@@ -158,34 +172,48 @@ function onSubTextChange(_, val) {
     }
     if (t < suppressedUntil) {
         if (text !== "" && text !== lastSubText) {
-            lastSubStart = t;
+            lastSubStartMedia = mNow;
             currentLinePos = captureCurrentLinePos();
         } else if (text === "") {
+            lastSubStartMedia = null;
             currentLinePos = null;
         }
         lastSubText = text;
         return;
     }
     var mode = String(opts["pause-mode"] || "end");
-    var minDur = Number(opts["min-duration"]) || 0;
+    var minDur = Number(opts["min-duration"]);
+    if (!isFinite(minDur) || minDur < 0) minDur = 0;
 
     if (mode === "start") {
         if (text !== "" && text !== lastSubText) {
+            pausedLinePos = null;
+            sawAutoPause = false;
             mp.set_property_bool("pause", true);
             mp.set_property("user-data/mpvhub-sub-pause-last-trigger", text);
         }
     } else {
-        // Default "end" mode: trigger when a non-empty subtitle line finishes or changes
-        if (lastSubText !== "" && text !== lastSubText && (t - lastSubStart) >= minDur) {
+        // Default "end" mode: trigger when a non-empty subtitle line finishes or changes,
+        // measuring subtitle duration in media playback time so manual pauses never inflate duration.
+        var elapsed = null;
+        if (lastSubStartMedia !== null && mNow !== null) {
+            elapsed = mNow - lastSubStartMedia;
+        } else if (minDur <= 0) {
+            elapsed = 0;
+        }
+        if (lastSubText !== "" && text !== lastSubText && elapsed !== null && elapsed >= minDur) {
+            pausedLinePos = completedPos;
+            sawAutoPause = false;
             mp.set_property_bool("pause", true);
             mp.set_property("user-data/mpvhub-sub-pause-last-trigger", lastSubText);
         }
     }
 
     if (text !== "" && text !== lastSubText) {
-        lastSubStart = t;
+        lastSubStartMedia = mNow;
         currentLinePos = captureCurrentLinePos();
     } else if (text === "") {
+        lastSubStartMedia = null;
         currentLinePos = null;
     }
     lastSubText = text;
@@ -225,13 +253,19 @@ function toggleEnabled() {
 }
 
 function resumeLine() {
+    pausedLinePos = null;
+    sawAutoPause = false;
     suppressedUntil = nowSec() + 0.35;
     mp.set_property_bool("pause", false);
 }
 
 function replayLine() {
+    var isPaused = mp.get_property_bool("pause", false);
     var target = null;
-    if (lastSubText !== "" && currentLinePos !== null) {
+    if (isPaused && pausedLinePos !== null) {
+        // Seamless back-to-back subtitle auto-pause: replay the line that just completed (Line 1), not Line 2.
+        target = pausedLinePos;
+    } else if (lastSubText !== "" && currentLinePos !== null) {
         target = currentLinePos;
     } else if (prevLinePos !== null) {
         target = prevLinePos;
@@ -242,6 +276,8 @@ function replayLine() {
         }
     }
 
+    pausedLinePos = null;
+    sawAutoPause = false;
     suppressedUntil = nowSec() + 0.30;
     if (target !== null) {
         var pad = Number(opts["replay-padding"]);
@@ -392,14 +428,42 @@ blindMode = !!opts["blind-mode"];
 syncKeyBindings();
 
 mp.observe_property("sub-text", "string", onSubTextChange);
+mp.observe_property("pause", "bool", function (_, paused) {
+    if (paused === true && pausedLinePos !== null) {
+        sawAutoPause = true;
+    } else if (paused === false && sawAutoPause) {
+        pausedLinePos = null;
+        sawAutoPause = false;
+    }
+});
+mp.register_event("seek", function () {
+    lastSubText = "";
+    lastSubStartMedia = null;
+    currentLinePos = null;
+    pausedLinePos = null;
+    sawAutoPause = false;
+});
+mp.register_event("playback-restart", function () {
+    if (lastSubText === "") {
+        var cur = mp.get_property("sub-text");
+        var text = (typeof cur === "string") ? cur.replace(/^\s+|\s+$/g, "") : "";
+        if (text !== "") {
+            lastSubText = text;
+            lastSubStartMedia = mediaPos();
+            currentLinePos = captureCurrentLinePos();
+        }
+    }
+});
 mp.register_event("file-loaded", function () {
     clearPeekTimer();
     isPeeking = false;
     lastSubText = "";
-    lastSubStart = nowSec();
+    lastSubStartMedia = null;
     currentLinePos = null;
     prevLinePos = null;
     prevLineText = "";
+    pausedLinePos = null;
+    sawAutoPause = false;
     applyBlindVisibility();
     publishState();
 });

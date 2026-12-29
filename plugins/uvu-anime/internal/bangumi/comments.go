@@ -241,6 +241,7 @@ type HTTPCommentClient struct {
 	gatewayAPIKey        string
 	allowInsecure        bool
 	httpClient                *http.Client
+	episodesPrimaryTimeout    time.Duration
 	episodeCache              *CommentMemoryCache[int64, []EpisodeRef]
 	commentsCache             *CommentMemoryCache[int64, []EpisodeCommentThread]
 	reviewsCache              *CommentMemoryCache[reviewPageKey, reviewPageResult]
@@ -254,20 +255,22 @@ func NewHTTPCommentClient(cfg config.Config) *HTTPCommentClient {
 	if timeout <= 0 {
 		timeout = 12 * time.Second
 	}
-	officialBase := strings.TrimRight(cfg.BangumiOfficialBaseURL, "/")
+	officialBase := strings.TrimRight(strings.TrimSpace(cfg.BangumiOfficialBaseURL), "/")
 	if officialBase == "" {
 		officialBase = config.DefaultBangumiOfficialBase
 	}
-	nextBase := strings.TrimRight(cfg.BangumiNextBaseURL, "/")
+	nextBase := strings.TrimRight(strings.TrimSpace(cfg.BangumiNextBaseURL), "/")
 	if nextBase == "" {
 		nextBase = config.DefaultBangumiNextBase
 	}
-	imageBase := strings.TrimRight(cfg.BangumiImageBaseURL, "/")
+	imageBase := strings.TrimRight(strings.TrimSpace(cfg.BangumiImageBaseURL), "/")
 	if imageBase == "" {
 		imageBase = config.DefaultBangumiImageBase
 	}
-	isGateway := strings.EqualFold(strings.TrimSpace(cfg.BangumiSourcePreset), "GATEWAY") &&
-		officialBase == config.DefaultBangumiOfficialBase
+	fallbackOfficialBase := officialBase
+	fallbackNextBase := nextBase
+	fallbackImageBase := imageBase
+	isGateway := strings.EqualFold(strings.TrimSpace(cfg.BangumiSourcePreset), "GATEWAY")
 	useBuiltInGateway := false
 	apiKey := ""
 	if isGateway {
@@ -299,21 +302,22 @@ func NewHTTPCommentClient(cfg config.Config) *HTTPCommentClient {
 	// Images ALWAYS stay on cfg.BangumiImageBaseURL (https://lain.bgm.tv) to avoid breaking
 	// Companion mobile browsers (Sec-Fetch-Dest: image) and preserve Cloudflare free-tier quota.
 	return &HTTPCommentClient{
-		officialBase:         officialBase,
-		nextBase:             nextBase,
-		imageBase:            imageBase,
-		fallbackOfficialBase: config.DefaultBangumiOfficialBase,
-		fallbackNextBase:     config.DefaultBangumiNextBase,
-		fallbackImageBase:    config.DefaultBangumiImageBase,
-		gatewayMode:          isGateway,
-		useBuiltInGateway:    useBuiltInGateway,
-		gatewayAPIKey:        apiKey,
-		allowInsecure:        cfg.DanmakuAllowInsecureHTTP,
-		httpClient:           config.BuildHTTPClient(timeout, cfg.NetworkProxyURL),
-		episodeCache:         NewCommentMemoryCache[int64, []EpisodeRef](commentCacheTTL, episodeCacheMaxEntries),
-		commentsCache:        NewCommentMemoryCache[int64, []EpisodeCommentThread](commentCacheTTL, commentsCacheMaxEntries),
-		reviewsCache:         NewCommentMemoryCache[reviewPageKey, reviewPageResult](commentCacheTTL, episodeCacheMaxEntries),
-		reviewDetailCache:    NewCommentMemoryCache[int64, *ReviewDetail](commentCacheTTL, commentsCacheMaxEntries),
+		officialBase:           officialBase,
+		nextBase:               nextBase,
+		imageBase:              imageBase,
+		fallbackOfficialBase:   fallbackOfficialBase,
+		fallbackNextBase:       fallbackNextBase,
+		fallbackImageBase:      fallbackImageBase,
+		gatewayMode:            isGateway,
+		useBuiltInGateway:      useBuiltInGateway,
+		gatewayAPIKey:          apiKey,
+		allowInsecure:          cfg.DanmakuAllowInsecureHTTP,
+		httpClient:             config.BuildHTTPClient(timeout, cfg.NetworkProxyURL),
+		episodesPrimaryTimeout: episodesPrimaryCap,
+		episodeCache:           NewCommentMemoryCache[int64, []EpisodeRef](commentCacheTTL, episodeCacheMaxEntries),
+		commentsCache:          NewCommentMemoryCache[int64, []EpisodeCommentThread](commentCacheTTL, commentsCacheMaxEntries),
+		reviewsCache:           NewCommentMemoryCache[reviewPageKey, reviewPageResult](commentCacheTTL, episodeCacheMaxEntries),
+		reviewDetailCache:      NewCommentMemoryCache[int64, *ReviewDetail](commentCacheTTL, commentsCacheMaxEntries),
 	}
 }
 
@@ -342,6 +346,12 @@ func (c *HTTPCommentClient) SetGatewayBaseURLForTest(url, apiKey string) {
 	c.nextBase = c.officialBase + "/p1"
 	c.gatewayMode = true
 	c.gatewayAPIKey = apiKey
+}
+
+func (c *HTTPCommentClient) SetEpisodesPrimaryTimeoutForTest(d time.Duration) {
+	if d > 0 {
+		c.episodesPrimaryTimeout = d
+	}
 }
 
 type userDTO struct {
@@ -482,13 +492,21 @@ func (c *HTTPCommentClient) fetchEpisodesPage(loadCtx context.Context, subjectID
 	gwURL := fmt.Sprintf("%s/v0/episodes?subject_id=%d&limit=200&offset=%d", c.officialBase, subjectID, offset)
 
 	// Bound primary /v0/episodes attempts so a hanging upstream fails over promptly to /p1/subjects/{id}/episodes.
+	primaryCap := c.episodesPrimaryTimeout
+	if primaryCap <= 0 {
+		primaryCap = episodesPrimaryCap
+	}
 	var raw []byte
 	var err error
 	if c.gatewayMode {
 		if !sharedGatewayGate.IsGatewayCircuitOpen() {
-			gwCtx, gwCancel := context.WithTimeout(loadCtx, episodesPrimaryCap)
+			gwCtx, gwCancel := context.WithTimeout(loadCtx, primaryCap)
 			raw, err = c.getJSON(gwCtx, true, gwURL, 2*1024*1024)
+			gwTimedOut := gwCtx.Err() == context.DeadlineExceeded && loadCtx.Err() == nil
 			gwCancel()
+			if gwTimedOut {
+				sharedGatewayGate.RecordGatewayFailure()
+			}
 			if err == nil {
 				return raw, false, nil
 			}
@@ -496,14 +514,14 @@ func (c *HTTPCommentClient) fetchEpisodesPage(loadCtx context.Context, subjectID
 				return nil, false, err
 			}
 		}
-		offCtx, offCancel := context.WithTimeout(loadCtx, episodesPrimaryCap)
+		offCtx, offCancel := context.WithTimeout(loadCtx, primaryCap)
 		raw, err = c.getJSON(offCtx, false, offURL, 2*1024*1024)
 		offCancel()
 		if err == nil {
 			return raw, false, nil
 		}
 	} else {
-		offCtx, offCancel := context.WithTimeout(loadCtx, episodesPrimaryCap)
+		offCtx, offCancel := context.WithTimeout(loadCtx, primaryCap)
 		raw, err = c.getJSON(offCtx, false, offURL, 2*1024*1024)
 		offCancel()
 		if err == nil {

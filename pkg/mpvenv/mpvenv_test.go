@@ -301,3 +301,167 @@ func TestDryRunConfigRealMPVCatchesInvalidOptionEvenOnExitZero(t *testing.T) {
 		t.Fatalf("expected DryRunConfigDiff to block newly introduced error, got %+v", resDiffBad)
 	}
 }
+
+func writeFakeScript(t *testing.T, dir, baseName, winBody, unixBody string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		p := filepath.Join(dir, baseName+".cmd")
+		if err := os.WriteFile(p, []byte("@echo off\r\n"+winBody+"\r\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	p := filepath.Join(dir, baseName)
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+unixBody+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestDiscoverPython3AndCheckSystemDep(t *testing.T) {
+	tmp := t.TempDir()
+	stubDir := filepath.Join(tmp, "Microsoft", "WindowsApps")
+	py2Dir := filepath.Join(tmp, "py2")
+	realDir := filepath.Join(tmp, "real")
+	customDir := filepath.Join(tmp, "custom")
+
+	// WindowsApps Store stub (exits non-zero / prints Store message) + WindowsApps-only tool
+	writeFakeScript(t, stubDir, "python", "echo Python was not found\r\nexit /b 9009", "echo 'Python was not found'; exit 1")
+	writeFakeScript(t, stubDir, "python3", "echo Python was not found\r\nexit /b 9009", "echo 'Python was not found'; exit 1")
+	writeFakeScript(t, stubDir, "storeonlytool", "exit /b 0", "exit 0")
+
+	// Python 2.7 binary (must be rejected by --version probe)
+	py2Bin := writeFakeScript(t, py2Dir, "python", "echo Python 2.7.18", "echo 'Python 2.7.18'")
+	writeFakeScript(t, py2Dir, "python3", "echo Python 2.7.18", "echo 'Python 2.7.18'")
+
+	// Genuine Python 3 binary + non-Python system tool
+	realPyName := "python3"
+	if runtime.GOOS == "windows" {
+		realPyName = "python"
+	}
+	realPyBin := writeFakeScript(t, realDir, realPyName, "echo Python 3.12.9", "echo 'Python 3.12.9'")
+	writeFakeScript(t, realDir, "demotool", "exit /b 0", "exit 0")
+
+	// Custom override binary via MPVHUB_PYTHON_BIN
+	customPyBin := writeFakeScript(t, customDir, "custompy", "echo Python 3.13.1", "echo 'Python 3.13.1'")
+
+	sep := string(os.PathListSeparator)
+	t.Setenv("MPVHUB_PYTHON_BIN", "")
+	t.Setenv("PATH", strings.Join([]string{stubDir, py2Dir, realDir}, sep))
+
+	// 1. Auto-discovery skips WindowsApps stub & Python 2, returning genuine Python 3.
+	gotBin, gotPrefix, ok := mpvenv.DiscoverPython3()
+	if !ok {
+		t.Fatal("DiscoverPython3 failed to find genuine Python 3 after stub & py2")
+	}
+	if !strings.EqualFold(filepath.Clean(gotBin), filepath.Clean(realPyBin)) || len(gotPrefix) != 0 {
+		t.Fatalf("DiscoverPython3 returned unexpected candidate: bin=%q prefix=%v want=%q", gotBin, gotPrefix, realPyBin)
+	}
+	if !mpvenv.CheckSystemDep("python3") || !mpvenv.CheckSystemDep("python") {
+		t.Fatal("CheckSystemDep(python3/python) should succeed when DiscoverPython3 succeeds")
+	}
+	if !mpvenv.CheckSystemDep("demotool") {
+		t.Fatal("CheckSystemDep(demotool) should succeed for real tool in PATH")
+	}
+	if mpvenv.CheckSystemDep("definitely_nonexistent_mpvhub_tool_xyz") {
+		t.Fatal("CheckSystemDep should return false for missing tool")
+	}
+	if runtime.GOOS == "windows" && mpvenv.CheckSystemDep("storeonlytool") {
+		t.Fatal("CheckSystemDep on Windows must skip Microsoft\\WindowsApps stubs")
+	}
+
+	// 2. MPVHUB_PYTHON_BIN override takes precedence when valid.
+	t.Setenv("MPVHUB_PYTHON_BIN", customPyBin)
+	gotCustom, gotCustomPrefix, ok := mpvenv.DiscoverPython3()
+	if !ok || !strings.EqualFold(filepath.Clean(gotCustom), filepath.Clean(customPyBin)) || len(gotCustomPrefix) != 0 {
+		t.Fatalf("MPVHUB_PYTHON_BIN override mismatch: bin=%q prefix=%v ok=%v want=%q", gotCustom, gotCustomPrefix, ok, customPyBin)
+	}
+
+	// 3. When only WindowsApps stub & Python 2 exist, DiscoverPython3 and CheckSystemDep return false.
+	t.Setenv("MPVHUB_PYTHON_BIN", py2Bin)
+	t.Setenv("PATH", strings.Join([]string{stubDir, py2Dir}, sep))
+	if b, p, ok := mpvenv.DiscoverPython3(); ok {
+		t.Fatalf("DiscoverPython3 must fail when only stubs/py2 exist, got bin=%q prefix=%v", b, p)
+	}
+	if mpvenv.CheckSystemDep("python3") || mpvenv.CheckSystemDep("python") {
+		t.Fatal("CheckSystemDep(python3/python) must return false when no working Python 3 exists")
+	}
+}
+
+func TestParseDryRunLogWindowsBackslashFileLineRef(t *testing.T) {
+	raw := strings.Join([]string{
+		`[   0.001][e][cplayer] Error parsing option bogus-opt (option not found)`,
+		`[   0.002][e][cplayer] C:\Users\Alice\AppData\Roaming\mpv\mpv.conf:12: setting option bogus-opt='1' failed.`,
+		`[   0.003][w][cplayer] Warning: option --old-opt in /home/alice/.config/mpv/sub.conf:7 is deprecated`,
+	}, "\n")
+	res := mpvenv.ParseDryRunLog(raw, 0)
+	if res.OK {
+		t.Fatal("expected DryRunResult.OK == false on parse errors")
+	}
+	foundWin, foundUnix := false, false
+	for _, iss := range res.Issues {
+		if strings.Contains(iss.File, `\`) || strings.Contains(iss.File, "/") || strings.Contains(strings.ToLower(iss.File), "alice") {
+			t.Fatalf("DryRunIssue.File leaked directory/username: %+v", iss)
+		}
+		if iss.File == "mpv.conf" && iss.Line == 12 {
+			foundWin = true
+		}
+		if iss.File == "sub.conf" && iss.Line == 7 {
+			foundUnix = true
+		}
+	}
+	if !foundWin || !foundUnix {
+		t.Fatalf("expected clean basenames mpv.conf:12 and sub.conf:7, got issues=%+v", res.Issues)
+	}
+}
+
+func TestIntrospectDoesNotCacheCanceledOrFailedProbes(t *testing.T) {
+	tmp := t.TempDir()
+	marker := filepath.Join(tmp, "healthy.marker")
+
+	winBody := strings.Join([]string{
+		`if not exist "` + marker + `" exit /b 1`,
+		`if "%1"=="--version" (echo mpv v0.42.0 Copyright & exit /b 0)`,
+		`if "%1"=="--list-options" (echo  --deband Flag ^(default: no^) & exit /b 0)`,
+		`if "%1"=="--vo" (echo   gpu-next & exit /b 0)`,
+		`if "%1"=="--hwdec" (echo   auto-safe & exit /b 0)`,
+		`exit /b 0`,
+	}, "\r\n")
+	unixBody := strings.Join([]string{
+		`if [ ! -f "` + marker + `" ]; then exit 1; fi`,
+		`case "$1" in`,
+		`  --version) echo "mpv v0.42.0 Copyright" ;;`,
+		`  --list-options) echo " --deband Flag (default: no)" ;;`,
+		`  --vo=help) echo "  gpu-next" ;;`,
+		`  --hwdec=help) echo "  auto-safe" ;;`,
+		`esac`,
+	}, "\n")
+	fakeMpv := writeFakeScript(t, tmp, "mpv-fake", winBody, unixBody)
+
+	// 1. Canceled context must fail and MUST NOT cache empty Capabilities.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := mpvenv.Introspect(canceledCtx, fakeMpv); err == nil {
+		t.Fatal("expected Introspect with canceled context to return error")
+	}
+
+	// 2. All commands failing (marker absent) must fail and MUST NOT cache empty Capabilities.
+	if _, err := mpvenv.Introspect(context.Background(), fakeMpv); err == nil {
+		t.Fatal("expected Introspect when all commands fail to return error")
+	}
+
+	// 3. Once the exact same binary (unchanged mtime/size) becomes healthy, Introspect succeeds!
+	if err := os.WriteFile(marker, []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	caps, err := mpvenv.Introspect(context.Background(), fakeMpv)
+	if err != nil {
+		t.Fatalf("expected Introspect to succeed after earlier cancel/failure (must not be poisoned in cache): %v", err)
+	}
+	if caps.Version != "0.42.0" || caps.OptionCount != 1 || len(caps.VOs) != 1 || len(caps.Hwdecs) != 1 {
+		t.Fatalf("unexpected introspected caps: %+v", caps)
+	}
+}

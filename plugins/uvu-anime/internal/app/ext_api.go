@@ -646,7 +646,10 @@ func (e *Engine) ReloadConfigFromFile(ctx context.Context, configPath string) (L
 	err := e.runSync(ctx, func() {
 		prevSvcCfg := e.servicesCfg
 		newCfg.DebugState = e.cfg.DebugState
-		if e.cfg.CacheDir != "" && newCfg.CacheDir == "" {
+		newCfg.CacheDirOverride = e.cfg.CacheDirOverride
+		if e.cfg.CacheDirOverride != "" {
+			newCfg.CacheDir = e.cfg.CacheDirOverride
+		} else if e.cfg.CacheDir != "" && newCfg.CacheDir == "" {
 			newCfg.CacheDir = e.cfg.CacheDir
 		}
 		// Compare against e.servicesCfg (the config last used to build e.services), NOT e.cfg,
@@ -688,6 +691,7 @@ func (e *Engine) ReloadConfigFromFile(ctx context.Context, configPath string) (L
 			go e.loadPluginPipeline(runCtx, fileCtx, e.fileGen, cfgSnap, e.currentPath, e.mediaTitle, e.manualDanmakuEpoch, e.manualAttrEpoch)
 		}
 		e.syncDebugState(runCtx, true)
+		e.notifyObserver("anime.state")
 		e.notifyObserver("anime.schema")
 		snap = e.buildLiveStateLocked()
 	})
@@ -988,7 +992,6 @@ func (e *Engine) ExecuteExtensionAction(ctx context.Context, act ExtensionAction
 			actErr = fmt.Errorf("unsupported extension action %q", act.ActionID)
 			return
 		}
-		e.notifyObserver("anime.schema")
 		snap = e.buildLiveStateLocked()
 	})
 	if err != nil {
@@ -1954,7 +1957,7 @@ func (e *Engine) SelectMatch(ctx context.Context, req MatchSelectRequest) (LiveS
 			}
 			e.rescueDanmakuFromBangumiAsync(runCtx, e.activeFileCtx(runCtx), gen, mctx, subjID, rescueTitle)
 			e.notifyObserver("anime.comments")
-			e.notifyObserver("anime.state")
+			e.notifyObserver("anime.schema")
 			snap = e.buildLiveStateLocked()
 		})
 		return snap, err
@@ -2010,8 +2013,10 @@ func (e *Engine) SelectMatch(ctx context.Context, req MatchSelectRequest) (LiveS
 			e.applyManualDanmakuBindLocked(runCtx, bindRes, safeMediaPath, ck)
 			if bindRes.autoBangumiCleared {
 				e.notifyObserver("anime.comments")
+			} else {
+				e.notifyObserver("anime.state")
 			}
-			e.notifyObserver("anime.state")
+			e.notifyObserver("anime.schema")
 			snap = e.buildLiveStateLocked()
 		})
 		return snap, rerr

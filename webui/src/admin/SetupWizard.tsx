@@ -203,13 +203,16 @@ export default function SetupWizard({
 
   const pickExistingMpv = async () => {
     setBusy(true);
-    setStep0Msg(null);
+    setStep0Msg({ kind: 'info', text: t('settings.pickerOpenHint') });
     try {
       const picked = await adminPost<{ path?: string; cancelled?: boolean; suggestedConfigDir?: string }>(
         '/api/admin/settings/pick-path',
         { kind: 'mpv-bin' },
       );
-      if (picked.cancelled || !picked.path) return;
+      if (picked.cancelled || !picked.path) {
+        setStep0Msg(null);
+        return;
+      }
       await bindMpvPath(picked.path, picked.suggestedConfigDir);
     } catch (e) {
       setStep0Msg({ kind: 'err', text: (e as Error).message });
@@ -293,7 +296,7 @@ export default function SetupWizard({
                     target="_blank"
                     rel="noopener noreferrer"
                     class="small"
-                    style={{ color: 'var(--accent)', marginLeft: 'auto' }}
+                    style={{ color: 'var(--accent-soft)', marginLeft: 'auto' }}
                   >
                     {t('wizard.s0.downloadLink')}
                   </a>

@@ -178,10 +178,9 @@ type mediaPipelineContext struct {
 	seasonHint     *int
 }
 
-func buildMediaPipelineContext(mediaPath, mediaTitle string) mediaPipelineContext {
+func buildMediaPipelineContextWithSiblings(mediaPath, mediaTitle string, siblings []string) mediaPipelineContext {
 	logicalPath := DesensitizeLogicalPath(mediaPath)
 	fileName := ExtractDisplayFileName(mediaPath, logicalPath)
-	siblings := CollectLocalSiblingVideoNames(mediaPath)
 	signals := extract.ParseMediaIdentitySignals(fileName, logicalPath, siblings)
 
 	// For streaming URLs (Emby/Jellyfin/Plex/Alist/yt-dlp) where URL basename is opaque
@@ -214,6 +213,18 @@ func buildMediaPipelineContext(mediaPath, mediaTitle string) mediaPipelineContex
 		epHint:         epHint,
 		seasonHint:     seasonHint,
 	}
+}
+
+// buildMediaPipelineContextFast parses path and title signals strictly in memory without
+// calling os.ReadDir, so the Engine's single event-loop goroutine never stalls on slow
+// SMB/NAS/FUSE mounts.
+func buildMediaPipelineContextFast(mediaPath, mediaTitle string) mediaPipelineContext {
+	return buildMediaPipelineContextWithSiblings(mediaPath, mediaTitle, nil)
+}
+
+func buildMediaPipelineContext(mediaPath, mediaTitle string) mediaPipelineContext {
+	siblings := CollectLocalSiblingVideoNames(mediaPath)
+	return buildMediaPipelineContextWithSiblings(mediaPath, mediaTitle, siblings)
 }
 
 // CollectLocalSiblingVideoNames reads sibling video filenames from a local or mounted
@@ -349,7 +360,7 @@ func (e *Engine) onMediaLoaded(ctx context.Context, path string) {
 		SortMode: osd.SortDefault,
 		FontName: e.cfg.HUDFontName,
 	}
-	mctx := buildMediaPipelineContext(path, e.mediaTitle)
+	mctx := buildMediaPipelineContextFast(path, e.mediaTitle)
 	initialKw := extract.CleanSearchKeyword(mctx.fileName)
 	if len(mctx.signals.QueryCandidates) > 0 {
 		initialKw = mctx.signals.QueryCandidates[0]
@@ -360,12 +371,12 @@ func (e *Engine) onMediaLoaded(ctx context.Context, path string) {
 		Keyword:  initialKw,
 	}
 	e.syncSearchKeywordProp(ctx)
-	e.hudMode = osd.HUDNone
+	e.setHudMode(ctx, osd.HUDNone)
 	_ = e.ipc.RemoveOSDOverlay(ctx, osd.OverlayIDHud)
-	_ = e.ipc.SetProperty(ctx, "user-data/uvu-hud-mode", string(osd.HUDNone))
 
 	e.refreshRenderMode(ctx)
 	e.syncDebugState(ctx, true)
+	e.notifyObserver("anime.file")
 
 	fileCtx, cancel := context.WithCancel(ctx)
 	e.fileCtx = fileCtx
@@ -379,7 +390,7 @@ func (e *Engine) retryPipelineWithMediaTitle(ctx context.Context) {
 	fileCtx, cancel := context.WithCancel(ctx)
 	e.fileCtx = fileCtx
 	e.fileCancel = cancel
-	mctx := buildMediaPipelineContext(e.currentPath, e.mediaTitle)
+	mctx := buildMediaPipelineContextFast(e.currentPath, e.mediaTitle)
 	if len(mctx.signals.QueryCandidates) > 0 {
 		e.searchState.Keyword = mctx.signals.QueryCandidates[0]
 		e.syncSearchKeywordProp(ctx)
@@ -455,11 +466,33 @@ func (e *Engine) applyAttributionState(
 
 func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, cfg config.Config, mediaPath, mediaTitle string, startDmEpoch, startAttrEpoch int64) {
 	svc := e.svc()
+	fastCtx := buildMediaPipelineContextFast(mediaPath, mediaTitle)
 	mctx := buildMediaPipelineContext(mediaPath, mediaTitle)
 	fileName := mctx.fileName
 	signals := mctx.signals
 	folderCacheKey := mctx.folderCacheKey
 	safeMediaPath := SanitizeURLForStorage(mediaPath)
+
+	fastKw := extract.CleanSearchKeyword(fastCtx.fileName)
+	if len(fastCtx.signals.QueryCandidates) > 0 {
+		fastKw = fastCtx.signals.QueryCandidates[0]
+	}
+	refinedKw := extract.CleanSearchKeyword(mctx.fileName)
+	if len(mctx.signals.QueryCandidates) > 0 {
+		refinedKw = mctx.signals.QueryCandidates[0]
+	}
+	if refinedKw != "" && refinedKw != fastKw && ctx.Err() == nil {
+		kwCopy := refinedKw
+		e.sendAsync(ctx, asyncMsg{
+			gen: gen,
+			fn: func() {
+				if e.searchEpoch == 0 && e.hudMode != osd.HUDManualMatch && !e.searchState.PromptActive {
+					e.searchState.Keyword = kwCopy
+					e.syncSearchKeywordProp(runCtx)
+				}
+			},
+		})
+	}
 
 	var entries []dandan.CommentEntry
 	var matchTitle string
@@ -536,6 +569,7 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, cfg 
 				}
 				e.refreshRenderMode(runCtx)
 				e.showToast(runCtx, fmt.Sprintf(pickLocaleText(e.isZh(), "已加载弹幕 %d 条 (%s)", "Loaded %d danmaku (%s)"), len(entriesSnap), matchMethodSnap))
+				e.notifyObserver("anime.state")
 				e.notifyObserver("anime.schema")
 				if e.hudMode == osd.HUDComments && e.commentsState.SubjectID == nil && !e.commentsState.Loading {
 					e.reloadCommentsAttribution(runCtx)
@@ -866,6 +900,7 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, cfg 
 					return
 				}
 				e.applyAttributionState(attrib, threads, loadErr, false, nil)
+				e.notifyObserver("anime.comments")
 				if e.hudMode == osd.HUDComments {
 					e.renderHUD(runCtx)
 				}

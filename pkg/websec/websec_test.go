@@ -416,3 +416,130 @@ func TestExtraSessionFieldsAndForeignCookieIsolationOnLoopback(t *testing.T) {
 		}
 	}
 }
+
+func TestRankLANInterfacesNeverDefaultsVirtualTUNOrCGNAT(t *testing.T) {
+	// 1. Clash/sing-box 198.18.x.x as default egress MUST NOT beat real RFC1918 LAN!
+	got := websec.RankLANInterfaces([]websec.LANInterface{
+		{Name: "Meta", IP: "198.18.0.1"},
+		{Name: "Wi-Fi", IP: "192.168.1.50"},
+	}, "198.18.0.1")
+	if len(got) != 2 {
+		t.Fatalf("expected 2 interfaces, got %+v", got)
+	}
+	if got[0].IP != "192.168.1.50" || !got[0].Default || got[0].Virtual {
+		t.Fatalf("expected real RFC1918 Wi-Fi first with Default=true,Virtual=false; got %+v", got[0])
+	}
+	if got[1].IP != "198.18.0.1" || got[1].Default || !got[1].Virtual {
+		t.Fatalf("expected 198.18.0.1 second with Default=false,Virtual=true; got %+v", got[1])
+	}
+
+	// 2. Tailscale / CGNAT 100.64.0.0/10 as default egress MUST NOT beat real RFC1918 LAN!
+	gotCGNAT := websec.RankLANInterfaces([]websec.LANInterface{
+		{Name: "eth0", IP: "100.64.12.34"},
+		{Name: "Ethernet", IP: "10.0.0.15"},
+	}, "100.64.12.34")
+	if len(gotCGNAT) != 2 {
+		t.Fatalf("expected 2 interfaces, got %+v", gotCGNAT)
+	}
+	if gotCGNAT[0].IP != "10.0.0.15" || !gotCGNAT[0].Default || gotCGNAT[0].Virtual {
+		t.Fatalf("expected real RFC1918 10.0.0.15 to win Default=true over CGNAT, got %+v", gotCGNAT)
+	}
+	if gotCGNAT[1].IP != "100.64.12.34" || gotCGNAT[1].Default || !gotCGNAT[1].Virtual {
+		t.Fatalf("expected CGNAT 100.64.12.34 marked Virtual=true, Default=false, got %+v", gotCGNAT)
+	}
+
+	// 3. Virtual-only machine: neither 198.18 nor 100.64 wins Default=true, both flagged Virtual=true
+	gotVirtOnly := websec.RankLANInterfaces([]websec.LANInterface{
+		{Name: "utun3", IP: "198.18.0.2"},
+		{Name: "tailscale0", IP: "100.100.1.2"},
+	}, "198.18.0.2")
+	if len(gotVirtOnly) != 2 {
+		t.Fatalf("expected 2 virtual interfaces, got %+v", gotVirtOnly)
+	}
+	for _, item := range gotVirtOnly {
+		if item.Default || !item.Virtual {
+			t.Fatalf("virtual interface must never get Default=true and must set Virtual=true: %+v", item)
+		}
+	}
+
+	// 4. Two real RFC1918 interfaces: the OS default egress wins Default=true
+	gotTwoLAN := websec.RankLANInterfaces([]websec.LANInterface{
+		{Name: "Ethernet", IP: "10.0.0.2"},
+		{Name: "Wi-Fi", IP: "192.168.1.88"},
+	}, "192.168.1.88")
+	if len(gotTwoLAN) != 2 || gotTwoLAN[0].IP != "192.168.1.88" || !gotTwoLAN[0].Default || gotTwoLAN[1].Default {
+		t.Fatalf("expected real default egress 192.168.1.88 to win Default=true, got %+v", gotTwoLAN)
+	}
+}
+
+func TestCompanionGuardOnStatusChangeCallbacks(t *testing.T) {
+	cg := websec.NewCompanionGuard()
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	cg.SetNowFunc(func() time.Time { return now })
+
+	var changes []int
+	cg.OnStatusChange = func() {
+		// Re-entering guard methods inside OnStatusChange MUST NOT deadlock (proves g.mu released first!)
+		_, _ = cg.CurrentPairing()
+		changes = append(changes, cg.ActiveDeviceCount())
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/companion/pair", cg.HandlePair)
+	mux.HandleFunc("/api/companion/logout", cg.HandleLogout)
+	handler := cg.Middleware(mux)
+
+	// 1. 4 wrong codes do NOT fire OnStatusChange; 5th (lockout) DOES fire with 0 active devices
+	cg.GeneratePairing()
+	for i := 1; i <= 5; i++ {
+		req := httptest.NewRequest(http.MethodPost, "http://192.168.1.50:12345/api/companion/pair", bytes.NewBufferString(`{"code":"999999"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if i < 5 && len(changes) != 0 {
+			t.Fatalf("OnStatusChange should not fire on attempt #%d before lockout", i)
+		}
+	}
+	if len(changes) != 1 || changes[0] != 0 {
+		t.Fatalf("expected 1 OnStatusChange callback on 5-failure lockout (active=0), got %v", changes)
+	}
+
+	// 2. Successful HandlePair fires OnStatusChange with active=1
+	p := cg.GeneratePairing()
+	pairReq := httptest.NewRequest(http.MethodPost, "http://192.168.1.50:12345/api/companion/pair", bytes.NewBufferString(`{"token":"`+p.QRToken+`"}`))
+	pairReq.Header.Set("Content-Type", "application/json")
+	pairRec := httptest.NewRecorder()
+	handler.ServeHTTP(pairRec, pairReq)
+	if pairRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 pair, got %d", pairRec.Code)
+	}
+	if len(changes) != 2 || changes[1] != 1 {
+		t.Fatalf("expected OnStatusChange on successful pair (active=1), got %v", changes)
+	}
+	var pairBody struct {
+		CSRFToken string `json:"csrfToken"`
+	}
+	_ = json.Unmarshal(pairRec.Body.Bytes(), &pairBody)
+	compCookie := pairRec.Result().Cookies()[0]
+
+	// 3. Authenticated HandleLogout fires OnStatusChange with active=0
+	outReq := httptest.NewRequest(http.MethodPost, "http://192.168.1.50:12345/api/companion/logout", nil)
+	outReq.AddCookie(compCookie)
+	outReq.Header.Set("X-CSRF-Token", pairBody.CSRFToken)
+	outRec := httptest.NewRecorder()
+	handler.ServeHTTP(outRec, outReq)
+	if outRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 logout, got %d", outRec.Code)
+	}
+	if len(changes) != 3 || changes[2] != 0 {
+		t.Fatalf("expected OnStatusChange on logout (active=0), got %v", changes)
+	}
+
+	// 4. Unauthenticated logout does NOT spuriously fire OnStatusChange
+	outReq2 := httptest.NewRequest(http.MethodPost, "http://192.168.1.50:12345/api/companion/logout", nil)
+	outRec2 := httptest.NewRecorder()
+	handler.ServeHTTP(outRec2, outReq2)
+	if len(changes) != 3 {
+		t.Fatalf("unauthenticated logout should not fire OnStatusChange, got %v", changes)
+	}
+}

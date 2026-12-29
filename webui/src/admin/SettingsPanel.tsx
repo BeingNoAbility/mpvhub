@@ -149,22 +149,28 @@ export default function SettingsPanel({
 
   const pickPath = async (kind: 'mpv-bin' | 'config-dir') => {
     setBusy(true);
-    setMsg(null);
+    setMsg({ kind: 'info', text: t('settings.pickerOpenHint') });
     try {
       const res = await adminPost<{ path?: string; cancelled?: boolean; suggestedConfigDir?: string }>(
         '/api/admin/settings/pick-path',
         { kind },
       );
-      if (res.cancelled || !res.path) return;
+      if (res.cancelled || !res.path) {
+        setMsg(null);
+        return;
+      }
       if (kind === 'mpv-bin') {
         const next: AppSettings = { ...draft, mpvBin: res.path };
         if (res.suggestedConfigDir && !draft.mpvConfigDir) {
           next.mpvConfigDir = res.suggestedConfigDir;
           setMsg({ kind: 'info', text: t('settings.portableSuggested') });
+        } else {
+          setMsg(null);
         }
         setDraft(next);
       } else {
         setDraft((prev) => ({ ...prev, mpvConfigDir: res.path }));
+        setMsg(null);
       }
     } catch (e) {
       setMsg({ kind: 'err', text: (e as Error).message });
@@ -363,7 +369,7 @@ export default function SettingsPanel({
                 </button>
               )}
               {env.installHint.downloadUrl && (
-                <a href={env.installHint.downloadUrl} target="_blank" rel="noopener noreferrer" class="small" style={{ color: 'var(--accent)' }}>
+                <a href={env.installHint.downloadUrl} target="_blank" rel="noopener noreferrer" class="small" style={{ color: 'var(--accent-soft)' }}>
                   {t('wizard.s0.downloadLink')}
                 </a>
               )}

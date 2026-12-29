@@ -7,6 +7,14 @@ import { IconBolt, IconRefresh, IconShield } from '../shared/Icons';
 import { ToggleSwitch } from '../shared/Controls';
 import type { CASConflictPayload, FileRevision, PublicInstance } from '../shared/types';
 
+function cleanDraftOptions(raw: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v.trim() !== '') out[k] = v;
+  }
+  return out;
+}
+
 function formatChoiceLabel(c: ChoiceOption, locale: string, isSimple: boolean): string {
   const full = locale === 'en' ? (c.labelEn || c.value) : c.label;
   if (!isSimple) return full;
@@ -155,28 +163,38 @@ export default function MpvConfPanel({
   const [showStoreNext, setShowStoreNext] = useState(false);
   const [showDoctorReturn, setShowDoctorReturn] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewOverride, setPreviewOverride] = useState<PreviewStatus | null>(null);
 
   const searchRef = useRef<HTMLInputElement | null>(null);
   const previewTimersRef = useRef<Record<string, number>>({});
   const targetInstance = activeInstance || instances[0] || null;
-  const preview = telemetry || data?.preview || { active: false, mode: 'none', hwdecFallback: false, deltaDrops3s: 0, estimatedVfFps: 0, paused: false, telemetryGray: true, timePos: 0 };
+  const preview = previewOverride || telemetry || data?.preview || { active: false, mode: 'none', hwdecFallback: false, deltaDrops3s: 0, estimatedVfFps: 0, paused: false, telemetryGray: true, timePos: 0 };
+
+  // Clear local optimistic preview hydration once a fresh SSE telemetry event arrives
+  useEffect(() => {
+    if (telemetry) setPreviewOverride(null);
+  }, [telemetry]);
 
   // Clamp tier to basic when switching to Simple mode so newcomers stay in the clean Top 20 view
   const effectiveTier = isSimple ? 'basic' : tier;
 
   const closeStageModal = () => {
     setStaged(null);
+    setConflict(null);
     setCommitReason('mpvhub-config-commit');
   };
 
   const loadConf = async () => {
     setLoading(true);
     setMsg(null);
+    setStaged(null);
     setConflict(null);
     setCommitReason('mpvhub-config-commit');
     try {
       const resp = await adminGet<MpvConfResp>('/api/admin/mpvconf');
       setData(resp);
+      setPreviewOverride(null);
       setDraft({ ...(resp.managedState?.globalOptions || {}) });
     } catch (e) {
       setMsg({ kind: 'err', text: t('mpvconf.loadErr', { msg: (e as Error).message }) });
@@ -233,7 +251,7 @@ export default function MpvConfPanel({
     try {
       const res = await adminPost<{ mpvConfDiff: string; managedDiff: string; stagedManagedText: string; dryRun?: DryRunResult }>(
         '/api/admin/mpvconf/stage',
-        { globalOptions: targetDraft },
+        { globalOptions: cleanDraftOptions(targetDraft) },
       );
       setStaged(res);
     } catch (e) {
@@ -251,7 +269,7 @@ export default function MpvConfPanel({
     try {
       const reason = commitReason;
       const next = await adminPost<MpvConfResp>('/api/admin/mpvconf/commit', {
-        globalOptions: draft,
+        globalOptions: cleanDraftOptions(draft),
         expectedMpvConfRevision: overrideRevs?.mpvConf ?? data.mpvConfRevision,
         expectedManagedRevision: overrideRevs?.managed ?? data.managedRevision,
         reason,
@@ -275,7 +293,7 @@ export default function MpvConfPanel({
         };
       };
       if (err.status === 409 && err.body) {
-        setStaged(null);
+        // Preserve `staged` (stagedManagedText & diff) so the conflict modal can copy the real rendered managed snippet.
         setConflict(err.body);
       } else if (err.status === 422 && err.body?.dryRun) {
         setStaged((prev) => prev ? { ...prev, dryRun: err.body?.dryRun } : { mpvConfDiff: '', managedDiff: '', stagedManagedText: '', dryRun: err.body?.dryRun });
@@ -308,17 +326,73 @@ export default function MpvConfPanel({
 
   const setOptValue = (opt: EnrichedOption, val: string, removeFromDraft = false) => {
     const next = { ...draft };
-    if (removeFromDraft || (val === '' && opt.control !== 'string')) {
+    if (removeFromDraft || (val.trim() === '' && opt.control !== 'string')) {
       delete next[opt.key];
     } else {
+      // Keep empty string in draft while actively editing a string field so non-empty fallback/effective values
+      // do not snap back mid-keystroke; empty values are pruned on blur and stripped by cleanDraftOptions().
       next[opt.key] = val;
     }
     setDraft(next);
     if (preview.active && opt.livePreview) {
-      const targetVal = (removeFromDraft || val === '') ? resolveFallbackValue(opt) : val;
+      const targetVal = removeFromDraft
+        ? resolveFallbackValue(opt)
+        : (val.trim() === '' ? (opt.control === 'string' ? '' : resolveFallbackValue(opt)) : val);
       if (targetVal !== '') {
         schedulePreviewApply(opt.key, targetVal);
       }
+    }
+  };
+
+  const attachPreview = async () => {
+    if (!targetInstance || previewBusy) return;
+    setPreviewBusy(true);
+    setMsg(null);
+    try {
+      const st = await adminPost<PreviewStatus>('/api/admin/preview/attach', { instanceId: targetInstance.instanceId });
+      setPreviewOverride(st);
+      setData((prev) => (prev ? { ...prev, preview: st } : prev));
+      setMsg({ kind: 'ok', text: t('mpvconf.attachOk', { name: targetInstance.displayName }) });
+    } catch (e) {
+      setMsg({ kind: 'err', text: (e as Error).message });
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
+
+  const startSandboxPreview = async () => {
+    if (previewBusy) return;
+    setPreviewBusy(true);
+    setMsg(null);
+    try {
+      const st = await adminPost<PreviewStatus>('/api/admin/preview/sandbox', {
+        globalOptions: cleanDraftOptions(draft),
+        instanceId: targetInstance?.instanceId || '',
+      });
+      setPreviewOverride(st);
+      setData((prev) => (prev ? { ...prev, preview: st } : prev));
+      setMsg({ kind: 'ok', text: t('mpvconf.sandboxOk') });
+    } catch (e) {
+      setMsg({ kind: 'err', text: (e as Error).message });
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
+
+  const stopPreview = async () => {
+    if (previewBusy) return;
+    const prevMode = preview.mode;
+    setPreviewBusy(true);
+    setMsg(null);
+    try {
+      const st = await adminPost<PreviewStatus>('/api/admin/preview/stop', { commit: false });
+      setPreviewOverride(st);
+      setData((prev) => (prev ? { ...prev, preview: st } : prev));
+      setMsg({ kind: 'ok', text: prevMode === 'external' ? t('mpvconf.stopExternalOk') : t('mpvconf.stopSandboxOk') });
+    } catch (e) {
+      setMsg({ kind: 'err', text: t('mpvconf.stopErr', { msg: (e as Error).message }) });
+    } finally {
+      setPreviewBusy(false);
     }
   };
 
@@ -328,23 +402,24 @@ export default function MpvConfPanel({
     return m;
   }, [data]);
 
-  const modifiedCount = Object.keys(draft).length;
+  const cleanDraft = useMemo(() => cleanDraftOptions(draft), [draft]);
+  const modifiedCount = Object.keys(cleanDraft).length;
 
   const draftDelta = useMemo(() => {
     const committed = data?.managedState?.globalOptions || {};
     const added: Array<{ key: string; next: string }> = [];
     const modified: Array<{ key: string; prev: string; next: string }> = [];
     const removed: Array<{ key: string; prev: string }> = [];
-    const allKeys = Array.from(new Set([...Object.keys(committed), ...Object.keys(draft)])).sort();
+    const allKeys = Array.from(new Set([...Object.keys(committed), ...Object.keys(cleanDraft)])).sort();
     for (const k of allKeys) {
       const inCommitted = Object.prototype.hasOwnProperty.call(committed, k);
-      const inDraft = Object.prototype.hasOwnProperty.call(draft, k);
+      const inDraft = Object.prototype.hasOwnProperty.call(cleanDraft, k);
       if (!inCommitted && inDraft) {
-        added.push({ key: k, next: draft[k] });
+        added.push({ key: k, next: cleanDraft[k] });
       } else if (inCommitted && !inDraft) {
         removed.push({ key: k, prev: committed[k] });
-      } else if (inCommitted && inDraft && committed[k] !== draft[k]) {
-        modified.push({ key: k, prev: committed[k], next: draft[k] });
+      } else if (inCommitted && inDraft && committed[k] !== cleanDraft[k]) {
+        modified.push({ key: k, prev: committed[k], next: cleanDraft[k] });
       }
     }
     return {
@@ -353,7 +428,7 @@ export default function MpvConfPanel({
       removed,
       total: added.length + modified.length + removed.length,
     };
-  }, [data?.managedState?.globalOptions, draft]);
+  }, [data?.managedState?.globalOptions, cleanDraft]);
 
   const isDirty = draftDelta.total > 0;
 
@@ -460,49 +535,30 @@ export default function MpvConfPanel({
               {!preview.active ? (
                 <>
                   {targetInstance && (
-                    <button
-                      onClick={async () => {
-                        try {
-                          await adminPost('/api/admin/preview/attach', { instanceId: targetInstance.instanceId });
-                          setMsg({ kind: 'ok', text: t('mpvconf.attachOk', { name: targetInstance.displayName }) });
-                        } catch (e) { setMsg({ kind: 'err', text: (e as Error).message }); }
-                      }}
-                    >
+                    <button disabled={previewBusy} onClick={() => void attachPreview()}>
                       <IconBolt size={13} />
                       <span>{t('mpvconf.attachBtn', { name: targetInstance.displayName }).replace(/^⚡\s*/, '')}</span>
                     </button>
                   )}
                   {isPro && (
-                    <button
-                      onClick={async () => {
-                        try {
-                          await adminPost('/api/admin/preview/sandbox', {
-                            globalOptions: draft,
-                            instanceId: targetInstance?.instanceId || '',
-                          });
-                          setMsg({ kind: 'ok', text: t('mpvconf.sandboxOk') });
-                        } catch (e) { setMsg({ kind: 'err', text: (e as Error).message }); }
-                      }}
-                    >
+                    <button disabled={previewBusy} onClick={() => void startSandboxPreview()}>
                       <IconRefresh size={13} />
                       <span>{t('mpvconf.sandboxBtn').replace(/^🔄\s*/, '')}</span>
                     </button>
                   )}
                 </>
               ) : (
-                <button
-                  class="danger"
-                  onClick={async () => {
-                    try {
-                      await adminPost('/api/admin/preview/stop', { commit: false });
-                      setMsg({ kind: 'ok', text: preview.mode === 'external' ? t('mpvconf.stopExternalOk') : t('mpvconf.stopSandboxOk') });
-                    } catch (e) {
-                      setMsg({ kind: 'err', text: t('mpvconf.stopErr', { msg: (e as Error).message }) });
-                    }
-                  }}
-                >
-                  {t('mpvconf.stopBtn')}
-                </button>
+                <>
+                  {isPro && preview.mode === 'external' && (
+                    <button disabled={previewBusy} onClick={() => void startSandboxPreview()}>
+                      <IconRefresh size={13} />
+                      <span>{t('mpvconf.sandboxBtn').replace(/^🔄\s*/, '')}</span>
+                    </button>
+                  )}
+                  <button class="danger" disabled={previewBusy} onClick={() => void stopPreview()}>
+                    {t('mpvconf.stopBtn')}
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -575,43 +631,72 @@ export default function MpvConfPanel({
         </div>
       )}
 
-      {/* CAS 409 Conflict 3-Option Draft-Preserving Modal */}
+      {/* CAS 409 Conflict 3-Option Draft-Preserving Centered Modal */}
       {conflict && (
-        <div class="card stack" style={{ borderColor: 'var(--warn)' }}>
-          <strong>{t('mpvconf.casTitle', { file: conflict.conflictFile ? ` · ${conflict.conflictFile}` : '' })}</strong>
-          <div class="small muted">{t('mpvconf.casDesc')}</div>
-          {conflict.diskDiffFromExpected?.trim() ? (
-            <DiffView diff={conflict.diskDiffFromExpected} title={t('mpvconf.casDiffTitle')} />
-          ) : (
-            <pre class="small" style={{ background: 'var(--diff-bg)', padding: '10px', borderRadius: '8px', overflow: 'auto', maxHeight: '180px' }}>
-              {conflict.currentDiskText || t('mpvconf.casEmptyDisk')}
-            </pre>
-          )}
-          <div class="row">
-            <button disabled={busy} onClick={() => void loadConf()}>{t('mpvconf.casReload')}</button>
-            <button
-              class="primary"
-              disabled={busy}
-              onClick={() => void runCommit({
-                mpvConf: conflict.actualMpvConfRevision ?? (conflict.conflictFile === 'mpv.conf' ? conflict.actualRevision : data.mpvConfRevision),
-                managed: conflict.actualManagedRevision ?? (conflict.conflictFile !== 'mpv.conf' ? conflict.actualRevision : data.managedRevision),
-              })}
-            >
-              {t('mpvconf.casForce')}
-            </button>
-            <button
-              onClick={() => {
-                const ta = document.createElement('textarea');
-                ta.value = staged?.stagedManagedText || Object.entries(draft).map(([k, v]) => `${k}=${v}`).join('\n');
-                document.body.appendChild(ta);
-                ta.select();
-                document.execCommand('copy');
-                document.body.removeChild(ta);
-                setMsg({ kind: 'ok', text: t('mpvconf.casCopied') });
-              }}
-            >
-              {t('mpvconf.casCopy')}
-            </button>
+        <div class="modal-backdrop">
+          <div class="card modal-card stack" role="dialog" aria-modal="true" style={{ borderColor: 'var(--warn)' }}>
+            <div class="row between">
+              <strong>{t('mpvconf.casTitle', { file: conflict.conflictFile ? ` · ${conflict.conflictFile}` : '' })}</strong>
+              <button type="button" class="ghost small" disabled={busy} onClick={() => setConflict(null)}>
+                {t('common.close')}
+              </button>
+            </div>
+            <div class="small muted">{t('mpvconf.casDesc')}</div>
+            {conflict.diskDiffFromExpected?.trim() ? (
+              <DiffView diff={conflict.diskDiffFromExpected} title={t('mpvconf.casDiffTitle')} />
+            ) : (
+              <pre class="small" style={{ background: 'var(--diff-bg)', padding: '10px', borderRadius: '8px', overflow: 'auto', maxHeight: '180px' }}>
+                {conflict.currentDiskText || t('mpvconf.casEmptyDisk')}
+              </pre>
+            )}
+            {staged?.managedDiff?.trim() && (
+              <details class="disclosure">
+                <summary>▸ {t('mpvconf.casStagedDiffTitle')}</summary>
+                <div style={{ marginTop: '8px' }}>
+                  <DiffView diff={staged.managedDiff} title={t('mpvconf.managedDiffTitle')} />
+                </div>
+              </details>
+            )}
+            <div class="row" style={{ flexWrap: 'wrap' }}>
+              <button disabled={busy} onClick={() => void loadConf()}>{t('mpvconf.casReload')}</button>
+              <button
+                class="primary"
+                disabled={busy}
+                onClick={() => void runCommit({
+                  mpvConf: conflict.actualMpvConfRevision ?? (conflict.conflictFile === 'mpv.conf' ? conflict.actualRevision : data.mpvConfRevision),
+                  managed: conflict.actualManagedRevision ?? (conflict.conflictFile !== 'mpv.conf' ? conflict.actualRevision : data.managedRevision),
+                })}
+              >
+                {t('mpvconf.casForce')}
+              </button>
+              <button
+                onClick={() => {
+                  const snippet = staged?.stagedManagedText || Object.entries(cleanDraft).map(([k, v]) => `${k}=${v}`).join('\n');
+                  const notifyCopied = () => setMsg({ kind: 'ok', text: t('mpvconf.casCopied') });
+                  if (navigator.clipboard?.writeText) {
+                    void navigator.clipboard.writeText(snippet).then(notifyCopied).catch(() => {
+                      const ta = document.createElement('textarea');
+                      ta.value = snippet;
+                      document.body.appendChild(ta);
+                      ta.select();
+                      document.execCommand('copy');
+                      document.body.removeChild(ta);
+                      notifyCopied();
+                    });
+                    return;
+                  }
+                  const ta = document.createElement('textarea');
+                  ta.value = snippet;
+                  document.body.appendChild(ta);
+                  ta.select();
+                  document.execCommand('copy');
+                  document.body.removeChild(ta);
+                  notifyCopied();
+                }}
+              >
+                {t('mpvconf.casCopy')}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -682,16 +767,17 @@ export default function MpvConfPanel({
       {effectiveTier !== 'all' ? (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))', gap: '12px' }}>
           {filteredCatalog.map((opt) => {
-            const hasDraft = opt.key in draft;
+            const hasRawDraft = Object.prototype.hasOwnProperty.call(draft, opt.key);
+            const hasDraft = Object.prototype.hasOwnProperty.call(cleanDraft, opt.key);
             const fallbackVal = resolveFallbackValue(opt);
-            const curVal = hasDraft ? draft[opt.key] : (opt.source === 'managed' ? fallbackVal : opt.effectiveValue);
+            const curVal = hasRawDraft ? draft[opt.key] : (opt.source === 'managed' ? fallbackVal : opt.effectiveValue);
             const hasUserVal = Boolean(opt.userValue);
             const hasPluginVal = Boolean(opt.pluginValue);
             const isPluginEffective = !hasDraft && (
               opt.source === 'plugin' || (opt.source === 'managed' && !opt.userAfterAnchor && hasPluginVal)
             );
             const shadowedByPostAnchor = Boolean(opt.userAfterAnchor && hasDraft && hasUserVal);
-            const postAnchorDiffers = Boolean(shadowedByPostAnchor && draft[opt.key] !== opt.userValue);
+            const postAnchorDiffers = Boolean(shadowedByPostAnchor && cleanDraft[opt.key] !== opt.userValue);
             const userLoc = opt.userLocation || opt.sourceLocation || 'mpv.conf';
             const sourceLabel = postAnchorDiffers
               ? (isPro
@@ -848,6 +934,11 @@ export default function MpvConfPanel({
                       disabled={!opt.supportedByMpv}
                       value={curVal}
                       onInput={(e) => setOptValue(opt, (e.target as HTMLInputElement).value)}
+                      onBlur={() => {
+                        if (Object.prototype.hasOwnProperty.call(draft, opt.key) && draft[opt.key].trim() === '') {
+                          setOptValue(opt, '', true);
+                        }
+                      }}
                     />
                   )}
                 </div>
@@ -887,7 +978,7 @@ export default function MpvConfPanel({
       )}
 
       {/* Centered Modal: Staging Diff & Real mpv Dry-run (never jumps/pushes the option grid!) */}
-      {staged && (
+      {staged && !conflict && (
         <div class="modal-backdrop">
           <div class="card modal-card stack" role="dialog" aria-modal="true">
             <div class="row between">

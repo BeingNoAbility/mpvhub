@@ -1,21 +1,31 @@
 #!/usr/bin/env python3
 """
-Real Vanilla mpv End-to-End Proof Suite for ALL 5 v1 Showcase Plugins:
-  1. mpvhub/sub-pause    (L1 · Pure MuJS .js, zero optionsSchema, Preexisting preservation)
-  2. mpvhub/chapter-skip (L2 · Pure Lua, full optionsSchema + offline 0600 secret + slot:sponsor-skip)
-  3. mpvhub/sharpen-lite (Shader · GLSL, 5-stage deterministic shader ordering)
-  4. mpvhub/file-remote  (L3 · Pure Python 3 stdlib, TCP loopback + non-JSON .conf save + N-level Unicode browser)
-  5. mpvhub/bookmarks    (L3 · Zero-dep Go, Unix 0600 + write-only 0600 secret env-never-written + controls)
+Real Vanilla mpv End-to-End Proof Suite for ALL First-Party Plugins:
+  1. mpvhub/sub-pause     (L1 · Pure MuJS .js, zero optionsSchema, Preexisting preservation)
+  2. mpvhub/chapter-skip  (L2 · Pure Lua, full optionsSchema + offline 0600 secret + slot:sponsor-skip)
+  3. mpvhub/sharpen-lite  (Shader · GLSL, 5-stage deterministic shader ordering)
+  4. mpvhub/file-remote   (L3 · Pure Python 3 stdlib, TCP loopback + non-JSON .conf save + N-level Unicode browser + negative security tests)
+  5. mpvhub/bookmarks     (L3 · Zero-dep Go, Unix 0600 + write-only 0600 secret env-never-written + controls)
+  6. 6 Core Lua L2 Plugins:
+     - mpvhub/smart-pause   (minimize/restore auto-resume + manual override)
+     - mpvhub/stream-reload (local HTTP Range fault-injection multi-retry resume + max_retries stop)
+     - mpvhub/auto-crop     (21:9 letterbox crop + paused guard + user crop preservation)
+     - mpvhub/hold-speed    (hold boost + focused=false & minimize release)
+     - mpvhub/night-audio   (night/voice @mpvhub_night_audio filter attach/remove + user af preservation)
+     - mpvhub/sleep-timer   (EOF fade_seconds=0 keep-open restore + Alt+x cancel)
   + TRIPLE CONCURRENT L3 extensions (uvu/uvu-anime + mpvhub/file-remote + mpvhub/bookmarks) in ONE real mpv window!
 
-Also validates live wire responses against docs/schemas/ext-v1.schema.json with jsonschema (Draft 2020-12).
+Also validates live wire responses (including /ext/v1/health displayNameL10n & /ext/v1/admin/reload)
+against docs/schemas/ext-v1.schema.json with jsonschema (Draft 2020-12).
 """
 import http.client
 import json
 import os
+import platform
 import re
 import shutil
 import socket
+import socketserver
 import stat
 import subprocess
 import sys
@@ -29,12 +39,45 @@ import jsonschema
 from jsonschema import Draft202012Validator
 
 
+def read_text(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def read_json(path):
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def host_goos():
+    if sys.platform.startswith("linux"):
+        return "linux"
+    if sys.platform == "darwin":
+        return "darwin"
+    if os.name == "nt":
+        return "windows"
+    return sys.platform
+
+
+def host_goarch():
+    m = (platform.machine() or "").lower()
+    if m in ("x86_64", "amd64", "x64"):
+        return "amd64"
+    if m in ("aarch64", "arm64"):
+        return "arm64"
+    raise RuntimeError(f"Unsupported host architecture for E2E pack: {m!r}")
+
+
 class QuietHTTPServer(HTTPServer):
     def handle_error(self, request, client_address):
         _, exc, _ = sys.exc_info()
         if isinstance(exc, (BrokenPipeError, ConnectionResetError)):
             return
         super().handle_error(request, client_address)
+
+
+class ThreadingQuietHTTPServer(socketserver.ThreadingMixIn, QuietHTTPServer):
+    daemon_threads = True
 
 
 class MockAnimeHandler(BaseHTTPRequestHandler):
@@ -78,6 +121,43 @@ class MockAnimeHandler(BaseHTTPRequestHandler):
             })
         else:
             self._send(200, {"data": [], "total": 0})
+
+
+class UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, unix_socket_path, timeout=10):
+        super().__init__("localhost", timeout=timeout)
+        self._unix_socket_path = unix_socket_path
+
+    def connect(self):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self._unix_socket_path)
+        self.sock = sock
+
+
+def ext_rpc_req(rec, method, path, body=None, headers=None):
+    net = rec.get("rpcNetwork")
+    addr = rec.get("rpcAddr")
+    if net == "unix":
+        conn = UnixHTTPConnection(addr, timeout=10)
+    elif net == "tcp":
+        conn = http.client.HTTPConnection(addr, timeout=10)
+    else:
+        raise AssertionError(f"Unsupported rpcNetwork: {net!r}")
+    hdrs = dict(headers or {})
+    if rec.get("rpcSecret"):
+        hdrs["Authorization"] = f"Bearer {rec['rpcSecret']}"
+    payload = None
+    if body is not None:
+        payload = json.dumps(body).encode("utf-8")
+        hdrs.setdefault("Content-Type", "application/json")
+    try:
+        conn.request(method, path, body=payload, headers=hdrs)
+        resp = conn.getresponse()
+        raw = resp.read()
+        return resp.status, raw
+    finally:
+        conn.close()
 
 
 class IpcClient:
@@ -137,12 +217,14 @@ def http_req(host, method, path, body=None, headers=None):
     if body is not None:
         payload = json.dumps(body).encode("utf-8")
         hdrs.setdefault("Content-Type", "application/json")
-    conn.request(method, path, body=payload, headers=hdrs)
-    resp = conn.getresponse()
-    raw = resp.read()
-    cookies = resp.headers.get_all("Set-Cookie") or []
-    conn.close()
-    return resp.status, raw, cookies
+    try:
+        conn.request(method, path, body=payload, headers=hdrs)
+        resp = conn.getresponse()
+        raw = resp.read()
+        cookies = resp.headers.get_all("Set-Cookie") or []
+        return resp.status, raw, cookies
+    finally:
+        conn.close()
 
 
 def wait_until(fn, desc, timeout=10.0, interval=0.15):
@@ -167,16 +249,33 @@ def is_pid_alive(pid):
         return False
 
 
-def validate_def(schema_doc, def_name, instance, label):
-    wrapped = {
+def _validator_for_def(schema_doc, def_name):
+    return Draft202012Validator({
         "$schema": schema_doc["$schema"],
         "$defs": schema_doc["$defs"],
         "$ref": f"#/$defs/{def_name}",
-    }
+    })
+
+
+def validate_def(schema_doc, def_name, instance, label):
     try:
-        Draft202012Validator(wrapped).validate(instance)
+        _validator_for_def(schema_doc, def_name).validate(instance)
     except jsonschema.ValidationError as exc:
-        raise AssertionError(f"JSON Schema validation failed for {label} (#/$defs/{def_name}): {exc.message}\nPayload: {json.dumps(instance, ensure_ascii=False, indent=2)}") from exc
+        raise AssertionError(
+            f"JSON Schema validation failed for {label} (#/$defs/{def_name}): {exc.message}\n"
+            f"Payload: {json.dumps(instance, ensure_ascii=False, indent=2)}"
+        ) from exc
+
+
+def validate_def_rejects(schema_doc, def_name, instance, label):
+    try:
+        _validator_for_def(schema_doc, def_name).validate(instance)
+    except jsonschema.ValidationError:
+        return
+    raise AssertionError(
+        f"Expected JSON Schema #/$defs/{def_name} to REJECT {label}, but it validated!\n"
+        f"Payload: {json.dumps(instance, ensure_ascii=False, indent=2)}"
+    )
 
 
 def synthesize_media(td):
@@ -213,17 +312,547 @@ def synthesize_media(td):
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
 
-    # 3) Nested media library with Unicode/spaces/brackets for L3 mpvhub/file-remote
+    # 3) Nested media library with Unicode/spaces/brackets + negative-security fixtures for mpvhub/file-remote
     media_root = os.path.join(td, "media_root")
     sub_dir = os.path.join(media_root, "测试目录")
+    hidden_dir = os.path.join(media_root, ".hidden_dir")
     os.makedirs(sub_dir, exist_ok=True)
+    os.makedirs(hidden_dir, exist_ok=True)
     shutil.copy2(base_clip, os.path.join(media_root, "00_intro.mkv"))
     unicode_mkv = os.path.join(sub_dir, "番剧 第01话 [1080p].mkv")
     shutil.copy2(base_clip, unicode_mkv)
     with open(os.path.join(sub_dir, "ignore.txt"), "w", encoding="utf-8") as fh:
         fh.write("non-media text file")
+    with open(os.path.join(media_root, "playlist.m3u"), "w", encoding="utf-8") as fh:
+        fh.write("#EXTM3U\n00_intro.mkv\n")
+    shutil.copy2(base_clip, os.path.join(media_root, ".hidden_secret.mkv"))
+    shutil.copy2(base_clip, os.path.join(hidden_dir, "inside.mkv"))
 
-    return base_clip, sub_mkv, chap_mkv, media_root, unicode_mkv
+    outside_mkv = os.path.join(td, "outside_secret.mkv")
+    shutil.copy2(base_clip, outside_mkv)
+    os.symlink(outside_mkv, os.path.join(media_root, "escape_link.mkv"))
+    os.symlink(td, os.path.join(media_root, "escape_dir"))
+
+    # 4) 15s 21:9 letterbox (320x120 bright band centered in 320x180 black) with 440Hz audio
+    #    Used by auto-crop, smart-pause, hold-speed, and night-audio.
+    letterbox_mkv = os.path.join(td, "letterbox_15s_av.mkv")
+    subprocess.run(
+        ["ffmpeg", "-y",
+         "-f", "lavfi", "-i", "color=c=gold:s=320x120:d=15:r=24,pad=320:180:0:30:black",
+         "-f", "lavfi", "-i", "sine=frequency=440:duration=15",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", letterbox_mkv],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+    # 5) Short 2.5s video+audio clip for sleep-timer EOF test
+    short_av_mkv = os.path.join(td, "short_2s_av.mkv")
+    subprocess.run(
+        ["ffmpeg", "-y",
+         "-f", "lavfi", "-i", "color=c=teal:s=320x180:d=2.5:r=24",
+         "-f", "lavfi", "-i", "sine=frequency=330:duration=2.5",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", short_av_mkv],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+    # 6) 20s faststart MP4 with keyframes every 1s for stream-reload HTTP Range fault injection
+    stream_mp4 = os.path.join(td, "stream_20s.mp4")
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=20",
+         "-c:v", "libx264", "-g", "24", "-keyint_min", "24", "-movflags", "+faststart",
+         "-pix_fmt", "yuv420p", stream_mp4],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+    return {
+        "base_clip": base_clip,
+        "sub_mkv": sub_mkv,
+        "chap_mkv": chap_mkv,
+        "media_root": media_root,
+        "unicode_mkv": unicode_mkv,
+        "letterbox_mkv": letterbox_mkv,
+        "short_av_mkv": short_av_mkv,
+        "stream_mp4": stream_mp4,
+    }
+
+
+def make_fault_range_handler(stream_bytes, state):
+    total = len(stream_bytes)
+
+    class FaultRangeHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            if self.path == "/always-fail.mp4":
+                with state["lock"]:
+                    state["fail_reqs"] += 1
+                body = b"service unavailable"
+                self.send_response(503)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if self.path != "/resume.mp4":
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                return
+
+            rng = self.headers.get("Range")
+            with state["lock"]:
+                if not rng or rng.startswith("bytes=0-"):
+                    state["resume_reqs"] += 1
+                req_num = state["resume_reqs"]
+
+            # Retry #1 fails with 503 BEFORE file-loaded to prove saved_resume_pos survives across multi-retry!
+            if req_num == 2:
+                body = b"temporary 503"
+                self.send_response(503)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            start, end = 0, total - 1
+            status = 200
+            if rng:
+                m = re.match(r"bytes=(\d+)-(\d*)", rng)
+                if m:
+                    start = int(m.group(1))
+                    if m.group(2):
+                        end = min(total - 1, int(m.group(2)))
+                    status = 206
+
+            length = max(0, end - start + 1)
+            self.send_response(status)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Accept-Ranges", "bytes")
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+            self.send_header("Content-Length", str(length))
+            self.send_header("Connection", "close")
+            self.end_headers()
+
+            try:
+                if req_num == 1:
+                    # Send first 25% (~5s of 20s) then abruptly disconnect -> premature EOF
+                    cutoff = min(end + 1, int(total * 0.25))
+                    if start < cutoff:
+                        self.wfile.write(stream_bytes[start:cutoff])
+                        self.wfile.flush()
+                    return
+
+                # Retry #2+ serves full requested range cleanly
+                self.wfile.write(stream_bytes[start:end + 1])
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    return FaultRangeHandler
+
+
+def stop_proc(proc):
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=4)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2)
+
+
+def run_six_lua_plugins_e2e(mpv_bin, mpvhub_bin, regtool_bin, root, td, media, env):
+    print("[6/6] Running real-mpv E2E coverage for the 6 core Lua plugins (smart-pause, stream-reload, auto-crop, hold-speed, night-audio, sleep-timer)...")
+    lua6_pkgs = os.path.join(td, "lua6_pkgs")
+    lua6_cfg = os.path.join(td, "lua6_cfg")
+    os.makedirs(lua6_pkgs, exist_ok=True)
+    os.makedirs(os.path.join(lua6_cfg, "script-opts"), exist_ok=True)
+    with open(os.path.join(lua6_cfg, "mpv.conf"), "w", encoding="utf-8") as fh:
+        fh.write("# Isolated config for 6-Lua-plugin E2E\n")
+    with open(os.path.join(lua6_cfg, "input.conf"), "w", encoding="utf-8") as fh:
+        fh.write("# Isolated input.conf\n")
+
+    slugs = ("smart-pause", "stream-reload", "auto-crop", "hold-speed", "night-audio", "sleep-timer")
+    for slug in slugs:
+        pdir = os.path.join(root, "plugins", slug)
+        mpath = os.path.join(pdir, "manifest.yaml")
+        subprocess.run([regtool_bin, "lint", "--draft", mpath], check=True, stdout=subprocess.PIPE)
+        subprocess.run([regtool_bin, "lint", "--draft", pdir], check=True, stdout=subprocess.PIPE)
+        tgz = os.path.join(lua6_pkgs, f"{slug}.tar.gz")
+        subprocess.run([regtool_bin, "pack", "--src", pdir, "--out", tgz], check=True, stdout=subprocess.PIPE)
+        subprocess.run(
+            [mpvhub_bin, "install", "--local", f"--mpv-config-dir={lua6_cfg}", f"--mpv-bin={mpv_bin}", mpath, tgz],
+            check=True, stdout=subprocess.PIPE,
+        )
+
+    lua6_inp = read_text(os.path.join(lua6_cfg, "input.conf"))
+    for expected_binding in (
+        "Alt+m script-message mpvhub-smart-pause-toggle",
+        "Alt+r script-message mpvhub-stream-reload-now",
+        "Alt+c script-message mpvhub-auto-crop-toggle",
+        "Alt+RIGHT script-binding hold_speed/hold",
+        "Alt+a script-message mpvhub-night-audio-cycle",
+        "Alt+t script-message mpvhub-sleep-timer-cycle",
+        "Alt+x script-message mpvhub-sleep-timer-cancel",
+    ):
+        assert expected_binding in lua6_inp, f"Missing managed binding {expected_binding!r} in lua6_cfg/input.conf:\n{lua6_inp}"
+
+    # --- 6a) smart-pause: minimize/restore auto-resume + manual override ---
+    sock_sp = os.path.join(td, "mpv_smart_pause.sock")
+    p_sp = subprocess.Popen(
+        [mpv_bin, f"--config-dir={lua6_cfg}", "--vo=null", "--ao=null", "--keep-open=yes",
+         "--script-opts=smart_pause-resume_delay_ms=100",
+         f"--input-ipc-server={sock_sp}", media["letterbox_mkv"]],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        ipc = IpcClient(sock_sp)
+        ipc.wait_prop("user-data/mpvhub-smart-pause-enabled", lambda v: v == "yes", "smart-pause enabled")
+        ipc.wait_prop("pause", lambda v: v is False, "smart-pause initial playing")
+        ipc.wait_prop("time-pos", lambda v: v is not None and float(v) >= 0.15, "smart-pause playback started")
+
+        # Minimize -> auto-pause -> restore -> auto-resume
+        ipc.cmd("set_property", "window-minimized", True)
+        ipc.wait_prop("pause", lambda v: v is True, "smart-pause paused on minimize")
+        ipc.wait_prop("user-data/mpvhub-smart-pause-auto-paused", lambda v: v == "yes", "smart-pause auto_paused=yes")
+        ipc.cmd("set_property", "window-minimized", False)
+        ipc.wait_prop("pause", lambda v: v is False, "smart-pause auto-resumed on restore")
+        ipc.wait_prop("user-data/mpvhub-smart-pause-auto-paused", lambda v: v == "no", "smart-pause auto_paused cleared")
+
+        # Manual pause before minimize -> restore MUST NOT override user pause
+        ipc.cmd("set_property", "pause", True)
+        ipc.wait_prop("pause", lambda v: v is True, "manual pause")
+        ipc.cmd("set_property", "window-minimized", True)
+        time.sleep(0.25)
+        assert ipc.get_prop("user-data/mpvhub-smart-pause-auto-paused") == "no", "manual pause wrongly marked auto_paused"
+        ipc.cmd("set_property", "window-minimized", False)
+        time.sleep(0.35)
+        assert ipc.get_prop("pause") is True, "smart-pause overrode user's manual pause on restore!"
+
+        # Manual unpause while minimized invalidates auto_paused ownership
+        ipc.cmd("set_property", "pause", False)
+        ipc.wait_prop("pause", lambda v: v is False, "resumed before minimize")
+        ipc.cmd("set_property", "window-minimized", True)
+        ipc.wait_prop("user-data/mpvhub-smart-pause-auto-paused", lambda v: v == "yes", "re-auto-paused")
+        ipc.cmd("set_property", "pause", False)
+        ipc.wait_prop("user-data/mpvhub-smart-pause-auto-paused", lambda v: v == "no", "manual unpause cleared auto_paused")
+        ipc.cmd("set_property", "window-minimized", False)
+        assert ipc.get_prop("pause") is False
+        ipc.cmd("quit")
+        ipc.close()
+        p_sp.wait(timeout=6)
+        p_sp = None
+        print("  PASS [6a] smart-pause (minimize/restore auto-resume + manual pause/unpause override)")
+    finally:
+        stop_proc(p_sp)
+
+    # --- 6b) auto-crop: 21:9 letterbox crop + paused guard + user crop preservation ---
+    sock_ac = os.path.join(td, "mpv_auto_crop.sock")
+    p_ac = subprocess.Popen(
+        [mpv_bin, f"--config-dir={lua6_cfg}", "--vo=null", "--ao=null", "--keep-open=yes",
+         "--script-opts=auto_crop-detect_seconds=0.6,auto_crop-auto_detect=no",
+         f"--input-ipc-server={sock_ac}", media["letterbox_mkv"]],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        ipc = IpcClient(sock_ac)
+        ipc.wait_prop("user-data/mpvhub-auto-crop-state", lambda v: v == "idle", "auto-crop idle")
+        ipc.wait_prop("video-params/w", lambda v: v == 320, "letterbox video params ready")
+
+        # Paused guard: must NOT start scan while paused
+        ipc.cmd("set_property", "pause", True)
+        ipc.wait_prop("pause", lambda v: v is True, "paused for auto-crop guard")
+        ipc.cmd("keypress", "Alt+c")
+        time.sleep(0.35)
+        assert ipc.get_prop("user-data/mpvhub-auto-crop-state") == "idle", "auto-crop scanned while paused!"
+        assert ipc.get_prop("video-crop") in ("", None), f"auto-crop modified crop while paused: {ipc.get_prop('video-crop')!r}"
+
+        # Unpause -> 21:9 letterbox crop detects 320x120+0+30 and cleans up @mpvhub_auto_crop_detect
+        ipc.cmd("set_property", "pause", False)
+        ipc.wait_prop("pause", lambda v: v is False, "unpaused for auto-crop scan")
+        ipc.cmd("keypress", "Alt+c")
+        ipc.wait_prop("user-data/mpvhub-auto-crop-state", lambda v: v == "cropped", "auto-crop applied 21:9 crop", timeout=6.0)
+        assert ipc.get_prop("user-data/mpvhub-auto-crop-geometry") == "320x120+0+30", f"Unexpected crop geom: {ipc.get_prop('user-data/mpvhub-auto-crop-geometry')!r}"
+        assert ipc.get_prop("video-crop") == "320x120+0+30", f"Unexpected mpv video-crop: {ipc.get_prop('video-crop')!r}"
+        vf_list = ipc.get_prop("vf") or []
+        assert not any(isinstance(f, dict) and f.get("label") == "mpvhub_auto_crop_detect" for f in vf_list), f"cropdetect filter leaked in vf: {vf_list}"
+
+        # Press Alt+c again -> lossless restore
+        ipc.cmd("keypress", "Alt+c")
+        ipc.wait_prop("user-data/mpvhub-auto-crop-state", lambda v: v == "idle", "auto-crop restored")
+        assert ipc.get_prop("video-crop") in ("", None)
+
+        # User crop preservation across start-file (never wipe pre-existing user video-crop!)
+        ipc.cmd("set_property", "video-crop", "200x100+10+10")
+        ipc.wait_prop("video-crop", lambda v: v == "200x100+10+10", "user custom crop set")
+        ipc.cmd("loadfile", media["base_clip"], "replace")
+        ipc.wait_prop("path", lambda v: isinstance(v, str) and "base_6s.mkv" in v, "switched file with user crop")
+        time.sleep(0.25)
+        assert ipc.get_prop("video-crop") == "200x100+10+10", f"auto-crop wiped user video-crop on start-file: {ipc.get_prop('video-crop')!r}"
+
+        # When auto-crop crops over a user's existing video-crop, toggling restores the user's prior crop!
+        ipc.cmd("loadfile", media["letterbox_mkv"], "replace")
+        ipc.wait_prop("path", lambda v: isinstance(v, str) and "letterbox_15s_av.mkv" in v, "reloaded letterbox")
+        ipc.cmd("keypress", "Alt+c")
+        ipc.wait_prop("user-data/mpvhub-auto-crop-state", lambda v: v == "cropped", "cropped over user crop", timeout=6.0)
+        assert ipc.get_prop("video-crop") == "320x120+0+30"
+        ipc.cmd("keypress", "Alt+c")
+        ipc.wait_prop("user-data/mpvhub-auto-crop-state", lambda v: v == "idle", "restored user prior crop")
+        assert ipc.get_prop("video-crop") == "200x100+10+10", f"Failed to restore user prior crop: {ipc.get_prop('video-crop')!r}"
+
+        ipc.cmd("quit")
+        ipc.close()
+        p_ac.wait(timeout=6)
+        p_ac = None
+        print("  PASS [6b] auto-crop (21:9 letterbox crop + paused guard + user video-crop preservation)")
+    finally:
+        stop_proc(p_ac)
+
+    # --- 6c) night-audio: night/voice @mpvhub_night_audio filter attach/remove + user af preservation ---
+    sock_na = os.path.join(td, "mpv_night_audio.sock")
+    p_na = subprocess.Popen(
+        [mpv_bin, f"--config-dir={lua6_cfg}", "--vo=null", "--ao=null", "--keep-open=yes",
+         "--af=@user_vol:lavfi=[volume=1.0]",
+         f"--input-ipc-server={sock_na}", media["letterbox_mkv"]],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        ipc = IpcClient(sock_na)
+        ipc.wait_prop("user-data/mpvhub-night-audio-mode", lambda v: v == "off", "night-audio initial off")
+        assert ipc.get_prop("user-data/mpvhub-night-audio-filter") == ""
+
+        def af_labels():
+            af = ipc.get_prop("af") or []
+            return {f.get("label"): f for f in af if isinstance(f, dict) and f.get("label")}
+
+        assert "user_vol" in af_labels() and "mpvhub_night_audio" not in af_labels()
+
+        # Cycle off -> night
+        ipc.cmd("keypress", "Alt+a")
+        ipc.wait_prop("user-data/mpvhub-night-audio-mode", lambda v: v == "night", "night-audio mode=night")
+        assert ipc.get_prop("user-data/mpvhub-night-audio-filter") == "@mpvhub_night_audio"
+        lbls = af_labels()
+        assert "mpvhub_night_audio" in lbls and "user_vol" in lbls, f"night mode af mismatch: {lbls}"
+        assert "acompressor" in str(lbls["mpvhub_night_audio"]), f"Expected acompressor in night filter: {lbls}"
+
+        # Cycle night -> voice
+        ipc.cmd("keypress", "Alt+a")
+        ipc.wait_prop("user-data/mpvhub-night-audio-mode", lambda v: v == "voice", "night-audio mode=voice")
+        assert ipc.get_prop("user-data/mpvhub-night-audio-filter") == "@mpvhub_night_audio"
+        lbls = af_labels()
+        assert "mpvhub_night_audio" in lbls and "user_vol" in lbls, f"voice mode af mismatch: {lbls}"
+        assert "equalizer" in str(lbls["mpvhub_night_audio"]), f"Expected equalizer in voice filter: {lbls}"
+
+        # Disable via Alt+Shift+a -> off, removes @mpvhub_night_audio while preserving @user_vol
+        ipc.cmd("keypress", "Alt+Shift+a")
+        ipc.wait_prop("user-data/mpvhub-night-audio-mode", lambda v: v == "off", "night-audio disabled")
+        assert ipc.get_prop("user-data/mpvhub-night-audio-filter") == ""
+        lbls = af_labels()
+        assert "mpvhub_night_audio" not in lbls and "user_vol" in lbls, f"off mode leaked filter or clobbered user_vol: {lbls}"
+
+        ipc.cmd("quit")
+        ipc.close()
+        p_na.wait(timeout=6)
+        p_na = None
+        print("  PASS [6c] night-audio (night/voice @mpvhub_night_audio attach/remove + user af preserved)")
+    finally:
+        stop_proc(p_na)
+
+    # --- 6d) hold-speed: hold boost + focused=false release + window-minimized release ---
+    # Headless --vo=null reports `focused` as unavailable, so wrap mp.observe_property inside a thin
+    # Lua harness that loads the installed hold_speed.lua and exposes `test-simulate-unfocus` to invoke
+    # hold_speed.lua's real `focused` observer callback with `false` on live mpv.
+    installed_hs = os.path.join(lua6_cfg, "scripts", "hold_speed.lua")
+    assert os.path.isfile(installed_hs), f"Missing installed hold_speed.lua at {installed_hs}"
+    # Must be named `hold_speed.lua` so mpv registers `script-binding hold_speed/hold` identically!
+    hs_wrap_dir = os.path.join(td, "hs_wrap")
+    os.makedirs(hs_wrap_dir, exist_ok=True)
+    hs_harness = os.path.join(hs_wrap_dir, "hold_speed.lua")
+    with open(hs_harness, "w", encoding="utf-8") as fh:
+        fh.write(
+            "local mp = require 'mp'\n"
+            "local focused_cbs = {}\n"
+            "local orig_obs = mp.observe_property\n"
+            "mp.observe_property = function(name, typ, cb)\n"
+            "  if name == 'focused' then table.insert(focused_cbs, cb) end\n"
+            "  return orig_obs(name, typ, cb)\n"
+            "end\n"
+            f"dofile({json.dumps(installed_hs)})\n"
+            "mp.set_property('user-data/test-hs-focused-observers', tostring(#focused_cbs))\n"
+            "mp.register_script_message('test-simulate-unfocus', function()\n"
+            "  for _, cb in ipairs(focused_cbs) do cb('focused', false) end\n"
+            "end)\n"
+        )
+    sock_hs = os.path.join(td, "mpv_hold_speed.sock")
+    p_hs = subprocess.Popen(
+        [mpv_bin, "--no-config", f"--input-conf={os.path.join(lua6_cfg, 'input.conf')}",
+         "--vo=null", "--ao=null", "--keep-open=yes",
+         f"--script={hs_harness}", "--script-opts=hold_speed-hold_threshold_ms=100",
+         f"--input-ipc-server={sock_hs}", media["letterbox_mkv"]],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        ipc = IpcClient(sock_hs)
+        ipc.wait_prop("user-data/mpvhub-hold-speed-active", lambda v: v == "no", "hold-speed ready")
+        obs_cnt = int(ipc.get_prop("user-data/test-hs-focused-observers") or "0")
+        assert obs_cnt >= 1, f"hold_speed.lua did not register a 'focused' property observer! count={obs_cnt}"
+
+        # Hold boost via keydown -> keyup restore
+        ipc.cmd("keydown", "Alt+RIGHT")
+        ipc.wait_prop("user-data/mpvhub-hold-speed-active", lambda v: v == "yes", "hold-speed boost active")
+        ipc.wait_prop("speed", lambda v: v is not None and abs(float(v) - 2.0) < 0.05, "hold-speed speed=2.0")
+        ipc.cmd("keyup", "Alt+RIGHT")
+        ipc.wait_prop("user-data/mpvhub-hold-speed-active", lambda v: v == "no", "hold-speed released on keyup")
+        ipc.wait_prop("speed", lambda v: v is not None and abs(float(v) - 1.0) < 0.05, "hold-speed speed restored to 1.0")
+
+        # Hold boost -> focused=false releases latched boost cleanly
+        ipc.cmd("keydown", "Alt+RIGHT")
+        ipc.wait_prop("user-data/mpvhub-hold-speed-active", lambda v: v == "yes", "hold-speed re-activated for unfocus test")
+        ipc.cmd("script-message", "test-simulate-unfocus")
+        ipc.wait_prop("user-data/mpvhub-hold-speed-active", lambda v: v == "no", "hold-speed released on focused=false")
+        ipc.wait_prop("speed", lambda v: v is not None and abs(float(v) - 1.0) < 0.05, "speed restored after focused=false")
+        ipc.cmd("keyup", "Alt+RIGHT")
+
+        # Hold boost -> window-minimized=true also releases boost
+        ipc.cmd("keydown", "Alt+RIGHT")
+        ipc.wait_prop("user-data/mpvhub-hold-speed-active", lambda v: v == "yes", "hold-speed re-activated for minimize test")
+        ipc.cmd("set_property", "window-minimized", True)
+        ipc.wait_prop("user-data/mpvhub-hold-speed-active", lambda v: v == "no", "hold-speed released on minimize")
+        ipc.wait_prop("speed", lambda v: v is not None and abs(float(v) - 1.0) < 0.05, "speed restored after minimize")
+        ipc.cmd("keyup", "Alt+RIGHT")
+
+        ipc.cmd("quit")
+        ipc.close()
+        p_hs.wait(timeout=6)
+        p_hs = None
+        print("  PASS [6d] hold-speed (hold boost + keyup + focused=false & window-minimized release)")
+    finally:
+        stop_proc(p_hs)
+
+    # --- 6e) sleep-timer: EOF fade_seconds=0 keep-open restore + Alt+x cancel ---
+    sock_st = os.path.join(td, "mpv_sleep_timer.sock")
+    p_st = subprocess.Popen(
+        [mpv_bin, f"--config-dir={lua6_cfg}", "--vo=null", "--ao=null", "--keep-open=no", "--idle=yes",
+         "--script-opts=sleep_timer-fade_seconds=0,sleep_timer-finish_action=pause",
+         f"--input-ipc-server={sock_st}", media["letterbox_mkv"]],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        ipc = IpcClient(sock_st)
+        ipc.wait_prop("user-data/mpvhub-sleep-timer-mode", lambda v: v == "off", "sleep-timer ready")
+
+        # Alt+t starts countdown, Alt+x cancels cleanly
+        ipc.cmd("keypress", "Alt+t")
+        ipc.wait_prop("user-data/mpvhub-sleep-timer-mode", lambda v: v == "countdown", "sleep-timer countdown armed")
+        ipc.cmd("keypress", "Alt+x")
+        ipc.wait_prop("user-data/mpvhub-sleep-timer-mode", lambda v: v == "off", "sleep-timer cancelled via Alt+x")
+
+        # EOF mode with fade_seconds=0 MUST restore file-local-options/keep-open back to original 'no'
+        ipc.cmd("loadfile", media["short_av_mkv"], "replace")
+        ipc.wait_prop("path", lambda v: isinstance(v, str) and "short_2s_av.mkv" in v, "loaded short_2s_av.mkv")
+        assert ipc.get_prop("keep-open") in (False, "no"), f"Expected initial keep-open=no, got {ipc.get_prop('keep-open')!r}"
+        ipc.cmd("keypress", "Alt+Shift+t")
+        ipc.wait_prop("user-data/mpvhub-sleep-timer-mode", lambda v: v == "eof", "sleep-timer eof armed")
+        ipc.wait_prop("keep-open", lambda v: v == "always", "sleep-timer set keep-open=always for eof")
+        ipc.wait_prop("user-data/mpvhub-sleep-timer-mode", lambda v: v == "off", "sleep-timer finished at EOF", timeout=8.0)
+        assert ipc.get_prop("pause") is True, "sleep-timer did not pause at EOF!"
+        assert ipc.get_prop("keep-open") in (False, "no"), f"sleep-timer leaked keep-open=always with fade_seconds=0: {ipc.get_prop('keep-open')!r}"
+
+        # File switch while eof armed + Alt+x cancel ALSO restores keep-open cleanly
+        ipc.cmd("set_property", "pause", False)
+        ipc.cmd("loadfile", media["letterbox_mkv"], "replace")
+        ipc.wait_prop("path", lambda v: isinstance(v, str) and "letterbox_15s_av.mkv" in v, "loaded letterbox for eof switch")
+        ipc.cmd("keypress", "Alt+Shift+t")
+        ipc.wait_prop("user-data/mpvhub-sleep-timer-mode", lambda v: v == "eof", "re-armed eof")
+        ipc.cmd("loadfile", media["base_clip"], "replace")
+        ipc.wait_prop("path", lambda v: isinstance(v, str) and "base_6s.mkv" in v, "switched file while eof armed")
+        ipc.cmd("keypress", "Alt+x")
+        ipc.wait_prop("user-data/mpvhub-sleep-timer-mode", lambda v: v == "off", "cancelled eof after file switch")
+        assert ipc.get_prop("keep-open") in (False, "no"), f"sleep-timer leaked keep-open after file switch + cancel: {ipc.get_prop('keep-open')!r}"
+
+        ipc.cmd("quit")
+        ipc.close()
+        p_st.wait(timeout=6)
+        p_st = None
+        print("  PASS [6e] sleep-timer (Alt+x cancel + EOF fade_seconds=0 keep-open restore)")
+    finally:
+        stop_proc(p_st)
+
+    # --- 6f) stream-reload: local HTTP Range fault-injection multi-retry resume + max_retries stop ---
+    with open(media["stream_mp4"], "rb") as fh:
+        stream_bytes = fh.read()
+    sr_state = {"resume_reqs": 0, "fail_reqs": 0, "lock": threading.Lock()}
+    sr_srv = ThreadingQuietHTTPServer(("127.0.0.1", 0), make_fault_range_handler(stream_bytes, sr_state))
+    sr_port = sr_srv.server_address[1]
+    threading.Thread(target=sr_srv.serve_forever, daemon=True).start()
+    sock_sr = os.path.join(td, "mpv_stream_reload.sock")
+    p_sr = None
+    try:
+        p_sr = subprocess.Popen(
+            [mpv_bin, f"--config-dir={lua6_cfg}", "--vo=null", "--ao=null", "--idle=yes", "--keep-open=yes",
+             "--demuxer-max-bytes=128KiB", "--demuxer-readahead-secs=1",
+             "--script-opts=stream_reload-retry_delay_sec=1,stream_reload-max_retries=2",
+             f"--input-ipc-server={sock_sr}",
+             f"http://127.0.0.1:{sr_port}/resume.mp4"],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        ipc = IpcClient(sock_sr)
+        ipc.wait_prop("user-data/mpvhub-stream-reload-enabled", lambda v: v == "yes", "stream-reload enabled")
+
+        saw_r1 = False
+        saw_r2 = False
+        resumed_pos = None
+        deadline = time.time() + 25.0
+        while time.time() < deadline:
+            r = ipc.get_prop("user-data/mpvhub-stream-reload-retries")
+            st = ipc.get_prop("user-data/mpvhub-stream-reload-status")
+            pos = ipc.get_prop("time-pos")
+            if r == "1":
+                saw_r1 = True
+            if r == "2":
+                saw_r2 = True
+            if saw_r2 and st == "idle" and pos is not None:
+                fpos = float(pos)
+                if resumed_pos is None and fpos >= 2.5:
+                    resumed_pos = fpos
+                if r == "0" and resumed_pos is not None and fpos >= resumed_pos + 2.0:
+                    break
+            time.sleep(0.2)
+        else:
+            raise AssertionError(
+                f"stream-reload multi-retry resume timed out: saw_r1={saw_r1}, saw_r2={saw_r2}, "
+                f"resumed_pos={resumed_pos}, retries={ipc.get_prop('user-data/mpvhub-stream-reload-retries')}, "
+                f"status={ipc.get_prop('user-data/mpvhub-stream-reload-status')}, pos={ipc.get_prop('time-pos')}, "
+                f"reqs={sr_state['resume_reqs']}"
+            )
+        assert saw_r1 and saw_r2 and resumed_pos >= 2.5, (
+            f"Expected multi-retry resume >= 2.5s after retry #1 503 failure: saw_r1={saw_r1}, saw_r2={saw_r2}, resumed_pos={resumed_pos}"
+        )
+
+        # Phase B: persistent 503 hits max_retries=2 -> status=exhausted and STOPS retrying
+        ipc.cmd("loadfile", f"http://127.0.0.1:{sr_port}/always-fail.mp4", "replace")
+        ipc.wait_prop("user-data/mpvhub-stream-reload-status", lambda v: v == "exhausted", "stream-reload exhausted", timeout=12.0)
+        assert ipc.get_prop("user-data/mpvhub-stream-reload-retries") == "2"
+        reqs_at_exhausted = sr_state["fail_reqs"]
+        time.sleep(2.0)
+        assert sr_state["fail_reqs"] == reqs_at_exhausted, (
+            f"stream-reload kept retrying after exhausted! {reqs_at_exhausted} -> {sr_state['fail_reqs']}"
+        )
+
+        ipc.cmd("quit")
+        ipc.close()
+        p_sr.wait(timeout=6)
+        p_sr = None
+        print(f"  PASS [6f] stream-reload (multi-retry resume @{resumed_pos:.1f}s across 503 + max_retries=2 exhausted stop)")
+    finally:
+        stop_proc(p_sr)
+        sr_srv.shutdown()
 
 
 def main():
@@ -232,9 +861,11 @@ def main():
     assert shutil.which("ffmpeg"), "ffmpeg binary not found in PATH"
     mpv_ver = subprocess.check_output([mpv_bin, "--version"], text=True).splitlines()[0]
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-    schema_doc = json.load(open(os.path.join(root, "docs", "schemas", "ext-v1.schema.json"), encoding="utf-8"))
+    schema_doc = read_json(os.path.join(root, "docs", "schemas", "ext-v1.schema.json"))
+    goos = host_goos()
+    goarch = host_goarch()
 
-    print(f"=== mpvhub v1 5-Plugin Real-mpv Proof Suite ({mpv_ver}) ===")
+    print(f"=== mpvhub Full First-Party Real-mpv E2E Suite ({mpv_ver}, {goos}/{goarch}) ===")
 
     mock_srv = QuietHTTPServer(("127.0.0.1", 0), MockAnimeHandler)
     mock_port = mock_srv.server_address[1]
@@ -242,23 +873,45 @@ def main():
 
     try:
         with tempfile.TemporaryDirectory() as td:
-            # 0) Build binaries
-            print("[0/5] Building mpvhub (embed_webui), mpvhub-regtool, mpvhub-bookmarks, uvu-anime...")
-            mpvhub_bin = os.path.join(td, "mpvhub")
-            regtool_bin = os.path.join(td, "mpvhub-regtool")
-            bookmarks_bin = os.path.join(td, "mpvhub-bookmarks")
-            uvu_bin = os.path.join(td, "uvu-anime")
+            # 0) Resolve or build binaries
+            print("[0/6] Preparing mpvhub (embed_webui), mpvhub-regtool, mpvhub-bookmarks, uvu-anime...")
+            env_hub = os.environ.get("MPVHUB_BIN", "").strip()
+            if env_hub and os.path.isfile(env_hub):
+                mpvhub_bin = env_hub
+            else:
+                mpvhub_bin = os.path.join(td, "mpvhub")
+                build_tags = ["-tags", "embed_webui"] if os.path.isfile(os.path.join(root, "webui", "dist", "index.html")) else []
+                subprocess.run(["go", "build", *build_tags, "-o", mpvhub_bin, "./cmd/mpvhub"], cwd=root, check=True)
 
-            build_tags = ["-tags", "embed_webui"] if os.path.isfile(os.path.join(root, "webui", "dist", "index.html")) else []
-            subprocess.run(["go", "build", *build_tags, "-o", mpvhub_bin, "./cmd/mpvhub"], cwd=root, check=True)
-            subprocess.run(["go", "build", "-o", regtool_bin, "./cmd/mpvhub-regtool"], cwd=root, check=True)
-            subprocess.run(["go", "build", "-o", bookmarks_bin, "./plugins/bookmarks/cmd/mpvhub-bookmarks"], cwd=root, check=True)
-            subprocess.run(["go", "build", "-o", uvu_bin, "./plugins/uvu-anime/cmd/uvu-anime"], cwd=root, check=True)
+            env_reg = os.environ.get("MPVHUB_REGTOOL_BIN", "").strip()
+            if env_reg and os.path.isfile(env_reg):
+                regtool_bin = env_reg
+            else:
+                regtool_bin = os.path.join(td, "mpvhub-regtool")
+                subprocess.run(["go", "build", "-o", regtool_bin, "./cmd/mpvhub-regtool"], cwd=root, check=True)
 
-            base_clip, sub_mkv, chap_mkv, media_root, unicode_mkv = synthesize_media(td)
+            env_bm = os.environ.get("MPVHUB_BOOKMARKS_BIN", "").strip()
+            if env_bm and os.path.isfile(env_bm):
+                bookmarks_bin = env_bm
+            else:
+                bookmarks_bin = os.path.join(td, "mpvhub-bookmarks")
+                subprocess.run(["go", "build", "-o", bookmarks_bin, "./plugins/bookmarks/cmd/mpvhub-bookmarks"], cwd=root, check=True)
 
-            # 1) Lint, pack deterministically, and install ALL 5 plugins via `mpvhub install --local`
-            print("[1/5] Linting, packing, and installing all 5 plugins via mpvhub-regtool & mpvhub install --local...")
+            env_uvu = os.environ.get("UVU_ANIME_BIN", "").strip()
+            if env_uvu and os.path.isfile(env_uvu):
+                uvu_bin = env_uvu
+            else:
+                uvu_bin = os.path.join(td, "uvu-anime")
+                subprocess.run(["go", "build", "-o", uvu_bin, "./plugins/uvu-anime/cmd/uvu-anime"], cwd=root, check=True)
+
+            media = synthesize_media(td)
+            base_clip = media["base_clip"]
+            sub_mkv = media["sub_mkv"]
+            chap_mkv = media["chap_mkv"]
+            media_root = media["media_root"]
+
+            # 1) Lint, pack deterministically, and install ALL 5 showcase plugins via `mpvhub install --local`
+            print("[1/6] Linting, packing, and installing all 5 showcase plugins via mpvhub-regtool & mpvhub install --local...")
             pkgs_out = os.path.join(td, "pkgs")
             os.makedirs(pkgs_out, exist_ok=True)
             cfg_dir = os.path.join(td, "mpv_cfg")
@@ -316,8 +969,7 @@ def main():
                     check=True, stdout=subprocess.PIPE,
                 )
 
-            # Stage & pack mpvhub/bookmarks WITH compiled native binary, then install DIRECTLY using
-            # draft plugins/bookmarks/manifest.yaml + `--artifact-meta` (and verify `.mpvhubignore` needs ZERO --exclude!)
+            # Stage & pack mpvhub/bookmarks WITH compiled native binary using dynamic host OS/Arch!
             bm_src_orig = os.path.join(root, "plugins", "bookmarks")
             subprocess.run([regtool_bin, "lint", "--draft", os.path.join(bm_src_orig, "manifest.yaml")], check=True, stdout=subprocess.PIPE)
             subprocess.run([regtool_bin, "lint", "--draft", bm_src_orig], check=True, stdout=subprocess.PIPE)
@@ -329,7 +981,7 @@ def main():
             os.chmod(os.path.join(bm_stage, "scripts", "mpvhub_bookmarks", "mpvhub-bookmarks"), 0o755)
             bm_tgz = os.path.join(pkgs_out, "bookmarks.tar.gz")
             bm_pack_raw = subprocess.check_output(
-                [regtool_bin, "pack", "--src", bm_stage, "--out", bm_tgz, "--os", "linux", "--arch", "amd64"], text=True,
+                [regtool_bin, "pack", "--src", bm_stage, "--out", bm_tgz, "--os", goos, "--arch", goarch], text=True,
             )
             bm_pack = json.loads(bm_pack_raw)
             assert "scripts/mpvhub_bookmarks/mpvhub-bookmarks" in bm_pack["artifact"].get("executables", []), f"pack did not detect executable: {bm_pack}"
@@ -344,17 +996,17 @@ def main():
             )
 
             # Verify installation invariants
-            assert open(os.path.join(cfg_dir, "script-opts", "sub_pause.conf"), encoding="utf-8").read() == preexist_conf, "Preexisting sub_pause.conf was overwritten!"
+            assert read_text(os.path.join(cfg_dir, "script-opts", "sub_pause.conf")) == preexist_conf, "Preexisting sub_pause.conf was overwritten!"
             assert os.path.isfile(os.path.join(cfg_dir, ".mpvhub", "templates", "mpvhub__sub-pause", "script-opts", "sub_pause.conf")), "Template was not archived!"
             for slug in ("sub-pause", "chapter-skip", "sharpen-lite", "file-remote", "bookmarks"):
                 doc_dir = os.path.join(cfg_dir, ".mpvhub", "docs", f"mpvhub__{slug}")
                 assert os.path.isfile(os.path.join(doc_dir, "LICENSE")) and os.path.isfile(os.path.join(doc_dir, "README.md")), f"Docs not archived for {slug}"
             assert not os.path.exists(os.path.join(cfg_dir, "README.md")), "Top-level README leaked into mpv config dir!"
-            managed = open(os.path.join(cfg_dir, ".mpvhub", "managed.mpv.conf"), encoding="utf-8").read()
+            managed = read_text(os.path.join(cfg_dir, ".mpvhub", "managed.mpv.conf"))
             pos_up = managed.find("stub_upscale.glsl")
             pos_sh = managed.find("mpvhub_sharpen_lite.glsl")
             assert pos_up != -1 and pos_sh != -1 and pos_up < pos_sh, f"5-stage shader ordering failed!\n{managed}"
-            inp_txt = open(os.path.join(cfg_dir, "input.conf"), encoding="utf-8").read()
+            inp_txt = read_text(os.path.join(cfg_dir, "input.conf"))
             assert "Alt+k script-message mpvhub-chapter-skip-toggle" in inp_txt and "Alt+Shift+k script-message mpvhub-chapter-skip-now" in inp_txt
             assert "Alt+n script-message mpvhub-sub-pause-toggle" in inp_txt
             assert "Alt+b script-message mpvhub-bookmarks-add #! Bookmarks > Add Bookmark" in inp_txt, f"uosc #! passthrough failed!\n{inp_txt}"
@@ -362,10 +1014,10 @@ def main():
             assert os.path.isfile(installed_bm_bin) and (os.stat(installed_bm_bin).st_mode & stat.S_IXUSR), "Installed mpvhub-bookmarks binary missing or not executable!"
             cli_list = json.loads(subprocess.check_output([mpvhub_bin, "list", f"--mpv-config-dir={cfg_dir}", "--json"], text=True))
             assert len(cli_list["packages"]) == 6, f"Expected 6 installed packages, got {list(cli_list['packages'].keys())}"
-            print("  PASS [1/5] All 5 plugins linted, packed, and locally installed (Preexisting, docs archive, 5-stage shader order, 0755 executable)")
+            print("  PASS [1/6] All 5 showcase plugins linted, packed, and locally installed (Preexisting, docs archive, 5-stage shader order, 0755 executable)")
 
             # 2) Offline / --local Studio Admin L1 (MuJS) + L2 (full schema + 0600 secret) verification
-            print("[2/5] Verifying Studio Admin L1 MuJS scan & L2 offline 0600 secret handling...")
+            print("[2/6] Verifying Studio Admin L1 MuJS scan & L2 offline 0600 secret handling...")
             env = os.environ.copy()
             env["MPVHUB_RUNTIME_DIR"] = rt_dir
             env["MPVHUB_BIN"] = mpvhub_bin
@@ -450,7 +1102,7 @@ def main():
                     "updates": {"osd_color": "#4CAF50", "sync_api_token": ""},
                     "expectedRevision": cs_form2["fileRevision"],
                 }, headers=admin_h)
-                assert st == 200 and "TOP_SECRET_CHAPTER_9876" in open(cs_conf_path, encoding="utf-8").read(), "Empty update clobbered secret!"
+                assert st == 200 and "TOP_SECRET_CHAPTER_9876" in read_text(cs_conf_path), "Empty update clobbered secret!"
                 stale_rev = dict(cs_form2["fileRevision"])
                 stale_rev["sha256"] = "0" * 64
                 st, raw, _ = http_req(admin_host, "POST", "/api/admin/store/script-opts", {
@@ -471,10 +1123,10 @@ def main():
                 st, raw, _ = http_req(admin_host, "GET", "/api/admin/store/script-opts?packageId=mpvhub/chapter-skip", headers={"Cookie": admin_ck})
                 sec_field3 = next(f for f in json.loads(raw)["fields"] if f["key"] == "sync_api_token")
                 assert (sec_field3.get("secretState") or {}).get("configured") is False
-                print("  PASS [2/5] L1 MuJS form scan & L2 offline 0600 write-only secret (mask/preserve/409-redact/clear)")
+                print("  PASS [2/6] L1 MuJS form scan & L2 offline 0600 write-only secret (mask/preserve/409-redact/clear)")
 
                 # 3) Real vanilla mpv execution of L1 sub-pause + L2 chapter-skip + GLSL sharpen-lite
-                print("[3/5] Running real vanilla mpv for L1 sub-pause, L2 chapter-skip, and GLSL sharpen-lite...")
+                print("[3/6] Running real vanilla mpv for L1 sub-pause, L2 chapter-skip, and GLSL sharpen-lite...")
                 # Write configured media_root + user comment into file-remote conf BEFORE booting mpv
                 fr_conf_path = os.path.join(cfg_dir, "script-opts", "mpvhub_file_remote.conf")
                 with open(fr_conf_path, "w", encoding="utf-8") as fh:
@@ -519,7 +1171,7 @@ def main():
                 ipc1.close()
                 p_mpv1.wait(timeout=6)
                 p_mpv1 = None
-                # Trigger Studio instance listing once to reap any SIGKILL-orphaned stale files, then assert empty!
+
                 def instances_empty():
                     http_req(admin_host, "GET", "/api/admin/instances", headers={"Cookie": admin_ck})
                     rem = os.listdir(os.path.join(rt_dir, "instances"))
@@ -527,10 +1179,10 @@ def main():
                         raise RuntimeError(f"remaining files: {rem}")
                     return True
                 wait_until(instances_empty, "p_mpv1 instance cleanup", timeout=6.0)
-                print("  PASS [3/5] Real mpv executed L1 MuJS sub-pause (auto-paused on SRT!), L2 chapter-skip (auto-skipped Opening!), and GLSL 5-stage sharpen-lite")
+                print("  PASS [3/6] Real mpv executed L1 MuJS sub-pause (auto-paused on SRT!), L2 chapter-skip (auto-skipped Opening!), and GLSL 5-stage sharpen-lite")
 
                 # 4) TRIPLE Concurrent L3 ext-v1 Extensions in ONE Real Vanilla mpv Window!
-                print("[4/5] Launching ONE real mpv window with TRIPLE concurrent L3 extensions (uvu-anime + file-remote + bookmarks)...")
+                print("[4/6] Launching ONE real mpv window with TRIPLE concurrent L3 extensions (uvu-anime + file-remote + bookmarks)...")
                 sock2 = os.path.join(td, "mpv_triple_l3.sock")
                 uvu_lua = os.path.join(root, "plugins", "uvu-anime", "uvu_plugin.lua")
                 p_mpv2 = subprocess.Popen(
@@ -557,16 +1209,39 @@ def main():
                 win = wait_until(find_triple_window, "ONE mpv window mounting all 3 L3 extensions", timeout=12.0)
                 win_id = win["instanceId"]
 
-                # Record daemon PIDs from runtimehub registration files to verify clean zero-zombie teardown later!
+                # Record daemon PIDs & RPC records from runtimehub registration files
                 reg_dir = os.path.join(rt_dir, "instances")
                 daemon_pids = []
+                ext_recs_by_pid = {}
                 for fn in os.listdir(reg_dir):
                     if fn.endswith(".json"):
-                        rec = json.load(open(os.path.join(reg_dir, fn), encoding="utf-8"))
+                        rec = read_json(os.path.join(reg_dir, fn))
                         validate_def(schema_doc, "instanceRecord", rec, f"instanceRecord/{fn}")
                         if rec.get("role") == "extension" and rec.get("mpvPid") == p_mpv2.pid:
                             daemon_pids.append(rec["pid"])
+                            hst, hraw = ext_rpc_req(rec, "GET", "/ext/v1/health")
+                            assert hst == 200, f"GET /ext/v1/health failed for {fn}: {hst} {hraw}"
+                            hobj = json.loads(hraw)
+                            validate_def(schema_doc, "healthResponse", hobj, f"healthResponse/{fn}")
+                            for decl in hobj["extensions"]:
+                                validate_def(schema_doc, "extensionDecl", decl, f"extensionDecl/{decl['pluginId']}")
+                                ext_recs_by_pid[decl["pluginId"]] = (rec, decl)
                 assert len(daemon_pids) == 3, f"Expected 3 extension daemon PIDs, got {daemon_pids}"
+                assert sorted(ext_recs_by_pid.keys()) == ["mpvhub/bookmarks", "mpvhub/file-remote", "uvu/uvu-anime"]
+
+                # Verify displayNameL10n on live health declarations + negative schema rejection checks!
+                fr_decl = ext_recs_by_pid["mpvhub/file-remote"][1]
+                assert isinstance(fr_decl.get("displayNameL10n"), dict) and fr_decl["displayNameL10n"].get("zh-CN"), (
+                    f"Expected displayNameL10n on file-remote health decl: {fr_decl}"
+                )
+                for bad_l10n_label, bad_l10n in (
+                    ("invalid locale chars", {"zh!!bad": "Bad"}),
+                    ("leading whitespace locale", {" zh-CN": "Bad"}),
+                    ("empty displayNameL10n value", {"zh-CN": ""}),
+                ):
+                    bad_decl = dict(fr_decl)
+                    bad_decl["displayNameL10n"] = bad_l10n
+                    validate_def_rejects(schema_doc, "extensionDecl", bad_decl, f"displayNameL10n/{bad_l10n_label}")
 
                 # Run `mpvhub ext-check --json` -> ALL 3 PASS!
                 chk_raw = subprocess.check_output(
@@ -587,6 +1262,26 @@ def main():
                     sc_wire = {k: v for k, v in sc.items() if k not in ("fileRevision", "resolvedConfigPath")}
                     validate_def(schema_doc, "adminSchemaResponse", sc_wire, f"adminSchema/{pid}")
 
+                # Validate live POST /ext/v1/admin/reload request + response against ext-v1.schema.json for ALL 3 extensions!
+                for pid in ("uvu/uvu-anime", "mpvhub/file-remote", "mpvhub/bookmarks"):
+                    rec, decl = ext_recs_by_pid[pid]
+                    cfg_path = schemas[pid].get("resolvedConfigPath") or os.path.join(cfg_dir, decl["configFile"])
+                    reload_req = {"configPath": cfg_path}
+                    validate_def(schema_doc, "adminReloadRequest", reload_req, f"adminReloadRequest/{pid}")
+                    rst, rraw = ext_rpc_req(rec, "POST", "/ext/v1/admin/reload", reload_req)
+                    assert rst == 200, f"POST /ext/v1/admin/reload failed for {pid}: {rst} {rraw}"
+                    assert b"ENV_ONLY_BOOKMARK_SECRET_42" not in rraw, f"/admin/reload leaked secret for {pid}!"
+                    robj = json.loads(rraw)
+                    validate_def(schema_doc, "adminReloadResponse", robj, f"adminReloadResponse/{pid}")
+                    assert robj.get("ok") is True, f"/admin/reload returned ok!=true for {pid}: {robj}"
+                # Negative check: adminReloadResponse still enforces additionalProperties:false
+                validate_def_rejects(
+                    schema_doc,
+                    "adminReloadResponse",
+                    {"ok": True, "unexpectedSecretField": "nope"},
+                    "adminReloadResponse/additionalProperties",
+                )
+
                 # 4a) Test Python L3 mpvhub/file-remote Admin action (fieldErrors) & non-JSON .conf renderedText save!
                 st, raw, _ = http_req(admin_host, "POST", f"/api/admin/ext/{win_id}/mpvhub/file-remote/action", {
                     "actionId": "validate_root", "draftValues": {"rootDir": "/nonexistent/mpvhub/path/xyz"},
@@ -603,8 +1298,29 @@ def main():
                 }, headers=admin_h)
                 assert st == 200, f"file-remote save failed: {st} {raw}"
                 assert json.loads(raw).get("reloadedCount", 0) >= 1
-                fr_disk = open(fr_conf_path, encoding="utf-8").read()
+                fr_disk = read_text(fr_conf_path)
                 assert "# User comment preserved across ext-v1 saves" in fr_disk and "media_exts=mkv,mp4,webm,flac,ts" in fr_disk, f"Non-JSON .conf save lost comments or data:\n{fr_disk}"
+
+                # Negative security test: .conf newline injection & malformed mediaExts rejected on Admin save!
+                st, raw, _ = http_req(admin_host, "GET", f"/api/admin/ext/{win_id}/mpvhub/file-remote/schema", headers={"Cookie": admin_ck})
+                assert st == 200
+                fr_fresh = json.loads(raw)
+                for inj_label, inj_patch in (
+                    ("rootDir newline injection", {"rootDir": f"{media_root}\nshow_hidden=yes"}),
+                    ("rootDir CR injection", {"rootDir": f"{media_root}\rshow_hidden=yes"}),
+                    ("mediaExts newline injection", {"mediaExts": ["mkv\nroot_dir=/etc"]}),
+                    ("mediaExts path chars", {"mediaExts": ["../mkv"]}),
+                ):
+                    bad_vals = dict(fr_fresh["values"])
+                    bad_vals.update(inj_patch)
+                    ist, iraw, _ = http_req(admin_host, "POST", f"/api/admin/ext/{win_id}/mpvhub/file-remote/save", {
+                        "values": bad_vals, "expectedRevision": fr_fresh.get("fileRevision"),
+                    }, headers=admin_h)
+                    assert ist == 400, f"file-remote failed to reject {inj_label}: HTTP {ist} {iraw}"
+                fr_disk_after_inj = read_text(fr_conf_path)
+                assert "show_hidden=no" in fr_disk_after_inj and "root_dir=/etc" not in fr_disk_after_inj, (
+                    f".conf injection modified disk config:\n{fr_disk_after_inj}"
+                )
 
                 # Verify Store L1/L2 script-opts save on shared .conf ALSO broadcasts /ext/v1/admin/reload to live file-remote!
                 st, raw, _ = http_req(admin_host, "GET", "/api/admin/store/script-opts?packageId=mpvhub/file-remote", headers={"Cookie": admin_ck})
@@ -641,7 +1357,7 @@ def main():
                 assert json.loads(raw).get("reloadedCount", 0) >= 1
                 bm_json_path = os.path.join(cfg_dir, "script-opts", "mpvhub_bookmarks.json")
                 assert (os.stat(bm_json_path).st_mode & 0o777) == 0o600, f"Expected 0600 on mpvhub_bookmarks.json, got {oct(os.stat(bm_json_path).st_mode)}"
-                bm_disk_txt = open(bm_json_path, encoding="utf-8").read()
+                bm_disk_txt = read_text(bm_json_path)
                 assert "ENV_ONLY_BOOKMARK_SECRET_42" not in bm_disk_txt, "CRITICAL: env-injected secret was written to disk!"
 
                 # Stale CAS 409 must redact secrets!
@@ -653,8 +1369,8 @@ def main():
                 }, headers=admin_h)
                 assert st == 409 and json.loads(raw).get("secretsRedacted") is True, f"bookmarks 409 missing secretsRedacted: {st} {raw}"
 
-                # 5) Companion LAN Plane across ALL 3 Concurrent L3 Extensions!
-                print("[5/5] Testing Companion LAN Plane across all 3 concurrent L3 extensions & real mpv playback control...")
+                # 5) Companion LAN Plane across ALL 3 Concurrent L3 Extensions + file-remote negative security tests!
+                print("[5/6] Testing Companion LAN Plane across all 3 concurrent L3 extensions & file-remote negative security...")
                 st, raw, _ = http_req(admin_host, "POST", "/api/admin/companion/start", {}, headers=admin_h)
                 assert st == 200
                 comp_info = json.loads(raw)
@@ -683,6 +1399,10 @@ def main():
                 assert st == 200
                 br_root = json.loads(raw)
                 validate_def(schema_doc, "browseResponse", br_root, "file-remote/browse(root)")
+                root_titles = {it["title"] for it in br_root["items"]}
+                assert "playlist.m3u" not in root_titles and ".hidden_secret.mkv" not in root_titles and ".hidden_dir" not in root_titles, (
+                    f"Disallowed/hidden files leaked in browse root: {root_titles}"
+                )
                 dir_node = next((it for it in br_root["items"] if it["title"] == "测试目录"), None)
                 assert dir_node and dir_node["badge"] == "DIR" and dir_node["expandable"] is True, f"Missing DIR node: {br_root}"
 
@@ -719,6 +1439,57 @@ def main():
                 st, raw, _ = http_req(comp_host, "POST", f"/api/companion/instances/{win_id}/ext/mpvhub/file-remote/ext/v1/companion/action", {"actionId": "toggle_loop"}, headers=comp_h)
                 assert st == 200
                 ipc2.wait_prop("loop-file", lambda v: v in ("inf", True), "mpv loop-file=inf")
+
+                # 5a-sec) Negative security tests for mpvhub/file-remote!
+                fr_comp_base = f"/api/companion/instances/{win_id}/ext/mpvhub/file-remote/ext/v1/companion"
+
+                # (i) Companion /tune MUST reject rootDir, showHidden, mediaExts with HTTP 400
+                for seq_i, bad_tune in enumerate((
+                    {"rootDir": "/etc"},
+                    {"showHidden": True},
+                    {"mediaExts": ["txt", "m3u"]},
+                ), start=200):
+                    payload = dict(bad_tune, clientSeq=seq_i)
+                    st, raw, _ = http_req(comp_host, "POST", f"{fr_comp_base}/tune", payload, headers=comp_h)
+                    assert st == 400, f"Companion /tune accepted forbidden admin key {bad_tune}: HTTP {st} {raw}"
+
+                # Verify none of those Companion /tune attempts mutated live Admin schema
+                st, raw, _ = http_req(admin_host, "GET", f"/api/admin/ext/{win_id}/mpvhub/file-remote/schema", headers={"Cookie": admin_ck})
+                assert st == 200
+                fr_after_tune = json.loads(raw)["values"]
+                assert fr_after_tune["rootDir"] == media_root and fr_after_tune["showHidden"] is False and "txt" not in fr_after_tune["mediaExts"]
+
+                # (ii) Path traversal (../, absolute) and symlink escapes MUST be rejected with HTTP 400 and never leak root path
+                for bad_parent in ("..", "测试目录/../../..", "/etc", "escape_dir", ".hidden_dir"):
+                    st, raw, _ = http_req(
+                        comp_host, "GET",
+                        f"{fr_comp_base}/browse?parentId={quote(bad_parent, safe='')}",
+                        headers={"Cookie": comp_ck},
+                    )
+                    assert st == 400, f"file-remote browse accepted unsafe parentId={bad_parent!r}: HTTP {st} {raw}"
+                    assert media_root.encode("utf-8") not in raw and td.encode("utf-8") not in raw, (
+                        f"file-remote error leaked host path for {bad_parent!r}: {raw}"
+                    )
+
+                # (iii) Traversal, symlink escape, and disallowed .txt / .m3u / hidden files in select & enqueue_file
+                for bad_file in (
+                    "../outside_secret.mkv",
+                    "escape_link.mkv",
+                    "escape_dir/outside_secret.mkv",
+                    "测试目录/ignore.txt",
+                    "playlist.m3u",
+                    ".hidden_secret.mkv",
+                    ".hidden_dir/inside.mkv",
+                ):
+                    st, raw, _ = http_req(comp_host, "POST", f"{fr_comp_base}/select", {"id": bad_file}, headers=comp_h)
+                    assert st == 400, f"file-remote select accepted disallowed/escaped file {bad_file!r}: HTTP {st} {raw}"
+                    assert media_root.encode("utf-8") not in raw and td.encode("utf-8") not in raw, (
+                        f"file-remote select error leaked host path for {bad_file!r}: {raw}"
+                    )
+                    st, raw, _ = http_req(comp_host, "POST", f"{fr_comp_base}/action", {
+                        "actionId": "enqueue_file", "itemId": bad_file,
+                    }, headers=comp_h)
+                    assert st == 400, f"file-remote enqueue_file accepted disallowed/escaped file {bad_file!r}: HTTP {st} {raw}"
 
                 # 5b) Exercise Go mpvhub/bookmarks Companion add -> browse -> seek away -> select jump -> A-B loop!
                 ipc2.cmd("seek", 3.0, "absolute")
@@ -770,6 +1541,7 @@ def main():
                 p_mpv2 = None
 
                 wait_until(lambda: all(not is_pid_alive(dp) for dp in daemon_pids), f"all 3 L3 daemons exit cleanly ({daemon_pids})", timeout=6.0)
+
                 def final_clean():
                     st_, raw_, _ = http_req(admin_host, "GET", "/api/admin/instances", headers={"Cookie": admin_ck})
                     if st_ != 200 or json.loads(raw_).get("instances"):
@@ -779,19 +1551,17 @@ def main():
                         raise RuntimeError(f"remaining files after ListLive GC: {rem}")
                     return True
                 wait_until(final_clean, "runtimehub instances dir empty after quit + ListLive GC", timeout=6.0)
-                print("  PASS [4/5 & 5/5] TRIPLE concurrent L3 extensions (uvu-anime + Python file-remote + Go bookmarks), ext-check 3/3, JSON Schema Draft 2020-12, Companion LAN isolation & zero-zombie teardown!")
+                print("  PASS [4/6 & 5/6] TRIPLE concurrent L3 extensions, /admin/reload & displayNameL10n schema, file-remote negative security, Companion LAN isolation & zero-zombie teardown!")
             finally:
                 for proc in (p_mpv1, p_mpv2, p_studio):
-                    if proc is not None and proc.poll() is None:
-                        proc.terminate()
-                        try:
-                            proc.wait(timeout=4)
-                        except subprocess.TimeoutExpired:
-                            proc.kill()
+                    stop_proc(proc)
+
+            # 6) Run real-mpv E2E tests for the 6 previously uncovered Lua plugins
+            run_six_lua_plugins_e2e(mpv_bin, mpvhub_bin, regtool_bin, root, td, media, env)
     finally:
         mock_srv.shutdown()
 
-    print("\nALL 5 V1 SHOWCASE PLUGINS + TRIPLE CONCURRENT L3 REAL-MPV E2E PROOF PASSED!")
+    print("\nALL 11 FIRST-PARTY PLUGINS + TRIPLE CONCURRENT L3 + NEGATIVE SECURITY REAL-MPV E2E SUITE PASSED!")
 
 
 if __name__ == "__main__":

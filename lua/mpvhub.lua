@@ -119,9 +119,26 @@ local function expand_path(p)
     return p
 end
 
+local function normalize_ipc_socket(sock)
+    if type(sock) ~= "string" then return "" end
+    local s = sock:gsub("^%s+", ""):gsub("%s+$", "")
+    if s == "" then return "" end
+    if not is_windows then
+        return expand_path(s)
+    end
+    local low = s:lower()
+    if low:sub(1, 9) == "\\\\.\\pipe\\" or low:sub(1, 9) == "\\\\?\\pipe\\" or s:find("://", 1, true) then
+        return s
+    end
+    local trimmed = s:gsub("^[/\\]+", "")
+    if trimmed == "" then return s end
+    trimmed = trimmed:gsub("/", "\\")
+    return "\\\\.\\pipe\\" .. trimmed
+end
+
 local function ensure_ipc_socket(bin)
-    local existing = mp.get_property("input-ipc-server")
-    if existing and existing ~= "" then return expand_path(existing) end
+    local existing = normalize_ipc_socket(mp.get_property("input-ipc-server"))
+    if existing ~= "" then return existing end
     local pid = utils.getpid and utils.getpid() or math.random(10000, 99999)
     local sock
     if is_windows then
@@ -201,7 +218,7 @@ end
 local registered_once = false
 local function sync_mpv_registration()
     local bin = find_mpvhub_bin()
-    local sock = expand_path(mp.get_property("input-ipc-server"))
+    local sock = normalize_ipc_socket(mp.get_property("input-ipc-server"))
     local pid = current_pid()
     if sock == "" or pid <= 0 then return end
     registered_once = true
@@ -220,7 +237,7 @@ local function sync_mpv_registration()
 end
 
 mp.register_event("file-loaded", function()
-    if registered_once or expand_path(mp.get_property("input-ipc-server")) ~= "" then
+    if registered_once or normalize_ipc_socket(mp.get_property("input-ipc-server")) ~= "" then
         sync_mpv_registration()
     end
 end)

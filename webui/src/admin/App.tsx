@@ -798,6 +798,7 @@ export function App() {
                 storeProgress={storeProgress}
                 storeVersion={storeVersion}
                 instances={instances}
+                activeInstance={activeInstance}
                 lastExtEvent={lastExtEvent}
                 initialConfigPkg={pendingStorePkg}
                 onClearInitialConfigPkg={() => setPendingStorePkg(null)}
@@ -845,6 +846,7 @@ export function App() {
                     instanceId={activeInstance.instanceId}
                     ext={selectedExt}
                     mode="live"
+                    hasRunningWindows={instances.length > 0}
                     extEvent={lastExtEvent}
                     onOpenBridgeSettings={() => {
                       setPendingStorePkg({ pkgId: selectedExt.pluginId, tab: 'settings', seq: Date.now() });

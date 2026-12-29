@@ -96,11 +96,12 @@ jobs:
           go build -o /dev/null ./plugins/uvu-anime/cmd/uvu-anime
           go test -count=1 -v -race ./...
 
-      - name: Build Preact WebUI & enforce XSS + gzip size budgets (<= 150 KiB total, <= 40 KiB companion)
+      - name: Test & build Preact WebUI & enforce XSS + gzip size budgets (<= 150 KiB total, <= 40 KiB companion)
         run: |
           cd webui
           npm ci
           npm run typecheck
+          npm run test
           npm run build
           python3 - <<'PY'
           import collections, glob, gzip, html.parser, os, re
@@ -191,12 +192,13 @@ jobs:
           GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags "cui_shim embed_webui" -o /dev/null ./cmd/mpvhub
           GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build -tags "cui_shim embed_webui" -o /dev/null ./cmd/mpvhub
 
-      - name: Run portable vanilla mpv IPC & dual-plane integration tests (embedded production WebUI)
+      - name: Run portable vanilla mpv IPC, dual-plane & v1 plugin E2E tests (embedded production WebUI)
         run: |
           TMP_HUB="$(mktemp /tmp/mpvhub-embed-XXXXXX)"
           trap 'rm -f "$TMP_HUB"' EXIT
           CGO_ENABLED=0 go build -tags embed_webui -o "$TMP_HUB" ./cmd/mpvhub
           MPVHUB_BIN="$TMP_HUB" python3 scripts/test-mpv-integration.py
+          MPVHUB_BIN="$TMP_HUB" python3 scripts/test-v1-plugins-e2e.py
 
       - name: Cross-compile dual binaries (mpvhub + uvu-anime across linux/darwin/windows)
         run: |
@@ -232,3 +234,87 @@ jobs:
         with:
           name: mpvhub-and-plugins-binaries
           path: dist/binaries/
+
+  windows-verify:
+    name: Windows Native Tests, WebUI, cui_shim & Smoke Suite
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: webui/package-lock.json
+
+      - name: Test & build Preact WebUI on Windows
+        shell: pwsh
+        working-directory: webui
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm ci
+          npm run typecheck
+          npm run test
+          npm run build
+
+      - name: Run native Windows Go vet, full unit tests & cui_shim build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          go vet -tags embed_webui ./...
+          go test -count=1 -tags embed_webui ./...
+          $env:CGO_ENABLED = "0"
+          go build -tags embed_webui -o "$env:RUNNER_TEMP\mpvhub.exe" ./cmd/mpvhub
+          go build -tags "cui_shim embed_webui" -o "$env:RUNNER_TEMP\mpvhub.com" ./cmd/mpvhub
+          $ver = & "$env:RUNNER_TEMP\mpvhub.com" version
+          Write-Host $ver
+          if ($ver -notmatch "embeddedWebUI=true") {
+            throw "Expected mpvhub.com version to report embeddedWebUI=true, got: $ver"
+          }
+
+      - name: Best-effort install mpv on Windows runner for real-mpv smoke checks
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = "Continue"
+          if (-not (Get-Command mpv.exe -ErrorAction SilentlyContinue)) {
+            if (Get-Command choco -ErrorAction SilentlyContinue) {
+              choco install mpvio -y --no-progress
+            }
+          }
+          if (-not (Get-Command mpv.exe -ErrorAction SilentlyContinue)) {
+            if (Get-Command winget -ErrorAction SilentlyContinue) {
+              winget install --id shinchiro.mpv --exact --accept-source-agreements --accept-package-agreements --disable-interactivity
+            }
+          }
+          foreach ($dir in @(
+            "$env:ProgramData\chocolatey\bin",
+            "$env:LOCALAPPDATA\Microsoft\WinGet\Links",
+            "$env:ProgramFiles\MPV Player",
+            "$env:LOCALAPPDATA\Programs\MPV Player"
+          )) {
+            if (Test-Path (Join-Path $dir "mpv.exe")) {
+              Add-Content -Path $env:GITHUB_PATH -Value $dir
+              Write-Host "Added mpv directory to GITHUB_PATH: $dir"
+              break
+            }
+          }
+
+      - name: Run Windows smoke suite (discovery, cui_shim, and real mpv.exe if installed)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts/test-windows-smoke.py `
+            --mpvhub-exe "$env:RUNNER_TEMP\mpvhub.exe" `
+            --mpvhub-com "$env:RUNNER_TEMP\mpvhub.com"

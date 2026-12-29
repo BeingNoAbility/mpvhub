@@ -66,6 +66,7 @@ export default function ExtPanel({
   mode = 'live',
   embedded = false,
   liveAvailable = false,
+  hasRunningWindows = false,
   extEvent,
   onOpenBridgeSettings,
   onSwitchToLive,
@@ -75,6 +76,7 @@ export default function ExtPanel({
   mode?: 'live' | 'offline';
   embedded?: boolean;
   liveAvailable?: boolean;
+  hasRunningWindows?: boolean;
   extEvent?: ExtEventSignal | null;
   onOpenBridgeSettings?: () => void;
   onSwitchToLive?: () => void;
@@ -122,12 +124,19 @@ export default function ExtPanel({
   const throttleTimerRef = useRef<number | null>(null);
   const inFlightRef = useRef(false);
   const loadReqSeqRef = useRef(0);
+  const prevLocaleRef = useRef(locale);
+  const valuesRef = useRef(values);
+  valuesRef.current = values;
+  const savedValuesRef = useRef(savedValues);
+  savedValuesRef.current = savedValues;
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
 
   const basePath = isOffline
     ? `/api/admin/ext/offline/${ext.pluginId}`
     : `/api/admin/ext/${encodeURIComponent(instanceId)}/${ext.pluginId}`;
 
-  const hydrateFromSchema = (data: ExtSchemaResp) => {
+  const hydrateFromSchema = (data: ExtSchemaResp, opts?: { preserveDraft?: boolean }) => {
     const nextVals: Record<string, unknown> = { ...(data.values || {}) };
     for (const f of data.fields || []) {
       if (f.type === 'secret') {
@@ -135,11 +144,16 @@ export default function ExtPanel({
       }
     }
     setSchema(data);
-    setValues(nextVals);
     setSavedValues({ ...nextVals });
+    savedValuesRef.current = { ...nextVals };
+    setRev(data.fileRevision);
+    if (opts?.preserveDraft && isDirtyRef.current) {
+      return;
+    }
+    setValues(nextVals);
+    valuesRef.current = nextVals;
     setClearSecrets({});
     setFieldErrors({});
-    setRev(data.fileRevision);
   };
 
   const formatOfflineLoadError = (code: string, rawMsg: string): string => {
@@ -163,36 +177,44 @@ export default function ExtPanel({
     }
   };
 
-  const loadSchema = async () => {
+  const loadSchema = async (opts?: { silent?: boolean; preserveDraft?: boolean }): Promise<boolean> => {
     const reqSeq = ++loadReqSeqRef.current;
-    setLoading(true);
-    setMsg(null);
-    setLoadErrCode('');
-    setConflict(null);
+    const silent = Boolean(opts?.silent);
+    if (!silent) {
+      setLoading(true);
+      setMsg(null);
+      setLoadErrCode('');
+      setConflict(null);
+    }
     try {
       const data = await adminGet<ExtSchemaResp>(`${basePath}/schema`);
-      if (reqSeq !== loadReqSeqRef.current) return;
-      hydrateFromSchema(data);
+      if (reqSeq !== loadReqSeqRef.current) return false;
+      hydrateFromSchema(data, { preserveDraft: opts?.preserveDraft });
+      return true;
     } catch (e) {
-      if (reqSeq !== loadReqSeqRef.current) return;
-      const err = e as Error & { body?: { code?: string; error?: string } };
-      const code = err.body?.code || '';
-      setLoadErrCode(code);
-      setSchema(null);
-      if (isOffline) {
-        setMsg({ kind: 'err', text: formatOfflineLoadError(code, err.body?.error || err.message) });
-      } else {
-        setMsg({ kind: 'err', text: t('ext.loadErr', { msg: err.message }) });
+      if (reqSeq !== loadReqSeqRef.current) return false;
+      if (!silent) {
+        const err = e as Error & { body?: { code?: string; error?: string } };
+        const code = err.body?.code || '';
+        setLoadErrCode(code);
+        setSchema(null);
+        if (isOffline) {
+          setMsg({ kind: 'err', text: formatOfflineLoadError(code, err.body?.error || err.message) });
+        } else {
+          setMsg({ kind: 'err', text: t('ext.loadErr', { msg: err.message }) });
+        }
       }
+      return false;
     } finally {
-      if (reqSeq === loadReqSeqRef.current) {
+      if (!silent && reqSeq === loadReqSeqRef.current) {
         setLoading(false);
       }
     }
   };
 
-  // Re-fetch automatically on window/plugin/mode switch OR UI locale change (X-Mpvhub-Locale)
+  // Re-fetch cleanly on window/plugin/mode switch
   useEffect(() => {
+    prevLocaleRef.current = locale;
     stateRevRef.current = 0;
     void loadSchema();
     return () => {
@@ -203,7 +225,14 @@ export default function ExtPanel({
       }
       pendingPatchRef.current = {};
     };
-  }, [instanceId, ext.pluginId, mode, locale]);
+  }, [instanceId, ext.pluginId, mode]);
+
+  // Refresh localized schema metadata on UI locale switch without clobbering unsaved drafts
+  useEffect(() => {
+    if (prevLocaleRef.current === locale) return;
+    prevLocaleRef.current = locale;
+    void loadSchema({ silent: true, preserveDraft: true });
+  }, [locale]);
 
   // Auto-upgrade from offline -> live when mpv starts and user has no unsaved edits
   useEffect(() => {
@@ -217,21 +246,38 @@ export default function ExtPanel({
     if (isOffline || !extEvent) return;
     if (extEvent.windowId !== instanceId || extEvent.pluginId !== ext.pluginId) return;
     if (extEvent.kind === 'schema') {
-      if (!isDirty) void loadSchema();
+      if (!isDirtyRef.current) void loadSchema({ silent: true });
       return;
     }
     if (extEvent.kind === 'state' && extEvent.patch) {
+      // Protect actively dragged sliders while a live tune POST is in flight.
+      if (inFlightRef.current) return;
       if (extEvent.revision !== undefined && extEvent.revision < stateRevRef.current) return;
       if (extEvent.revision !== undefined) stateRevRef.current = extEvent.revision;
-      setValues((prev) => {
-        const next = { ...prev };
-        for (const [k, v] of Object.entries(extEvent.patch || {})) {
-          if (!secretKeys.has(k) && !(k in pendingPatchRef.current)) {
-            next[k] = v;
-          }
+      const curVals = valuesRef.current;
+      const curSaved = savedValuesRef.current;
+      const nextVals = { ...curVals };
+      const nextSaved = { ...curSaved };
+      let valsChanged = false;
+      let savedChanged = false;
+      for (const [k, v] of Object.entries(extEvent.patch || {})) {
+        if (secretKeys.has(k) || (k in pendingPatchRef.current)) continue;
+        const wasUnmodified = JSON.stringify(curVals[k]) === JSON.stringify(curSaved[k]);
+        nextVals[k] = v;
+        valsChanged = true;
+        if (wasUnmodified) {
+          nextSaved[k] = v;
+          savedChanged = true;
         }
-        return next;
-      });
+      }
+      if (valsChanged) {
+        valuesRef.current = nextVals;
+        setValues(nextVals);
+      }
+      if (savedChanged) {
+        savedValuesRef.current = nextSaved;
+        setSavedValues(nextSaved);
+      }
     }
   }, [extEvent?.seq]);
 
@@ -302,13 +348,15 @@ export default function ExtPanel({
       return;
     }
     let alive = true;
-    adminGet<{ occupied?: Record<string, Array<{ source: string; owner: string; command?: string }>> }>('/api/admin/store/keybindings')
+    adminGet<{ occupied?: Record<string, Array<{ source: string; owner: string; command?: string }>> }>(
+      `/api/admin/store/keybindings?packageId=${encodeURIComponent(ext.pluginId)}`,
+    )
       .then((res) => {
         if (alive) setOccupiedKeys(res.occupied || {});
       })
       .catch(() => {});
     return () => { alive = false; };
-  }, [schema?.fields]);
+  }, [schema?.fields, ext.pluginId]);
 
   const resetDraft = async () => {
     setValues({ ...savedValues });
@@ -350,8 +398,21 @@ export default function ExtPanel({
         clearSecrets: clearList.length > 0 ? clearList : undefined,
         expectedRevision: overrideRev ?? rev,
       });
-      await loadSchema();
-      setRev(resp.fileRevision);
+      const reloaded = await loadSchema({ silent: true });
+      if (!reloaded) {
+        const syncedVals: Record<string, unknown> = { ...valuesRef.current };
+        for (const k of secretKeys) {
+          syncedVals[k] = '';
+        }
+        setValues(syncedVals);
+        valuesRef.current = syncedVals;
+        setSavedValues({ ...syncedVals });
+        savedValuesRef.current = { ...syncedVals };
+        setClearSecrets({});
+      }
+      if (resp.fileRevision) {
+        setRev(resp.fileRevision);
+      }
       if (isOffline) {
         const synced = resp.reloadedCount ?? 0;
         setMsg({
@@ -404,7 +465,7 @@ export default function ExtPanel({
         setFieldErrors(res.fieldErrors);
       }
       if (res.refreshSchema) {
-        await loadSchema();
+        await loadSchema({ silent: true });
       }
       setMsg({ kind: res.ok ? 'ok' : 'err', text: res.message || (res.ok ? t('ext.actionDone') : t('ext.actionFail')) });
     } catch (e) {
@@ -512,7 +573,9 @@ export default function ExtPanel({
         )}
 
         {isOffline && !(liveAvailable && isDirty) && (
-          <div class="small muted">{t('ext.modeOfflineHint')}</div>
+          <div class="small muted">
+            {!liveAvailable && hasRunningWindows ? t('ext.modeOfflineHintRunning') : t('ext.modeOfflineHint')}
+          </div>
         )}
 
         {schema.schemaVersion && schema.schemaVersion > 1 && (
@@ -548,7 +611,7 @@ export default function ExtPanel({
         )}
       </div>
 
-      {msg && <div class={msg.kind === 'err' ? 'banner err' : 'banner'}>{msg.text}</div>}
+      {msg && <div class={msg.kind === 'err' ? 'banner err' : 'banner ok'}>{msg.text}</div>}
 
       {conflict && (
         <div class="card stack" style={{ borderColor: 'var(--warn)' }}>

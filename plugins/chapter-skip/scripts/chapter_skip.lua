@@ -18,6 +18,7 @@ local opts = {
 local mpvhub_locale = ""
 local compiled_patterns = {}
 local skipped = {}
+local notified = {}
 local last_skip_from = nil
 
 local MESSAGES = {
@@ -74,18 +75,37 @@ local function tr(key, ...)
     return tpl
 end
 
+local function strip_literal(s, sub)
+    if not sub or sub == "" then return s end
+    local pat = sub:gsub("([^%w])", "%%%1")
+    return (s:gsub(pat, ""))
+end
+
+local function escape_ass(s)
+    local clean = tostring(s or ""):gsub("[\r\n]+", " ")
+    local ok, res = pcall(mp.command_native, { "escape-ass", clean })
+    if ok and type(res) == "string" then
+        return res
+    end
+    -- Fallback for mpv 0.37 without built-in escape-ass command
+    clean = clean:gsub("\\", "\\\226\129\160"):gsub("{", "\\{")
+    return clean
+end
+
 local function osd_colored(msg, dur)
+    local clean = tostring(msg or "")
+    local p0 = mp.get_property("osd-ass-cc/0") or ""
+    local p1 = mp.get_property("osd-ass-cc/1") or ""
+    clean = strip_literal(strip_literal(clean, p0), p1)
     local hex = tostring(opts.osd_color or ""):gsub("^#", "")
     if #hex == 6 and hex:match("^[0-9a-fA-F]+$") then
         local bgr = hex:sub(5, 6) .. hex:sub(3, 4) .. hex:sub(1, 2)
-        local p0 = mp.get_property("osd-ass-cc/0") or ""
-        local p1 = mp.get_property("osd-ass-cc/1") or ""
         if p0 ~= "" then
-            mp.osd_message(p0 .. "{\\c&H" .. bgr .. "&}" .. msg .. p1, dur or 2.0)
+            mp.osd_message(p0 .. "{\\c&H" .. bgr .. "&}" .. escape_ass(clean) .. p1, dur or 2.0)
             return
         end
     end
-    mp.osd_message(msg, dur or 2.0)
+    mp.osd_message(clean, dur or 2.0)
 end
 
 local function normalize_skip_mode(v)
@@ -140,7 +160,14 @@ local function check_chapter(_, idx)
     local cur = chapters[idx + 1]
     if not cur then return end
     local title = tostring(cur.title or "")
-    if title == "" or skipped[idx] then return end
+    if title == "" then return end
+
+    local mode = normalize_skip_mode(opts.skip_mode)
+    if mode == "notify" then
+        if notified[idx] then return end
+    else
+        if skipped[idx] then return end
+    end
 
     local next_ch = chapters[idx + 2]
     local duration = mp.get_property_number("duration") or 0
@@ -153,17 +180,22 @@ local function check_chapter(_, idx)
     end
 
     if matches_chapter(title) then
-        skipped[idx] = true
-        last_skip_from = start_t
-        publish_state(title)
-        if normalize_skip_mode(opts.skip_mode) == "notify" then
+        if mode == "notify" then
+            notified[idx] = true
+            publish_state(title)
             osd_colored(tr("notify_chapter", title), 3.0)
             return
         end
         if next_ch and next_ch.time then
+            skipped[idx] = true
+            last_skip_from = start_t
+            publish_state(title)
             mp.set_property_number("time-pos", next_ch.time)
             osd_colored(tr("skipped_chapter", title), 2.0)
         elseif duration > 0 and end_t >= duration - 0.5 then
+            skipped[idx] = true
+            last_skip_from = start_t
+            publish_state(title)
             mp.commandv("playlist-next", "weak")
             osd_colored(tr("skipped_ending", title), 2.0)
         end
@@ -202,6 +234,7 @@ on_opts_update()
 mp.observe_property("chapter", "number", check_chapter)
 mp.register_event("start-file", function()
     skipped = {}
+    notified = {}
     last_skip_from = nil
     publish_state("")
 end)
@@ -218,9 +251,16 @@ end)
 mp.register_script_message("mpvhub-chapter-skip-now", function()
     local idx = mp.get_property_number("chapter")
     local chapters = mp.get_property_native("chapter-list")
-    if type(idx) == "number" and type(chapters) == "table" and chapters[idx + 2] and chapters[idx + 2].time then
+    if type(idx) ~= "number" or idx < 0 or type(chapters) ~= "table" or not chapters[idx + 1] then
+        return
+    end
+    local next_ch = chapters[idx + 2]
+    if next_ch and next_ch.time then
         last_skip_from = mp.get_property_number("time-pos")
-        mp.set_property_number("time-pos", chapters[idx + 2].time)
+        mp.set_property_number("time-pos", next_ch.time)
+        osd_colored(tr("manual_skip"), 1.5)
+    else
+        mp.commandv("playlist-next", "weak")
         osd_colored(tr("manual_skip"), 1.5)
     end
 end)

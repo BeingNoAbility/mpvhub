@@ -1,0 +1,544 @@
+import test, { after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import * as esbuild from 'esbuild';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const webuiDir = path.resolve(__dirname, '..');
+
+// Minimal synchronous DOM implementation for mounting real Preact components without extra npm deps.
+class MockNode {
+  constructor(nodeType) {
+    this.nodeType = nodeType;
+    this.parentNode = null;
+    this.childNodes = [];
+  }
+  get firstChild() {
+    return this.childNodes[0] || null;
+  }
+  get nextSibling() {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx >= 0 && idx + 1 < this.parentNode.childNodes.length ? this.parentNode.childNodes[idx + 1] : null;
+  }
+}
+
+class MockText extends MockNode {
+  constructor(data) {
+    super(3);
+    this._data = String(data ?? '');
+  }
+  get data() {
+    return this._data;
+  }
+  set data(v) {
+    this._data = String(v ?? '');
+  }
+  get nodeValue() {
+    return this._data;
+  }
+  set nodeValue(v) {
+    this._data = String(v ?? '');
+  }
+  get textContent() {
+    return this._data;
+  }
+  set textContent(v) {
+    this._data = String(v ?? '');
+  }
+}
+
+class MockElement extends MockNode {
+  constructor(tagName) {
+    super(1);
+    this.tagName = String(tagName).toUpperCase();
+    this.localName = String(tagName).toLowerCase();
+    this.attributes = Object.create(null);
+    this.dataset = Object.create(null);
+    this.style = Object.create(null);
+    this.onclick = null;
+    this._domEvents = new Map();
+  }
+  get className() {
+    return this.attributes.class || '';
+  }
+  set className(v) {
+    if (v === '' || v == null) delete this.attributes.class;
+    else this.attributes.class = String(v);
+  }
+  setAttribute(name, value) {
+    this.attributes[name] = String(value);
+  }
+  getAttribute(name) {
+    return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null;
+  }
+  removeAttribute(name) {
+    delete this.attributes[name];
+  }
+  appendChild(child) {
+    return this.insertBefore(child, null);
+  }
+  insertBefore(child, before) {
+    if (child.parentNode) {
+      child.parentNode.removeChild(child);
+    }
+    child.parentNode = this;
+    if (before && this.childNodes.includes(before)) {
+      this.childNodes.splice(this.childNodes.indexOf(before), 0, child);
+    } else {
+      this.childNodes.push(child);
+    }
+    return child;
+  }
+  removeChild(child) {
+    const idx = this.childNodes.indexOf(child);
+    if (idx >= 0) {
+      this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+  addEventListener(type, fn) {
+    const key = String(type).toLowerCase();
+    if (!this._domEvents.has(key)) this._domEvents.set(key, new Set());
+    this._domEvents.get(key).add(fn);
+  }
+  removeEventListener(type, fn) {
+    const key = String(type).toLowerCase();
+    this._domEvents.get(key)?.delete(fn);
+  }
+  dispatchEvent(ev) {
+    const key = String(ev.type).toLowerCase();
+    const handlers = this._domEvents.get(key);
+    if (handlers) {
+      for (const fn of [...handlers]) fn.call(this, ev);
+    }
+    return true;
+  }
+  click() {
+    this.dispatchEvent({ type: 'click', stopPropagation() {}, preventDefault() {}, target: this, currentTarget: this });
+  }
+  get textContent() {
+    return this.childNodes.map((c) => c.textContent).join('');
+  }
+  set textContent(v) {
+    this.childNodes = [];
+    if (v !== '' && v != null) this.appendChild(new MockText(v));
+  }
+}
+
+function findElements(root, pred, out = []) {
+  for (const child of root.childNodes || []) {
+    if (child.nodeType === 1) {
+      if (pred(child)) out.push(child);
+      findElements(child, pred, out);
+    }
+  }
+  return out;
+}
+
+function installMockDom() {
+  const docEl = new MockElement('html');
+  const mockDoc = {
+    documentElement: docEl,
+    cookie: '',
+    createElement: (tag) => new MockElement(tag),
+    createElementNS: (_ns, tag) => new MockElement(tag),
+    createTextNode: (txt) => new MockText(txt),
+  };
+  const storage = new Map();
+  const mockWin = {
+    document: mockDoc,
+    location: { hash: '', pathname: '/', search: '' },
+    history: { replaceState() {} },
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  };
+  globalThis.document = mockDoc;
+  globalThis.window = mockWin;
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { language: 'en', languages: ['en'] },
+    configurable: true,
+  });
+  return { mockDoc, mockWin };
+}
+
+function flushEffects() {
+  return new Promise((resolve) => setTimeout(resolve, 15));
+}
+
+let tmpDir = '';
+let mod = null;
+
+before(async () => {
+  installMockDom();
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mpvhub-webui-test-'));
+  const bundlePath = path.join(tmpDir, 'harness.mjs');
+  await esbuild.build({
+    stdin: {
+      contents: `
+        export { h, render, options } from 'preact';
+        export {
+          pickExtDisplayName,
+          eventToMpvKey,
+          normalizeKeyToken,
+          formatMpvKeyDisplay,
+        } from './src/shared/types.ts';
+        export { RichTextView, hasMaskedRichText } from './src/shared/RichTextView.tsx';
+        export { adminPost, setAdminCsrf, getAdminCsrf } from './src/admin/api.ts';
+        export { compPost, clearCompanionCsrf } from './src/companion/api.ts';
+        export { default as en } from './src/i18n/locales/en.ts';
+        export { default as zhCN } from './src/i18n/locales/zh-CN.ts';
+        export { default as adminEn } from './src/i18n/locales/admin-en.ts';
+        export { default as adminZhCN } from './src/i18n/locales/admin-zh-CN.ts';
+      `,
+      resolveDir: webuiDir,
+      loader: 'ts',
+    },
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    mainFields: ['module', 'main'],
+    jsx: 'automatic',
+    jsxImportSource: 'preact',
+    outfile: bundlePath,
+  });
+  mod = await import(pathToFileURL(bundlePath).href);
+  mod.options.debounceRendering = (fn) => fn();
+  mod.options.requestAnimationFrame = (fn) => fn();
+});
+
+after(() => {
+  if (tmpDir) {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('pickExtDisplayName resolves exact, case-insensitive exact, base prefix, and fallback', () => {
+  const { pickExtDisplayName } = mod;
+  const ext = {
+    displayName: 'Fallback Extension',
+    displayNameL10n: {
+      zh: '中文通用',
+      'zh-CN': '简体扩展',
+      'zh-TW': '繁體擴展',
+      ja: '日本語拡張',
+    },
+  };
+  assert.equal(pickExtDisplayName(ext, 'zh-CN'), '简体扩展');
+  assert.equal(pickExtDisplayName(ext, 'zh-cn'), '简体扩展');
+  assert.equal(pickExtDisplayName(ext, 'ZH-tw'), '繁體擴展');
+  assert.equal(pickExtDisplayName(ext, 'zh-HK'), '中文通用');
+  assert.equal(pickExtDisplayName(ext, 'ja-JP'), '日本語拡張');
+  assert.equal(pickExtDisplayName(ext, 'en'), 'Fallback Extension');
+  assert.equal(pickExtDisplayName({ displayName: 'Plain' }, 'zh-CN'), 'Plain');
+});
+
+test('eventToMpvKey handles shifted punctuation, SHARP, macOS Option/Dead fallback, and non-QWERTY layouts', () => {
+  const { eventToMpvKey } = mod;
+  const mkEv = (props) => ({
+    key: '',
+    code: '',
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    metaKey: false,
+    ...props,
+  });
+
+  // Cancel & modifier-only
+  assert.equal(eventToMpvKey(mkEv({ key: 'Escape', code: 'Escape' })), '__CANCEL__');
+  assert.equal(eventToMpvKey(mkEv({ key: 'Shift', code: 'ShiftLeft', shiftKey: true })), null);
+  assert.equal(eventToMpvKey(mkEv({ key: 'Control', code: 'ControlLeft', ctrlKey: true })), null);
+  assert.equal(eventToMpvKey(mkEv({ key: 'Alt', code: 'AltLeft', altKey: true })), null);
+
+  // Shifted punctuation strips redundant Shift+
+  assert.equal(eventToMpvKey(mkEv({ key: '!', code: 'Digit1', shiftKey: true })), '!');
+  assert.equal(eventToMpvKey(mkEv({ key: '@', code: 'Digit2', shiftKey: true })), '@');
+  assert.equal(eventToMpvKey(mkEv({ key: '?', code: 'Slash', shiftKey: true })), '?');
+  assert.equal(eventToMpvKey(mkEv({ key: '{', code: 'BracketLeft', shiftKey: true })), '{');
+  assert.equal(eventToMpvKey(mkEv({ key: '?', code: 'Slash', ctrlKey: true, shiftKey: true })), 'Ctrl+?');
+
+  // '#' maps to SHARP without redundant Shift+; ';' is rejected
+  assert.equal(eventToMpvKey(mkEv({ key: '#', code: 'Digit3', shiftKey: true })), 'SHARP');
+  assert.equal(eventToMpvKey(mkEv({ key: '#', code: 'Digit3', ctrlKey: true, shiftKey: true })), 'Ctrl+SHARP');
+  assert.equal(eventToMpvKey(mkEv({ key: '#', code: 'Backslash', shiftKey: false })), 'SHARP');
+  assert.equal(eventToMpvKey(mkEv({ key: ';', code: 'Semicolon' })), null);
+
+  // macOS Option+key producing Dead or non-ASCII falls back to physical ev.code
+  assert.equal(eventToMpvKey(mkEv({ key: 'Dead', code: 'KeyE', altKey: true })), 'Alt+e');
+  assert.equal(eventToMpvKey(mkEv({ key: 'Dead', code: 'KeyE', altKey: true, shiftKey: true })), 'Alt+Shift+e');
+  assert.equal(eventToMpvKey(mkEv({ key: 'å', code: 'KeyA', altKey: true })), 'Alt+a');
+  assert.equal(eventToMpvKey(mkEv({ key: '¡', code: 'Digit1', altKey: true })), 'Alt+1');
+  assert.equal(eventToMpvKey(mkEv({ key: '\u00A0', code: 'Space', altKey: true })), 'Alt+SPACE');
+  assert.equal(eventToMpvKey(mkEv({ key: 'Dead', code: 'KeyE' })), null);
+
+  // Non-QWERTY layouts (e.g. AZERTY pressing physical KeyQ produces 'a') prefer ev.key
+  assert.equal(eventToMpvKey(mkEv({ key: 'a', code: 'KeyQ' })), 'a');
+  assert.equal(eventToMpvKey(mkEv({ key: 'A', code: 'KeyQ', shiftKey: true })), 'Shift+a');
+  assert.equal(eventToMpvKey(mkEv({ key: 'z', code: 'KeyW', ctrlKey: true })), 'Ctrl+z');
+
+  // Special & function keys
+  assert.equal(eventToMpvKey(mkEv({ key: ' ', code: 'Space' })), 'SPACE');
+  assert.equal(eventToMpvKey(mkEv({ key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true })), 'Ctrl+RIGHT');
+  assert.equal(eventToMpvKey(mkEv({ key: 'F10', code: 'F10' })), 'F10');
+});
+
+test('RichTextView enforces https: image guard, renders link.text, and toggles MaskedSpan under globalReveal', async () => {
+  const { h, render, RichTextView, hasMaskedRichText } = mod;
+  const root = document.createElement('div');
+
+  const rich = {
+    nodes: [
+      { kind: 'image', url: 'https://cdn.example.com/safe.png', alt: 'Safe PNG' },
+      { kind: 'image', url: 'http://insecure.example.com/blocked.png', alt: 'Insecure HTTP' },
+      { kind: 'image', url: 'javascript:alert(1)', alt: 'XSS Img' },
+      { kind: 'link', url: 'https://example.com/ep1', text: 'Episode 1' },
+      { kind: 'link', url: 'javascript:alert(1)', text: 'No Link Here' },
+      { kind: 'styled', style: 'masked', children: [{ kind: 'text', text: 'Hidden Plot' }] },
+    ],
+  };
+
+  assert.equal(hasMaskedRichText(rich), true);
+
+  render(h(RichTextView, { value: rich, revealMasked: false }), root);
+  await flushEffects();
+
+  // Only https: image renders as <img>; http: and javascript: degrade to fallback text
+  const imgs = findElements(root, (el) => el.localName === 'img');
+  assert.equal(imgs.length, 1);
+  assert.equal(imgs[0].getAttribute('src'), 'https://cdn.example.com/safe.png');
+  assert.ok(root.textContent.includes('Insecure HTTP'));
+  assert.ok(root.textContent.includes('XSS Img'));
+
+  // Safe link renders node.text; unsafe link renders text without <a>
+  const links = findElements(root, (el) => el.localName === 'a');
+  assert.equal(links.length, 1);
+  assert.equal(links[0].getAttribute('href'), 'https://example.com/ep1');
+  assert.equal(links[0].textContent, 'Episode 1');
+  assert.ok(root.textContent.includes('No Link Here'));
+
+  // MaskedSpan starts hidden when globalReveal === false and toggles on click
+  let spoilers = findElements(root, (el) => el.className.includes('spoiler'));
+  assert.equal(spoilers.length, 1);
+  assert.equal(spoilers[0].className, 'spoiler');
+  spoilers[0].click();
+  await flushEffects();
+  assert.equal(spoilers[0].className, 'spoiler revealed');
+  spoilers[0].click();
+  await flushEffects();
+  assert.equal(spoilers[0].className, 'spoiler');
+
+  // Switch globalReveal === true -> reveals MaskedSpan, AND clicking it still hides it individually!
+  render(h(RichTextView, { value: rich, revealMasked: true }), root);
+  await flushEffects();
+  spoilers = findElements(root, (el) => el.className.includes('spoiler'));
+  assert.equal(spoilers[0].className, 'spoiler revealed');
+
+  spoilers[0].click();
+  await flushEffects();
+  assert.equal(spoilers[0].className, 'spoiler');
+
+  spoilers[0].click();
+  await flushEffects();
+  assert.equal(spoilers[0].className, 'spoiler revealed');
+
+  // Toggling globalReveal back to false resets localOverride so it obeys globalReveal again
+  render(h(RichTextView, { value: rich, revealMasked: false }), root);
+  await flushEffects();
+  assert.equal(spoilers[0].className, 'spoiler');
+
+  render(null, root);
+});
+
+test('adminPost and compPost auto-recover once on 403 invalid_csrf_token', async () => {
+  const { adminPost, setAdminCsrf, getAdminCsrf, compPost, clearCompanionCsrf } = mod;
+  const origFetch = globalThis.fetch;
+
+  try {
+    // Admin happy-path recovery
+    setAdminCsrf('stale-admin-csrf');
+    const calls = [];
+    globalThis.fetch = async (url, init = {}) => {
+      calls.push({ url, method: init.method || 'GET', csrf: init.headers?.['X-CSRF-Token'] });
+      if (url === '/api/auth/session') {
+        return { ok: true, status: 200, json: async () => ({ csrfToken: 'fresh-admin-csrf' }) };
+      }
+      if (init.headers?.['X-CSRF-Token'] === 'stale-admin-csrf') {
+        return { ok: false, status: 403, statusText: 'Forbidden', json: async () => ({ error: 'invalid_csrf_token' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    };
+    const res = await adminPost('/api/admin/test', { a: 1 });
+    assert.deepEqual(res, { ok: true });
+    assert.equal(getAdminCsrf(), 'fresh-admin-csrf');
+    assert.equal(calls.length, 3);
+    assert.equal(calls[1].url, '/api/auth/session');
+    assert.equal(calls[2].csrf, 'fresh-admin-csrf');
+
+    // Companion happy-path recovery + single-retry cap
+    clearCompanionCsrf();
+    let compAttempts = 0;
+    globalThis.fetch = async (url, init = {}) => {
+      if (url === '/api/companion/session') {
+        return { ok: true, status: 200, json: async () => ({ csrfToken: 'fresh-comp-csrf' }) };
+      }
+      compAttempts += 1;
+      if (init.headers?.['X-CSRF-Token'] !== 'fresh-comp-csrf') {
+        return { ok: false, status: 403, statusText: 'Forbidden', json: async () => ({ error: 'invalid_csrf_token' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ paused: true }) };
+    };
+    const compRes = await compPost('/api/companion/instances/w1/playback', { action: 'toggle_pause' });
+    assert.deepEqual(compRes, { paused: true });
+    assert.equal(compAttempts, 2);
+
+    // Ensure retry happens at most once if server keeps returning 403
+    let stuckAttempts = 0;
+    globalThis.fetch = async (url) => {
+      if (url === '/api/companion/session') {
+        return { ok: true, status: 200, json: async () => ({ csrfToken: 'still-bad' }) };
+      }
+      stuckAttempts += 1;
+      return { ok: false, status: 403, statusText: 'Forbidden', json: async () => ({ error: 'invalid_csrf_token' }) };
+    };
+    await assert.rejects(() => compPost('/api/companion/instances/w1/playback', {}), /invalid_csrf_token/);
+    assert.equal(stuckAttempts, 2);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('EN/ZH i18n dictionaries maintain 100% key and placeholder parity with zero overlap', () => {
+  const { en, zhCN, adminEn, adminZhCN } = mod;
+
+  const extractPlaceholders = (s) => [...String(s).matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]).sort();
+
+  const checkPair = (name, a, b) => {
+    const keysA = Object.keys(a).sort();
+    const keysB = Object.keys(b).sort();
+    assert.deepEqual(keysA, keysB, `${name} key mismatch`);
+    for (const k of keysA) {
+      assert.ok(typeof a[k] === 'string' && a[k].length > 0, `${name} EN empty value for ${k}`);
+      assert.ok(typeof b[k] === 'string' && b[k].length > 0, `${name} ZH empty value for ${k}`);
+      assert.deepEqual(
+        extractPlaceholders(a[k]),
+        extractPlaceholders(b[k]),
+        `${name} placeholder mismatch on key ${k}`,
+      );
+    }
+  };
+
+  checkPair('shared', en, zhCN);
+  checkPair('admin', adminEn, adminZhCN);
+
+  const sharedSet = new Set(Object.keys(en));
+  for (const k of Object.keys(adminEn)) {
+    assert.equal(sharedSet.has(k), false, `Duplicate i18n key across shared and admin catalogs: ${k}`);
+  }
+});
+
+test('Static guards: zero class="seg", zero dangerouslySetInnerHTML, and WCAG 2.1 AA contrast >= 4.5:1', () => {
+  const walk = (dir) => {
+    const files = [];
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) files.push(...walk(full));
+      else if (/\.(ts|tsx|css)$/.test(ent.name)) files.push(full);
+    }
+    return files;
+  };
+
+  const srcFiles = walk(path.join(webuiDir, 'src'));
+  assert.ok(srcFiles.length > 0);
+  for (const f of srcFiles) {
+    const txt = fs.readFileSync(f, 'utf8');
+    assert.equal(txt.includes('dangerouslySetInnerHTML'), false, `Forbidden dangerouslySetInnerHTML in ${f}`);
+    if (/\.(ts|tsx)$/.test(f)) {
+      assert.equal(/class\s*=\s*["']seg(?:\s|["'])/.test(txt), false, `Forbidden undefined class="seg" in ${f}`);
+    }
+  }
+
+  // Verify WCAG 2.1 AA >= 4.5:1 across light and dark palette tokens in styles.css
+  const css = fs.readFileSync(path.join(webuiDir, 'src', 'shared', 'styles.css'), 'utf8');
+  const parseBlock = (re) => {
+    const m = css.match(re);
+    assert.ok(m, `Missing CSS block for ${re}`);
+    const vars = {};
+    for (const vm of m[1].matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+      vars[vm[1]] = vm[2].trim();
+    }
+    return vars;
+  };
+
+  const light = parseBlock(/:root,\s*:root\[data-theme="light"\]\s*\{([\s\S]*?)\}/);
+  const dark = parseBlock(/:root\[data-theme="dark"\]\s*\{([\s\S]*?)\}/);
+
+  const parseColor = (raw) => {
+    if (raw.startsWith('#')) {
+      const h = raw.slice(1);
+      const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h;
+      return { rgb: [parseInt(full.slice(0, 2), 16), parseInt(full.slice(2, 4), 16), parseInt(full.slice(4, 6), 16)], a: 1 };
+    }
+    const m = raw.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    assert.ok(m, `Unsupported CSS color: ${raw}`);
+    return { rgb: [Number(m[1]), Number(m[2]), Number(m[3])], a: m[4] === undefined ? 1 : Number(m[4]) };
+  };
+  const blend = (fg, bg) => fg.rgb.map((c, i) => c * fg.a + bg.rgb[i] * (1 - fg.a));
+  const lum = ([r, g, b]) => {
+    const f = (c) => {
+      const n = c / 255;
+      return n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const ratio = (rgb1, rgb2) => {
+    const l1 = lum(rgb1);
+    const l2 = lum(rgb2);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  };
+
+  // Locked light palette tokens
+  assert.equal(light['--accent'].toLowerCase(), '#b84d27');
+  assert.equal(light['--accent-hover'].toLowerCase(), '#9e3f1d');
+  assert.equal(light['--accent-soft'].toLowerCase(), '#9e3f1d');
+
+  for (const [themeName, vars] of [['light', light], ['dark', dark]]) {
+    const panel = parseColor(vars['--panel']);
+    const bg = parseColor(vars['--bg']);
+    const aside = parseColor(vars['--aside-bg']);
+    const inset = parseColor(vars['--panel-inset']);
+    const diffBg = parseColor(vars['--diff-bg']);
+
+    const pairs = [
+      ['primary btn', parseColor(vars['--accent-text']).rgb, parseColor(vars['--accent']).rgb],
+      ['primary hover', parseColor(vars['--accent-text']).rgb, parseColor(vars['--accent-hover']).rgb],
+      ['accent on panel', parseColor(vars['--accent']).rgb, panel.rgb],
+      ['accent-soft on panel', parseColor(vars['--accent-soft']).rgb, panel.rgb],
+      ['accent-soft on inset', parseColor(vars['--accent-soft']).rgb, inset.rgb],
+      ['active nav item', parseColor(vars['--accent-soft']).rgb, blend(parseColor(vars['--accent-bg']), aside)],
+      ['accent badge on panel', parseColor(vars['--accent-soft']).rgb, blend(parseColor(vars['--accent-bg']), panel)],
+      ['text on panel', parseColor(vars['--text']).rgb, panel.rgb],
+      ['text on bg', parseColor(vars['--text']).rgb, bg.rgb],
+      ['muted on panel', parseColor(vars['--muted']).rgb, panel.rgb],
+      ['muted on aside', parseColor(vars['--muted']).rgb, aside.rgb],
+      ['ok banner on panel', parseColor(vars['--ok-text']).rgb, blend(parseColor(vars['--ok-bg']), panel)],
+      ['warn banner on panel', parseColor(vars['--warn-text']).rgb, blend(parseColor(vars['--warn-bg']), panel)],
+      ['err banner on panel', parseColor(vars['--err-text']).rgb, blend(parseColor(vars['--err-bg']), panel)],
+      ['diff add', parseColor(vars['--diff-add-fg']).rgb, blend(parseColor(vars['--diff-add-bg']), diffBg)],
+      ['diff del', parseColor(vars['--diff-del-fg']).rgb, blend(parseColor(vars['--diff-del-bg']), diffBg)],
+    ];
+    for (const [label, c1, c2] of pairs) {
+      const r = ratio(c1, c2);
+      assert.ok(r >= 4.5, `${themeName} ${label} contrast ${r.toFixed(2)}:1 < 4.5:1 WCAG AA`);
+    }
+  }
+});

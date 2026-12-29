@@ -94,7 +94,9 @@ func FlatpakCommit(ctx context.Context, appID string) string {
 	}
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(cctx, "flatpak", "info", "--show-commit", appID).Output()
+	cmd := exec.CommandContext(cctx, "flatpak", "info", "--show-commit", appID)
+	applyHiddenWindow(cmd)
+	out, err := cmd.Output()
 	if err != nil {
 		return appID
 	}
@@ -119,13 +121,21 @@ func BuildMpvCommand(ctx context.Context, mpvBin string, extraFSRoots []string, 
 		}
 		args = append(args, FlatpakMpvAppID)
 		args = append(args, mpvArgs...)
+		var cmd *exec.Cmd
 		if ctx != nil {
-			return exec.CommandContext(ctx, "flatpak", args...)
+			cmd = exec.CommandContext(ctx, "flatpak", args...)
+		} else {
+			cmd = exec.Command("flatpak", args...)
 		}
-		return exec.Command("flatpak", args...)
+		applyHiddenWindow(cmd)
+		return cmd
 	}
+	var cmd *exec.Cmd
 	if ctx != nil {
-		return exec.CommandContext(ctx, mpvBin, mpvArgs...)
+		cmd = exec.CommandContext(ctx, mpvBin, mpvArgs...)
+	} else {
+		cmd = exec.Command(mpvBin, mpvArgs...)
 	}
-	return exec.Command(mpvBin, mpvArgs...)
+	applyHiddenWindow(cmd)
+	return cmd
 }

@@ -180,6 +180,12 @@ func (p *PreviewManager) AttachExternal(ctx context.Context, mpvSocket, instance
 	if p.onActive != nil {
 		p.onActive(true)
 	}
+	if sampled, ok := p.sampleTelemetryOnce(ctx, client); ok {
+		st = sampled
+	}
+	if p.onStatus != nil {
+		p.onStatus(st)
+	}
 	go p.pollTelemetryLoop(loopCtx, client, gen)
 	return st, nil
 }
@@ -294,6 +300,12 @@ func (p *PreviewManager) StartSandbox(ctx context.Context, mpvBin, realConfigDir
 	if p.onActive != nil {
 		p.onActive(true)
 	}
+	if sampled, ok := p.sampleTelemetryOnce(ctx, client); ok {
+		st = sampled
+	}
+	if p.onStatus != nil {
+		p.onStatus(st)
+	}
 	go func() {
 		_ = cmd.Wait()
 		close(waitDone)
@@ -361,6 +373,7 @@ func (p *PreviewManager) stopLocked(ctx context.Context, commit bool) error {
 	sbSock := p.sandboxSock
 	cancel := p.cancelLoop
 
+	p.sessionGen++
 	p.mode = "none"
 	p.instanceID = ""
 	p.client = nil
@@ -423,6 +436,76 @@ func (p *PreviewManager) stopLocked(ctx context.Context, commit bool) error {
 	return nil
 }
 
+func (p *PreviewManager) sampleTelemetryOnce(ctx context.Context, client *mpvipc.Client) (PreviewStatus, bool) {
+	pctx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
+	expectedHw, _ := client.GetPropertyString(pctx, "hwdec")
+	hwCur, _ := client.GetPropertyString(pctx, "hwdec-current")
+	voCfg, _ := client.GetPropertyString(pctx, "vo-configured")
+	paused, _ := client.GetPropertyBool(pctx, "pause")
+	timePos, _ := client.GetPropertyFloat(pctx, "time-pos")
+	fps, _ := client.GetPropertyFloat(pctx, "estimated-vf-fps")
+	var drops int64
+	if raw, err := client.GetPropertyRaw(pctx, "frame-drop-count"); err == nil {
+		_ = json.Unmarshal(raw, &drops)
+	}
+	cancel()
+
+	now := time.Now()
+	p.mu.Lock()
+	if p.client != client {
+		p.mu.Unlock()
+		return PreviewStatus{}, false
+	}
+	// Detect seek jump (>1.5s discontinuity) -> gray telemetry for 1.5s to prevent false alarms
+	if math.Abs(timePos-p.lastTimePos) > 1.5 && p.lastTimePos > 0 {
+		p.lastSeekAt = now
+	}
+	p.lastTimePos = timePos
+
+	// Sliding 3-second drop delta window
+	p.drops = append(p.drops, dropSample{at: now, count: drops})
+	cutoff := now.Add(-3 * time.Second)
+	idx := 0
+	for idx < len(p.drops)-1 && p.drops[idx].at.Before(cutoff) {
+		idx++
+	}
+	if idx > 0 {
+		p.drops = p.drops[idx:]
+	}
+	var deltaDrops int64
+	if len(p.drops) >= 2 {
+		d := p.drops[len(p.drops)-1].count - p.drops[0].count
+		if d > 0 {
+			deltaDrops = d
+		}
+	}
+
+	hwWantOn := expectedHw != "" && expectedHw != "no"
+	hwActuallyOff := hwCur == "" || hwCur == "no"
+	gray := paused || (!p.lastSeekAt.IsZero() && now.Sub(p.lastSeekAt) < 1500*time.Millisecond)
+
+	p.status = PreviewStatus{
+		Active:         true,
+		Mode:           p.mode,
+		InstanceID:     p.instanceID,
+		ExpectedHwdec:  expectedHw,
+		HwdecCurrent:   hwCur,
+		HwdecFallback:  hwWantOn && hwActuallyOff,
+		DeltaDrops3s:   deltaDrops,
+		EstimatedVfFps: math.Round(fps*10) / 10,
+		VOConfigured:   voCfg,
+		Paused:         paused,
+		TelemetryGray:  gray,
+		TimePos:        math.Round(timePos*10) / 10,
+	}
+	if p.guard != nil {
+		p.status.ModifiedProps = p.guard.ModifiedProps()
+	}
+	st := p.status
+	p.mu.Unlock()
+	return st, true
+}
+
 func (p *PreviewManager) pollTelemetryLoop(ctx context.Context, client *mpvipc.Client, gen uint64) {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
@@ -435,73 +518,10 @@ func (p *PreviewManager) pollTelemetryLoop(ctx context.Context, client *mpvipc.C
 			p.stopIfGen(gen, true)
 			return
 		case <-ticker.C:
-			pctx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
-			expectedHw, _ := client.GetPropertyString(pctx, "hwdec")
-			hwCur, _ := client.GetPropertyString(pctx, "hwdec-current")
-			voCfg, _ := client.GetPropertyString(pctx, "vo-configured")
-			paused, _ := client.GetPropertyBool(pctx, "pause")
-			timePos, _ := client.GetPropertyFloat(pctx, "time-pos")
-			fps, _ := client.GetPropertyFloat(pctx, "estimated-vf-fps")
-			var drops int64
-			if raw, err := client.GetPropertyRaw(pctx, "frame-drop-count"); err == nil {
-				_ = json.Unmarshal(raw, &drops)
-			}
-			cancel()
-
-			now := time.Now()
-			p.mu.Lock()
-			if p.client != client {
-				p.mu.Unlock()
+			st, ok := p.sampleTelemetryOnce(ctx, client)
+			if !ok {
 				return
 			}
-			// Detect seek jump (>1.5s discontinuity) -> gray telemetry for 1.5s to prevent false alarms
-			if math.Abs(timePos-p.lastTimePos) > 1.5 && p.lastTimePos > 0 {
-				p.lastSeekAt = now
-			}
-			p.lastTimePos = timePos
-
-			// Sliding 3-second drop delta window
-			p.drops = append(p.drops, dropSample{at: now, count: drops})
-			cutoff := now.Add(-3 * time.Second)
-			idx := 0
-			for idx < len(p.drops)-1 && p.drops[idx].at.Before(cutoff) {
-				idx++
-			}
-			if idx > 0 {
-				p.drops = p.drops[idx:]
-			}
-			var deltaDrops int64
-			if len(p.drops) >= 2 {
-				d := p.drops[len(p.drops)-1].count - p.drops[0].count
-				if d > 0 {
-					deltaDrops = d
-				}
-			}
-
-			hwWantOn := expectedHw != "" && expectedHw != "no"
-			hwActuallyOff := hwCur == "" || hwCur == "no"
-			gray := paused || (!p.lastSeekAt.IsZero() && now.Sub(p.lastSeekAt) < 1500*time.Millisecond)
-
-			p.status = PreviewStatus{
-				Active:         true,
-				Mode:           p.mode,
-				InstanceID:     p.instanceID,
-				ExpectedHwdec:  expectedHw,
-				HwdecCurrent:   hwCur,
-				HwdecFallback:  hwWantOn && hwActuallyOff,
-				DeltaDrops3s:   deltaDrops,
-				EstimatedVfFps: math.Round(fps*10) / 10,
-				VOConfigured:   voCfg,
-				Paused:         paused,
-				TelemetryGray:  gray,
-				TimePos:        math.Round(timePos*10) / 10,
-			}
-			if p.guard != nil {
-				p.status.ModifiedProps = p.guard.ModifiedProps()
-			}
-			st := p.status
-			p.mu.Unlock()
-
 			if p.onStatus != nil {
 				p.onStatus(st)
 			}

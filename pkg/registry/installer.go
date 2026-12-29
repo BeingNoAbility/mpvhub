@@ -338,6 +338,148 @@ func downloadArtifact(ctx context.Context, source TapConfig, art ArtifactSpec, d
 	return lastErr
 }
 
+func cloneLockfile(lf Lockfile) Lockfile {
+	raw, err := json.Marshal(lf)
+	if err != nil {
+		cp := Lockfile{Version: lf.Version, Packages: make(map[string]LockedPackage, len(lf.Packages))}
+		for k, v := range lf.Packages {
+			cp.Packages[k] = v
+		}
+		return cp
+	}
+	var cp Lockfile
+	if err := json.Unmarshal(raw, &cp); err != nil {
+		cp = Lockfile{Version: lf.Version, Packages: make(map[string]LockedPackage, len(lf.Packages))}
+		for k, v := range lf.Packages {
+			cp.Packages[k] = v
+		}
+	}
+	if cp.Packages == nil {
+		cp.Packages = make(map[string]LockedPackage)
+	}
+	return cp
+}
+
+func ownerPathKey(rel string) string {
+	norm := filepath.ToSlash(filepath.Clean(rel))
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.ToLower(norm)
+	}
+	return norm
+}
+
+func ensureNoSymlinkUnderRoot(rootDir, targetPath string) error {
+	cleanRoot := filepath.Clean(rootDir)
+	cleanTarget := filepath.Clean(targetPath)
+	rel, err := filepath.Rel(cleanRoot, cleanTarget)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("security block: target %s escapes config root", targetPath)
+	}
+	if rel == "." {
+		return nil
+	}
+	cur := cleanRoot
+	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		cur = filepath.Join(cur, seg)
+		st, lerr := os.Lstat(cur)
+		if lerr != nil {
+			if os.IsNotExist(lerr) {
+				return nil
+			}
+			return lerr
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("security block: refusing to follow symlink at %s", cur)
+		}
+	}
+	return nil
+}
+
+func atomicWriteInstalledFile(rootDir, targetPath string, data []byte, mode os.FileMode) error {
+	if err := ensureNoSymlinkUnderRoot(rootDir, targetPath); err != nil {
+		return err
+	}
+	if st, err := os.Lstat(targetPath); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("security block: refusing to follow symlink at %s", targetPath)
+		}
+		if st.IsDir() {
+			return fmt.Errorf("cannot overwrite directory at %s", targetPath)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+		return err
+	}
+	_, err := mpvconf.AtomicWriteFileMode(targetPath, data, mode)
+	return err
+}
+
+func syncRequiredByForPackage(lf *Lockfile, pkgID string, requires []string) {
+	if lf == nil || lf.Packages == nil {
+		return
+	}
+	var allIDs []string
+	for id, other := range lf.Packages {
+		if containsStr(other.RequiredBy, pkgID) {
+			other.RequiredBy = removeStr(other.RequiredBy, pkgID)
+			lf.Packages[id] = other
+		}
+		allIDs = append(allIDs, id)
+	}
+	sort.Strings(allIDs)
+	for _, depSpec := range requires {
+		dc, derr := ParseDepConstraint(depSpec, true)
+		if derr != nil {
+			continue
+		}
+		if dc.IsSlot {
+			for _, id := range allIDs {
+				if id == pkgID {
+					continue
+				}
+				other := lf.Packages[id]
+				if other.Status != "enabled" || !containsStr(other.Provides, dc.Slot) {
+					continue
+				}
+				if !containsStr(other.RequiredBy, pkgID) {
+					other.RequiredBy = append(other.RequiredBy, pkgID)
+					sort.Strings(other.RequiredBy)
+					lf.Packages[id] = other
+				}
+				break
+			}
+			continue
+		}
+		if dep, ok := lf.Packages[dc.PackageID]; ok && !containsStr(dep.RequiredBy, pkgID) {
+			dep.RequiredBy = append(dep.RequiredBy, pkgID)
+			sort.Strings(dep.RequiredBy)
+			lf.Packages[dc.PackageID] = dep
+		}
+	}
+}
+
+func reconcileRequiredBy(lf *Lockfile) {
+	if lf == nil || len(lf.Packages) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(lf.Packages))
+	for id := range lf.Packages {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		lp := lf.Packages[id]
+		if lp.Status == "enabled" && len(lp.Requires) > 0 {
+			syncRequiredByForPackage(lf, id, lp.Requires)
+		}
+	}
+}
+
 // ApplyChangePlan transactionally executes installs, upgrades, slot-disables, enables, and removals
 // with Single-Owner enforcement, disk SHA-256 tamper protection, snapshot + full rollback,
 // declarative managed.mpv.conf regeneration, shader existence checks, and real mpv Dry-run!
@@ -363,6 +505,7 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 	}
 
 	lf := LoadLockfile(opts.MpvConfigDir)
+	origLF := cloneLockfile(lf)
 	kb := LoadKeybindings(opts.MpvConfigDir)
 	kbModified := false
 	sp := LoadShaderPresets(opts.MpvConfigDir)
@@ -383,7 +526,7 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 	}
 	snap, err := mpvconf.CreateSnapshot(opts.MpvConfigDir, "", "store-apply", snapPaths)
 	if err != nil {
-		return lf, err
+		return origLF, err
 	}
 
 	var createdFiles []string
@@ -402,7 +545,7 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 		for i := len(backedUpOverwrites) - 1; i >= 0; i-- {
 			b := backedUpOverwrites[i]
 			_ = os.MkdirAll(filepath.Dir(b.dst), 0o755)
-			_ = os.WriteFile(b.dst, b.data, b.mode)
+			_, _ = mpvconf.AtomicWriteFileMode(b.dst, b.data, b.mode)
 		}
 		for i := len(movedFiles) - 1; i >= 0; i-- {
 			m := movedFiles[i]
@@ -415,13 +558,13 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 	ownerOf := make(map[string]string)
 	for id, lp := range lf.Packages {
 		for _, f := range lp.Files {
-			ownerOf[f.Path] = id
+			ownerOf[ownerPathKey(f.Path)] = id
 		}
 	}
 
 	stagingRoot, err := os.MkdirTemp("", "mpvhub-stage-*")
 	if err != nil {
-		return lf, err
+		return origLF, err
 	}
 	defer os.RemoveAll(stagingRoot)
 
@@ -485,17 +628,25 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 			}
 			if merr := os.MkdirAll(filepath.Dir(dst), 0o755); merr != nil {
 				rollbackAll()
-				return lf, merr
+				return origLF, merr
 			}
 			if rerr := os.Rename(src, dst); rerr != nil {
 				rollbackAll()
-				return lf, rerr
+				return origLF, rerr
 			}
 			movedFiles = append(movedFiles, movedRecord{from: src, to: dst})
 		}
 		lp.Status = "disabled"
 		lp.DisabledDir = disRel
 		lf.Packages[act.PackageID] = lp
+		if len(lp.Requires) > 0 {
+			for id, other := range lf.Packages {
+				if containsStr(other.RequiredBy, act.PackageID) {
+					other.RequiredBy = removeStr(other.RequiredBy, act.PackageID)
+					lf.Packages[id] = other
+				}
+			}
+		}
 	}
 
 	// 1b. Execute enable actions (restoring disabled scripts/, script-modules/, and fonts/)
@@ -521,30 +672,25 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 				}
 				if merr := os.MkdirAll(filepath.Dir(dst), 0o755); merr != nil {
 					rollbackAll()
-					return lf, merr
+					return origLF, merr
 				}
 				if rerr := os.Rename(src, dst); rerr != nil {
 					rollbackAll()
-					return lf, rerr
+					return origLF, rerr
 				}
 				movedFiles = append(movedFiles, movedRecord{from: src, to: dst})
 			}
 		}
 		lp.Status = "enabled"
 		lp.DisabledDir = ""
-		lf.Packages[act.PackageID] = lp
+		reqs := lp.Requires
 		if pkg, hasManifest := byID[act.PackageID]; hasManifest {
-			for _, depSpec := range pkg.Requires {
-				dc, derr := ParseDepConstraint(depSpec, true)
-				if derr != nil || dc.IsSlot {
-					continue
-				}
-				if dep, ok := lf.Packages[dc.PackageID]; ok && !containsStr(dep.RequiredBy, pkg.ID) {
-					dep.RequiredBy = append(dep.RequiredBy, pkg.ID)
-					sort.Strings(dep.RequiredBy)
-					lf.Packages[dc.PackageID] = dep
-				}
-			}
+			reqs = pkg.Requires
+			lp.Requires = append([]string(nil), pkg.Requires...)
+		}
+		lf.Packages[act.PackageID] = lp
+		if len(reqs) > 0 {
+			syncRequiredByForPackage(&lf, act.PackageID, reqs)
 		}
 	}
 
@@ -556,21 +702,21 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 		pkg, ok := byID[act.PackageID]
 		if !ok {
 			rollbackAll()
-			return lf, fmt.Errorf("missing manifest for %s", act.PackageID)
+			return origLF, fmt.Errorf("missing manifest for %s", act.PackageID)
 		}
 		if err := ValidatePackageManifest(pkg); err != nil {
 			rollbackAll()
-			return lf, err
+			return origLF, err
 		}
 		art, err := SelectArtifact(pkg, runtime.GOOS, runtime.GOARCH)
 		if err != nil {
 			rollbackAll()
-			return lf, err
+			return origLF, err
 		}
 		normFmt, err := NormalizeArchiveFormat(art.Format)
 		if err != nil {
 			rollbackAll()
-			return lf, err
+			return origLF, err
 		}
 		archExt := ".tar.gz"
 		if normFmt == "zip" {
@@ -580,7 +726,7 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 		cleanStage := filepath.Clean(stagingRoot) + string(filepath.Separator)
 		if !strings.HasPrefix(filepath.Clean(archPath), cleanStage) {
 			rollbackAll()
-			return lf, fmt.Errorf("security block: staging archive path escaped stagingRoot")
+			return origLF, fmt.Errorf("security block: staging archive path escaped stagingRoot")
 		}
 
 		if localPath := strings.TrimSpace(opts.LocalArchiveByPkg[pkg.ID]); localPath != "" {
@@ -588,17 +734,17 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 			rawArch, rerr := os.ReadFile(localPath)
 			if rerr != nil {
 				rollbackAll()
-				return lf, fmt.Errorf("read local archive %s: %w", localPath, rerr)
+				return origLF, fmt.Errorf("read local archive %s: %w", localPath, rerr)
 			}
 			if werr := os.WriteFile(archPath, rawArch, 0o600); werr != nil {
 				rollbackAll()
-				return lf, werr
+				return origLF, werr
 			}
 		} else {
 			progress("download", pkg.ID+"@"+pkg.Version)
 			if err := downloadArtifact(ctx, source, *art, archPath); err != nil {
 				rollbackAll()
-				return lf, fmt.Errorf("download %s: %w", pkg.ID, err)
+				return origLF, fmt.Errorf("download %s: %w", pkg.ID, err)
 			}
 		}
 
@@ -607,12 +753,12 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 		extracted, err := VerifyAndExtract(archPath, art.SHA256, normFmt, extractDir, art.Executables)
 		if err != nil {
 			rollbackAll()
-			return lf, fmt.Errorf("verify/extract %s: %w", pkg.ID, err)
+			return origLF, fmt.Errorf("verify/extract %s: %w", pkg.ID, err)
 		}
 		for _, ef := range extracted {
 			if !IsAllowedPackageInstallPath(ef.RelPath) {
 				rollbackAll()
-				return lf, fmt.Errorf("security block: %s archive entry %q is outside allowed package directories (scripts/, script-opts/, script-modules/, shaders/, fonts/, or top-level LICENSE/README)", pkg.ID, ef.RelPath)
+				return origLF, fmt.Errorf("security block: %s archive entry %q is outside allowed package directories (scripts/, script-opts/, script-modules/, shaders/, fonts/, or top-level LICENSE/README)", pkg.ID, ef.RelPath)
 			}
 		}
 
@@ -622,13 +768,13 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 		scanRep, err := ScanDirectory(extractDir)
 		if err != nil {
 			rollbackAll()
-			return lf, err
+			return origLF, err
 		}
 		isLocalInstall := strings.TrimSpace(opts.LocalArchiveByPkg[pkg.ID]) != ""
 		if !isLocalInstall {
 			if okCap, undeclared := CapabilitiesSubset(scanRep.Capabilities, pkg.Capabilities); !okCap {
 				rollbackAll()
-				return lf, fmt.Errorf("security block: %s archive exhibits undeclared capabilities [%s] not attested in registry index", pkg.ID, strings.Join(undeclared, ", "))
+				return origLF, fmt.Errorf("security block: %s archive exhibits undeclared capabilities [%s] not attested in registry index", pkg.ID, strings.Join(undeclared, ", "))
 			}
 		}
 		execAllow := make(map[string]bool, len(art.Executables))
@@ -643,11 +789,11 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 			norm := filepath.ToSlash(filepath.Clean(finding.File))
 			if finding.Rule == "compiled-binary" && !execAllow[norm] {
 				rollbackAll()
-				return lf, fmt.Errorf("security block: %s contains undeclared native executable %q", pkg.ID, norm)
+				return origLF, fmt.Errorf("security block: %s contains undeclared native executable %q", pkg.ID, norm)
 			}
 			if finding.Rule == "native-lib" && !libAllow[norm] && !execAllow[norm] {
 				rollbackAll()
-				return lf, fmt.Errorf("security block: %s contains undeclared native library %q", pkg.ID, norm)
+				return origLF, fmt.Errorf("security block: %s contains undeclared native library %q", pkg.ID, norm)
 			}
 		}
 
@@ -661,7 +807,7 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 				rel := strings.TrimPrefix(strings.TrimSpace(sh.Path), "~~/")
 				if !extractedSet[rel] {
 					rollbackAll()
-					return lf, fmt.Errorf("security block: %s declares shader %q not present in package archive", pkg.ID, sh.Path)
+					return origLF, fmt.Errorf("security block: %s declares shader %q not present in package archive", pkg.ID, sh.Path)
 				}
 			}
 			for _, pr := range pkg.ShaderPresets {
@@ -669,7 +815,7 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 					rel := strings.TrimPrefix(strings.TrimSpace(sh.Path), "~~/")
 					if !extractedSet[rel] {
 						rollbackAll()
-						return lf, fmt.Errorf("security block: %s preset %q declares shader %q not present in package archive", pkg.ID, pr.ID, sh.Path)
+						return origLF, fmt.Errorf("security block: %s preset %q declares shader %q not present in package archive", pkg.ID, pr.ID, sh.Path)
 					}
 				}
 			}
@@ -679,7 +825,7 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 		prevFiles := make(map[string]OwnedFile)
 		if hadPrev {
 			for _, pf := range prevPkg.Files {
-				prevFiles[pf.Path] = pf
+				prevFiles[ownerPathKey(pf.Path)] = pf
 			}
 		}
 
@@ -696,7 +842,7 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 			data, rerr := os.ReadFile(srcAbs)
 			if rerr != nil {
 				rollbackAll()
-				return lf, rerr
+				return origLF, rerr
 			}
 
 			// Route top-level LICENSE/README docs safely to ~~/.mpvhub/docs/<ns>__<slug>/
@@ -710,55 +856,84 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 			if kind == "script-opts" {
 				hasTemplates = true
 				tmplDst := filepath.Join(opts.MpvConfigDir, filepath.FromSlash(templateDirRel), filepath.FromSlash(origRel))
-				if merr := os.MkdirAll(filepath.Dir(tmplDst), 0o755); merr != nil {
+				if serr := ensureNoSymlinkUnderRoot(opts.MpvConfigDir, tmplDst); serr != nil {
 					rollbackAll()
-					return lf, merr
+					return origLF, serr
 				}
-				if tst, tserr := os.Stat(tmplDst); tserr == nil && !tst.IsDir() {
+				if tst, tserr := os.Lstat(tmplDst); tserr == nil {
+					if tst.Mode()&os.ModeSymlink != 0 {
+						rollbackAll()
+						return origLF, fmt.Errorf("security block: refusing to follow symlink at %s", tmplDst)
+					}
+					if tst.IsDir() {
+						rollbackAll()
+						return origLF, fmt.Errorf("cannot overwrite directory at %s", tmplDst)
+					}
 					oldTmplRaw, _ := os.ReadFile(tmplDst)
 					backedUpOverwrites = append(backedUpOverwrites, struct {
 						dst  string
 						data []byte
 						mode os.FileMode
-					}{dst: tmplDst, data: oldTmplRaw, mode: tst.Mode()})
-				} else {
+					}{dst: tmplDst, data: oldTmplRaw, mode: tst.Mode().Perm()})
+				} else if os.IsNotExist(tserr) {
 					createdFiles = append(createdFiles, tmplDst)
-				}
-				if werr := os.WriteFile(tmplDst, data, 0o600); werr != nil {
+				} else {
 					rollbackAll()
-					return lf, werr
+					return origLF, tserr
+				}
+				if werr := atomicWriteInstalledFile(opts.MpvConfigDir, tmplDst, data, 0o600); werr != nil {
+					rollbackAll()
+					return origLF, werr
 				}
 			}
 
-			// Enforce Single-Owner Invariant
-			if prevOwner, owned := ownerOf[installRel]; owned && prevOwner != pkg.ID {
+			// Enforce Single-Owner Invariant (case-insensitive on Windows/macOS)
+			ownerKey := ownerPathKey(installRel)
+			if prevOwner, owned := ownerOf[ownerKey]; owned && prevOwner != pkg.ID {
 				rollbackAll()
-				return lf, fmt.Errorf("single-owner conflict: %s is already owned by %s", installRel, prevOwner)
+				return origLF, fmt.Errorf("single-owner conflict: %s is already owned by %s", installRel, prevOwner)
 			}
 
 			dstAbs := filepath.Join(opts.MpvConfigDir, filepath.FromSlash(installRel))
-			if st, serr := os.Stat(dstAbs); serr == nil && !st.IsDir() {
+			if serr := ensureNoSymlinkUnderRoot(opts.MpvConfigDir, dstAbs); serr != nil {
+				rollbackAll()
+				return origLF, serr
+			}
+			lst, lerr := os.Lstat(dstAbs)
+			if lerr == nil && lst.Mode()&os.ModeSymlink != 0 {
+				rollbackAll()
+				return origLF, fmt.Errorf("security block: refusing to follow symlink at %s", installRel)
+			}
+			if lerr != nil && !os.IsNotExist(lerr) {
+				rollbackAll()
+				return origLF, lerr
+			}
+			if lerr == nil && lst.IsDir() {
+				rollbackAll()
+				return origLF, fmt.Errorf("cannot overwrite directory at %s", installRel)
+			}
+			if lerr == nil {
 				if !hadPrev {
 					// On first install, preserve pre-existing user script-opts/*.conf cleanly instead of aborting!
 					// Mark Preexisting=true so future upgrades NEVER overwrite and uninstall NEVER deletes it!
 					if kind == "script-opts" {
 						progress("warn", fmt.Sprintf("保留已有用户配置 %s（包默认模板已存入 %s）", installRel, templateDirRel))
-						ownerOf[installRel] = pkg.ID
+						ownerOf[ownerKey] = pkg.ID
 						newOwned = append(newOwned, OwnedFile{Path: installRel, SHA256: ef.SHA256, Kind: kind, Preexisting: true})
 						continue
 					}
 					rollbackAll()
-					return lf, fmt.Errorf("unmanaged file conflict at %s (refusing overwrite)", installRel)
+					return origLF, fmt.Errorf("unmanaged file conflict at %s (refusing overwrite)", installRel)
 				}
-				oldOwned, wasMine := prevFiles[installRel]
+				oldOwned, wasMine := prevFiles[ownerKey]
 				if !wasMine {
 					if kind == "script-opts" {
-						ownerOf[installRel] = pkg.ID
+						ownerOf[ownerKey] = pkg.ID
 						newOwned = append(newOwned, OwnedFile{Path: installRel, SHA256: ef.SHA256, Kind: kind, Preexisting: true})
 						continue
 					}
 					rollbackAll()
-					return lf, fmt.Errorf("unmanaged file conflict at %s (refusing overwrite)", installRel)
+					return origLF, fmt.Errorf("unmanaged file conflict at %s (refusing overwrite)", installRel)
 				}
 				if kind == "script-opts" && oldOwned.Preexisting {
 					newOwned = append(newOwned, OwnedFile{Path: installRel, SHA256: ef.SHA256, Kind: kind, Preexisting: true})
@@ -772,7 +947,7 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 					}
 					if !opts.ForceOverwriteModified {
 						rollbackAll()
-						return lf, fmt.Errorf("user-modified file at %s differs from recorded sha256; refusing silent overwrite", installRel)
+						return origLF, fmt.Errorf("user-modified file at %s differs from recorded sha256; refusing silent overwrite", installRel)
 					}
 				}
 				oldRaw, _ := os.ReadFile(dstAbs)
@@ -780,30 +955,26 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 					dst  string
 					data []byte
 					mode os.FileMode
-				}{dst: dstAbs, data: oldRaw, mode: st.Mode()})
+				}{dst: dstAbs, data: oldRaw, mode: lst.Mode().Perm()})
 			} else {
 				createdFiles = append(createdFiles, dstAbs)
 			}
 
-			if merr := os.MkdirAll(filepath.Dir(dstAbs), 0o755); merr != nil {
-				rollbackAll()
-				return lf, merr
-			}
 			mode := os.FileMode(0o644)
-			if kind == "script-opts" && HasSecretOptions(&pkg) {
+			if kind == "script-opts" && (HasSecretOptions(&pkg) || (pkg.Extension != nil && pkg.Extension.ConfigMode == "0600")) {
 				mode = 0o600
 			}
 			if ef.Executable && runtime.GOOS != "windows" {
 				mode = 0o755
 			}
-			if werr := os.WriteFile(dstAbs, data, mode); werr != nil {
+			if werr := atomicWriteInstalledFile(opts.MpvConfigDir, dstAbs, data, mode); werr != nil {
 				rollbackAll()
-				return lf, werr
+				return origLF, werr
 			}
 			if ef.Executable && runtime.GOOS != "windows" {
 				_ = os.Chmod(dstAbs, 0o755)
 			}
-			ownerOf[installRel] = pkg.ID
+			ownerOf[ownerKey] = pkg.ID
 			newOwned = append(newOwned, OwnedFile{
 				Path:       installRel,
 				SHA256:     ef.SHA256,
@@ -816,18 +987,18 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 		if hadPrev {
 			newSet := make(map[string]bool, len(newOwned))
 			for _, nf := range newOwned {
-				newSet[nf.Path] = true
+				newSet[ownerPathKey(nf.Path)] = true
 			}
 			for _, oldF := range prevPkg.Files {
-				if newSet[oldF.Path] || oldF.Kind == "script-opts" {
+				if newSet[ownerPathKey(oldF.Path)] || oldF.Kind == "script-opts" {
 					continue
 				}
 				oldAbs := filepath.Join(opts.MpvConfigDir, filepath.FromSlash(oldF.Path))
 				if err := moveToTrash(oldAbs); err != nil {
 					rollbackAll()
-					return lf, err
+					return origLF, err
 				}
-				delete(ownerOf, oldF.Path)
+				delete(ownerOf, ownerPathKey(oldF.Path))
 			}
 		}
 
@@ -838,7 +1009,7 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 		}
 		if err := ValidateInstalledAdminEntry(pkg.ID, pkg.Extension, newOwned, effCaps, scanRep.Findings, runtime.GOOS); err != nil {
 			rollbackAll()
-			return lf, err
+			return origLF, err
 		}
 		lp := LockedPackage{
 			ID:             pkg.ID,
@@ -846,8 +1017,9 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 			SourceID:       source.ID,
 			Status:         "enabled",
 			InstallReason:  act.Reason,
-			RequiredBy:     prevPkg.RequiredBy,
-			Provides:       pkg.Provides,
+			RequiredBy:     append([]string(nil), prevPkg.RequiredBy...),
+			Provides:       append([]string(nil), pkg.Provides...),
+			Requires:       append([]string(nil), pkg.Requires...),
 			Conflicts:      append([]string(nil), pkg.Conflicts...),
 			SystemDeps:     effSysDeps,
 			Capabilities:   effCaps,
@@ -870,24 +1042,8 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 		}
 		lf.Packages[pkg.ID] = lp
 
-		// Rebuild RequiredBy references cleanly
-		for id, other := range lf.Packages {
-			if containsStr(other.RequiredBy, pkg.ID) {
-				other.RequiredBy = removeStr(other.RequiredBy, pkg.ID)
-				lf.Packages[id] = other
-			}
-		}
-		for _, depSpec := range pkg.Requires {
-			dc, derr := ParseDepConstraint(depSpec, true)
-			if derr != nil || dc.IsSlot {
-				continue
-			}
-			if dep, ok := lf.Packages[dc.PackageID]; ok && !containsStr(dep.RequiredBy, pkg.ID) {
-				dep.RequiredBy = append(dep.RequiredBy, pkg.ID)
-				sort.Strings(dep.RequiredBy)
-				lf.Packages[dc.PackageID] = dep
-			}
-		}
+		// Rebuild RequiredBy references cleanly (tracking both direct package deps and slot:* deps!)
+		syncRequiredByForPackage(&lf, pkg.ID, pkg.Requires)
 	}
 
 	// 3. Execute remove actions (preserve user-modified script-opts; reversible via stagingRoot/trash!)
@@ -916,7 +1072,7 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 			}
 			if err := moveToTrash(target); err != nil {
 				rollbackAll()
-				return lf, err
+				return origLF, err
 			}
 		}
 		if lp.DisabledDir != "" {
@@ -943,38 +1099,53 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 		}
 	}
 
+	// Reconcile RequiredBy across all enabled packages (handles slot provider swaps cleanly)
+	reconcileRequiredBy(&lf)
+
 	// 3b. Apply recipe.scriptOptsDefaults cleanly (unmodified/missing keys only, strictly zero secrets!)
 	if len(plan.ScriptOptsDefaults) > 0 {
 		evals, derr := evaluateScriptOptsDefaults(opts.MpvConfigDir, lf, byID, plan.ScriptOptsDefaults)
 		if derr != nil {
 			rollbackAll()
-			return lf, derr
+			return origLF, derr
 		}
 		for _, ev := range evals {
 			if len(ev.applyMap) == 0 {
 				continue
 			}
 			progress("configure", "seeding "+ev.relPath)
-			if st, serr := os.Stat(ev.absPath); serr == nil && !st.IsDir() {
+			if serr := ensureNoSymlinkUnderRoot(opts.MpvConfigDir, ev.absPath); serr != nil {
+				rollbackAll()
+				return origLF, serr
+			}
+			if st, serr := os.Lstat(ev.absPath); serr == nil {
+				if st.Mode()&os.ModeSymlink != 0 {
+					rollbackAll()
+					return origLF, fmt.Errorf("security block: refusing to follow symlink at %s", ev.relPath)
+				}
+				if st.IsDir() {
+					rollbackAll()
+					return origLF, fmt.Errorf("cannot overwrite directory at %s", ev.relPath)
+				}
 				backedUpOverwrites = append(backedUpOverwrites, struct {
 					dst  string
 					data []byte
 					mode os.FileMode
-				}{dst: ev.absPath, data: ev.curRaw, mode: st.Mode()})
-			} else {
+				}{dst: ev.absPath, data: ev.curRaw, mode: st.Mode().Perm()})
+			} else if os.IsNotExist(serr) {
 				createdFiles = append(createdFiles, ev.absPath)
-			}
-			if merr := os.MkdirAll(filepath.Dir(ev.absPath), 0o755); merr != nil {
+			} else {
 				rollbackAll()
-				return lf, merr
+				return origLF, serr
 			}
 			mode := os.FileMode(0o644)
-			if ev.hasSecrets {
+			lp := lf.Packages[ev.pkgID]
+			if ev.hasSecrets || (lp.Extension != nil && lp.Extension.ConfigMode == "0600") {
 				mode = 0o600
 			}
-			if werr := os.WriteFile(ev.absPath, ev.nextRaw, mode); werr != nil {
+			if werr := atomicWriteInstalledFile(opts.MpvConfigDir, ev.absPath, ev.nextRaw, mode); werr != nil {
 				rollbackAll()
-				return lf, werr
+				return origLF, werr
 			}
 		}
 	}
@@ -997,13 +1168,13 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 	nextMpvConf, nextManaged, nextInput, err := RecomputeManagedConfigsWithState(opts.MpvConfigDir, lf, plan.ManagedOptions, kb, sp)
 	if err != nil {
 		rollbackAll()
-		return lf, err
+		return origLF, err
 	}
 
 	// 5. Static shader existence check (since --vo=null does not compile GLSL)
 	if missingShaders := ValidateShaderPaths(opts.MpvConfigDir, string(nextManaged)); len(missingShaders) > 0 {
 		rollbackAll()
-		return lf, fmt.Errorf("missing referenced shader files: %s", strings.Join(missingShaders, ", "))
+		return origLF, fmt.Errorf("missing referenced shader files: %s", strings.Join(missingShaders, ", "))
 	}
 
 	// 6. Real mpv Dry-run verification BEFORE committing!
@@ -1012,44 +1183,44 @@ func ApplyChangePlan(ctx context.Context, opts ApplyOptions, index RegistryIndex
 		dr, derr := mpvenv.DryRunConfigDiff(ctx, opts.MpvBin, opts.MpvConfigDir, string(prevMpvRaw), string(prevManagedRaw), string(nextMpvConf), string(nextManaged))
 		if derr != nil {
 			rollbackAll()
-			return lf, derr
+			return origLF, derr
 		}
 		if !dr.OK {
 			rollbackAll()
-			return lf, fmt.Errorf("mpv dry-run failed after package operation: %+v", dr.Issues)
+			return origLF, fmt.Errorf("mpv dry-run failed after package operation: %+v", dr.Issues)
 		}
 	}
 
 	// 7. Atomically commit managed configs + lockfile.json
 	if _, err := mpvconf.AtomicWriteFile(filepath.Join(opts.MpvConfigDir, filepath.FromSlash(mpvconf.ManagedRelPath)), nextManaged); err != nil {
 		rollbackAll()
-		return lf, err
+		return origLF, err
 	}
 	if _, err := mpvconf.AtomicWriteFile(filepath.Join(opts.MpvConfigDir, "mpv.conf"), nextMpvConf); err != nil {
 		rollbackAll()
-		return lf, err
+		return origLF, err
 	}
 	if string(nextInput) != string(prevInputRaw) {
 		if _, err := mpvconf.AtomicWriteFile(filepath.Join(opts.MpvConfigDir, "input.conf"), nextInput); err != nil {
 			rollbackAll()
-			return lf, err
+			return origLF, err
 		}
 	}
 	if kbModified {
 		if err := SaveKeybindings(opts.MpvConfigDir, kb); err != nil {
 			rollbackAll()
-			return lf, err
+			return origLF, err
 		}
 	}
 	if spModified {
 		if err := SaveShaderPresets(opts.MpvConfigDir, sp); err != nil {
 			rollbackAll()
-			return lf, err
+			return origLF, err
 		}
 	}
 	if err := SaveLockfile(opts.MpvConfigDir, lf); err != nil {
 		rollbackAll()
-		return lf, err
+		return origLF, err
 	}
 
 	// Post-commit cleanup of now-empty dirs & parent dirs
@@ -1171,7 +1342,7 @@ func containsStr(list []string, target string) bool {
 }
 
 func removeStr(list []string, target string) []string {
-	out := list[:0]
+	out := make([]string, 0, len(list))
 	for _, s := range list {
 		if s != target {
 			out = append(out, s)

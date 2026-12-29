@@ -70,10 +70,11 @@ type SnapshotMeta struct {
 }
 
 type SnapshotFileRef struct {
-	RelPath  string `json:"relPath"`
-	Existed  bool   `json:"existed"`
-	SHA256   string `json:"sha256,omitempty"`
-	SnapFile string `json:"snapFile,omitempty"`
+	RelPath  string      `json:"relPath"`
+	Existed  bool        `json:"existed"`
+	Mode     os.FileMode `json:"mode,omitempty"`
+	SHA256   string      `json:"sha256,omitempty"`
+	SnapFile string      `json:"snapFile,omitempty"`
 }
 
 // DetectFormat inspects UTF-8 BOM and CRLF usage and returns normalized LF content without BOM.
@@ -248,7 +249,9 @@ func AtomicWriteWithCASMode(mpvConfigDir, targetPath, snapshotRoot, reason strin
 		} else {
 			baseDir = filepath.Dir(targetPath)
 		}
-		_, _ = CreateSnapshot(baseDir, snapshotRoot, reason, []string{relPath})
+		if _, serr := CreateSnapshot(baseDir, snapshotRoot, reason, []string{relPath}); serr != nil {
+			return FileRevision{}, nil, fmt.Errorf("create snapshot: %w", serr)
+		}
 	}
 	rev, werr := AtomicWriteFileMode(targetPath, content, forceMode)
 	return rev, nil, werr
@@ -283,7 +286,8 @@ func createSnapshot(mpvConfigDir, snapshotRoot, reason string, relPaths []string
 		full := filepath.Join(mpvConfigDir, filepath.FromSlash(cleanRel))
 		raw, rev, err := ReadFileWithRevision(full)
 		if err != nil {
-			continue
+			_ = os.RemoveAll(snapDir)
+			return SnapshotMeta{}, fmt.Errorf("read file for snapshot %s: %w", cleanRel, err)
 		}
 		ref := SnapshotFileRef{
 			RelPath: cleanRel,
@@ -291,18 +295,27 @@ func createSnapshot(mpvConfigDir, snapshotRoot, reason string, relPaths []string
 			SHA256:  rev.SHA256,
 		}
 		if rev.Exists {
-			sf := fmt.Sprintf("f%02d_%s", i, filepath.Base(cleanRel))
-			if werr := os.WriteFile(filepath.Join(snapDir, sf), raw, 0o600); werr == nil {
-				ref.SnapFile = sf
+			if realPath, rerr := ResolveWriteTarget(full); rerr == nil {
+				if st, serr := os.Stat(realPath); serr == nil && !st.IsDir() {
+					ref.Mode = st.Mode().Perm()
+				}
 			}
+			sf := fmt.Sprintf("f%02d_%s", i, filepath.Base(cleanRel))
+			if werr := os.WriteFile(filepath.Join(snapDir, sf), raw, 0o600); werr != nil {
+				_ = os.RemoveAll(snapDir)
+				return SnapshotMeta{}, fmt.Errorf("write snapshot payload %s: %w", cleanRel, werr)
+			}
+			ref.SnapFile = sf
 		}
 		meta.Files = append(meta.Files, ref)
 	}
 	rawMeta, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
+		_ = os.RemoveAll(snapDir)
 		return SnapshotMeta{}, err
 	}
 	if err := os.WriteFile(filepath.Join(snapDir, "meta.json"), rawMeta, 0o600); err != nil {
+		_ = os.RemoveAll(snapDir)
 		return SnapshotMeta{}, err
 	}
 	pruneOldSnapshots(snapshotRoot, protectSnapshotID, id)
@@ -394,6 +407,7 @@ func RollbackSnapshot(mpvConfigDir, snapshotID string) (SnapshotMeta, error) {
 	type pendingRestore struct {
 		dst     string
 		existed bool
+		mode    os.FileMode
 		data    []byte
 	}
 	var pending []pendingRestore
@@ -406,6 +420,7 @@ func RollbackSnapshot(mpvConfigDir, snapshotID string) (SnapshotMeta, error) {
 		item := pendingRestore{
 			dst:     filepath.Join(mpvConfigDir, filepath.FromSlash(cleanRel)),
 			existed: f.Existed,
+			mode:    f.Mode,
 		}
 		if f.Existed {
 			if f.SnapFile == "" || strings.ContainsAny(f.SnapFile, `/\`) || f.SnapFile == "." || f.SnapFile == ".." || filepath.Base(f.SnapFile) != f.SnapFile {
@@ -423,14 +438,16 @@ func RollbackSnapshot(mpvConfigDir, snapshotID string) (SnapshotMeta, error) {
 
 	// Backup current state before rolling back so rollback itself is undoable,
 	// protecting snapshotID from retention pruning during pre-rollback backup.
-	_, _ = createSnapshot(mpvConfigDir, SnapshotsDir(mpvConfigDir), "pre-rollback:"+snapshotID, rels, snapshotID)
+	if _, serr := createSnapshot(mpvConfigDir, SnapshotsDir(mpvConfigDir), "pre-rollback:"+snapshotID, rels, snapshotID); serr != nil {
+		return SnapshotMeta{}, fmt.Errorf("create pre-rollback snapshot: %w", serr)
+	}
 
 	for _, item := range pending {
 		if !item.existed {
 			_ = os.Remove(item.dst)
 			continue
 		}
-		if _, werr := AtomicWriteFile(item.dst, item.data); werr != nil {
+		if _, werr := AtomicWriteFileMode(item.dst, item.data, item.mode); werr != nil {
 			return SnapshotMeta{}, werr
 		}
 	}

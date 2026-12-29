@@ -477,6 +477,10 @@ func (s *Server) handleStoreScriptOpts(w http.ResponseWriter, r *http.Request) {
 			writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
+		if strings.EqualFold(strings.TrimSpace(form.ScriptOptsName), "mpvhub") {
+			writeJSONResp(w, http.StatusForbidden, map[string]string{"error": "protected_script_opts_name"})
+			return
+		}
 		writeJSONResp(w, http.StatusOK, form)
 
 	case http.MethodPost:
@@ -493,9 +497,18 @@ func (s *Server) handleStoreScriptOpts(w http.ResponseWriter, r *http.Request) {
 				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
 				return
 			}
+			req.PackageID = strings.TrimSpace(req.PackageID)
+			if req.PackageID == "" {
+				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "missing_package_id"})
+				return
+			}
 			optName := strings.TrimSpace(req.ScriptOptsName)
 			if optName == "" || !reSafeScriptOptName.MatchString(optName) || strings.Contains(optName, "..") {
 				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_script_opts_name"})
+				return
+			}
+			if strings.EqualFold(optName, "mpvhub") {
+				writeJSONResp(w, http.StatusForbidden, map[string]string{"error": "protected_script_opts_name"})
 				return
 			}
 
@@ -527,8 +540,26 @@ func (s *Server) handleStoreScriptOpts(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+			if lockedPtr == nil && pkgPtr == nil {
+				writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "package_not_found"})
+				return
+			}
+			if !scriptOptsOwnedByPackage(env.ConfigDir, optName, pkgPtr, lockedPtr) {
+				writeJSONResp(w, http.StatusForbidden, map[string]string{"error": "script_opts_not_owned_by_package"})
+				return
+			}
+
 			secretKeys := registry.SecretOptionKeys(pkgPtr, lockedPtr)
+			isSecretKey := func(k string) bool {
+				return secretKeys[k] || registry.IsSensitiveScriptOptKeyName(k)
+			}
 			hasSecrets := len(secretKeys) > 0 || len(req.ClearSecrets) > 0
+			if lockedPtr != nil && lockedPtr.Extension != nil && lockedPtr.Extension.ConfigMode == "0600" {
+				hasSecrets = true
+			}
+			if pkgPtr != nil && pkgPtr.Extension != nil && pkgPtr.Extension.ConfigMode == "0600" {
+				hasSecrets = true
+			}
 			clearSet := make(map[string]bool, len(req.ClearSecrets))
 			for _, sk := range req.ClearSecrets {
 				clearSet[strings.TrimSpace(sk)] = true
@@ -541,9 +572,12 @@ func (s *Server) handleStoreScriptOpts(w http.ResponseWriter, r *http.Request) {
 				if k == "" || strings.ContainsAny(k, "\r\n=") || strings.ContainsAny(v, "\r\n") {
 					continue
 				}
-				// Write-only secret 3-state: empty/omitted preserves existing disk value unless listed in clearSecrets!
-				if secretKeys[k] && v == "" && !clearSet[k] {
-					continue
+				if isSecretKey(k) {
+					hasSecrets = true
+					// Write-only secret 3-state: empty/omitted preserves existing disk value unless listed in clearSecrets!
+					if v == "" && !clearSet[k] {
+						continue
+					}
 				}
 				cleanUpdates[k] = v
 			}
@@ -559,11 +593,6 @@ func (s *Server) handleStoreScriptOpts(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			var forceMode os.FileMode
-			if hasSecrets {
-				forceMode = 0o600
-			}
-
 			s.writeMu.Lock()
 			curRaw, _, err := mpvconf.ReadFileWithRevision(confPath)
 			if err != nil {
@@ -572,6 +601,21 @@ func (s *Server) handleStoreScriptOpts(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			prevKV, _ := mpvconf.ParseScriptOpts(curRaw)
+			if existingFileIs0600(confPath) {
+				hasSecrets = true
+			}
+			if !hasSecrets {
+				for k := range prevKV {
+					if isSecretKey(k) {
+						hasSecrets = true
+						break
+					}
+				}
+			}
+			var forceMode os.FileMode
+			if hasSecrets {
+				forceMode = 0o600
+			}
 			nextRaw := mpvconf.UpdateScriptOpts(curRaw, cleanUpdates)
 			snapRoot := mpvconf.SnapshotsDir(env.ConfigDir)
 			newRev, conflict, werr := mpvconf.AtomicWriteWithCASMode(env.ConfigDir, confPath, snapRoot, "script-opts-"+optName, nextRaw, req.ExpectedRevision, forceMode, hasSecrets)
@@ -590,7 +634,7 @@ func (s *Server) handleStoreScriptOpts(w http.ResponseWriter, r *http.Request) {
 			livePush := make(map[string]string)
 			secretChanged := len(clearSet) > 0
 			for k, v := range cleanUpdates {
-				if secretKeys[k] || clearSet[k] || registry.IsSensitiveScriptOptKeyName(k) {
+				if isSecretKey(k) || clearSet[k] {
 					secretChanged = true
 					continue
 				}
@@ -619,18 +663,74 @@ func (s *Server) handleStoreScriptOpts(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func canonicalConfigDir(dir string) string {
-	d := strings.TrimSpace(dir)
+func scriptOptsOwnedByPackage(mpvConfigDir, optName string, pkg *registry.PackageManifest, locked *registry.LockedPackage) bool {
+	if strings.EqualFold(strings.TrimSpace(optName), "mpvhub") {
+		return false
+	}
+	matchName := func(candidate string) bool {
+		c := strings.TrimSpace(candidate)
+		if c == "" {
+			return false
+		}
+		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+			return strings.EqualFold(c, optName)
+		}
+		return c == optName
+	}
+	if pkg != nil && matchName(pkg.ScriptOptsName) {
+		return true
+	}
+	if locked != nil {
+		if matchName(locked.ScriptOptsName) {
+			return true
+		}
+		for _, f := range locked.Files {
+			rel := filepath.ToSlash(strings.TrimSpace(f.Path))
+			if strings.HasPrefix(rel, "script-opts/") && strings.HasSuffix(strings.ToLower(rel), ".conf") {
+				base := filepath.Base(rel)
+				name := strings.TrimSuffix(base, filepath.Ext(base))
+				if matchName(name) {
+					return true
+				}
+			}
+		}
+	}
+	if form, err := registry.DiscoverScriptOptsForm(mpvConfigDir, pkg, locked); err == nil {
+		if matchName(form.ScriptOptsName) {
+			return true
+		}
+	}
+	return false
+}
+
+func canonicalPath(p string) string {
+	d := strings.TrimSpace(p)
 	if d == "" {
 		return ""
 	}
 	if abs, err := filepath.Abs(d); err == nil {
 		d = abs
 	}
-	if resolved, err := filepath.EvalSymlinks(d); err == nil {
+	if resolved, err := resolveExistingBase(d); err == nil && resolved != "" {
 		d = resolved
 	}
 	return filepath.Clean(d)
+}
+
+func samePath(a, b string) bool {
+	ca := canonicalPath(a)
+	cb := canonicalPath(b)
+	if ca == "" || cb == "" {
+		return false
+	}
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
+func canonicalConfigDir(dir string) string {
+	return canonicalPath(dir)
 }
 
 func hasCtrlByte(s string) bool {
@@ -675,7 +775,7 @@ func (s *Server) broadcastScriptOptsToMpv(ctx context.Context, configDir, optNam
 		if strings.TrimSpace(win.MpvSocket) == "" {
 			continue
 		}
-		if canonicalConfigDir(win.MpvConfigDir) != targetCanon {
+		if !samePath(win.MpvConfigDir, targetCanon) {
 			continue
 		}
 		wctx, wcancel := context.WithTimeout(ctx, 1200*time.Millisecond)
@@ -722,7 +822,7 @@ func (s *Server) broadcastLocaleToMpv(ctx context.Context, configDir, locale str
 		if strings.TrimSpace(win.MpvSocket) == "" {
 			continue
 		}
-		if canonicalConfigDir(win.MpvConfigDir) != targetCanon {
+		if !samePath(win.MpvConfigDir, targetCanon) {
 			continue
 		}
 		wctx, wcancel := context.WithTimeout(ctx, 1200*time.Millisecond)
@@ -1067,7 +1167,7 @@ func (s *Server) broadcastShadersToMpv(ctx context.Context, configDir string, lf
 		if strings.TrimSpace(win.MpvSocket) == "" {
 			continue
 		}
-		if canonicalConfigDir(win.MpvConfigDir) != targetCanon {
+		if !samePath(win.MpvConfigDir, targetCanon) {
 			continue
 		}
 		if _, _, perr := pushShadersToMpvWindow(ctx, win.MpvSocket, lf, sp); perr == nil {

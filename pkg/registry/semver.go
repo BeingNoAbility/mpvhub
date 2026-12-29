@@ -173,18 +173,18 @@ func (c SemVerComparator) Matches(v SemVer) bool {
 		var upper SemVer
 		switch {
 		case c.Version.Major > 0:
-			upper = SemVer{Major: c.Version.Major + 1}
+			upper = SemVer{Major: c.Version.Major + 1, Prerelease: []string{"0"}}
 		case c.Version.Minor > 0:
-			upper = SemVer{Major: 0, Minor: c.Version.Minor + 1}
+			upper = SemVer{Major: 0, Minor: c.Version.Minor + 1, Prerelease: []string{"0"}}
 		default:
-			upper = SemVer{Major: 0, Minor: 0, Patch: c.Version.Patch + 1}
+			upper = SemVer{Major: 0, Minor: 0, Patch: c.Version.Patch + 1, Prerelease: []string{"0"}}
 		}
 		return CompareSemVerStruct(v, upper) < 0
 	case "~":
 		if cmp < 0 {
 			return false
 		}
-		upper := SemVer{Major: c.Version.Major, Minor: c.Version.Minor + 1}
+		upper := SemVer{Major: c.Version.Major, Minor: c.Version.Minor + 1, Prerelease: []string{"0"}}
 		return CompareSemVerStruct(v, upper) < 0
 	default:
 		return false

@@ -10,12 +10,12 @@
   --hover-subtle: rgba(44, 38, 32, 0.05);
   --text: #231f1b;
   --muted: #6e665d;
-  --accent: #d96b43;
-  --accent-hover: #c55933;
+  --accent: #b84d27;
+  --accent-hover: #9e3f1d;
   --accent-text: #ffffff;
-  --accent-soft: #b84d27;
-  --accent-bg: rgba(217, 107, 67, 0.11);
-  --accent-border: rgba(217, 107, 67, 0.28);
+  --accent-soft: #9e3f1d;
+  --accent-bg: rgba(184, 77, 39, 0.10);
+  --accent-border: rgba(184, 77, 39, 0.28);
   --ok: #268a55;
   --ok-bg: rgba(38, 138, 85, 0.1);
   --ok-border: rgba(38, 138, 85, 0.26);
@@ -185,7 +185,7 @@ button.primary {
   color: var(--accent-text);
   border-color: transparent;
   font-weight: 600;
-  box-shadow: 0 2px 6px rgba(217, 107, 67, 0.22);
+  box-shadow: 0 2px 6px rgba(184, 77, 39, 0.22);
 }
 button.primary:hover:not(:disabled) {
   background: var(--accent-hover);
@@ -384,7 +384,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   border-radius: 9px;
   flex-shrink: 0;
 }
-.cat-icon.cat-ui { background: rgba(217, 107, 67, 0.14); color: var(--accent-soft); }
+.cat-icon.cat-ui { background: rgba(184, 77, 39, 0.12); color: var(--accent-soft); }
 .cat-icon.cat-extension { background: rgba(124, 92, 212, 0.14); color: #8c6ee8; }
 .cat-icon.cat-script { background: rgba(38, 138, 85, 0.14); color: var(--ok-text); }
 .cat-icon.cat-shader { background: rgba(204, 138, 36, 0.14); color: var(--warn-text); }

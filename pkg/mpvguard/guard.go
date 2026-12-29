@@ -22,7 +22,11 @@ type savedProp struct {
 
 // PropertyGuard records original mpv property values before temporary mutations
 // and supports LIFO atomic rollback on cancel, mode switch, or shutdown.
+// Mutating IPC operations are serialized via opMu (always acquired before mu) so
+// concurrent callers cannot interleave capture/set/restore/rollback and snapshot
+// already-mutated values, while read-only queries (IsModified/ModifiedProps) remain non-blocking.
 type PropertyGuard struct {
+	opMu  sync.Mutex
 	mu    sync.Mutex
 	order []string
 	saved map[string]savedProp
@@ -34,12 +38,28 @@ func NewPropertyGuard() *PropertyGuard {
 	}
 }
 
+func (g *PropertyGuard) deleteLocked(prop string) {
+	if _, ok := g.saved[prop]; !ok {
+		return
+	}
+	delete(g.saved, prop)
+	for i, name := range g.order {
+		if name == prop {
+			g.order = append(g.order[:i], g.order[i+1:]...)
+			break
+		}
+	}
+}
+
 // CaptureAndSet saves the current value of prop (only on first touch) and applies val.
 // If fallback is non-nil and GetPropertyRaw fails, fallback is used on rollback.
 func (g *PropertyGuard) CaptureAndSet(ctx context.Context, client PropertyClient, prop string, val any, fallback any) error {
 	if client == nil {
 		return fmt.Errorf("mpvguard: nil client")
 	}
+	g.opMu.Lock()
+	defer g.opMu.Unlock()
+
 	g.mu.Lock()
 	_, already := g.saved[prop]
 	g.mu.Unlock()
@@ -75,11 +95,17 @@ func (g *PropertyGuard) CaptureChoiceAndSet(ctx context.Context, client Property
 	if client == nil {
 		return false, fmt.Errorf("mpvguard: nil client")
 	}
+	g.opMu.Lock()
+	defer g.opMu.Unlock()
+
 	g.mu.Lock()
 	_, already := g.saved[prop]
 	g.mu.Unlock()
 	if already {
-		return true, client.SetProperty(ctx, prop, val)
+		if err := client.SetProperty(ctx, prop, val); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 
 	cur := ""
@@ -126,19 +152,13 @@ func (g *PropertyGuard) ModifiedProps() []string {
 	return out
 }
 
-// Restore restores a single guarded property and removes it from the guard.
+// Restore restores a single guarded property and removes it from the guard ONLY after SetProperty succeeds.
 func (g *PropertyGuard) Restore(ctx context.Context, client PropertyClient, prop string) error {
+	g.opMu.Lock()
+	defer g.opMu.Unlock()
+
 	g.mu.Lock()
 	sp, ok := g.saved[prop]
-	if ok {
-		delete(g.saved, prop)
-		for i, name := range g.order {
-			if name == prop {
-				g.order = append(g.order[:i], g.order[i+1:]...)
-				break
-			}
-		}
-	}
 	g.mu.Unlock()
 	if !ok || client == nil {
 		return nil
@@ -147,14 +167,26 @@ func (g *PropertyGuard) Restore(ctx context.Context, client PropertyClient, prop
 	if target == nil {
 		target = sp.fallback
 	}
-	if target == nil {
-		return nil
+	if target != nil {
+		if err := client.SetProperty(ctx, prop, target); err != nil {
+			return err
+		}
 	}
-	return client.SetProperty(ctx, prop, target)
+	g.mu.Lock()
+	g.deleteLocked(prop)
+	g.mu.Unlock()
+	return nil
 }
 
-// Rollback restores all guarded properties in reverse (LIFO) order.
+// Rollback restores all guarded properties in reverse (LIFO) order, retaining any property whose
+// SetProperty call failed so a subsequent retry can complete rollback safely.
 func (g *PropertyGuard) Rollback(ctx context.Context, client PropertyClient) error {
+	g.opMu.Lock()
+	defer g.opMu.Unlock()
+
+	if client == nil {
+		return nil
+	}
 	g.mu.Lock()
 	items := make([]savedProp, 0, len(g.order))
 	for i := len(g.order) - 1; i >= 0; i-- {
@@ -162,31 +194,39 @@ func (g *PropertyGuard) Rollback(ctx context.Context, client PropertyClient) err
 			items = append(items, sp)
 		}
 	}
-	g.order = nil
-	g.saved = make(map[string]savedProp)
 	g.mu.Unlock()
 
-	if client == nil {
-		return nil
-	}
 	var firstErr error
+	var restored []string
 	for _, sp := range items {
 		target := sp.decoded
 		if target == nil {
 			target = sp.fallback
 		}
-		if target == nil {
-			continue
+		if target != nil {
+			if err := client.SetProperty(ctx, sp.name, target); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
 		}
-		if err := client.SetProperty(ctx, sp.name, target); err != nil && firstErr == nil {
-			firstErr = err
+		restored = append(restored, sp.name)
+	}
+	if len(restored) > 0 {
+		g.mu.Lock()
+		for _, name := range restored {
+			g.deleteLocked(name)
 		}
+		g.mu.Unlock()
 	}
 	return firstErr
 }
 
 // Commit discards saved snapshots so applied values remain active.
 func (g *PropertyGuard) Commit() {
+	g.opMu.Lock()
+	defer g.opMu.Unlock()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.order = nil

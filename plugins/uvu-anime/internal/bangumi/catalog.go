@@ -71,12 +71,12 @@ func NewHTTPCatalog(cfg config.Config) *HTTPCatalog {
 	if timeout <= 0 {
 		timeout = 12 * time.Second
 	}
-	baseURL := strings.TrimRight(cfg.BangumiOfficialBaseURL, "/")
-	if baseURL == "" {
-		baseURL = config.DefaultBangumiOfficialBase
+	officialURL := strings.TrimRight(strings.TrimSpace(cfg.BangumiOfficialBaseURL), "/")
+	if officialURL == "" {
+		officialURL = config.DefaultBangumiOfficialBase
 	}
-	isGateway := strings.EqualFold(strings.TrimSpace(cfg.BangumiSourcePreset), "GATEWAY") &&
-		baseURL == config.DefaultBangumiOfficialBase
+	baseURL := officialURL
+	isGateway := strings.EqualFold(strings.TrimSpace(cfg.BangumiSourcePreset), "GATEWAY")
 	useBuiltInGateway := false
 	apiKey := ""
 	if isGateway {
@@ -93,7 +93,7 @@ func NewHTTPCatalog(cfg config.Config) *HTTPCatalog {
 		} else {
 			// No custom gateway URL and no built-in official gateway slot: gracefully use OFFICIAL API.
 			isGateway = false
-			baseURL = config.DefaultBangumiOfficialBase
+			baseURL = officialURL
 		}
 		if isGateway {
 			apiKey = strings.TrimSpace(cfg.BangumiGatewayAPIKey)
@@ -106,7 +106,7 @@ func NewHTTPCatalog(cfg config.Config) *HTTPCatalog {
 	}
 	return &HTTPCatalog{
 		baseURL:             baseURL,
-		officialFallbackURL: config.DefaultBangumiOfficialBase,
+		officialFallbackURL: officialURL,
 		gatewayMode:         isGateway,
 		useBuiltInGateway:   useBuiltInGateway,
 		gatewayAPIKey:       apiKey,

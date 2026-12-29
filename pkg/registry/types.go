@@ -328,6 +328,7 @@ type LockedPackage struct {
 	InstallReason  string                 `json:"installReason"` // explicit | dependency | recipe
 	RequiredBy     []string               `json:"requiredBy,omitempty"`
 	Provides       []string               `json:"provides,omitempty"`
+	Requires       []string               `json:"requires,omitempty"`
 	Conflicts      []string               `json:"conflicts,omitempty"`
 	SystemDeps     []string               `json:"systemDeps,omitempty"`
 	Capabilities   []string               `json:"capabilities,omitempty"`

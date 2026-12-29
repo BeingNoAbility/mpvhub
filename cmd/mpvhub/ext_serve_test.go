@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
 	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
 )
 
@@ -61,6 +63,10 @@ func TestHelperExtServeChild(t *testing.T) {
 				ProtocolVersion: runtimehub.ProtocolVersionV1,
 				PluginID:        "dev/helper-ext",
 				DisplayName:     "Helper Ext",
+				DisplayNameL10n: map[string]string{
+					"zh-CN": "辅助扩展",
+					"en":    "Helper Ext",
+				},
 				ConfigFile:      "script-opts/helper_ext.conf",
 				Capabilities: runtimehub.ExtensionCapabilities{
 					AdminSchema:       true,
@@ -110,6 +116,19 @@ func TestHelperExtServeChild(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"valid":        true,
 			"renderedText": req.CurrentDiskText + "\nenabled=yes\n",
+		})
+	}))
+
+	mux.HandleFunc("/ext/v1/admin/reload", auth(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		rev++
+		curRev := rev
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":       true,
+			"message":  "reloaded",
+			"revision": curRev,
+			"state":    map[string]any{"enabled": true},
 		})
 	}))
 
@@ -228,5 +247,174 @@ func TestExtServeLifecycleAndContractVerification(t *testing.T) {
 	afterEntries, _ := os.ReadDir(filepath.Join(rtDir, "instances"))
 	if len(afterEntries) != 0 {
 		t.Fatalf("expected 0 registration files after ext-serve shutdown, got %d", len(afterEntries))
+	}
+}
+
+func TestResolveExtServeCommandPythonDiscoveryAndIsolatedFlags(t *testing.T) {
+	if _, _, ok := mpvenv.DiscoverPython3(); !ok {
+		t.Skip("python3 not available in test environment")
+	}
+
+	// Non-python command must pass through verbatim.
+	bin, args, err := resolveExtServeCommand(context.Background(), []string{"/usr/local/bin/my-ext", "--flag", "x"})
+	if err != nil || bin != "/usr/local/bin/my-ext" || len(args) != 2 || args[0] != "--flag" {
+		t.Fatalf("non-python command altered: bin=%q args=%v err=%v", bin, args, err)
+	}
+
+	// Bare python3 + .py script injects -I -B.
+	pyBin, pyArgs, err := resolveExtServeCommand(context.Background(), []string{"python3", "server.py", "--port", "0"})
+	if err != nil || pyBin == "" {
+		t.Fatalf("resolve python3 failed: bin=%q err=%v", pyBin, err)
+	}
+	joined := strings.Join(pyArgs, " ")
+	if !strings.Contains(joined, "-I -B server.py --port 0") {
+		t.Fatalf("expected -I -B injected before server.py, got args=%v", pyArgs)
+	}
+
+	// Already passing -I -B (or combined -IB) must NOT duplicate flags.
+	_, pyArgsDup, err := resolveExtServeCommand(context.Background(), []string{"python", "-I", "-B", "server.py"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	countI, countB := 0, 0
+	for _, a := range pyArgsDup {
+		if a == "-I" {
+			countI++
+		}
+		if a == "-B" {
+			countB++
+		}
+	}
+	if countI != 1 || countB != 1 {
+		t.Fatalf("must not duplicate -I/-B when already passed: args=%v", pyArgsDup)
+	}
+	_, pyArgsComb, err := resolveExtServeCommand(context.Background(), []string{"python3", "-IB", "server.py"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range pyArgsComb {
+		if a == "-I" || a == "-B" {
+			t.Fatalf("must not inject -I/-B when combined -IB is already passed: args=%v", pyArgsComb)
+		}
+	}
+
+	// `py -3 server.py` must not produce duplicate `-3 -3`.
+	_, py3Args, err := resolveExtServeCommand(context.Background(), []string{"py", "-3", "server.py"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	count3 := 0
+	for _, a := range py3Args {
+		if a == "-3" {
+			count3++
+		}
+	}
+	if count3 > 1 {
+		t.Fatalf("py -3 produced duplicate -3 flags: %v", py3Args)
+	}
+
+	// `-c` and `-m` invocations are NOT .py scripts -> must NOT inject -I -B!
+	for _, cmd := range [][]string{
+		{"python3", "-c", "print('ok.py')"},
+		{"python", "-m", "http.server"},
+	} {
+		_, cArgs, cerr := resolveExtServeCommand(context.Background(), cmd)
+		if cerr != nil {
+			t.Fatalf("resolve %v failed: %v", cmd, cerr)
+		}
+		for _, a := range cArgs {
+			if a == "-I" || a == "-B" {
+				t.Fatalf("must NOT inject -I/-B for non-script invocation %v, got %v", cmd, cArgs)
+			}
+		}
+	}
+}
+
+func TestExtServeMpvPIDZeroIPCConnectTimeoutExitsCleanly(t *testing.T) {
+	rtDir := t.TempDir()
+	_ = os.Chmod(rtDir, 0o700)
+
+	t.Setenv("MPVHUB_TEST_EXT_CHILD", "1")
+	selfBin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unreachableSock := filepath.Join(rtDir, "nonexistent-mpv.sock")
+	if runtime.GOOS == "windows" {
+		unreachableSock = `\\.\pipe\mpvhub-nonexistent-` + runtimehub.NewID(6)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- executeExtServe(ctx, extServeOptions{
+			RuntimeDir:        rtDir,
+			MpvPID:            0,
+			MpvSocket:         unreachableSock,
+			MpvConfigDir:      t.TempDir(),
+			ReadyTimeout:      4 * time.Second,
+			IPCConnectTimeout: 400 * time.Millisecond,
+			Command:           []string{selfBin, "-test.run=^TestHelperExtServeChild$"},
+		})
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("executeExtServe returned unexpected error on IPC connect timeout: %v", err)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("executeExtServe hung forever with MpvPID==0 after IPC connect timeout!")
+	}
+}
+
+func TestExtCheckAdminReloadAndDisplayNameL10nValidators(t *testing.T) {
+	// Valid admin/reload responses
+	validReloads := []map[string]any{
+		{"ok": true},
+		{"ok": false, "message": "failed"},
+		{"ok": true, "revision": float64(0), "state": map[string]any{"x": 1}},
+		{"ok": true, "message": "reloaded", "revision": float64(42), "state": map[string]any{}},
+	}
+	for i, obj := range validReloads {
+		if err := validateAdminReloadResponse(obj); err != nil {
+			t.Fatalf("valid reload response #%d rejected: %v (%+v)", i, err, obj)
+		}
+	}
+
+	// Invalid admin/reload responses
+	invalidReloads := []map[string]any{
+		nil,
+		{},
+		{"ok": "yes"},
+		{"ok": true, "message": 123},
+		{"ok": true, "revision": float64(-1)},
+		{"ok": true, "revision": float64(1.5)},
+		{"ok": true, "revision": "1"},
+		{"ok": true, "state": []any{}},
+		{"ok": true, "state": nil},
+		{"ok": true, "unexpectedField": "nope"},
+	}
+	for i, obj := range invalidReloads {
+		if err := validateAdminReloadResponse(obj); err == nil {
+			t.Fatalf("invalid reload response #%d MUST be rejected: %+v", i, obj)
+		}
+	}
+
+	// DisplayNameL10n validation
+	if err := validateExtCheckDisplayNameL10n(map[string]string{"en": "Demo", "zh-CN": "演示"}); err != nil {
+		t.Fatalf("valid displayNameL10n rejected: %v", err)
+	}
+	for _, bad := range []map[string]string{
+		{"bad locale!": "Demo"},
+		{" zh-CN ": "演示"},
+		{"en": "   "},
+	} {
+		if err := validateExtCheckDisplayNameL10n(bad); err == nil {
+			t.Fatalf("invalid displayNameL10n %+v MUST be rejected", bad)
+		}
 	}
 }

@@ -17,6 +17,44 @@ options.read_options(opts, "mpvhub_bookmarks")
 local is_windows = package.config:sub(1, 1) == '\\'
 local started = false
 local cmd_seq = 0
+local mpvhub_locale = ""
+
+do
+    local init_loc = mp.get_property_native("user-data/mpvhub-locale")
+    if type(init_loc) == "string" then mpvhub_locale = init_loc end
+end
+
+mp.observe_property("user-data/mpvhub-locale", "native", function(_, val)
+    mpvhub_locale = (type(val) == "string") and val or ""
+end)
+
+local function is_zh_locale()
+    local loc = mpvhub_locale
+    if type(loc) ~= "string" or loc == "" then
+        loc = mp.get_property_native("user-data/mpvhub-locale")
+            or os.getenv("MPVHUB_LOCALE")
+            or os.getenv("LC_ALL")
+            or os.getenv("LC_MESSAGES")
+            or os.getenv("LANG")
+            or ""
+    end
+    return tostring(loc):lower():sub(1, 2) == "zh"
+end
+
+local function normalize_ipc_socket(p)
+    if not p or p == "" then return "" end
+    local s = p:gsub("^%s+", ""):gsub("%s+$", "")
+    if s == "" then return "" end
+    if not is_windows then return s end
+    local low = s:lower()
+    if low:sub(1, 9) == "\\\\.\\pipe\\" or low:sub(1, 9) == "\\\\?\\pipe\\" or s:find("://", 1, true) then
+        return s
+    end
+    local trimmed = s:gsub("^[/\\]+", "")
+    if trimmed == "" then return s end
+    trimmed = trimmed:gsub("/", "\\")
+    return "\\\\.\\pipe\\" .. trimmed
+end
 
 local function expand_path(p)
     if not p or p == "" then return "" end
@@ -60,7 +98,7 @@ end
 
 local function ensure_ipc_socket(bin)
     local existing = mp.get_property("input-ipc-server")
-    if existing and existing ~= "" then return expand_path(existing) end
+    if existing and existing ~= "" then return normalize_ipc_socket(expand_path(existing)) end
     local pid = utils.getpid and utils.getpid() or math.random(10000, 99999)
     local sock
     if is_windows then
@@ -86,7 +124,11 @@ end
 
 local function send_cmd(cmd)
     if not started then
-        mp.osd_message("Bookmarks 服务未运行", 1.5)
+        if is_zh_locale() then
+            mp.osd_message("Bookmarks 服务未运行", 1.5)
+        else
+            mp.osd_message("Bookmarks service is not running", 1.5)
+        end
         return
     end
     cmd_seq = cmd_seq + 1
@@ -132,9 +174,13 @@ local function start_daemon()
         local bad = (not success) or (result and result.status and result.status ~= 0 and not result.killed_by_us)
         if bad then
             local detail = tostring(err or (result and result.error_string) or (result and result.status) or "unknown")
-            mp.msg.warn("mpvhub_bookmarks: 守护进程退出 (" .. detail .. ") [bin=" .. tostring(bin) .. "]")
+            mp.msg.warn("mpvhub_bookmarks: daemon exited (" .. detail .. ") [bin=" .. tostring(bin) .. "]")
             if mp.get_time() - launched_at < 3.0 then
-                mp.osd_message("Bookmarks 扩展启动失败：请检查 mpvhub-bookmarks 执行权限", 3.5)
+                if is_zh_locale() then
+                    mp.osd_message("Bookmarks 扩展启动失败：请检查 mpvhub-bookmarks 执行权限", 3.5)
+                else
+                    mp.osd_message("Bookmarks extension failed to start: check mpvhub-bookmarks permissions", 3.5)
+                end
             end
         end
     end)

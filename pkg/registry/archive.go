@@ -238,17 +238,48 @@ func HashFileSHA256(p string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+var windowsReservedDeviceNames = map[string]bool{
+	"CON": true, "PRN": true, "AUX": true, "NUL": true,
+	"COM1": true, "COM2": true, "COM3": true, "COM4": true, "COM5": true,
+	"COM6": true, "COM7": true, "COM8": true, "COM9": true,
+	"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true, "LPT5": true,
+	"LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
+}
+
 func sanitizeArchiveRelPath(rawName string) (string, error) {
-	s := strings.ReplaceAll(strings.TrimSpace(rawName), "\\", "/")
-	if s == "" {
+	if rawName == "" {
 		return "", errors.New("empty archive entry path")
 	}
-	if strings.HasPrefix(s, "/") || (len(s) >= 2 && s[1] == ':') {
+	if hasControlChar(rawName) {
+		return "", fmt.Errorf("archive control characters blocked: %q", rawName)
+	}
+	s := strings.ReplaceAll(rawName, "\\", "/")
+	if strings.HasPrefix(s, "/") {
 		return "", fmt.Errorf("archive path-traversal blocked (absolute path): %q", rawName)
 	}
-	for _, seg := range strings.Split(s, "/") {
+	if strings.ContainsRune(s, ':') {
+		return "", fmt.Errorf("archive NTFS ADS or drive path blocked: %q", rawName)
+	}
+	trimmed := strings.TrimRight(s, "/")
+	if trimmed == "" {
+		return "", errors.New("empty archive entry path")
+	}
+	for _, seg := range strings.Split(trimmed, "/") {
 		if seg == ".." {
 			return "", fmt.Errorf("archive Zip-Slip blocked: %q", rawName)
+		}
+		if seg == "" || seg == "." {
+			continue
+		}
+		if strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
+			return "", fmt.Errorf("archive trailing dot or space segment blocked: %q", rawName)
+		}
+		base := seg
+		if dot := strings.IndexByte(base, '.'); dot >= 0 {
+			base = base[:dot]
+		}
+		if windowsReservedDeviceNames[strings.ToUpper(strings.TrimRight(base, " "))] {
+			return "", fmt.Errorf("archive Windows reserved device name blocked: %q", rawName)
 		}
 	}
 	clean := path.Clean(s)
@@ -329,7 +360,7 @@ func extractTarGz(archivePath, destDir string, execSet map[string]bool) ([]Extra
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if hdr.Name == "." || hdr.Name == "./" {
+			if hdr.Name == "." || hdr.Name == "./" || hdr.Name == ".\\" {
 				continue
 			}
 			if _, err := sanitizeArchiveRelPath(hdr.Name); err != nil {
@@ -387,6 +418,9 @@ func extractZip(archivePath, destDir string, execSet map[string]bool) ([]Extract
 			return nil, fmt.Errorf("zip entry %q rejected (disallowed special file mode %v)", zf.Name, mode)
 		}
 		if zf.FileInfo().IsDir() {
+			if zf.Name == "." || zf.Name == "./" || zf.Name == ".\\" {
+				continue
+			}
 			if _, err := sanitizeArchiveRelPath(zf.Name); err != nil {
 				return nil, err
 			}

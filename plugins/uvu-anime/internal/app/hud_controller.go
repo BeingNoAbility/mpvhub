@@ -59,6 +59,7 @@ func formatBangumiUserError(err error, zh bool) string {
 func (e *Engine) applyOffsetDelta(ctx context.Context, delta float64) {
 	e.sessionOffsetSec = config.ClampOffsetSec(e.sessionOffsetSec + delta)
 	e.showToast(ctx, fmt.Sprintf(pickLocaleText(e.isZh(), "弹幕时间偏移: %+.1fs", "Danmaku offset: %+.1fs"), e.sessionOffsetSec))
+	e.notifyObserver("anime.state")
 	e.notifyObserver("anime.schema")
 	if e.renderMode == RenderModeOSDPos {
 		e.renderDanmakuOSDFrame(ctx)
@@ -80,6 +81,7 @@ func (e *Engine) dispatchCommand(ctx context.Context, cmd, arg string) {
 		} else {
 			e.showToast(ctx, pickLocaleText(e.isZh(), "弹幕已关闭", "Danmaku disabled"))
 		}
+		e.notifyObserver("anime.state")
 		e.notifyObserver("anime.schema")
 	case "offset_minus":
 		e.applyOffsetDelta(ctx, -0.5)
@@ -283,7 +285,7 @@ func (e *Engine) syncSearchKeywordProp(ctx context.Context) {
 func (e *Engine) openManualHUD(ctx context.Context) {
 	e.setHudMode(ctx, osd.HUDManualMatch)
 	if strings.TrimSpace(e.searchState.Keyword) == "" {
-		mctx := buildMediaPipelineContext(e.currentPath, e.mediaTitle)
+		mctx := buildMediaPipelineContextFast(e.currentPath, e.mediaTitle)
 		if len(mctx.signals.QueryCandidates) > 0 {
 			e.searchState.Keyword = mctx.signals.QueryCandidates[0]
 		} else {
@@ -896,6 +898,7 @@ func (e *Engine) rescueDanmakuFromBangumiAsync(runCtx, fctx context.Context, gen
 				}
 				e.refreshRenderMode(runCtx)
 				e.showToast(runCtx, fmt.Sprintf(pickLocaleText(e.isZh(), "已联动更新弹幕 (%d 条)", "Synced danmaku (%d items)"), len(dmEntries)))
+				e.notifyObserver("anime.state")
 				e.notifyObserver("anime.schema")
 			},
 		})
@@ -1007,6 +1010,11 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 					}
 					e.applyManualDanmakuBindLocked(ctx, bindRes, safeMediaPath, ck)
 					e.showToast(ctx, fmt.Sprintf(pickLocaleText(e.isZh(), "手动切换弹幕成功 (%d 条)", "Switched danmaku (%d items)"), len(bindRes.entries)))
+					if bindRes.autoBangumiCleared {
+						e.notifyObserver("anime.comments")
+					} else {
+						e.notifyObserver("anime.state")
+					}
 					e.notifyObserver("anime.schema")
 				},
 			})
@@ -1084,6 +1092,11 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 					e.closeHUD(ctx)
 					e.applyManualDanmakuBindLocked(ctx, bindRes, safeMediaPath, ck)
 					e.showToast(ctx, fmt.Sprintf(pickLocaleText(e.isZh(), "手动匹配成功 (%d 条弹幕)", "Matched danmaku (%d items)"), len(bindRes.entries)))
+					if bindRes.autoBangumiCleared {
+						e.notifyObserver("anime.comments")
+					} else {
+						e.notifyObserver("anime.state")
+					}
 					e.notifyObserver("anime.schema")
 				},
 			})

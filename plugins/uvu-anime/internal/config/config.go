@@ -67,6 +67,7 @@ type Config struct {
 	// CustomPromptCommand is strictly populated from UVU_PROMPT_CMD (never loaded from or persisted to uvu_plugin.json).
 	CustomPromptCommand            string   `json:"-"`
 	CacheDir                       string   `json:"cacheDir"`
+	CacheDirOverride               string   `json:"-"`
 	RequestTimeoutMillis           int      `json:"requestTimeoutMillis"`
 	DebugState                     bool     `json:"-"`
 }

@@ -7,6 +7,10 @@ function isSafeHttpUrl(url?: string): boolean {
   return !!url && /^https?:\/\//i.test(url.trim());
 }
 
+function isSafeHttpsUrl(url?: string): boolean {
+  return !!url && /^https:\/\//i.test(url.trim());
+}
+
 const SAFE_COLOR_NAMES = new Set([
   'black', 'white', 'red', 'green', 'blue', 'yellow', 'orange', 'purple', 'pink',
   'cyan', 'magenta', 'gray', 'grey', 'silver', 'gold', 'brown', 'navy', 'teal', 'lime', 'olive', 'maroon',
@@ -22,15 +26,17 @@ function safeCssColor(raw?: string): string | undefined {
 
 function MaskedSpan({ children, globalReveal }: { children: VNode[]; globalReveal: boolean }) {
   const { t } = useI18n();
-  const [localReveal, setLocalReveal] = useState(false);
-  const revealed = globalReveal || localReveal;
+  const [localOverride, setLocalOverride] = useState<{ base: boolean; revealed: boolean } | null>(null);
+  const revealed = localOverride && localOverride.base === globalReveal
+    ? localOverride.revealed
+    : globalReveal;
   return (
     <span
       class={revealed ? 'spoiler revealed' : 'spoiler'}
       title={revealed ? t('comp.maskedHideTip') : t('comp.maskedShowTip')}
       onClick={(e) => {
         e.stopPropagation();
-        setLocalReveal((v) => !v);
+        setLocalOverride({ base: globalReveal, revealed: !revealed });
       }}
     >
       {children}
@@ -44,17 +50,18 @@ function renderNode(node: RichTextNode, idx: number, globalReveal: boolean, imgF
       return node.text || '';
     case 'link': {
       const children = (node.children || []).map((c, i) => renderNode(c, i, globalReveal, imgFallback));
+      const label = children.length > 0 ? children : (node.text || node.url || '');
       if (isSafeHttpUrl(node.url)) {
         return (
           <a key={idx} class="rt-link" href={node.url} target="_blank" rel="noopener noreferrer">
-            {children.length > 0 ? children : node.url}
+            {label}
           </a>
         );
       }
-      return <span key={idx}>{children}</span>;
+      return <span key={idx}>{children.length > 0 ? children : (node.text || '')}</span>;
     }
     case 'image': {
-      if (isSafeHttpUrl(node.url)) {
+      if (isSafeHttpsUrl(node.url)) {
         return (
           <img
             key={idx}

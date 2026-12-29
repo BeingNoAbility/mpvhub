@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
+	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -473,7 +474,7 @@ func RunDoctorWithOptions(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.
 					if dep == "" {
 						continue
 					}
-					if _, lerr := exec.LookPath(dep); lerr != nil {
+					if !mpvenv.CheckSystemDep(dep) {
 						add(DoctorFinding{
 							ID:       fmt.Sprintf("missing-sysdep-%s-%s", strings.ReplaceAll(pid, "/", "_"), dep),
 							RuleCode: "missing-sysdep",
@@ -517,37 +518,35 @@ func RedactDoctorReport(rep DoctorReport) DoctorReport {
 
 func redactDoctorReportWithHome(rep DoctorReport, home string) DoctorReport {
 	home = strings.TrimRight(strings.TrimSpace(home), `/\`)
-	var replacers []string
+	var patterns []*regexp.Regexp
 	if home != "" {
 		slash := strings.ReplaceAll(home, `\`, `/`)
-		back := strings.ReplaceAll(home, `/`, `\`)
-		// Replace longer/exact forms first; support both separator styles.
-		seen := map[string]bool{}
-		for _, cand := range []string{home, slash, back} {
-			if cand != "" && !seen[cand] {
-				seen[cand] = true
-				replacers = append(replacers, cand, "~")
-			}
+		parts := strings.Split(slash, "/")
+		segs := make([]string, len(parts))
+		for i, p := range parts {
+			segs[i] = regexp.QuoteMeta(p)
 		}
-		// Also redact bare OS username if embedded in standard profile path prefixes
-		// (e.g. /home/<user>, /Users/<user>, C:\Users\<user>) when casing differs.
-		base := filepath.Base(slash)
+		// Match exact home directory case-insensitively with either slash or backslash separators.
+		if re, err := regexp.Compile(`(?i)` + strings.Join(segs, `[/\\]`)); err == nil {
+			patterns = append(patterns, re)
+		}
+		// Fallback for OS username embedded in standard profile prefixes (/home/<user>, /Users/<user>,
+		// [X:]\Users\<user>, \Users\<user>) even when drive letter or casing differs on Windows.
+		base := path.Base(slash)
 		if base != "" && base != "/" && base != "." && base != "root" {
-			for _, prefix := range []string{"/home/", "/Users/", `C:\Users\`, `c:\Users\`} {
-				cand := prefix + base
-				if !seen[cand] {
-					seen[cand] = true
-					replacers = append(replacers, cand, "~")
-				}
+			if re, err := regexp.Compile(`(?i)(?:[a-z]:)?(?:[/\\]users[/\\]|/home/)` + regexp.QuoteMeta(base)); err == nil {
+				patterns = append(patterns, re)
 			}
 		}
 	}
-	r := strings.NewReplacer(replacers...)
 	clean := func(s string) string {
-		if len(replacers) == 0 || s == "" {
+		if len(patterns) == 0 || s == "" {
 			return s
 		}
-		return r.Replace(s)
+		for _, re := range patterns {
+			s = re.ReplaceAllString(s, "~")
+		}
+		return s
 	}
 
 	out := rep
@@ -563,11 +562,19 @@ func redactDoctorReportWithHome(rep DoctorReport, home string) DoctorReport {
 			f.FixSummary = clean(f.FixSummary)
 			f.FixSummaryEN = clean(f.FixSummaryEN)
 			f.FixShadowedBy = clean(f.FixShadowedBy)
+			if len(f.FixOptions) > 0 {
+				cp := make(map[string]string, len(f.FixOptions))
+				for k, v := range f.FixOptions {
+					cp[k] = clean(v)
+				}
+				f.FixOptions = cp
+			}
 			out.Findings[i] = f
 		}
 	}
 	if rep.DryRun != nil {
 		dr := *rep.DryRun
+		dr.RawLog = clean(dr.RawLog)
 		if len(rep.DryRun.Issues) > 0 {
 			dr.Issues = make([]mpvenv.DryRunIssue, len(rep.DryRun.Issues))
 			for i, iss := range rep.DryRun.Issues {

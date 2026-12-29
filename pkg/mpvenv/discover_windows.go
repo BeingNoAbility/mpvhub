@@ -196,6 +196,7 @@ func RunGuidedMpvInstall(ctx context.Context) (string, error) {
 		"--accept-package-agreements",
 		"--accept-source-agreements",
 	)
+	applyHiddenWindow(cmd)
 	out, runErr := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(out))
 	if runErr != nil {

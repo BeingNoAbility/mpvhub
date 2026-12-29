@@ -637,9 +637,19 @@ func DiscoverScriptOptsForm(mpvConfigDir string, pkg *PackageManifest, locked *L
 		if cur.Default == "" && l2.Default != "" {
 			cur.Default = l2.Default
 		}
-		if cur.Type == "secret" {
+		if cur.Type != "secret" && !IsSensitiveScriptOptKeyName(l2.Key) && cur.Value == "" {
+			cur.Value = cur.Default
+		}
+		fieldsByKey[l2.Key] = cur
+	}
+
+	// Defense-in-depth: redact BOTH L2 type="secret" fields AND any L1/disk/template field
+	// whose key matches IsSensitiveScriptOptKeyName so credentials never leak to browsers.
+	for k, cur := range fieldsByKey {
+		if cur.Type == "secret" || IsSensitiveScriptOptKeyName(k) {
+			cur.Type = "secret"
 			form.HasSecrets = true
-			diskVal := strings.TrimSpace(diskValues[l2.Key])
+			diskVal := strings.TrimSpace(diskValues[k])
 			if diskVal != "" {
 				cur.SecretState = &SecretFieldState{
 					Configured: true,
@@ -652,10 +662,8 @@ func DiscoverScriptOptsForm(mpvConfigDir string, pkg *PackageManifest, locked *L
 			// NEVER send secret plaintext to the browser!
 			cur.Value = ""
 			cur.Default = ""
-		} else if cur.Value == "" {
-			cur.Value = cur.Default
+			fieldsByKey[k] = cur
 		}
-		fieldsByKey[l2.Key] = cur
 	}
 
 	// Deterministic final field ordering:

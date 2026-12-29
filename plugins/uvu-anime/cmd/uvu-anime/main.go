@@ -22,6 +22,14 @@ import (
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/rpc"
 )
 
+func resolveStartupConfigPath(configFlag, mpvConfigDir string) string {
+	eff := strings.TrimSpace(configFlag)
+	if eff == "" && strings.TrimSpace(mpvConfigDir) != "" {
+		eff = filepath.Join(strings.TrimSpace(mpvConfigDir), "script-opts", "uvu_plugin.json")
+	}
+	return eff
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "print-runtime-dir" {
 		dir, err := runtimehub.EnsureRuntimeDir()
@@ -65,14 +73,13 @@ func main() {
 		effRuntimeDir = strings.TrimSpace(os.Getenv("MPVHUB_RUNTIME_DIR"))
 	}
 
+	effCfgPath := resolveStartupConfigPath(*configPath, effMpvCfgDir)
+
 	if isAdminOnly {
-		effCfgPath := strings.TrimSpace(*configPath)
-		if effCfgPath == "" && effMpvCfgDir != "" {
-			effCfgPath = filepath.Join(effMpvCfgDir, "script-opts", "uvu_plugin.json")
-		}
 		cfg := config.Load(effCfgPath)
-		if *cacheDir != "" {
-			cfg.CacheDir = *cacheDir
+		if trimmedCache := strings.TrimSpace(*cacheDir); trimmedCache != "" {
+			cfg.CacheDir = trimmedCache
+			cfg.CacheDirOverride = trimmedCache
 		}
 
 		var startedAt int64
@@ -118,9 +125,10 @@ func main() {
 		os.Exit(2)
 	}
 
-	cfg := config.Load(*configPath)
-	if *cacheDir != "" {
-		cfg.CacheDir = *cacheDir
+	cfg := config.Load(effCfgPath)
+	if trimmedCache := strings.TrimSpace(*cacheDir); trimmedCache != "" {
+		cfg.CacheDir = trimmedCache
+		cfg.CacheDirOverride = trimmedCache
 	}
 	cfg.DebugState = *debugState
 
@@ -140,7 +148,7 @@ func main() {
 	if rpcSrv, rerr := rpc.StartRPCServer(rpc.ServerOptions{
 		Engine:       engine,
 		RuntimeDir:   effRuntimeDir,
-		ConfigPath:   *configPath,
+		ConfigPath:   effCfgPath,
 		MpvConfigDir: effMpvCfgDir,
 		MpvSocket:    *socketPath,
 		MpvPID:       *parentPID,

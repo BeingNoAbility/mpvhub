@@ -79,9 +79,19 @@ type Bookmark struct {
 	CreatedAt int64   `json:"createdAt"`
 }
 
+type ipcClient interface {
+	Command(ctx context.Context, cmd any) (mpvipc.Response, error)
+	GetPropertyFloat(ctx context.Context, name string) (float64, error)
+	GetPropertyString(ctx context.Context, name string) (string, error)
+	SetProperty(ctx context.Context, name string, val any) error
+	ObserveProperty(ctx context.Context, id int64, name string) error
+	Events() <-chan mpvipc.Event
+	Done() <-chan struct{}
+}
+
 type App struct {
 	mu           sync.Mutex
-	ipc          *mpvipc.Client
+	ipc          ipcClient
 	cfg          Config
 	configPath   string
 	storePath    string
@@ -89,12 +99,13 @@ type App struct {
 	currentTitle string
 	timePos      float64
 	abState      string // off | a-set | active
+	locale       string // synced from mpv user-data/mpvhub-locale
 	byFile       map[string][]Bookmark
 	revision     int64
 	lastSeq      int64
 }
 
-func newApp(ipc *mpvipc.Client, cfgPath, cacheDir string, readOnlyCache bool) *App {
+func newApp(ipc ipcClient, cfgPath, cacheDir string, readOnlyCache bool) *App {
 	if cacheDir == "" {
 		base, _ := os.UserCacheDir()
 		if base == "" {
@@ -133,8 +144,37 @@ func (a *App) savedBookmarkSummary() (total int, files int) {
 	return total, files
 }
 
+func isZhLang(loc string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(loc)), "zh")
+}
+
 func isZhLocale(r *http.Request) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("X-Mpvhub-Locale"))), "zh")
+	return isZhLang(r.Header.Get("X-Mpvhub-Locale"))
+}
+
+func (a *App) isZhOSD() bool {
+	a.mu.Lock()
+	loc := strings.TrimSpace(a.locale)
+	a.mu.Unlock()
+	if loc != "" {
+		return isZhLang(loc)
+	}
+	for _, k := range []string{"MPVHUB_LOCALE", "LC_ALL", "LC_MESSAGES", "LANG"} {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return isZhLang(v)
+		}
+	}
+	return false
+}
+
+func (a *App) effectiveOSDZh(fallbackZh bool) bool {
+	a.mu.Lock()
+	loc := strings.TrimSpace(a.locale)
+	a.mu.Unlock()
+	if loc != "" {
+		return isZhLang(loc)
+	}
+	return fallbackZh
 }
 
 func (a *App) persistLocked() {
@@ -151,6 +191,12 @@ func (a *App) persistLocked() {
 }
 
 func (a *App) refreshABState(ctx context.Context) string {
+	if a.ipc == nil {
+		a.mu.Lock()
+		st := a.abState
+		a.mu.Unlock()
+		return st
+	}
 	abA, errA := a.ipc.GetPropertyFloat(ctx, "ab-loop-a")
 	abB, errB := a.ipc.GetPropertyFloat(ctx, "ab-loop-b")
 	st := "off"
@@ -166,25 +212,41 @@ func (a *App) refreshABState(ctx context.Context) string {
 }
 
 func formatStamp(sec float64) string {
-	if sec < 0 || math.IsNaN(sec) {
+	if sec < 0 || math.IsNaN(sec) || math.IsInf(sec, 0) {
 		sec = 0
 	}
-	m := int(sec) / 60
-	rem := sec - float64(m*60)
-	return fmt.Sprintf("%02d:%04.1f", m, rem)
+	totalTenths := int64(math.Round(sec * 10))
+	m := totalTenths / 600
+	remTenths := totalTenths % 600
+	return fmt.Sprintf("%02d:%02d.%d", m, remTenths/10, remTenths%10)
 }
 
-func (a *App) addCurrentBookmark(ctx context.Context) (Bookmark, string) {
-	pos, err := a.ipc.GetPropertyFloat(ctx, "time-pos")
-	if err != nil {
+func (a *App) addCurrentBookmark(ctx context.Context, zh bool) (Bookmark, string) {
+	var pos float64
+	var path, title string
+	if a.ipc != nil {
+		var err error
+		pos, err = a.ipc.GetPropertyFloat(ctx, "time-pos")
+		if err != nil {
+			a.mu.Lock()
+			pos = a.timePos
+			a.mu.Unlock()
+		}
+		path, _ = a.ipc.GetPropertyString(ctx, "path")
+		title, _ = a.ipc.GetPropertyString(ctx, "media-title")
+	} else {
 		a.mu.Lock()
 		pos = a.timePos
 		a.mu.Unlock()
 	}
-	path, _ := a.ipc.GetPropertyString(ctx, "path")
-	title, _ := a.ipc.GetPropertyString(ctx, "media-title")
+
+	stamp := formatStamp(pos)
+	label := fmt.Sprintf("Bookmark @ %s", stamp)
+	if zh {
+		label = fmt.Sprintf("书签 @ %s", stamp)
+	}
+
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if path != "" {
 		a.currentFile = path
 	}
@@ -198,17 +260,34 @@ func (a *App) addCurrentBookmark(ctx context.Context) (Bookmark, string) {
 	bm := Bookmark{
 		ID:        runtimehub.NewID(4),
 		TimeSec:   math.Round(pos*10) / 10,
-		Label:     fmt.Sprintf("书签 @ %s", formatStamp(pos)),
+		Label:     label,
 		CreatedAt: time.Now().UnixMilli(),
 	}
 	a.byFile[key] = append(a.byFile[key], bm)
 	a.persistLocked()
-	msg := fmt.Sprintf("已添加书签 %s", formatStamp(bm.TimeSec))
-	_, _ = a.ipc.Command(ctx, []any{"show-text", msg, 1800})
+	a.revision++
+	a.mu.Unlock()
+
+	bmStamp := formatStamp(bm.TimeSec)
+	msg := fmt.Sprintf("Added bookmark %s", bmStamp)
+	if zh {
+		msg = fmt.Sprintf("已添加书签 %s", bmStamp)
+	}
+	if a.ipc != nil {
+		osdMsg := msg
+		if a.effectiveOSDZh(zh) != zh {
+			if a.effectiveOSDZh(zh) {
+				osdMsg = fmt.Sprintf("已添加书签 %s", bmStamp)
+			} else {
+				osdMsg = fmt.Sprintf("Added bookmark %s", bmStamp)
+			}
+		}
+		_, _ = a.ipc.Command(ctx, []any{"show-text", osdMsg, 1800})
+	}
 	return bm, msg
 }
 
-func (a *App) jumpBookmark(ctx context.Context, id string) (string, error) {
+func (a *App) jumpBookmark(ctx context.Context, id string, zh bool) (string, error) {
 	a.mu.Lock()
 	key := a.currentFile
 	if key == "" {
@@ -226,23 +305,70 @@ func (a *App) jumpBookmark(ctx context.Context, id string) (string, error) {
 	autoResume := a.cfg.AutoResume
 	a.mu.Unlock()
 	if found == nil {
+		if zh {
+			return "", fmt.Errorf("未找到书签 %q", id)
+		}
 		return "", fmt.Errorf("bookmark %q not found", id)
 	}
 	target := math.Max(0, found.TimeSec-leadIn)
-	if _, err := a.ipc.Command(ctx, []any{"seek", target, "absolute"}); err != nil {
-		return "", err
+	if a.ipc != nil {
+		if _, err := a.ipc.Command(ctx, []any{"seek", target, "absolute"}); err != nil {
+			return "", err
+		}
+		if autoResume {
+			_ = a.ipc.SetProperty(ctx, "pause", false)
+		}
 	}
-	if autoResume {
-		_ = a.ipc.SetProperty(ctx, "pause", false)
+	stamp := formatStamp(found.TimeSec)
+	msg := fmt.Sprintf("Jumped to %s (lead-in %.1fs)", stamp, leadIn)
+	if zh {
+		msg = fmt.Sprintf("已跳转至 %s（回退偏移 %.1fs）", stamp, leadIn)
 	}
-	msg := fmt.Sprintf("已跳转至 %s（回退偏移 %.1fs）", formatStamp(found.TimeSec), leadIn)
-	_, _ = a.ipc.Command(ctx, []any{"show-text", msg, 1800})
+	if a.ipc != nil {
+		osdMsg := msg
+		if a.effectiveOSDZh(zh) != zh {
+			if a.effectiveOSDZh(zh) {
+				osdMsg = fmt.Sprintf("已跳转至 %s（回退偏移 %.1fs）", stamp, leadIn)
+			} else {
+				osdMsg = fmt.Sprintf("Jumped to %s (lead-in %.1fs)", stamp, leadIn)
+			}
+		}
+		_, _ = a.ipc.Command(ctx, []any{"show-text", osdMsg, 1800})
+	}
 	return msg, nil
 }
 
+func selectPrevBookmark(list []Bookmark, pos, leadIn float64) (Bookmark, bool) {
+	if len(list) == 0 {
+		return Bookmark{}, false
+	}
+	sorted := append([]Bookmark(nil), list...)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].TimeSec < sorted[j].TimeSec })
+	// When leadIn < 0, jumping to bookmark B lands at B.TimeSec - leadIn (> B.TimeSec).
+	// Expanding the backward threshold by -leadIn guarantees pressing Alt+Shift+b
+	// steps cleanly to the previous bookmark instead of re-selecting B in an infinite loop.
+	threshold := math.Max(0.5, -leadIn+0.5)
+	chosen := sorted[len(sorted)-1]
+	for i := len(sorted) - 1; i >= 0; i-- {
+		if sorted[i].TimeSec < pos-threshold {
+			chosen = sorted[i]
+			break
+		}
+	}
+	return chosen, true
+}
+
 func (a *App) jumpPrevBookmark(ctx context.Context) (string, error) {
-	pos, err := a.ipc.GetPropertyFloat(ctx, "time-pos")
-	if err != nil {
+	var pos float64
+	if a.ipc != nil {
+		var err error
+		pos, err = a.ipc.GetPropertyFloat(ctx, "time-pos")
+		if err != nil {
+			a.mu.Lock()
+			pos = a.timePos
+			a.mu.Unlock()
+		}
+	} else {
 		a.mu.Lock()
 		pos = a.timePos
 		a.mu.Unlock()
@@ -253,19 +379,21 @@ func (a *App) jumpPrevBookmark(ctx context.Context) (string, error) {
 		key = "__default__"
 	}
 	list := append([]Bookmark(nil), a.byFile[key]...)
+	leadIn := a.cfg.LeadInSec
 	a.mu.Unlock()
-	if len(list) == 0 {
+	zh := a.isZhOSD()
+	chosen, ok := selectPrevBookmark(list, pos, leadIn)
+	if !ok {
+		msg := "No bookmarks for current video"
+		if zh {
+			msg = "当前视频暂无书签"
+		}
+		if a.ipc != nil {
+			_, _ = a.ipc.Command(ctx, []any{"show-text", msg, 1800})
+		}
 		return "", fmt.Errorf("no bookmarks for current file")
 	}
-	sort.SliceStable(list, func(i, j int) bool { return list[i].TimeSec < list[j].TimeSec })
-	chosen := list[len(list)-1]
-	for i := len(list) - 1; i >= 0; i-- {
-		if list[i].TimeSec < pos-0.5 {
-			chosen = list[i]
-			break
-		}
-	}
-	return a.jumpBookmark(ctx, chosen.ID)
+	return a.jumpBookmark(ctx, chosen.ID, zh)
 }
 
 func (a *App) deleteBookmark(id string) bool {
@@ -290,10 +418,11 @@ func (a *App) deleteBookmark(id string) bool {
 	}
 	a.byFile[key] = out
 	a.persistLocked()
+	a.revision++
 	return true
 }
 
-func (a *App) listNodes() []map[string]any {
+func (a *App) listNodes(zh bool) []map[string]any {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	key := a.currentFile
@@ -306,8 +435,16 @@ func (a *App) listNodes() []map[string]any {
 	} else {
 		sort.SliceStable(list, func(i, j int) bool { return list[i].TimeSec < list[j].TimeSec })
 	}
+	delLabel := "Delete"
+	if zh {
+		delLabel = "删除"
+	}
 	nodes := make([]map[string]any, 0, len(list))
 	for _, bm := range list {
+		confirm := fmt.Sprintf("Delete %q?", bm.Label)
+		if zh {
+			confirm = fmt.Sprintf("确认删除「%s」？", bm.Label)
+		}
 		nodes = append(nodes, map[string]any{
 			"id":         bm.ID,
 			"title":      bm.Label,
@@ -316,9 +453,9 @@ func (a *App) listNodes() []map[string]any {
 			"expandable": false,
 			"actions": []map[string]any{{
 				"actionId":    "delete_bookmark",
-				"label":       "删除",
+				"label":       delLabel,
 				"variant":     "danger",
-				"confirmText": fmt.Sprintf("确认删除「%s」？", bm.Label),
+				"confirmText": confirm,
 			}},
 		})
 	}
@@ -359,6 +496,7 @@ func (a *App) runIPCWatcher(ctx context.Context) {
 	_ = a.ipc.ObserveProperty(ctx, 2, "media-title")
 	_ = a.ipc.ObserveProperty(ctx, 3, "time-pos")
 	_ = a.ipc.ObserveProperty(ctx, 4, "user-data/mpvhub-bookmarks-cmd")
+	_ = a.ipc.ObserveProperty(ctx, 5, "user-data/mpvhub-locale")
 	if p, err := a.ipc.GetPropertyString(ctx, "path"); err == nil && p != "" {
 		a.mu.Lock()
 		a.currentFile = p
@@ -367,6 +505,11 @@ func (a *App) runIPCWatcher(ctx context.Context) {
 	if t, err := a.ipc.GetPropertyString(ctx, "media-title"); err == nil && t != "" {
 		a.mu.Lock()
 		a.currentTitle = t
+		a.mu.Unlock()
+	}
+	if loc, err := a.ipc.GetPropertyString(ctx, "user-data/mpvhub-locale"); err == nil && loc != "" {
+		a.mu.Lock()
+		a.locale = loc
 		a.mu.Unlock()
 	}
 	for {
@@ -387,7 +530,10 @@ func (a *App) runIPCWatcher(ctx context.Context) {
 				var s string
 				if json.Unmarshal(ev.Data, &s) == nil && s != "" {
 					a.mu.Lock()
-					a.currentFile = s
+					if a.currentFile != s {
+						a.currentFile = s
+						a.revision++
+					}
 					a.mu.Unlock()
 				}
 			case "media-title":
@@ -404,6 +550,13 @@ func (a *App) runIPCWatcher(ctx context.Context) {
 					a.timePos = f
 					a.mu.Unlock()
 				}
+			case "user-data/mpvhub-locale":
+				var s string
+				if json.Unmarshal(ev.Data, &s) == nil {
+					a.mu.Lock()
+					a.locale = s
+					a.mu.Unlock()
+				}
 			case "user-data/mpvhub-bookmarks-cmd":
 				var raw string
 				if json.Unmarshal(ev.Data, &raw) == nil && raw != "" {
@@ -413,7 +566,7 @@ func (a *App) runIPCWatcher(ctx context.Context) {
 					if json.Unmarshal([]byte(raw), &cmd) == nil {
 						switch cmd.Cmd {
 						case "add":
-							_, _ = a.addCurrentBookmark(ctx)
+							_, _ = a.addCurrentBookmark(ctx, a.isZhOSD())
 						case "jump_prev":
 							_, _ = a.jumpPrevBookmark(ctx)
 						}
@@ -858,6 +1011,13 @@ func buildHTTPHandler(app *App, instID string, startedAt int64, rpcSecret string
 		}))
 		mux.HandleFunc("/ext/v1/companion/tune", authMethod(http.MethodPost, applyTune))
 		mux.HandleFunc("/ext/v1/companion/action", authMethod(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
+			zh := isZhLocale(r)
+			pick := func(z, e string) string {
+				if zh {
+					return z
+				}
+				return e
+			}
 			var req struct {
 				ActionID string  `json:"actionId"`
 				Value    float64 `json:"value"`
@@ -869,22 +1029,16 @@ func buildHTTPHandler(app *App, instID string, startedAt int64, rpcSecret string
 			}
 			switch req.ActionID {
 			case "add_bookmark":
-				_, msg := app.addCurrentBookmark(r.Context())
-				app.mu.Lock()
-				app.revision++
-				app.mu.Unlock()
+				_, msg := app.addCurrentBookmark(r.Context(), zh)
 				rev, st := app.extStateEnvelope()
 				writeJSON(w, 200, map[string]any{"ok": true, "message": msg, "refreshView": true, "revision": rev, "state": st})
 			case "delete_bookmark":
 				if strings.TrimSpace(req.ItemID) == "" || !app.deleteBookmark(strings.TrimSpace(req.ItemID)) {
-					writeJSON(w, 400, map[string]string{"code": "bookmark_not_found", "error": "bookmark not found"})
+					writeJSON(w, 400, map[string]string{"code": "bookmark_not_found", "error": pick("未找到该书签", "bookmark not found")})
 					return
 				}
-				app.mu.Lock()
-				app.revision++
-				app.mu.Unlock()
 				rev, st := app.extStateEnvelope()
-				writeJSON(w, 200, map[string]any{"ok": true, "message": "Bookmark deleted", "refreshView": true, "revision": rev, "state": st})
+				writeJSON(w, 200, map[string]any{"ok": true, "message": pick("已删除书签", "Bookmark deleted"), "refreshView": true, "revision": rev, "state": st})
 			case "lead_in_delta":
 				app.mu.Lock()
 				app.cfg.LeadInSec = math.Max(-5, math.Min(5, math.Round((app.cfg.LeadInSec+req.Value)*10)/10))
@@ -892,25 +1046,45 @@ func buildHTTPHandler(app *App, instID string, startedAt int64, rpcSecret string
 				app.revision++
 				app.mu.Unlock()
 				rev, st := app.extStateEnvelope()
-				writeJSON(w, 200, map[string]any{"ok": true, "message": fmt.Sprintf("Lead-in %.1fs", cur), "revision": rev, "state": st})
+				msg := fmt.Sprintf("Lead-in %.1fs", cur)
+				if zh {
+					msg = fmt.Sprintf("提前回退 %.1fs", cur)
+				}
+				writeJSON(w, 200, map[string]any{"ok": true, "message": msg, "revision": rev, "state": st})
 			case "toggle_ab_loop":
-				_, _ = app.ipc.Command(r.Context(), []any{"ab-loop"})
+				if app.ipc != nil {
+					_, _ = app.ipc.Command(r.Context(), []any{"ab-loop"})
+				}
 				stLabel := app.refreshABState(r.Context())
 				app.mu.Lock()
 				app.revision++
 				app.mu.Unlock()
 				rev, st := app.extStateEnvelope()
-				writeJSON(w, 200, map[string]any{"ok": true, "message": "A-B loop: " + stLabel, "revision": rev, "state": st})
+				msg := "A-B loop: " + stLabel
+				if zh {
+					zhSt := stLabel
+					switch stLabel {
+					case "off":
+						zhSt = "已关闭"
+					case "a-set":
+						zhSt = "已设 A 点"
+					case "active":
+						zhSt = "循环中"
+					}
+					msg = "A-B 循环：" + zhSt
+				}
+				writeJSON(w, 200, map[string]any{"ok": true, "message": msg, "revision": rev, "state": st})
 			default:
 				writeJSON(w, 400, map[string]string{"code": "unknown_action", "error": "unknown_action"})
 			}
 		}))
 		mux.HandleFunc("/ext/v1/companion/browse", authMethod(http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
-			nodes := app.listNodes()
+			zh := isZhLocale(r)
+			nodes := app.listNodes(zh)
 			if len(nodes) == 0 {
 				msg := "No bookmarks yet for this video"
 				actLabel := "Add Bookmark Here"
-				if isZhLocale(r) {
+				if zh {
 					msg = "当前视频暂无时间书签"
 					actLabel = "标记当前时间点"
 				}
@@ -933,7 +1107,7 @@ func buildHTTPHandler(app *App, instID string, startedAt int64, rpcSecret string
 				writeJSON(w, 400, map[string]string{"code": "invalid_json", "error": "invalid_json"})
 				return
 			}
-			msg, jerr := app.jumpBookmark(r.Context(), req.ID)
+			msg, jerr := app.jumpBookmark(r.Context(), req.ID, isZhLocale(r))
 			if jerr != nil {
 				writeJSON(w, 400, map[string]string{"code": "jump_failed", "error": jerr.Error()})
 				return
@@ -1083,9 +1257,13 @@ func main() {
 		return
 	}
 
-	if *socketPath == "" {
+	sockPath := strings.TrimSpace(*socketPath)
+	if sockPath == "" {
 		fmt.Fprintln(os.Stderr, "mpvhub-bookmarks: --socket is required")
 		os.Exit(2)
+	}
+	if runtime.GOOS == "windows" {
+		sockPath = mpvipc.NormalizeWindowsPipeName(sockPath)
 	}
 	rtDir := *runtimeDir
 	if rtDir == "" {
@@ -1104,7 +1282,7 @@ func main() {
 	backoff := 100 * time.Millisecond
 	for {
 		cctx, ccancel := context.WithTimeout(ctx, 1200*time.Millisecond)
-		ipc, err = mpvipc.Connect(cctx, *socketPath)
+		ipc, err = mpvipc.Connect(cctx, sockPath)
 		ccancel()
 		if err == nil || time.Now().After(ipcDeadline) || ctx.Err() != nil {
 			break
@@ -1153,6 +1331,7 @@ func main() {
 		if err := os.Chmod(rpcAddr, 0o600); err != nil {
 			fmt.Fprintf(os.Stderr, "mpvhub-bookmarks: chmod rpc socket failed: %v\n", err)
 			_ = ln.Close()
+			_ = os.Remove(rpcAddr)
 			os.Exit(1)
 		}
 	}
@@ -1161,13 +1340,23 @@ func main() {
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
 
+	cleanupRPC := func() {
+		sctx, scancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		_ = srv.Shutdown(sctx)
+		scancel()
+		_ = ln.Close()
+		if rpcNet == "unix" && rpcAddr != "" {
+			_ = os.Remove(rpcAddr)
+		}
+	}
+
 	// Write transport-only registration ONCE on startup; unregister ONCE on exit.
 	if _, err := runtimehub.Register(rtDir, runtimehub.InstanceRecord{
 		InstanceID:   instID,
 		Role:         "extension",
 		PID:          os.Getpid(),
 		MpvPID:       *parentPID,
-		MpvSocket:    *socketPath,
+		MpvSocket:    sockPath,
 		MpvConfigDir: *mpvConfigDir,
 		RPCNetwork:   rpcNet,
 		RPCAddr:      rpcAddr,
@@ -1175,14 +1364,12 @@ func main() {
 		StartedAt:    startedAt,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "mpvhub-bookmarks: register failed: %v\n", err)
+		cleanupRPC()
 		os.Exit(1)
 	}
 	defer func() {
 		runtimehub.Unregister(rtDir, instID, rpcNet, rpcAddr)
-		_ = ln.Close()
-		sctx, scancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		defer scancel()
-		_ = srv.Shutdown(sctx)
+		cleanupRPC()
 	}()
 
 	<-ctx.Done()

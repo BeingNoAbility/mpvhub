@@ -223,7 +223,7 @@ func TestPhase1SubAssOverrideProtectionAndOpaqueStreamMediaTitle(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	sockPath := filepath.Join(sockDir, "m.sock")
+	sockPath := mockMpvSocketAddr(t, sockDir, "m.sock")
 	mpvMock := newMockMpvServer(t, sockPath, streamURL)
 	mpvMock.mu.Lock()
 	mpvMock.props["media-title"] = "葬送的芙莉莲 S01E05"
@@ -367,7 +367,7 @@ func TestPhase1CommentsSortFullThreadDetailPaginationAutoPauseAndRichBBCode(t *t
 	}))
 	defer srv.Close()
 
-	sockPath := filepath.Join(sockDir, "c.sock")
+	sockPath := mockMpvSocketAddr(t, sockDir, "c.sock")
 	mpvMock := newMockMpvServer(t, sockPath, videoPath)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

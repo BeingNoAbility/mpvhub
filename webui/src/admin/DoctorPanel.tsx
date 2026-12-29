@@ -70,21 +70,28 @@ export default function DoctorPanel({
   const [report, setReport] = useState<DoctorReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [showIgnored, setShowIgnored] = useState(false);
-  const [err, setErr] = useState('');
+  const [loadErr, setLoadErr] = useState('');
+  const [actionErr, setActionErr] = useState<{ text: string; retry?: () => void } | null>(null);
 
   const reqSeqRef = useRef(0);
 
   const refresh = async () => {
     const seq = ++reqSeqRef.current;
-    setLoading(true);
-    setErr('');
+    if (!report) setLoading(true);
+    setLoadErr('');
+    setActionErr(null);
     try {
       const data = await adminGet<DoctorReport>('/api/admin/doctor');
       if (seq !== reqSeqRef.current) return;
       setReport(data);
     } catch (e) {
       if (seq !== reqSeqRef.current) return;
-      setErr((e as Error).message);
+      const msg = (e as Error).message;
+      if (report) {
+        setActionErr({ text: msg, retry: () => void refresh() });
+      } else {
+        setLoadErr(msg);
+      }
     } finally {
       if (seq === reqSeqRef.current) setLoading(false);
     }
@@ -95,19 +102,31 @@ export default function DoctorPanel({
   }, [locale]);
 
   const toggleIgnore = async (id: string, ignored: boolean) => {
+    setActionErr(null);
     try {
       const next = await adminPost<DoctorReport>('/api/admin/doctor/ignore', { id, ignored });
       setReport(next);
     } catch (e) {
-      setErr((e as Error).message);
+      setActionErr({
+        text: (e as Error).message,
+        retry: () => void toggleIgnore(id, ignored),
+      });
     }
   };
 
-  if (loading) return <div class="card muted">{t('doctor.loading')}</div>;
-  if (err) return <div class="card banner err">{err}</div>;
+  if (loading && !report) return <div class="card muted">{t('doctor.loading')}</div>;
+  if (!report && loadErr) {
+    return (
+      <div class="card banner err row between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+        <span>{loadErr}</span>
+        <button type="button" onClick={() => void refresh()}>{t('common.retry')}</button>
+      </div>
+    );
+  }
   if (!report) return null;
 
-  const visible = (report.findings || []).filter((f) => (isPro && showIgnored) || !f.ignored);
+  const isZh = locale.startsWith('zh');
+  const visible = (report.findings || []).filter((f) => showIgnored || !f.ignored);
   const ignoredCount = (report.findings || []).filter((f) => f.ignored).length;
   const fixableFindings = visible.filter((f) => !f.ignored && f.fixOptions && Object.keys(f.fixOptions).length > 0);
   const mergedFixOptions: Record<string, string> = {};
@@ -137,6 +156,18 @@ export default function DoctorPanel({
         </div>
       </div>
 
+      {actionErr && (
+        <div class="banner err row between small" style={{ flexWrap: 'wrap', gap: '8px' }}>
+          <span>{actionErr.text}</span>
+          <div class="row" style={{ gap: '6px' }}>
+            {actionErr.retry && (
+              <button type="button" onClick={actionErr.retry}>{t('common.retry')}</button>
+            )}
+            <button type="button" class="ghost small" onClick={() => setActionErr(null)}>{t('common.close')}</button>
+          </div>
+        </div>
+      )}
+
       {isPro && report.installedScripts && report.installedScripts.length > 0 && (
         <div class="card row small">
           <span class="muted">{t('doctor.detectedScripts')}</span>
@@ -153,7 +184,7 @@ export default function DoctorPanel({
             : t('doctor.simpleSummaryCount', { count: visible.length })}
         </span>
         <div class="row" style={{ gap: '8px' }}>
-          {isPro && ignoredCount > 0 && (
+          {ignoredCount > 0 && (
             <label class="row">
               <input type="checkbox" checked={showIgnored} onChange={(e) => setShowIgnored((e.target as HTMLInputElement).checked)} />
               <span>{t('doctor.showIgnored', { count: ignoredCount })}</span>
@@ -183,10 +214,10 @@ export default function DoctorPanel({
           const useFriendlyRule = !isPro && SIMPLE_RULE_CODES.has(code);
           const title = useFriendlyRule
             ? t(`doctor.rule.${code}.title` as MessageKey)
-            : (locale === 'en' ? (f.titleEn || f.title) : f.title);
+            : (isZh ? f.title : (f.titleEn || f.title));
           const detail = useFriendlyRule
             ? t(`doctor.rule.${code}.detail` as MessageKey)
-            : (locale === 'en' ? (f.detailEn || f.detail) : f.detail);
+            : (isZh ? f.detail : (f.detailEn || f.detail));
           const hasFix = Boolean(
             (f.fixOptions && Object.keys(f.fixOptions).length > 0) || f.fixSummary || f.fixSummaryEn,
           );
@@ -194,7 +225,8 @@ export default function DoctorPanel({
             ? undefined
             : (!isPro && SIMPLE_RULE_FIX_CODES.has(code))
               ? t(`doctor.rule.${code}.fix` as MessageKey)
-              : (locale === 'en' ? (f.fixSummaryEn || f.fixSummary) : f.fixSummary);
+              : (isZh ? f.fixSummary : (f.fixSummaryEn || f.fixSummary));
+          const showSource = Boolean(f.source && (isPro || code === 'dryrun-issue'));
           return (
             <div key={f.id} class="card stack" style={{ gap: '8px', opacity: f.ignored ? 0.65 : 1 }}>
               <div class="row between">
@@ -203,7 +235,7 @@ export default function DoctorPanel({
                     {f.severity === 'error' ? t('doctor.sevError') : f.severity === 'warning' ? t('doctor.sevWarning') : t('doctor.sevInfo')}
                   </span>
                   <strong>{title}</strong>
-                  {isPro && f.source && <span class="badge">{f.source}</span>}
+                  {showSource && <span class="badge">{f.source}</span>}
                 </div>
                 <div class="row">
                   {f.fixOptions && Object.keys(f.fixOptions).length > 0 && (

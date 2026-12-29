@@ -1,21 +1,99 @@
 package runtimehub_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
 )
+
+func startMockMpvSocket(t *testing.T, rtDir string) (sockPath string, shorthand string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		pipeName := fmt.Sprintf("mpvhub-rt-test-%d-%s", os.Getpid(), runtimehub.NewID(4))
+		psScript := fmt.Sprintf(`
+$ErrorActionPreference = 'SilentlyContinue'
+$p = New-Object System.IO.Pipes.NamedPipeServerStream('%s', [System.IO.Pipes.PipeDirection]::InOut, 4, [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::Asynchronous)
+[Console]::Out.WriteLine('READY')
+[Console]::Out.Flush()
+try { $p.WaitForConnection() } catch {}
+Start-Sleep -Seconds 30
+$p.Dispose()
+`, pipeName)
+		cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", psScript)
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatalf("pipe server stdout: %v", err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start Windows NamedPipeServerStream: %v", err)
+		}
+		t.Cleanup(func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			_ = cmd.Wait()
+		})
+		readyCh := make(chan error, 1)
+		go func() {
+			sc := bufio.NewScanner(stdout)
+			if sc.Scan() && strings.TrimSpace(sc.Text()) == "READY" {
+				readyCh <- nil
+				return
+			}
+			readyCh <- io.ErrUnexpectedEOF
+		}()
+		select {
+		case err := <-readyCh:
+			if err != nil {
+				t.Fatalf("Windows NamedPipeServerStream failed to start: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for Windows NamedPipeServerStream")
+		}
+		return `\\.\pipe\` + pipeName, pipeName
+	}
+
+	sockPath = filepath.Join(rtDir, "m-test.sock")
+	if len(sockPath) > 90 {
+		shortDir, err := os.MkdirTemp(os.TempDir(), "mh-rt-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(shortDir) })
+		sockPath = filepath.Join(shortDir, "m.sock")
+	}
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix sock: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	return sockPath, sockPath
+}
 
 func startMockExtV1Server(t *testing.T, instanceID, secret string, started int64, exts []runtimehub.ExtensionDecl, hits *atomic.Int32) *httptest.Server {
 	t.Helper()
@@ -45,21 +123,7 @@ func TestListWindowsAggregatesMultipleConcurrentExtensionsOnSingleMpvWindow(t *t
 	rtDir := t.TempDir()
 	_ = os.Chmod(rtDir, 0o700)
 	pid := os.Getpid()
-	sockPath := filepath.Join(rtDir, "m-test.sock")
-	ln, err := net.Listen("unix", sockPath)
-	if err != nil {
-		t.Fatalf("listen unix sock: %v", err)
-	}
-	defer ln.Close()
-	go func() {
-		for {
-			c, aerr := ln.Accept()
-			if aerr != nil {
-				return
-			}
-			_ = c.Close()
-		}
-	}()
+	sockPath, _ := startMockMpvSocket(t, rtDir)
 
 	started := time.Now().UnixMilli()
 	sec1 := runtimehub.NewID(32)
@@ -377,4 +441,193 @@ func TestListWindowsNeverDeletesAliveExtensionOnContextCancelOrTransientHealthFa
 	if err != nil || len(live2) != 1 || len(live2[0].Extensions) != 1 || live2[0].Extensions[0].ServiceID != "alive-ext" {
 		t.Fatalf("alive extension failed to recover on subsequent ListWindows: %+v err=%v", live2, err)
 	}
+}
+
+func TestWindowsShorthandPipeNormalizationInRegisterAndProbe(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows named pipe normalization test")
+	}
+	rtDir := t.TempDir()
+	fullPipe, shortPipe := startMockMpvSocket(t, rtDir)
+
+	if !runtimehub.ProbeMpvSocket(shortPipe) {
+		t.Fatalf("ProbeMpvSocket must normalize shorthand %q -> %q and return true", shortPipe, fullPipe)
+	}
+	if !runtimehub.ProbeMpvSocket("/" + shortPipe) {
+		t.Fatalf("ProbeMpvSocket must normalize leading-slash shorthand %q and return true", "/"+shortPipe)
+	}
+
+	regPath, err := runtimehub.Register(rtDir, runtimehub.InstanceRecord{
+		InstanceID: "mpv-short",
+		Role:       "mpv",
+		PID:        os.Getpid(),
+		MpvPID:     os.Getpid(),
+		MpvSocket:  shortPipe,
+		MediaTitle: "Short Pipe Window",
+		StartedAt:  time.Now().UnixMilli(),
+	})
+	if err != nil {
+		t.Fatalf("Register shorthand pipe failed: %v", err)
+	}
+	raw, err := os.ReadFile(regPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted runtimehub.InstanceRecord
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.MpvSocket != fullPipe {
+		t.Fatalf("Register did not normalize shorthand MpvSocket: got %q want %q", persisted.MpvSocket, fullPipe)
+	}
+
+	wins, err := runtimehub.ListWindows(context.Background(), rtDir)
+	if err != nil || len(wins) != 1 || wins[0].MpvSocket != fullPipe {
+		t.Fatalf("expected live window with normalized MpvSocket=%q, got wins=%+v err=%v", fullPipe, wins, err)
+	}
+}
+
+func TestRuntimeIndexConcurrentRefreshAndStaleScanNeverOverwritesFresher(t *testing.T) {
+	rtDir := t.TempDir()
+	_ = os.Chmod(rtDir, 0o700)
+	pid := os.Getpid()
+	sec := runtimehub.NewID(32)
+	startedV1 := time.Now().UnixMilli()
+	startedV2 := startedV1 + 5000
+
+	slowEntered := make(chan struct{})
+	releaseSlow := make(chan struct{})
+	var reqCount atomic.Int32
+	var curStarted atomic.Int64
+	curStarted.Store(startedV1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := reqCount.Add(1)
+		if n == 1 {
+			close(slowEntered)
+			<-releaseSlow
+			_ = json.NewEncoder(w).Encode(runtimehub.HealthResponse{
+				OK:              true,
+				ProtocolVersion: runtimehub.ProtocolVersionV1,
+				InstanceID:      "ext-gen",
+				StartedAt:       startedV1,
+				Extensions: []runtimehub.ExtensionDecl{{
+					ProtocolVersion: runtimehub.ProtocolVersionV1,
+					PluginID:        "dev/gen-test",
+					DisplayName:     "Stale-V1",
+				}},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(runtimehub.HealthResponse{
+			OK:              true,
+			ProtocolVersion: runtimehub.ProtocolVersionV1,
+			InstanceID:      "ext-gen",
+			StartedAt:       curStarted.Load(),
+			Extensions: []runtimehub.ExtensionDecl{{
+				ProtocolVersion: runtimehub.ProtocolVersionV1,
+				PluginID:        "dev/gen-test",
+				DisplayName:     "Fresh-V2",
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	if _, err := runtimehub.Register(rtDir, runtimehub.InstanceRecord{
+		InstanceID: "ext-gen",
+		Role:       "extension",
+		PID:        pid,
+		MpvPID:     pid,
+		RPCNetwork: "tcp",
+		RPCAddr:    addr,
+		RPCSecret:  sec,
+		StartedAt:  startedV1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	idx := runtimehub.NewRuntimeIndex(rtDir)
+	defer idx.Close()
+
+	// Start slow scan #1 (sees V1)
+	slowDone := make(chan error, 1)
+	go func() {
+		_, err := idx.Refresh(context.Background())
+		slowDone <- err
+	}()
+	select {
+	case <-slowEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("slow scan never reached health endpoint")
+	}
+
+	// Update on-disk registration to V2 and evict -> fast scan #2 commits Fresh-V2!
+	curStarted.Store(startedV2)
+	if _, err := runtimehub.Register(rtDir, runtimehub.InstanceRecord{
+		InstanceID: "ext-gen",
+		Role:       "extension",
+		PID:        pid,
+		MpvPID:     pid,
+		RPCNetwork: "tcp",
+		RPCAddr:    addr,
+		RPCSecret:  sec,
+		StartedAt:  startedV2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	idx.EvictInstance("ext-gen")
+
+	winsFresh, err := idx.Refresh(context.Background())
+	if err != nil || len(winsFresh) != 1 || winsFresh[0].Extensions[0].Decl.DisplayName != "Fresh-V2" {
+		t.Fatalf("expected Fresh-V2 from fast scan, got wins=%+v err=%v", winsFresh, err)
+	}
+
+	// Release slow scan #1 and verify it does NOT overwrite Fresh-V2 with Stale-V1!
+	close(releaseSlow)
+	select {
+	case err := <-slowDone:
+		if err != nil {
+			t.Fatalf("slow scan returned error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("slow scan did not finish")
+	}
+
+	winsAfter, err := idx.ListWindows(context.Background())
+	if err != nil || len(winsAfter) != 1 || winsAfter[0].Extensions[0].Decl.DisplayName != "Fresh-V2" {
+		t.Fatalf("slow earlier scan overwrote fresher snapshot! got %+v err=%v", winsAfter, err)
+	}
+
+	// Stress concurrent Refresh + ListWindows + ClientFor + EvictInstance (must pass -race cleanly).
+	recV2 := runtimehub.InstanceRecord{
+		InstanceID: "ext-gen",
+		Role:       "extension",
+		PID:        pid,
+		MpvPID:     pid,
+		RPCNetwork: "tcp",
+		RPCAddr:    addr,
+		RPCSecret:  sec,
+		StartedAt:  startedV2,
+	}
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 15; i++ {
+				switch (id + i) % 4 {
+				case 0:
+					_, _ = idx.ListWindows(context.Background())
+				case 1:
+					_, _ = idx.Refresh(context.Background())
+				case 2:
+					_ = idx.ClientFor(recV2)
+				case 3:
+					idx.EvictInstance("ext-gen")
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
 }

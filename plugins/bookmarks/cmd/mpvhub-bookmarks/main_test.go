@@ -4,15 +4,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvipc"
 	"github.com/BeingNoAbility/mpvhub/pkg/runtimehub"
 )
 
@@ -312,7 +318,11 @@ func TestAdminOnlyLifecycleAuthSchemaValidateReloadAndStdinEOF(t *testing.T) {
 }
 
 func TestAdminOnlySubprocessFlagAndEnvMode(t *testing.T) {
-	binPath := filepath.Join(t.TempDir(), "mpvhub-bookmarks-test")
+	binName := "mpvhub-bookmarks-test"
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	binPath := filepath.Join(t.TempDir(), binName)
 	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build failed: %v\n%s", err, string(out))
@@ -402,4 +412,339 @@ func TestAdminOnlySubprocessFlagAndEnvMode(t *testing.T) {
 func mustMarshal(v any) []byte {
 	b, _ := json.Marshal(v)
 	return b
+}
+
+type mockIPC struct {
+	mu          sync.Mutex
+	timePos     float64
+	path        string
+	title       string
+	locale      string
+	abLoopA     float64
+	abLoopB     float64
+	abStateIdx  int
+	osdMessages []string
+	seeks       []float64
+	onCommand   func(cmd []any)
+	events      chan mpvipc.Event
+	done        chan struct{}
+}
+
+func newMockIPC() *mockIPC {
+	return &mockIPC{
+		abLoopA: math.NaN(),
+		abLoopB: math.NaN(),
+		events:  make(chan mpvipc.Event, 16),
+		done:    make(chan struct{}),
+	}
+}
+
+func (m *mockIPC) Command(_ context.Context, cmd any) (mpvipc.Response, error) {
+	arr, _ := cmd.([]any)
+	if m.onCommand != nil {
+		m.onCommand(arr)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(arr) > 0 {
+		switch arr[0] {
+		case "show-text":
+			if len(arr) >= 2 {
+				m.osdMessages = append(m.osdMessages, fmt.Sprint(arr[1]))
+			}
+		case "seek":
+			if len(arr) >= 2 {
+				if f, ok := arr[1].(float64); ok {
+					m.timePos = f
+					m.seeks = append(m.seeks, f)
+				}
+			}
+		case "ab-loop":
+			m.abStateIdx = (m.abStateIdx + 1) % 3
+			switch m.abStateIdx {
+			case 0:
+				m.abLoopA, m.abLoopB = math.NaN(), math.NaN()
+			case 1:
+				m.abLoopA, m.abLoopB = m.timePos, math.NaN()
+			case 2:
+				m.abLoopB = m.timePos + 5
+			}
+		}
+	}
+	return mpvipc.Response{Error: "success"}, nil
+}
+
+func (m *mockIPC) GetPropertyFloat(_ context.Context, name string) (float64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch name {
+	case "time-pos":
+		return m.timePos, nil
+	case "ab-loop-a":
+		if math.IsNaN(m.abLoopA) {
+			return 0, fmt.Errorf("property unavailable")
+		}
+		return m.abLoopA, nil
+	case "ab-loop-b":
+		if math.IsNaN(m.abLoopB) {
+			return 0, fmt.Errorf("property unavailable")
+		}
+		return m.abLoopB, nil
+	default:
+		return 0, fmt.Errorf("unknown prop %s", name)
+	}
+}
+
+func (m *mockIPC) GetPropertyString(_ context.Context, name string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch name {
+	case "path":
+		return m.path, nil
+	case "media-title":
+		return m.title, nil
+	case "user-data/mpvhub-locale":
+		return m.locale, nil
+	default:
+		return "", fmt.Errorf("unknown prop %s", name)
+	}
+}
+
+func (m *mockIPC) SetProperty(_ context.Context, _ string, _ any) error { return nil }
+func (m *mockIPC) ObserveProperty(_ context.Context, _ int64, _ string) error {
+	return nil
+}
+func (m *mockIPC) Events() <-chan mpvipc.Event { return m.events }
+func (m *mockIPC) Done() <-chan struct{}       { return m.done }
+
+func TestFormatStampRounding(t *testing.T) {
+	cases := []struct {
+		in   float64
+		want string
+	}{
+		{0, "00:00.0"},
+		{-3.5, "00:00.0"},
+		{math.NaN(), "00:00.0"},
+		{math.Inf(1), "00:00.0"},
+		{5.4, "00:05.4"},
+		{59.94, "00:59.9"},
+		{59.95, "01:00.0"},
+		{59.96, "01:00.0"},
+		{119.99, "02:00.0"},
+		{3661.26, "61:01.3"},
+	}
+	for _, tc := range cases {
+		got := formatStamp(tc.in)
+		if got != tc.want {
+			t.Errorf("formatStamp(%v) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestJumpPrevBookmarkNegativeLeadInAndEmptyOSD(t *testing.T) {
+	ipc := newMockIPC()
+	ipc.path = "/videos/movie.mkv"
+	ipc.title = "Movie"
+	ipc.timePos = 35.0
+	ipc.locale = "en"
+
+	app := newApp(ipc, filepath.Join(t.TempDir(), "cfg.json"), t.TempDir(), false)
+	app.currentFile = ipc.path
+	app.locale = "en"
+	app.cfg.LeadInSec = -2.0 // jump lands at bm.TimeSec + 2.0
+
+	// Empty bookmark list must show localized OSD
+	if _, err := app.jumpPrevBookmark(context.Background()); err == nil {
+		t.Fatal("expected error when bookmark list is empty")
+	}
+	if len(ipc.osdMessages) != 1 || !strings.Contains(ipc.osdMessages[0], "No bookmarks") {
+		t.Fatalf("expected English empty OSD, got %v", ipc.osdMessages)
+	}
+	app.locale = "zh-CN"
+	if _, err := app.jumpPrevBookmark(context.Background()); err == nil {
+		t.Fatal("expected error when bookmark list is empty in zh-CN")
+	}
+	if len(ipc.osdMessages) != 2 || !strings.Contains(ipc.osdMessages[1], "暂无书签") {
+		t.Fatalf("expected Chinese empty OSD, got %v", ipc.osdMessages)
+	}
+
+	// Add 3 bookmarks at 10s, 20s, 30s with leadInSec = -2.0.
+	// Repeated jumpPrevBookmark must walk 30 -> 20 -> 10 -> wrap to 30, never looping on 30.
+	app.byFile[ipc.path] = []Bookmark{
+		{ID: "b1", TimeSec: 10.0, Label: "B1"},
+		{ID: "b2", TimeSec: 20.0, Label: "B2"},
+		{ID: "b3", TimeSec: 30.0, Label: "B3"},
+	}
+
+	wantTargets := []float64{32.0, 22.0, 12.0, 32.0}
+	for i, want := range wantTargets {
+		if _, err := app.jumpPrevBookmark(context.Background()); err != nil {
+			t.Fatalf("jump #%d failed: %v", i, err)
+		}
+		if got := ipc.timePos; math.Abs(got-want) > 0.001 {
+			t.Fatalf("jump #%d landed at %.2f, want %.2f (seeks=%v)", i, got, want, ipc.seeks)
+		}
+	}
+}
+
+func TestAddCurrentBookmarkReleasesLockBeforeIPCAndBumpsRevision(t *testing.T) {
+	ipc := newMockIPC()
+	ipc.path = "/videos/demo.mkv"
+	ipc.title = "Demo"
+	ipc.timePos = 59.96
+	ipc.locale = "en"
+
+	app := newApp(ipc, filepath.Join(t.TempDir(), "cfg.json"), t.TempDir(), false)
+	lockVerified := false
+	ipc.onCommand = func(cmd []any) {
+		if len(cmd) > 0 && cmd[0] == "show-text" {
+			// Must NOT deadlock: app.mu must already be released before IPC show-text.
+			app.mu.Lock()
+			lockVerified = true
+			app.mu.Unlock()
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	watcherDone := make(chan struct{})
+	go func() {
+		defer close(watcherDone)
+		app.runIPCWatcher(ctx)
+	}()
+
+	revBefore, _ := app.extStateEnvelope()
+	// Trigger hotkey add via observed user-data property
+	ipc.events <- mpvipc.Event{
+		Event: "property-change",
+		Name:  "user-data/mpvhub-locale",
+		Data:  json.RawMessage(`"en"`),
+	}
+	ipc.events <- mpvipc.Event{
+		Event: "property-change",
+		Name:  "user-data/mpvhub-bookmarks-cmd",
+		Data:  json.RawMessage(`"{\"seq\":1,\"cmd\":\"add\"}"`),
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		rev, st := app.extStateEnvelope()
+		if st["bookmarkCount"].(int) == 1 && rev > revBefore {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	revAfterAdd, stAfterAdd := app.extStateEnvelope()
+	if stAfterAdd["bookmarkCount"].(int) != 1 {
+		t.Fatalf("expected bookmarkCount=1 after hotkey add, got %v", stAfterAdd["bookmarkCount"])
+	}
+	if revAfterAdd <= revBefore {
+		t.Fatalf("expected revision to increment on hotkey add: before=%d after=%d", revBefore, revAfterAdd)
+	}
+	if !lockVerified {
+		t.Fatal("expected show-text IPC callback to run with app.mu unlocked")
+	}
+
+	// Verify English OSD + 01:00.0 stamp (not 00:60.0)
+	ipc.mu.Lock()
+	osds := append([]string(nil), ipc.osdMessages...)
+	ipc.mu.Unlock()
+	if len(osds) == 0 || !strings.Contains(osds[0], "Added bookmark 01:00.0") {
+		t.Fatalf("expected English OSD with 01:00.0, got %v", osds)
+	}
+
+	// Delete bookmark must also increment revision
+	app.mu.Lock()
+	bmID := app.byFile[ipc.path][0].ID
+	app.mu.Unlock()
+	if !app.deleteBookmark(bmID) {
+		t.Fatal("deleteBookmark returned false")
+	}
+	revAfterDel, stAfterDel := app.extStateEnvelope()
+	if revAfterDel <= revAfterAdd || stAfterDel["bookmarkCount"].(int) != 0 {
+		t.Fatalf("expected revision++ and count=0 after delete: rev=%d->%d count=%v", revAfterAdd, revAfterDel, stAfterDel["bookmarkCount"])
+	}
+
+	cancel()
+	<-watcherDone
+}
+
+func TestCompanionLocaleAndListNodes(t *testing.T) {
+	ipc := newMockIPC()
+	ipc.path = "/videos/ep1.mkv"
+	ipc.title = "Episode 1"
+	ipc.timePos = 12.0
+	ipc.locale = "en"
+
+	app := newApp(ipc, filepath.Join(t.TempDir(), "cfg.json"), t.TempDir(), false)
+	app.currentFile = ipc.path
+	app.currentTitle = ipc.title
+	app.locale = "en"
+
+	secret := runtimehub.NewID(32)
+	srv := httptest.NewServer(buildHTTPHandler(app, "inst-loc", time.Now().UnixMilli(), secret, false))
+	defer srv.Close()
+	client := srv.Client()
+
+	// Add bookmark under en locale
+	resp, body := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/action", secret, "en", map[string]any{
+		"actionId": "add_bookmark",
+	})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body["message"].(string), "Added bookmark") {
+		t.Fatalf("expected English add_bookmark message, got %d %+v", resp.StatusCode, body)
+	}
+
+	// Browse under en locale -> Delete action label & confirmText in English
+	bRespEn, bEn := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/browse", secret, "en", nil)
+	if bRespEn.StatusCode != http.StatusOK {
+		t.Fatalf("browse en failed: %d", bRespEn.StatusCode)
+	}
+	itemsEn := bEn["items"].([]any)
+	actEn := itemsEn[0].(map[string]any)["actions"].([]any)[0].(map[string]any)
+	if actEn["label"] != "Delete" || !strings.HasPrefix(actEn["confirmText"].(string), "Delete ") {
+		t.Fatalf("expected English delete action in listNodes, got %+v", actEn)
+	}
+
+	// Browse under zh-CN locale -> 删除 action label & confirmText in Chinese
+	bRespZh, bZh := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/browse", secret, "zh-CN", nil)
+	if bRespZh.StatusCode != http.StatusOK {
+		t.Fatalf("browse zh-CN failed: %d", bRespZh.StatusCode)
+	}
+	itemsZh := bZh["items"].([]any)
+	actZh := itemsZh[0].(map[string]any)["actions"].([]any)[0].(map[string]any)
+	if actZh["label"] != "删除" || !strings.Contains(actZh["confirmText"].(string), "确认删除") {
+		t.Fatalf("expected Chinese delete action in listNodes, got %+v", actZh)
+	}
+
+	bmID := itemsEn[0].(map[string]any)["id"].(string)
+
+	// Select (jump) under en vs zh-CN
+	sRespEn, sEn := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/select", secret, "en", map[string]any{"id": bmID})
+	if sRespEn.StatusCode != http.StatusOK || !strings.Contains(sEn["message"].(string), "Jumped to") {
+		t.Fatalf("expected English select message, got %d %+v", sRespEn.StatusCode, sEn)
+	}
+	sRespZh, sZh := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/select", secret, "zh-CN", map[string]any{"id": bmID})
+	if sRespZh.StatusCode != http.StatusOK || !strings.Contains(sZh["message"].(string), "已跳转至") {
+		t.Fatalf("expected Chinese select message, got %d %+v", sRespZh.StatusCode, sZh)
+	}
+
+	// lead_in_delta & toggle_ab_loop & delete_bookmark under zh-CN
+	lRespZh, lZh := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/action", secret, "zh-CN", map[string]any{
+		"actionId": "lead_in_delta", "value": 0.5,
+	})
+	if lRespZh.StatusCode != http.StatusOK || !strings.Contains(lZh["message"].(string), "提前回退") {
+		t.Fatalf("expected Chinese lead_in_delta message, got %d %+v", lRespZh.StatusCode, lZh)
+	}
+	abRespZh, abZh := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/action", secret, "zh-CN", map[string]any{
+		"actionId": "toggle_ab_loop",
+	})
+	if abRespZh.StatusCode != http.StatusOK || !strings.Contains(abZh["message"].(string), "A-B 循环") {
+		t.Fatalf("expected Chinese toggle_ab_loop message, got %d %+v", abRespZh.StatusCode, abZh)
+	}
+	dRespZh, dZh := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/action", secret, "zh-CN", map[string]any{
+		"actionId": "delete_bookmark", "itemId": bmID,
+	})
+	if dRespZh.StatusCode != http.StatusOK || dZh["message"] != "已删除书签" {
+		t.Fatalf("expected Chinese delete_bookmark message, got %d %+v", dRespZh.StatusCode, dZh)
+	}
 }

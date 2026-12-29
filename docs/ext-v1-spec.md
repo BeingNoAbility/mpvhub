@@ -200,7 +200,7 @@ mpvhub ext-serve \
 ### 6.3 `POST /ext/v1/admin/validate`、`reload` 与 `action`
 - **`validate`（零写盘委托渲染 + `secret` 写只三态）**：Studio 锁外读取磁盘原文 `currentDiskText` 随 `{ values, currentDiskText, clearSecrets? }` 发往插件；插件以 `currentDiskText` 为基线保留全部未暴露高级字段与注释，对 `secret` 执行三态（`clearSecrets` 清空 / 非空覆写 / 空串保留原盘值，严禁落盘环境变量密钥），返回 `{ valid: true, renderedText, hasSecrets }`。
 - **`0600` 永不降权兜底**：只要命中 `configMode == "0600"`、`hasSecrets`、`clearSecrets` 非空、Schema 含 `secret` 字段、原磁盘文件已是 `0600` 或敏感键名之一，Studio 强制以 `0600` 原子落盘且 CAS 409 自动脱敏。
-- **`reload` 全量广播**：落盘后 Studio 向所有规范路径（`EvalSymlinks`）匹配同一配置文件的活跃扩展（不限 `pluginId`）广播 `{ "configPath": "..." }`。
+- **`reload` 全量广播**：落盘后 Studio 向所有规范路径（`EvalSymlinks`）匹配同一配置文件的活跃扩展（不限 `pluginId`）广播 `{ "configPath": "..." }`。扩展返回 `{ "ok": true }`，并可附带可选字段 `"message"`（字符串）、`"revision"`（`>= 0` 的单调整数）与 `"state"`（对象）；**强制安全铁律：可选的 `"state"` 对象严禁包含任何明文密钥或敏感凭据（零密钥原则，且 Studio 代理层绝不向浏览器透传 `/admin/reload` 响应体）**。
 
 ---
 

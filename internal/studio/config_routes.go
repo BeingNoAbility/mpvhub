@@ -509,8 +509,8 @@ func (s *Server) handlePreviewSandbox(w http.ResponseWriter, r *http.Request) {
 						if timePos <= 0 {
 							timePos = curPos
 						}
+						break
 					}
-					break
 				}
 			}
 		}

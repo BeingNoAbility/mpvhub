@@ -7,10 +7,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -676,6 +678,54 @@ var validCompanionPrimitives = map[string]bool{
 	"controls": true, "browser": true, "feed": true,
 }
 
+var reExtCheckLocaleKey = regexp.MustCompile(`^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$`)
+
+func validateExtCheckDisplayNameL10n(l10n map[string]string) error {
+	for loc, label := range l10n {
+		if !reExtCheckLocaleKey.MatchString(loc) {
+			return fmt.Errorf("invalid displayNameL10n locale key %q", loc)
+		}
+		if strings.TrimSpace(label) == "" {
+			return fmt.Errorf("empty displayNameL10n label for locale %q", loc)
+		}
+	}
+	return nil
+}
+
+func validateAdminReloadResponse(obj map[string]any) error {
+	if obj == nil {
+		return fmt.Errorf("POST /ext/v1/admin/reload did not return a JSON object")
+	}
+	okVal, hasOK := obj["ok"]
+	if !hasOK {
+		return fmt.Errorf("POST /ext/v1/admin/reload missing required boolean field \"ok\"")
+	}
+	if _, isBool := okVal.(bool); !isBool {
+		return fmt.Errorf("POST /ext/v1/admin/reload field \"ok\" must be a boolean")
+	}
+	for k, v := range obj {
+		switch k {
+		case "ok":
+		case "message":
+			if _, isStr := v.(string); !isStr {
+				return fmt.Errorf("POST /ext/v1/admin/reload field \"message\" must be a string")
+			}
+		case "revision":
+			rev, isNum := v.(float64)
+			if !isNum || rev < 0 || math.IsNaN(rev) || math.IsInf(rev, 0) || math.Trunc(rev) != rev {
+				return fmt.Errorf("POST /ext/v1/admin/reload field \"revision\" must be an integer >= 0")
+			}
+		case "state":
+			if _, isObj := v.(map[string]any); !isObj {
+				return fmt.Errorf("POST /ext/v1/admin/reload field \"state\" must be a JSON object")
+			}
+		default:
+			return fmt.Errorf("POST /ext/v1/admin/reload returned unexpected field %q", k)
+		}
+	}
+	return nil
+}
+
 // runExtCheck verifies live L3 extensions against the endgame ext-v1 contract.
 func runExtCheck(args []string) {
 	fs := flag.NewFlagSet("ext-check", flag.ExitOnError)
@@ -850,6 +900,13 @@ func runExtCheck(args []string) {
 				continue
 			}
 			pass("GET /ext/v1/health -> 200 protocolVersion=ext-v1 instanceId/startedAt/extensions[] verified")
+			if len(decl.DisplayNameL10n) > 0 {
+				if lerr := validateExtCheckDisplayNameL10n(decl.DisplayNameL10n); lerr != nil {
+					fail("GET /ext/v1/health " + lerr.Error())
+				} else {
+					pass(fmt.Sprintf("GET /ext/v1/health displayNameL10n (%d locale(s)) verified", len(decl.DisplayNameL10n)))
+				}
+			}
 
 			var schemaValues any
 			if decl.Capabilities.AdminSchema {
@@ -950,6 +1007,22 @@ func runExtCheck(args []string) {
 					fail("POST /ext/v1/admin/validate dropped unknown key from currentDiskText")
 				} else {
 					pass("POST /ext/v1/admin/validate -> 200 preserves currentDiskText unknown keys")
+				}
+
+				reloadCfgPath := ""
+				if strings.TrimSpace(svc.MpvConfigDir) != "" {
+					reloadCfgPath = filepath.Join(strings.TrimSpace(svc.MpvConfigDir), filepath.FromSlash(decl.ConfigFile))
+				}
+				rBody, _ := json.Marshal(map[string]any{"configPath": reloadCfgPath})
+				rst, _, _, robj, rerr := callExt(svc, decl.PluginID, "en", http.MethodPost, "/ext/v1/admin/reload", rBody, true)
+				if rerr != nil || rst != http.StatusOK {
+					fail(fmt.Sprintf("POST /ext/v1/admin/reload failed (status=%d err=%v)", rst, rerr))
+				} else if aerr := validateAdminReloadResponse(robj); aerr != nil {
+					fail(aerr.Error())
+				} else if okVal, _ := robj["ok"].(bool); !okVal {
+					fail("POST /ext/v1/admin/reload returned ok=false")
+				} else {
+					pass("POST /ext/v1/admin/reload -> 200 schema compliance verified")
 				}
 			}
 

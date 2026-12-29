@@ -4,13 +4,20 @@ import { useI18n } from '../i18n';
 import { useUiMode } from './uiMode';
 import { IconShield, IllustPhoneRemote } from '../shared/Icons';
 
+export interface LANInterface {
+  name: string;
+  ip: string;
+  default: boolean;
+  virtual?: boolean;
+}
+
 export interface CompanionStatus {
   running: boolean;
   port: number;
   selectedIp: string;
   baseUrl?: string;
   activeDevices: number;
-  lanInterfaces: { name: string; ip: string; default: boolean }[];
+  lanInterfaces: LANInterface[];
   pairing?: {
     shortCode: string;
     expiresAt: number;
@@ -31,7 +38,8 @@ export function CompanionPanel({
   const [busy, setBusy] = useState(false);
   const [selectedIp, setSelectedIp] = useState(status?.selectedIp || '');
   const [nowMs, setNowMs] = useState(Date.now());
-  const [msg, setMsg] = useState('');
+  const [msg, setMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [nicOpen, setNicOpen] = useState(false);
 
   useEffect(() => {
     if (status?.selectedIp && !selectedIp) {
@@ -41,9 +49,20 @@ export function CompanionPanel({
 
   useEffect(() => {
     if (!status?.running || !status.pairing) return;
+    setNowMs(Date.now());
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [status?.running, status?.pairing?.expiresAt]);
+  }, [status?.running, status?.pairing?.expiresAt, status?.pairing?.shortCode]);
+
+  const effectiveIp = selectedIp || status?.selectedIp || '';
+  const selectedIface = (status?.lanInterfaces || []).find((ni) => ni.ip === effectiveIp);
+  const isSelectedVirtual = Boolean(selectedIface?.virtual);
+
+  useEffect(() => {
+    if (isSelectedVirtual) {
+      setNicOpen(true);
+    }
+  }, [isSelectedVirtual]);
 
   const remainSec = status?.pairing ? Math.max(0, Math.ceil((status.pairing.expiresAt - nowMs) / 1000)) : 0;
 
@@ -53,19 +72,19 @@ export function CompanionPanel({
       const next = await adminGet<CompanionStatus>(`/api/admin/companion/status?ip=${encodeURIComponent(ip)}`);
       onStatusChange(next);
     } catch (e) {
-      setMsg((e as Error).message);
+      setMsg({ kind: 'err', text: (e as Error).message });
     }
   };
 
   const toggleCompanion = async () => {
     setBusy(true);
-    setMsg('');
+    setMsg(null);
     try {
       const endpoint = status?.running ? '/api/admin/companion/stop' : '/api/admin/companion/start';
       const next = await adminPost<CompanionStatus>(endpoint, { ip: selectedIp });
       onStatusChange(next);
     } catch (e) {
-      setMsg((e as Error).message);
+      setMsg({ kind: 'err', text: (e as Error).message });
     } finally {
       setBusy(false);
     }
@@ -73,12 +92,12 @@ export function CompanionPanel({
 
   const refreshPairing = async () => {
     setBusy(true);
-    setMsg('');
+    setMsg(null);
     try {
       const next = await adminPost<CompanionStatus>('/api/admin/companion/refresh-pairing', { ip: selectedIp });
       onStatusChange(next);
     } catch (e) {
-      setMsg((e as Error).message);
+      setMsg({ kind: 'err', text: (e as Error).message });
     } finally {
       setBusy(false);
     }
@@ -86,13 +105,21 @@ export function CompanionPanel({
 
   const revokeAll = async () => {
     setBusy(true);
-    setMsg('');
+    setMsg(null);
     try {
-      const next = await adminPost<CompanionStatus>('/api/admin/companion/revoke-all', {});
+      const preferred = selectedIp;
+      let next = await adminPost<CompanionStatus>('/api/admin/companion/revoke-all', { ip: preferred });
+      if (
+        preferred
+        && next.selectedIp !== preferred
+        && (next.lanInterfaces || []).some((ni) => ni.ip === preferred)
+      ) {
+        next = await adminGet<CompanionStatus>(`/api/admin/companion/status?ip=${encodeURIComponent(preferred)}`);
+      }
       onStatusChange(next);
-      setMsg(t('compAdmin.revokedMsg'));
+      setMsg({ kind: 'ok', text: t('compAdmin.revokedMsg') });
     } catch (e) {
-      setMsg((e as Error).message);
+      setMsg({ kind: 'err', text: (e as Error).message });
     } finally {
       setBusy(false);
     }
@@ -104,12 +131,17 @@ export function CompanionPanel({
 
   const networkControls = status && (
     <div class="stack" style={{ gap: '10px', marginTop: isPro ? 0 : '10px' }}>
+      {isSelectedVirtual && selectedIface && (
+        <div class="banner small">
+          {t('compAdmin.virtualNicWarn', { ip: selectedIface.ip, name: selectedIface.name })}
+        </div>
+      )}
       <div class="stack" style={{ gap: '6px' }}>
         <label class="small muted">{t('compAdmin.selectLan')}</label>
-        <select value={selectedIp} onChange={(e) => void refreshForIp((e.target as HTMLSelectElement).value)}>
+        <select value={effectiveIp} onChange={(e) => void refreshForIp((e.target as HTMLSelectElement).value)}>
           {(status.lanInterfaces || []).map((ni) => (
             <option key={ni.ip} value={ni.ip}>
-              {ni.ip} ({ni.name}){ni.default ? t('compAdmin.defaultNic') : ''}
+              {ni.ip} ({ni.name}){ni.default ? t('compAdmin.defaultNic') : ''}{ni.virtual ? t('compAdmin.virtualNicTag') : ''}
             </option>
           ))}
         </select>
@@ -137,7 +169,7 @@ export function CompanionPanel({
         </div>
       </div>
 
-      {msg && <div class="banner">{msg}</div>}
+      {msg && <div class={msg.kind === 'err' ? 'banner err' : 'banner ok'}>{msg.text}</div>}
 
       {!status?.running && (
         <div class="card companion-showcase">
@@ -215,7 +247,11 @@ export function CompanionPanel({
             </div>
 
             {isPro ? networkControls : (
-              <details class="disclosure">
+              <details
+                class="disclosure"
+                open={nicOpen}
+                onToggle={(e) => setNicOpen((e.currentTarget as HTMLDetailsElement).open)}
+              >
                 <summary>▸ {t('compAdmin.advNetwork')}</summary>
                 {networkControls}
               </details>

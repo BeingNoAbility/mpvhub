@@ -237,6 +237,7 @@ export function App() {
   const [offlineReading, setOfflineReading] = useState(false);
 
   const [mpvState, setMpvState] = useState<MpvWindowState | null>(null);
+  const [seekDraft, setSeekDraft] = useState<number | null>(null);
   const [shaderPkgs, setShaderPkgs] = useState<ShaderPackageSummary[]>([]);
   const [shadersOpen, setShadersOpen] = useState(false);
 
@@ -278,6 +279,9 @@ export function App() {
   const tuneTimerRef = useRef<number | null>(null);
   const draggingUntilRef = useRef<number>(0);
   const refreshTabRef = useRef<() => void>(() => {});
+  const feedReqSeqRef = useRef(0);
+  const browseReqSeqRef = useRef(0);
+  const detailReqSeqRef = useRef(0);
 
   const activeInstance = useMemo(
     () => instances.find((i) => i.instanceId === selectedId) || null,
@@ -571,12 +575,20 @@ export function App() {
     pendingTuneRef.current = {};
     clientSeqRef.current += 1;
     lastStateRevRef.current = -1;
+    feedReqSeqRef.current += 1;
+    browseReqSeqRef.current += 1;
+    detailReqSeqRef.current += 1;
+    setSeekDraft(null);
     setManifest(null);
     setExtState({});
     setActiveTabId('');
+    setSortMode('');
+    setBrowseTarget('');
+    setBrowseQuery('');
     setFeedData(null);
     setBrowseData(null);
     setBreadcrumbs([]);
+    setSelectedEntry(null);
     setActionMsg('');
 
     if (!extBase || !activeExt?.companionManifest) {
@@ -630,6 +642,7 @@ export function App() {
 
   const loadFeed = async (opts: { cursor?: string; refresh?: boolean } = {}) => {
     if (!extBase || !activeTab?.endpoint) return;
+    const seq = ++feedReqSeqRef.current;
     setActionErr('');
     try {
       const qs = new URLSearchParams();
@@ -638,6 +651,7 @@ export function App() {
       if (opts.refresh) qs.set('refresh', '1');
       const suffix = qs.toString() ? `?${qs.toString()}` : '';
       const data = await compGet<FeedResp>(`${extBase}${activeTab.endpoint}${suffix}`);
+      if (seq !== feedReqSeqRef.current) return;
       if (!opts.cursor) {
         setFeedData(data);
       } else {
@@ -656,12 +670,14 @@ export function App() {
       }
       if (data.status !== 'loading') setLoadingPolls(0);
     } catch (e) {
+      if (seq !== feedReqSeqRef.current) return;
       setFeedData({ status: 'error', error: (e as Error).message, items: [] });
     }
   };
 
   const loadBrowse = async (opts: { targetId?: string; q?: string; parentId?: string; cursor?: string }) => {
     if (!extBase || !activeTab?.browseEndpoint) return;
+    const seq = ++browseReqSeqRef.current;
     setActionErr('');
     try {
       const qs = new URLSearchParams();
@@ -672,6 +688,7 @@ export function App() {
       if (opts.cursor) qs.set('cursor', opts.cursor);
       const suffix = qs.toString() ? `?${qs.toString()}` : '';
       const res = await compGet<BrowseResp>(`${extBase}${activeTab.browseEndpoint}${suffix}`);
+      if (seq !== browseReqSeqRef.current) return;
       if (!opts.cursor) {
         setBrowseData(res);
       } else {
@@ -690,6 +707,7 @@ export function App() {
       }
       if (res.status !== 'loading') setLoadingPolls(0);
     } catch (e) {
+      if (seq !== browseReqSeqRef.current) return;
       setBrowseData({ status: 'error', error: (e as Error).message, items: [] });
     }
   };
@@ -708,6 +726,7 @@ export function App() {
       if (browseInitialLoad) {
         void loadBrowse({ targetId: activeBrowseTarget?.id || '' });
       } else {
+        browseReqSeqRef.current += 1;
         setBrowseData(null);
       }
     }
@@ -748,7 +767,7 @@ export function App() {
       const parent = breadcrumbs[breadcrumbs.length - 1];
       if (parent) {
         await loadBrowse({ parentId: parent.id });
-      } else {
+      } else if (browseInitialLoad || browseQuery.trim()) {
         await loadBrowse({ targetId: activeBrowseTarget?.id || '', q: browseQuery.trim() });
       }
     } else if (activeTab.primitive === 'feed') {
@@ -821,14 +840,48 @@ export function App() {
     }
   };
 
+  const switchTab = (tab: ManifestTab, preferredTargetId?: string) => {
+    let nextTarget = browseTarget;
+    if (tab.primitive === 'browser') {
+      const targets = tab.targets || [];
+      if (targets.length === 0) {
+        nextTarget = '';
+      } else if (preferredTargetId && targets.some((tg) => tg.id === preferredTargetId)) {
+        nextTarget = preferredTargetId;
+      } else if (!targets.some((tg) => tg.id === browseTarget)) {
+        nextTarget = targets[0].id;
+      }
+    }
+    const sameTab = tab.id === activeTabId;
+    const sameTarget = tab.primitive !== 'browser' || nextTarget === browseTarget;
+    if (sameTab && sameTarget) return;
+
+    feedReqSeqRef.current += 1;
+    browseReqSeqRef.current += 1;
+    detailReqSeqRef.current += 1;
+    setBrowseQuery('');
+    setBreadcrumbs([]);
+    setBrowseData(null);
+    if (!sameTab) {
+      setFeedData(null);
+      setSortMode(tab.primitive === 'feed' ? (tab.sortOptions?.[0]?.value || '') : '');
+    }
+    if (tab.primitive === 'browser') {
+      setBrowseTarget(nextTarget);
+    }
+    if (!sameTab) {
+      setActiveTabId(tab.id);
+    }
+  };
+
   const handleEmptyAction = (es?: EmptyState) => {
     const act = es?.action;
     if (!act) return;
     if (act.switchToTabId) {
       const tab = manifest?.tabs.find((tb) => tb.id === act.switchToTabId);
-      if (act.targetId) setBrowseTarget(act.targetId);
-      else if (tab?.targets?.[0]) setBrowseTarget(tab.targets[0].id);
-      if (tab) setActiveTabId(tab.id);
+      if (tab) {
+        switchTab(tab, act.targetId);
+      }
       return;
     }
     if (act.actionId) {
@@ -851,6 +904,7 @@ export function App() {
   );
 
   const exitDetailView = () => {
+    detailReqSeqRef.current += 1;
     setSelectedEntry(null);
     if (offlineReading) {
       setOfflineReading(false);
@@ -943,7 +997,7 @@ export function App() {
   const metricVal = manifest?.statusMetric ? extState[manifest.statusMetric.key] : undefined;
 
   return (
-    <div style={{ maxWidth: '720px', margin: '0 auto', padding: '12px 12px calc(110px + env(safe-area-inset-bottom))' }} class="stack">
+    <div style={{ maxWidth: '720px', margin: '0 auto', padding: '12px 12px calc(156px + env(safe-area-inset-bottom))' }} class="stack">
       {/* Multi-window switcher bar + theme/language */}
       <div class="row between" style={{ gap: '6px' }}>
         <div class="row" style={{ overflowX: 'auto', flexWrap: 'nowrap', paddingBottom: '4px', flex: 1 }}>
@@ -956,6 +1010,8 @@ export function App() {
                 class={selectedId === inst.instanceId && !offlineReading ? 'primary' : ''}
                 style={{ whiteSpace: 'nowrap' }}
                 onClick={() => {
+                  detailReqSeqRef.current += 1;
+                  setSeekDraft(null);
                   setOfflineReading(false);
                   setSelectedEntry(null);
                   setSelectedId(inst.instanceId);
@@ -1059,7 +1115,7 @@ export function App() {
         </div>
       )}
       {actionMsg && (
-        <div class="banner row between small">
+        <div class="banner ok row between small">
           <span>{actionMsg}</span>
           <button onClick={() => setActionMsg('')}>{t('common.close')}</button>
         </div>
@@ -1082,7 +1138,7 @@ export function App() {
             <button
               key={tab.id}
               class={activeTabId === tab.id ? 'primary' : ''}
-              onClick={() => setActiveTabId(tab.id)}
+              onClick={() => switchTab(tab)}
             >
               {tab.label}
             </button>
@@ -1176,7 +1232,9 @@ export function App() {
           )}
 
           {(activeTab.sliders || []).map((sl) => {
-            const raw = Number(extState[sl.key] ?? sl.min);
+            const parsed = Number(extState[sl.key]);
+            const fallbackMin = Number.isFinite(sl.min) ? sl.min : 0;
+            const raw = Number.isFinite(parsed) ? parsed : fallbackMin;
             const display = sl.format === 'percent' ? `${Math.round(raw * 100)}%` : `${raw}${sl.unit || ''}`;
             return (
               <div key={sl.key} class="stack" style={{ gap: '4px' }}>
@@ -1218,7 +1276,8 @@ export function App() {
           })}
 
           {(activeTab.steppers || []).map((st) => {
-            const cur = Number(extState[st.key] ?? 0);
+            const parsed = Number(extState[st.key]);
+            const cur = Number.isFinite(parsed) ? parsed : 0;
             const u = st.unit || '';
             return (
               <div key={st.key} class="row between">
@@ -1258,7 +1317,9 @@ export function App() {
                     key={tg.id}
                     class={activeBrowseTarget?.id === tg.id ? 'primary' : ''}
                     onClick={() => {
+                      browseReqSeqRef.current += 1;
                       setBrowseTarget(tg.id);
+                      setBrowseQuery('');
                       setBreadcrumbs([]);
                       setBrowseData(null);
                     }}
@@ -1365,7 +1426,11 @@ export function App() {
                         if (res.state) applyRevisionedState(res.revision, res.state, false);
                         setActionMsg(res.message || t('comp.selectedFallback', { title: node.title }));
                         if (res.refreshView) void refreshCurrentTab();
-                        if (browseSwitchToTabId) setActiveTabId(browseSwitchToTabId);
+                        if (browseSwitchToTabId) {
+                          const targetTab = manifest?.tabs.find((tb) => tb.id === browseSwitchToTabId);
+                          if (targetTab) switchTab(targetTab);
+                          else setActiveTabId(browseSwitchToTabId);
+                        }
                       } catch (err) {
                         setActionErr(t('comp.selectErr', { msg: (err as Error).message }));
                       }
@@ -1476,17 +1541,20 @@ export function App() {
                       style={{ gap: '8px', cursor: canOpenDetail ? 'pointer' : 'default' }}
                       onClick={async () => {
                         if (!canOpenDetail || !extBase || !activeTab.detailEndpoint) return;
+                        const seq = ++detailReqSeqRef.current;
                         setActionErr('');
                         try {
                           const d = await compGet<FeedDetailResp>(
                             `${extBase}${activeTab.detailEndpoint}?id=${encodeURIComponent(entry.id)}`,
                           );
+                          if (seq !== detailReqSeqRef.current) return;
                           if (d.status === 'ready' && d.entry) {
                             setSelectedEntry(d.entry);
                           } else {
                             setActionErr(t('comp.detailLoadErr', { msg: d.error || 'empty' }));
                           }
                         } catch (e) {
+                          if (seq !== detailReqSeqRef.current) return;
                           setActionErr(t('comp.detailLoadErr', { msg: (e as Error).message }));
                         }
                       }}
@@ -1558,49 +1626,109 @@ export function App() {
         </div>
       )}
 
-      {/* Sticky neutral bottom mini-remote */}
-      {mpvState && !offlineReading && (
-        <div
-          style={{
-            position: 'fixed',
-            left: 0,
-            right: 0,
-            bottom: 0,
-            background: 'var(--panel)',
-            borderTop: '1px solid var(--border)',
-            boxShadow: '0 -4px 16px rgba(0, 0, 0, 0.08)',
-            padding: '10px 14px',
-            paddingBottom: 'calc(10px + env(safe-area-inset-bottom))',
-          }}
-        >
-          <div style={{ maxWidth: '720px', margin: '0 auto' }} class="row between">
-            <div class="small" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '42%' }}>
-              <div><strong>{formatTime(mpvState.timePos)}</strong> / {formatTime(mpvState.duration)}</div>
-              <div class="muted">
-                {t('comp.volume', { vol: Math.round(mpvState.volume) })}
-                {manifest?.statusMetric && metricVal !== undefined
-                  ? ` · ${manifest.statusMetric.label} ${String(metricVal)}${manifest.statusMetric.unit || ''}`
-                  : ''}
+      {/* Sticky neutral bottom mini-remote with seek bar & volume controls */}
+      {mpvState && !offlineReading && (() => {
+        const safeDuration = Number.isFinite(mpvState.duration) && mpvState.duration > 0 ? mpvState.duration : 0;
+        const safeTimePos = Number.isFinite(mpvState.timePos) && mpvState.timePos >= 0 ? mpvState.timePos : 0;
+        const displayedTimePos = seekDraft !== null
+          ? seekDraft
+          : (safeDuration > 0 ? Math.min(safeTimePos, safeDuration) : safeTimePos);
+        const safeVol = Number.isFinite(mpvState.volume) ? Math.round(mpvState.volume) : 0;
+        return (
+          <div
+            style={{
+              position: 'fixed',
+              left: 0,
+              right: 0,
+              bottom: 0,
+              background: 'var(--panel)',
+              borderTop: '1px solid var(--border)',
+              boxShadow: '0 -4px 16px rgba(0, 0, 0, 0.08)',
+              padding: '8px 14px',
+              paddingBottom: 'calc(10px + env(safe-area-inset-bottom))',
+            }}
+          >
+            <div style={{ maxWidth: '720px', margin: '0 auto', gap: '8px' }} class="stack">
+              <div class="row" style={{ gap: '8px', flexWrap: 'nowrap' }}>
+                <span class="small" style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                  <strong>{formatTime(displayedTimePos)}</strong>
+                </span>
+                <input
+                  type="range"
+                  aria-label={t('comp.seekBarLabel')}
+                  min={0}
+                  max={safeDuration > 0 ? safeDuration : 1}
+                  step={1}
+                  disabled={safeDuration <= 0}
+                  value={safeDuration > 0 ? displayedTimePos : 0}
+                  onInput={(e) => {
+                    draggingUntilRef.current = Date.now() + 1500;
+                    const nextPos = Number((e.target as HTMLInputElement).value);
+                    if (Number.isFinite(nextPos)) setSeekDraft(nextPos);
+                  }}
+                  onChange={(e) => {
+                    const nextPos = Number((e.target as HTMLInputElement).value);
+                    if (!Number.isFinite(nextPos)) {
+                      setSeekDraft(null);
+                      return;
+                    }
+                    setSeekDraft(nextPos);
+                    void sendPlayback('seek_abs', nextPos).finally(() => setSeekDraft(null));
+                  }}
+                  style={{ flex: 1 }}
+                />
+                <span class="small muted" style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                  {formatTime(safeDuration)}
+                </span>
+              </div>
+
+              <div class="row between" style={{ gap: '8px' }}>
+                <div class="row" style={{ gap: '4px', flexWrap: 'nowrap' }}>
+                  <button
+                    type="button"
+                    aria-label={t('comp.volDown')}
+                    style={{ padding: '4px 9px' }}
+                    onClick={() => void sendPlayback('volume_delta', -5)}
+                  >
+                    −
+                  </button>
+                  <span class="small muted" style={{ whiteSpace: 'nowrap', minWidth: '58px', textAlign: 'center', fontVariantNumeric: 'tabular-nums' }}>
+                    {t('comp.volume', { vol: safeVol })}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={t('comp.volUp')}
+                    style={{ padding: '4px 9px' }}
+                    onClick={() => void sendPlayback('volume_delta', 5)}
+                  >
+                    +
+                  </button>
+                  {manifest?.statusMetric && metricVal !== undefined && (
+                    <span class="small muted" style={{ whiteSpace: 'nowrap', marginLeft: '4px' }}>
+                      · {manifest.statusMetric.label} {String(metricVal)}{manifest.statusMetric.unit || ''}
+                    </span>
+                  )}
+                </div>
+                <div class="row" style={{ gap: '6px' }}>
+                  <button type="button" onClick={() => void sendPlayback('seek_rel', -5)}>-5s</button>
+                  <button type="button" class="primary" onClick={() => void sendPlayback('toggle_pause')}>
+                    {mpvState.paused ? t('comp.play') : t('comp.pause')}
+                  </button>
+                  <button type="button" onClick={() => void sendPlayback('seek_rel', 5)}>+5s</button>
+                  {(manifest?.quickActions || []).map((qa) => {
+                    const on = qa.key ? Boolean(extState[qa.key]) : true;
+                    return (
+                      <button type="button" key={qa.actionId} onClick={() => void sendExtAction(qa.actionId, qa.value)}>
+                        {on ? qa.onLabel : (qa.offLabel || qa.onLabel)}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
-            <div class="row" style={{ gap: '6px' }}>
-              <button onClick={() => void sendPlayback('seek_rel', -5)}>-5s</button>
-              <button class="primary" onClick={() => void sendPlayback('toggle_pause')}>
-                {mpvState.paused ? t('comp.play') : t('comp.pause')}
-              </button>
-              <button onClick={() => void sendPlayback('seek_rel', 5)}>+5s</button>
-              {(manifest?.quickActions || []).map((qa) => {
-                const on = qa.key ? Boolean(extState[qa.key]) : true;
-                return (
-                  <button key={qa.actionId} onClick={() => void sendExtAction(qa.actionId, qa.value)}>
-                    {on ? qa.onLabel : (qa.offLabel || qa.onLabel)}
-                  </button>
-                );
-              })}
-            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

@@ -106,7 +106,7 @@ func TestLiveTuneChConvertLosslessSwitchAndLocalTraditionalBiliXML(t *testing.T)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
-	sockPath := filepath.Join(sockDir, "m.sock")
+	sockPath := mockMpvSocketAddr(t, sockDir, "m.sock")
 	mpvMock := newMockMpvServer(t, sockPath, videoPath)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -208,7 +208,7 @@ func TestReloadConfigFromFileUpdatesDandanClientAfterLiveTuneAndRaceFree(t *test
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
-	sockPath := filepath.Join(sockDir, "m.sock")
+	sockPath := mockMpvSocketAddr(t, sockDir, "m.sock")
 	mpvMock := newMockMpvServer(t, sockPath, "")
 	_ = mpvMock
 
@@ -449,7 +449,7 @@ func TestClearCacheDiskAndMemoryAndTestConnectionValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
-	sockPath := filepath.Join(sockDir, "m.sock")
+	sockPath := mockMpvSocketAddr(t, sockDir, "m.sock")
 	_ = newMockMpvServer(t, sockPath, "")
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -756,7 +756,7 @@ func TestModeDropURLFallbackOfficialShiftIsolationAndRPCMethods(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
-	sockPath := filepath.Join(sockDir, "m.sock")
+	sockPath := mockMpvSocketAddr(t, sockDir, "m.sock")
 	mpvMock := newMockMpvServer(t, sockPath, videoPath)
 
 	ctx, cancel := context.WithCancel(context.Background())

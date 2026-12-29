@@ -88,8 +88,13 @@ export function FormRenderer({
       onChange(targetField, mapped);
       setRecordingKey(null);
     };
+    const onBlur = () => setRecordingKey(null);
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('blur', onBlur);
+    };
   }, [recordingKey, fields, onChange]);
 
   const groupIds = new Set(groups.map((g) => g.id));

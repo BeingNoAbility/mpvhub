@@ -24,7 +24,24 @@ local opts = {
     key_sec_sub_next = "Alt+j",
     key_sec_sub_prev = "Alt+Shift+j",
 }
-options.read_options(opts, "uvu_plugin")
+local refresh_locale
+local register_main_key_bindings
+
+local function on_options_updated(list)
+    if type(list) ~= "table" then return end
+    if list.osd_language and refresh_locale then
+        refresh_locale(nil)
+    end
+    if register_main_key_bindings and (
+        list.key_studio or list.key_comments or list.key_manual or list.key_danmaku or
+        list.key_offset_minus or list.key_offset_plus or list.key_sub_next or
+        list.key_sub_prev or list.key_sec_sub_next or list.key_sec_sub_prev
+    ) then
+        register_main_key_bindings()
+    end
+end
+
+options.read_options(opts, "uvu_plugin", on_options_updated)
 
 local is_windows = package.config:sub(1, 1) == '\\'
 local is_macos = (not is_windows) and ((os.getenv("HOME") or ""):sub(1, 7) == "/Users/" or (os.getenv("OSTYPE") or ""):find("darwin") ~= nil)
@@ -44,7 +61,7 @@ local function detect_env_locale()
     return tostring(loc)
 end
 
-local function refresh_locale(raw_val)
+refresh_locale = function(raw_val)
     local pref = tostring(opts.osd_language or "auto")
     if pref ~= "" and pref ~= "auto" then
         effective_locale = pref
@@ -142,18 +159,28 @@ local function resolve_script_dir()
     return ""
 end
 
+local function expand_path(p)
+    if not p or p == "" then return "" end
+    local ok, expanded = pcall(mp.command_native, { "expand-path", p })
+    if ok and type(expanded) == "string" and expanded ~= "" then
+        return expanded
+    end
+    return p
+end
+
 local function resolve_default_config_path()
     if opts.config_path and opts.config_path ~= "" then
-        return opts.config_path
+        return expand_path(opts.config_path)
     end
     local env_cfg = os.getenv("UVU_PLUGIN_CONFIG")
     if env_cfg and env_cfg ~= "" then
-        return env_cfg
+        return expand_path(env_cfg)
     end
     -- Query mpv's own ~~ config root so Linux, macOS (~/.config/mpv), Windows %APPDATA%\mpv,
-    -- AND Windows portable_config/script-opts/uvu_plugin.json all resolve identically.
+    -- AND Windows portable_config/script-opts/uvu_plugin.json all resolve identically,
+    -- even before uvu_plugin.json has been created on disk.
     local ok, expanded = pcall(mp.command_native, { "expand-path", "~~/script-opts/uvu_plugin.json" })
-    if ok and type(expanded) == "string" and expanded ~= "" and file_exists(expanded) then
+    if ok and type(expanded) == "string" and expanded ~= "" and is_abs_path(expanded) then
         return expanded
     end
     return ""
@@ -285,15 +312,6 @@ local function format_key_display(raw)
     end
     table.insert(out, last)
     return table.concat(out, "+")
-end
-
-local function expand_path(p)
-    if not p or p == "" then return "" end
-    local ok, expanded = pcall(mp.command_native, { "expand-path", p })
-    if ok and type(expanded) == "string" and expanded ~= "" then
-        return expanded
-    end
-    return p
 end
 
 local function normalize_ipc_socket(p)
@@ -521,6 +539,7 @@ local function cycle_secondary_sub_skip_danmaku(dir)
 end
 
 local function bind_if_set(key, name, fn)
+    mp.remove_key_binding(name)
     if key and key ~= "" then
         mp.add_key_binding(key, name, fn)
     end
@@ -532,78 +551,6 @@ local function dismiss_active_mp_input()
         mp_input_active = false
     end
 end
-
-bind_if_set(opts.key_comments, "uvu-toggle-comments", function()
-    if not daemon_started then
-        mp.osd_message(tr("UvU 插件未运行", "UvU daemon is not running"), 1.5)
-        return
-    end
-    dismiss_active_mp_input()
-    if predicted_hud == "comments" then
-        predicted_hud = "none"
-        set_hud_bindings(false)
-    else
-        predicted_hud = "comments"
-        set_hud_bindings(true)
-    end
-    send_cmd("toggle_comments", "")
-end)
-
-bind_if_set(opts.key_manual, "uvu-toggle-manual", function()
-    if not daemon_started then
-        mp.osd_message(tr("UvU 插件未运行", "UvU daemon is not running"), 1.5)
-        return
-    end
-    dismiss_active_mp_input()
-    if predicted_hud == "manual_match" then
-        predicted_hud = "none"
-        set_hud_bindings(false)
-    else
-        predicted_hud = "manual_match"
-        set_hud_bindings(true)
-    end
-    send_cmd("toggle_manual", "")
-end)
-
-bind_if_set(opts.key_danmaku, "uvu-toggle-danmaku", function()
-    if not daemon_started then
-        mp.osd_message(tr("UvU 插件未运行", "UvU daemon is not running"), 1.5)
-        return
-    end
-    send_cmd("toggle_danmaku", "")
-end)
-
-bind_if_set(opts.key_offset_minus, "uvu-offset-minus", function()
-    if not daemon_started then
-        mp.osd_message(tr("UvU 插件未运行", "UvU daemon is not running"), 1.5)
-        return
-    end
-    send_cmd("offset_minus", "")
-end)
-
-bind_if_set(opts.key_offset_plus, "uvu-offset-plus", function()
-    if not daemon_started then
-        mp.osd_message(tr("UvU 插件未运行", "UvU daemon is not running"), 1.5)
-        return
-    end
-    send_cmd("offset_plus", "")
-end)
-
-bind_if_set(opts.key_sub_next, "uvu-cycle-sub-next", function()
-    cycle_sub_skip_danmaku("up")
-end)
-
-bind_if_set(opts.key_sub_prev, "uvu-cycle-sub-prev", function()
-    cycle_sub_skip_danmaku("down")
-end)
-
-bind_if_set(opts.key_sec_sub_next, "uvu-cycle-secondary-sub-next", function()
-    cycle_secondary_sub_skip_danmaku("up")
-end)
-
-bind_if_set(opts.key_sec_sub_prev, "uvu-cycle-secondary-sub-prev", function()
-    cycle_secondary_sub_skip_danmaku("down")
-end)
 
 local function open_studio()
     if mp.get_property("user-data/mpvhub-ready") == "1" then
@@ -639,7 +586,83 @@ local function open_studio()
     end)
 end
 
-bind_if_set(opts.key_studio, "uvu-open-studio", open_studio)
+register_main_key_bindings = function()
+    bind_if_set(opts.key_comments, "uvu-toggle-comments", function()
+        if not daemon_started then
+            mp.osd_message(tr("UvU 插件未运行", "UvU daemon is not running"), 1.5)
+            return
+        end
+        dismiss_active_mp_input()
+        if predicted_hud == "comments" then
+            predicted_hud = "none"
+            set_hud_bindings(false)
+        else
+            predicted_hud = "comments"
+            set_hud_bindings(true)
+        end
+        send_cmd("toggle_comments", "")
+    end)
+
+    bind_if_set(opts.key_manual, "uvu-toggle-manual", function()
+        if not daemon_started then
+            mp.osd_message(tr("UvU 插件未运行", "UvU daemon is not running"), 1.5)
+            return
+        end
+        dismiss_active_mp_input()
+        if predicted_hud == "manual_match" then
+            predicted_hud = "none"
+            set_hud_bindings(false)
+        else
+            predicted_hud = "manual_match"
+            set_hud_bindings(true)
+        end
+        send_cmd("toggle_manual", "")
+    end)
+
+    bind_if_set(opts.key_danmaku, "uvu-toggle-danmaku", function()
+        if not daemon_started then
+            mp.osd_message(tr("UvU 插件未运行", "UvU daemon is not running"), 1.5)
+            return
+        end
+        send_cmd("toggle_danmaku", "")
+    end)
+
+    bind_if_set(opts.key_offset_minus, "uvu-offset-minus", function()
+        if not daemon_started then
+            mp.osd_message(tr("UvU 插件未运行", "UvU daemon is not running"), 1.5)
+            return
+        end
+        send_cmd("offset_minus", "")
+    end)
+
+    bind_if_set(opts.key_offset_plus, "uvu-offset-plus", function()
+        if not daemon_started then
+            mp.osd_message(tr("UvU 插件未运行", "UvU daemon is not running"), 1.5)
+            return
+        end
+        send_cmd("offset_plus", "")
+    end)
+
+    bind_if_set(opts.key_sub_next, "uvu-cycle-sub-next", function()
+        cycle_sub_skip_danmaku("up")
+    end)
+
+    bind_if_set(opts.key_sub_prev, "uvu-cycle-sub-prev", function()
+        cycle_sub_skip_danmaku("down")
+    end)
+
+    bind_if_set(opts.key_sec_sub_next, "uvu-cycle-secondary-sub-next", function()
+        cycle_secondary_sub_skip_danmaku("up")
+    end)
+
+    bind_if_set(opts.key_sec_sub_prev, "uvu-cycle-secondary-sub-prev", function()
+        cycle_secondary_sub_skip_danmaku("down")
+    end)
+
+    bind_if_set(opts.key_studio, "uvu-open-studio", open_studio)
+end
+
+register_main_key_bindings()
 mp.register_script_message("uvu-open-studio", open_studio)
 
 local start_daemon

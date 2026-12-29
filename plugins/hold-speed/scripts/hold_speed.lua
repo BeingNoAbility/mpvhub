@@ -283,6 +283,18 @@ mp.register_script_message("mpvhub-hold-speed-toggle", function()
     end
 end)
 
+mp.observe_property("focused", "bool", function(_, focused)
+    if focused == false then
+        deactivate_boost(false)
+    end
+end)
+
+mp.observe_property("window-minimized", "bool", function(_, minimized)
+    if minimized == true then
+        deactivate_boost(false)
+    end
+end)
+
 mp.register_event("end-file", function()
     deactivate_boost(false)
 end)

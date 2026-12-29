@@ -3,9 +3,10 @@
 package runtimehub
 
 import (
-	"strings"
 	"syscall"
 	"unsafe"
+
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvipc"
 )
 
 const (
@@ -19,9 +20,10 @@ var (
 )
 
 // ProbeMpvSocket checks whether a Windows Named Pipe (\\.\pipe\mpvhub-<pid>) exists
-// using Win32 WaitNamedPipeW(path, 1ms), avoiding os.Stat false negatives when the pipe is busy.
+// using Win32 WaitNamedPipeW(path, 1ms), normalizing mpv shorthand pipe names first and
+// avoiding os.Stat false negatives when the pipe is busy.
 func ProbeMpvSocket(sockPath string) bool {
-	s := strings.TrimSpace(sockPath)
+	s := mpvipc.NormalizeWindowsPipeName(sockPath)
 	if s == "" {
 		return false
 	}

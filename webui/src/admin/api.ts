@@ -2,6 +2,7 @@ import { getLocale, translate } from '../i18n';
 
 let csrfToken = '';
 let onAdminUnauth: (() => void) | null = null;
+let inflightAdminCsrfRefresh: Promise<boolean> | null = null;
 
 export function setAdminUnauthorizedHandler(fn: (() => void) | null) {
   onAdminUnauth = fn;
@@ -13,6 +14,27 @@ export function setAdminCsrf(token: string) {
 
 export function getAdminCsrf(): string {
   return csrfToken;
+}
+
+async function refreshAdminCsrf(): Promise<boolean> {
+  if (inflightAdminCsrfRefresh) return inflightAdminCsrfRefresh;
+  inflightAdminCsrfRefresh = (async () => {
+    try {
+      const sess = await fetch('/api/auth/session', { cache: 'no-store' });
+      if (!sess.ok) return false;
+      const data = await sess.json().catch(() => null);
+      if (data && typeof data.csrfToken === 'string' && data.csrfToken) {
+        setAdminCsrf(data.csrfToken);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      inflightAdminCsrfRefresh = null;
+    }
+  })();
+  return inflightAdminCsrfRefresh;
 }
 
 export interface AdminUiPrefs {
@@ -41,7 +63,7 @@ export async function bootstrapAdminSession(): Promise<{ ok: boolean; error?: st
       }
     }
     // Recover CSRF token across F5 refreshes or duplicated tabs using HttpOnly session cookie.
-    const sess = await fetch('/api/auth/session');
+    const sess = await fetch('/api/auth/session', { cache: 'no-store' });
     if (sess.ok) {
       const data = await sess.json();
       setAdminCsrf(data.csrfToken || '');
@@ -76,16 +98,27 @@ export async function adminGet<T>(url: string): Promise<T> {
 }
 
 export async function adminPost<T>(url: string, body: unknown): Promise<T> {
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-CSRF-Token': csrfToken,
-      'X-Mpvhub-Locale': getLocale(),
-    },
-    body: JSON.stringify(body),
-  });
-  const data = await resp.json().catch(() => ({ error: resp.statusText }));
+  const send = async () => {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': csrfToken,
+        'X-Mpvhub-Locale': getLocale(),
+      },
+      body: JSON.stringify(body),
+    });
+    const data = await resp.json().catch(() => ({ error: resp.statusText }));
+    return { resp, data };
+  };
+
+  let { resp, data } = await send();
+  if (!resp.ok && resp.status === 403 && data?.error === 'invalid_csrf_token') {
+    const refreshed = await refreshAdminCsrf();
+    if (refreshed) {
+      ({ resp, data } = await send());
+    }
+  }
   if (!resp.ok) {
     if (resp.status === 401 && onAdminUnauth) {
       csrfToken = '';

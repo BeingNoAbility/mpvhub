@@ -195,6 +195,7 @@ type Engine struct {
 	stoppedOnce        sync.Once
 	observerMu         sync.RWMutex
 	stateObserver      func(event string)
+	latestExtState     atomic.Pointer[ExtensionStateSnapshot]
 	fileGen            int64
 	fileCtx            context.Context
 	fileCancel         context.CancelFunc
@@ -286,6 +287,8 @@ func NewEngine(cfg config.Config, client *mpvipc.Client) *Engine {
 		searchState:            osd.ManualSearchState{Target: osd.SearchTargetDanmaku, FontName: cfg.HUDFontName},
 	}
 	eng.services.Store(newServiceBundle(cfg, nil))
+	initSt := eng.buildLiveStateLocked().ToExtensionState()
+	eng.latestExtState.Store(&initSt)
 	return eng
 }
 
@@ -302,6 +305,8 @@ func NewOfflineEngine(cfg config.Config) *Engine {
 		hudMode:          osd.HUDNone,
 	}
 	eng.services.Store(newServiceBundle(cfg, nil))
+	initSt := eng.buildLiveStateLocked().ToExtensionState()
+	eng.latestExtState.Store(&initSt)
 	return eng
 }
 
@@ -323,7 +328,18 @@ func (e *Engine) SetStateObserver(fn func(event string)) {
 	e.observerMu.Unlock()
 }
 
+// LatestExtensionState returns the most recently published ExtensionStateSnapshot without
+// blocking on the Engine event loop (safe to call from SetStateObserver callbacks).
+func (e *Engine) LatestExtensionState() ExtensionStateSnapshot {
+	if snap := e.latestExtState.Load(); snap != nil {
+		return *snap
+	}
+	return ExtensionStateSnapshot{}
+}
+
 func (e *Engine) notifyObserver(event string) {
+	extSt := e.buildLiveStateLocked().ToExtensionState()
+	e.latestExtState.Store(&extSt)
 	e.observerMu.RLock()
 	fn := e.stateObserver
 	e.observerMu.RUnlock()

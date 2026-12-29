@@ -99,21 +99,31 @@ func TestAdminExtSaveHeaders0600NonDowngradeAndAllSiblingReload(t *testing.T) {
 	// Pre-existing 0600 file on disk: MUST NEVER be downgraded to 0644 even if extension says configMode="0644" & hasSecrets=false!
 	_ = os.WriteFile(confPath, []byte("token = \"OLD_DISK_SECRET\"\nrate = 1\n"), 0o600)
 
-	mpvSock := filepath.Join(rtDir, "m-test.sock")
-	mpvLn, err := net.Listen("unix", mpvSock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mpvLn.Close()
-	go func() {
-		for {
-			c, aerr := mpvLn.Accept()
-			if aerr != nil {
-				return
-			}
-			_ = c.Close()
+	var mpvSock string
+	if runtime.GOOS == "windows" {
+		mpvSock = fmt.Sprintf(`\\.\pipe\mpvhub-ext-test-%d-%d`, os.Getpid(), time.Now().UnixNano())
+	} else {
+		sockDir, serr := os.MkdirTemp("", "mh-ext-*")
+		if serr != nil {
+			t.Fatal(serr)
 		}
-	}()
+		defer os.RemoveAll(sockDir)
+		mpvSock = filepath.Join(sockDir, "m.sock")
+		mpvLn, err := net.Listen("unix", mpvSock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer mpvLn.Close()
+		go func() {
+			for {
+				c, aerr := mpvLn.Accept()
+				if aerr != nil {
+					return
+				}
+				_ = c.Close()
+			}
+		}()
+	}
 
 	started := time.Now().UnixMilli()
 	sec := runtimehub.NewID(32)
