@@ -1,88 +1,91 @@
-# Bookmarks & A-B Loop / 时间书签与片段循环 (`mpvhub/bookmarks`)
+# Bookmarks & A-B Loop (`mpvhub/bookmarks`)
 
-[mpvhub](../../README.md) · [All Official Plugins / 全部官方插件](../README.md)
+[mpvhub](../../README.md) · [All Official Plugins](../README.md)
 
-## What It Does / 它能做什么
+Save favorite moments, jump between timestamps, and loop A-B clips directly from `mpv` or your phone.
 
-Save your favorite scenes, tricky dialogue lines, or study timestamps with one keypress and jump right back to them anytime. You can also manage bookmarks and repeat A-B clips directly from your phone.
+## Features
 
-一键收藏视频里的精彩画面或外语学习时间点，随时精准回跳；还支持直接在手机上查看书签列表、一键跳转，以及快捷设置 A-B 片段循环复读。
+- **One-key timestamp bookmarks**: Mark scenes, dialogue lines, or study points in the active video (`Alt+b`) and step back through saved bookmarks (`Alt+Shift+b`) with configurable jump lead-in and optional auto-resume.
+- **A-B loop with live Companion timestamps**: Cycle `mpv`'s native A-B loop right from your phone (set start point A, set end point B, or turn off) while seeing live formatted timestamps (`A 01:23.4`, `01:23.4 -> 01:45.0`, or `Off`) in both the Phone Companion and Studio Admin panels.
+- **Full Phone Companion controls**: View every bookmark for the active video with timestamp badges, tap to jump immediately, delete bookmarks with confirmation, tap **+Mark** in the header, toggle Auto-Resume, switch sort order, or nudge jump lead-in in `±0.5s` steps.
+- **Online & offline Admin settings**: Configure jump lead-in, auto-resume, sort order, and optional sync settings inside **`mpvhub` Studio** even when `mpv` is closed (offline `--admin-only` mode shows saved bookmark totals across files; online mode adds live tuning, active A-B status, and one-click current-file bookmark cleanup).
+- **Local-first privacy & `0600` secret protection**: Bookmarks are stored locally per video file with zero accounts, zero cloud requirement, and zero telemetry. Optional WebDAV sync tokens are write-only protected (`0600` file permissions, never echoed back in plain text, with optional environment-variable injection).
 
-## Install / 怎么装
+## Requirements
 
-Install in one click from the **`mpvhub` Plugin Store** (also included in the **mpvhub Official Essentials** and **Language Listening & Shadowing** Starter Packs).
+- Stock **`mpv >= 0.37.0`**
+- **`mpvhub >= 0.2.0`** (provides Studio Admin settings, Phone Companion remote, and prebuilt `mpvhub-bookmarks` binary installation)
+- **Go 1.22+** (only needed if building the `mpvhub-bookmarks` binary from source; zero external Go dependencies)
 
-在 **`mpvhub` 插件商店** 中一键安装即可直接使用（也已内置在「官方精选基础包」与「外语精听与跟读」套装中）。
+## Installation
 
-## How to Use / 日常怎么用
+- **Plugin Store (Recommended)**: Open **`mpvhub` Studio**, search for **Bookmarks & A-B Loop**, and click **Install**. Also bundled in the **mpvhub Official Essentials** and **Language Listening & Shadowing** Starter Packs.
+- **CLI**:
+  ```bash
+  mpvhub install mpvhub/bookmarks
+  ```
 
-### Keyboard Shortcuts / 电脑快捷键
+For building from source and standalone manual setup, see **Technical Details & Manual Installation** below.
 
-| Key / 按键 | What Happens / 效果 |
+## Shortcuts & Usage
+
+### Keyboard Shortcuts
+
+| Default Key | Action |
 | --- | --- |
-| `Alt+b` | Save a bookmark at the current timestamp / 在当前播放时间点添加书签 |
-| `Alt+Shift+b` | Jump back to the previous bookmark / 跳转到上一个时间书签 |
+| `Alt+b` | Save a bookmark at the current playback timestamp |
+| `Alt+Shift+b` | Jump back to the previous bookmark in the current video |
 
-### Phone Companion Remote / 手机伴侣联动
+> All shortcuts can be customized visually inside **`mpvhub` Studio** without editing `input.conf`.
 
-Scan the QR code in **`mpvhub`** on your trusted home Wi-Fi to control bookmarks and A-B loops from your phone:
-在受信任的家庭 Wi-Fi 下扫描 **`mpvhub`** 二维码，手机端会自动出现「时间书签与片段循环」面板：
+### Phone Companion Remote
 
-- **Quick bookmark button / 顶部快捷标点**：Tap **+Mark / +书签** in the header anytime to mark the current moment and see the total bookmark count for this video.
-- **Bookmarks / 书签列表**：View every saved timestamp for the current video, tap any item to jump straight there, or delete bookmarks you no longer need.
-- **A-B & Controls / A-B 与微调**：Tap **Cycle A-B Loop / 设置/切换 A-B 点** to set start point A, end point B, or turn looping off (with live A-B status), drop a new bookmark, toggle auto-resume, change bookmark order, or nudge the jump lead-in offset (`±0.5s`).
+Enable **Phone Companion** in **`mpvhub`** on your trusted home Wi-Fi and scan the QR code to open the **Bookmarks & A-B Loop** panel:
 
-## Easy Settings & Privacy Notes / 常用设置与隐私说明
+- **Header Quick Action**: Shows the bookmark count for the active video with a **+Mark** button to drop a bookmark at the current timestamp.
+- **Bookmarks Tab**: Lists all saved timestamps for the active video. Tap any item to jump straight there (respecting your jump lead-in and auto-resume settings), or delete bookmarks with confirmation.
+- **A-B & Controls Tab**: Displays live bookmark count and live A-B loop timestamps, lets you tap **Cycle A-B Loop** or **Add Bookmark Here**, toggle **Auto-Resume**, switch sort order (`Timestamp` / `Recent`), and adjust **Lead-In** via slider or `±0.5s` stepper.
 
-Customize everything visually inside **`mpvhub`** without editing any config file — even when `mpv` isn't open:
-在 **`mpvhub`** 中可直接可视化调节以下设置（无需先打开 `mpv`，也无需手改配置文件）：
+## Configuration
 
-- **Jump lead-in / 跳转提前回退**：Automatically land slightly before the saved timestamp (0.5 seconds earlier by default, adjustable from -5s to +5s) so dialogue or action never gets cut off.
-- **Auto-resume on jump / 跳转后自动续播**：Automatically start playing as soon as you jump to a bookmark (on by default).
-- **Sort order / 书签排序**：List bookmarks chronologically along the video (default) or newest added first.
-- **Quick cleanup / 一键清空**：Clear all bookmarks for the current video with one button inside `mpvhub`.
-- **Optional sync credentials / 可选同步配置**：Includes optional fields for an encrypted HTTPS sync address and token; any token you enter is stored privately on your machine and never displayed back in plain text.
-- **Privacy / 隐私说明**：All bookmarks are saved locally on your computer per video file, with zero accounts, zero cloud requirement, and zero telemetry.
+Edit settings visually inside **`mpvhub` Studio** — both live while `mpv` is playing and offline before opening `mpv`. Settings are saved to `~~/script-opts/mpvhub_bookmarks.json` (`0600` permissions), and bookmarks are stored locally at `<UserCacheDir>/mpvhub-bookmarks/bookmarks.json` (`0600`, atomic writes).
 
----
+| JSON Key | Type / Range | Default | Description |
+| --- | --- | --- | --- |
+| `leadInSec` | number (`-5` to `5` s, step `0.5`) | `0.5` | Seconds to jump earlier than a saved bookmark timestamp so dialogue or action is not cut off (negative values land slightly after). |
+| `autoResume` | boolean | `true` | Automatically unpause playback after jumping to a bookmark. |
+| `sortOrder` | `"time"` \| `"recent"` | `"time"` | Sort bookmarks chronologically by timestamp (`"time"`) or newest created first (`"recent"`). |
+| `syncEndpoint` | string (`https://...`) | `""` | Optional HTTPS WebDAV sync URL (validated via **Validate Sync URL** in Studio). |
+| `syncToken` | write-only secret | `""` | Optional sync token stored with `0600` permissions; never echoed in plain text. Leave blank to keep the existing disk value, or inject via `MPVHUB_BOOKMARKS_SYNC_TOKEN` (env secrets are never written to disk). |
 
 <details>
-<summary><strong>Technical Details / 技术细节（配置项、协议架构、手动安装与构建）</strong></summary>
+<summary><strong>Technical Details & Manual Installation</strong></summary>
 
-### Architecture & Protocol / 协议与架构
+### Architecture & Protocol
 
-- **Tier / Runtime**: L3 zero-dependency Go `ext-v1` extension (`cmd/mpvhub-bookmarks/main.go`) paired with a thin Lua bridge (`scripts/mpvhub_bookmarks/main.lua`), for vanilla `mpv >= 0.37`.
-- **Local Transport & Watchdog**: Listens on a `0600` Unix domain socket (Linux/macOS) or loopback TCP `127.0.0.1:0` (Windows) with 64-hex Bearer token auth, registers once in `instances/<id>.json` and unregisters on exit, and exits automatically via parent PID + IPC EOF watchdog. Also supports offline `--admin-only` (`MPVHUB_EXT_MODE=admin-only`) via `extension.adminEntry` so `mpvhub Studio` can edit settings without starting `mpv` (zero `instances/*.json` registration, stdin EOF auto-exit).
-- **Virtual Slot & Concurrency**: Declares `provides: ["slot:mpvhub.bookmarks"]`; runs concurrently with `uvu/uvu-anime` and `mpvhub/file-remote` inside the same `mpv` window.
-- **Write-Only Secret Handling**: `syncToken` uses `0600` file permissions, 3-state semantics (leave blank to keep disk value, `clearSecrets` to clear, or set via `MPVHUB_BOOKMARKS_SYNC_TOKEN` env var — env secrets are never persisted to disk), and CAS 409 `secretsRedacted`.
-- **Companion Primitives**:
-  - `browser` tab (`searchable: false`, `initialLoad: true`, timestamp `badge`, `delete_bookmark` item action with confirmation).
-  - `controls` tab (`metrics`, `toggles`, `sliders`, `selects`, `steppers` via `lead_in_delta`, `actions` for `add_bookmark` and `toggle_ab_loop`) + header `quickActions`.
-  - Allowed Companion routes: `GET /ext/v1/companion/browse`, `POST /ext/v1/companion/select`.
+- **Tier / Runtime**: L3 zero-dependency Go `ext-v1` extension (`cmd/mpvhub-bookmarks/main.go`) paired with a thin Lua bridge (`scripts/mpvhub_bookmarks/main.lua`) for stock `mpv >= 0.37`.
+- **Local Transport & Watchdog**: Connects to `mpv` IPC with cold-start retry (up to 5s exponential backoff), listens on a `0600` Unix domain socket (Linux/macOS) or loopback TCP `127.0.0.1:0` (Windows) with 64-hex Bearer token auth, registers once in `instances/<id>.json` and unregisters on exit, and terminates cleanly via parent PID + IPC EOF watchdog.
+- **Offline Admin Mode**: Supports `--admin-only` (`MPVHUB_EXT_MODE=admin-only`) via `extension.adminEntry` (`kind: binary`) so `mpvhub` Studio can inspect saved bookmark totals and edit/validate settings without starting `mpv` (zero `instances/*.json` registration, stdin EOF auto-exit).
+- **Virtual Slot & Concurrency**: Declares `provides: ["slot:mpvhub.bookmarks"]` and runs concurrently alongside other `ext-v1` plugins such as `mpvhub/file-remote` and `uvu/uvu-anime` inside the same `mpv` window.
+- **Write-Only Secret Semantics**: `syncToken` enforces `0600` permissions, 3-state updates (leave blank to retain disk value, clear via `clearSecrets`, or supply via `MPVHUB_BOOKMARKS_SYNC_TOKEN` without persisting to disk), and preserves unknown JSON keys on save.
+- **Companion Primitives & Routes**: Exposes a `browser` tab (`searchable: false`, `initialLoad: true`, timestamp `badge`, `delete_bookmark` item action with confirmation), a `controls` tab (`metrics`, `toggles`, `sliders`, `selects`, `steppers` via `lead_in_delta`, `actions` for `add_bookmark` and `toggle_ab_loop`), and header `quickActions`. Allowed Companion routes: `GET /ext/v1/companion/browse`, `POST /ext/v1/companion/select`.
 
-### Managed Shortcuts & Script Messages / 托管按键与消息命令
+### Managed Keybindings & Script Messages
 
 | Default Key | Command |
 | --- | --- |
 | `Alt+b` | `script-message mpvhub-bookmarks-add` |
 | `Alt+Shift+b` | `script-message mpvhub-bookmarks-prev` |
 
-### Configuration & Storage / 配置与存储路径
+### Lua Bridge Options (`~~/script-opts/mpvhub_bookmarks.conf`)
 
-- **Settings JSON**: `~~/script-opts/mpvhub_bookmarks.json` (`configMode: "0600"`)
-- **Bookmarks Data**: `<UserCacheDir>/mpvhub-bookmarks/bookmarks.json` (`0600`, atomic replace)
+- `daemon_path`: Override the `mpvhub-bookmarks` executable path (also honors `MPVHUB_BOOKMARKS_BIN`).
+- `config_path`: Override the settings JSON path (defaults to `~~/script-opts/mpvhub_bookmarks.json`).
+- `cache_dir`: Override the bookmarks storage directory (defaults to `<UserCacheDir>/mpvhub-bookmarks`).
+- `key_add`, `key_prev`: Optional direct keybindings for standalone use (leave empty when using `mpvhub` managed `inputBindings`).
 
-| JSON Key | Default | Description |
-| --- | --- | --- |
-| `leadInSec` | `0.5` | Seconds to jump earlier than bookmark timestamp (`-5` to `5`, step `0.5`) |
-| `autoResume` | `true` | Unpause playback automatically after jumping to a bookmark |
-| `sortOrder` | `"time"` | `"time"` (ascending timestamp) or `"recent"` (newest created first) |
-| `syncEndpoint` | `""` | Optional `https://` WebDAV sync URL |
-| `syncToken` | `""` | Optional write-only secret (`0600`; also supports `MPVHUB_BOOKMARKS_SYNC_TOKEN` env var) |
-
-Lua bridge options (`~~/script-opts/mpvhub_bookmarks.conf`): `daemon_path` (or `MPVHUB_BOOKMARKS_BIN`), `config_path`, `cache_dir`, `key_add`, `key_prev` (leave keys empty to use managed `inputBindings`).
-
-### Building from Source & Manual Installation / 从源码构建与手动安装
+### Building from Source & Manual Installation
 
 Requires **Go 1.22+** (zero external dependencies), run from the repository root:
 
@@ -93,10 +96,10 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o mpvhub-bookmarks ./plugins/
 # CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H=windowsgui" -o mpvhub-bookmarks.exe ./plugins/bookmarks/cmd/mpvhub-bookmarks
 ```
 
-Copy `plugins/bookmarks/scripts/mpvhub_bookmarks/main.lua` and `mpvhub-bookmarks` (or `mpvhub-bookmarks.exe`) together into `~~/scripts/mpvhub_bookmarks/`, and add the `input.conf` bindings above.
-
-### License / 开源许可
-
-MIT License (see [LICENSE](LICENSE)). Clean-room implementation inspired by `po5/memo` and `occivink/seek-to`.
+Copy `plugins/bookmarks/scripts/mpvhub_bookmarks/main.lua` and `mpvhub-bookmarks` (or `mpvhub-bookmarks.exe`) together into `~~/scripts/mpvhub_bookmarks/`, and add the keybindings above to `~~/input.conf`.
 
 </details>
+
+## License
+
+MIT License — see [LICENSE](LICENSE). Clean-room implementation inspired by `po5/memo` and `occivink/seek-to`.

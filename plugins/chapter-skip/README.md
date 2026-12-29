@@ -1,55 +1,69 @@
-# Chapter Auto-Skip / 片头片尾自动跳过 (`mpvhub/chapter-skip`)
+# Chapter Auto-Skip (`mpvhub/chapter-skip`)
 
-[mpvhub](../../README.md) · [All Official Plugins / 全部官方插件](../README.md)
+[mpvhub](../../README.md) · [All Official Plugins](../README.md)
 
-## What It Does / 它能做什么
+Automatically skip anime openings, endings, credits, and sponsor chapters with one-key undo.
 
-Automatically skips opening themes, endings, credits, recaps, previews, and sponsor segments in videos with chapter markers (such as MKV anime and TV episodes). If it ever skips a scene you wanted to watch, one tap jumps right back to where it started.
+## Features
 
-自动识别带章节标记的视频（如 MKV 番剧与剧集）中的片头、片尾、演职员表、前情提要与下集预告并自动跳过；如果哪一集你想看片头或片尾，按一下撤销键就能立刻退回原位置。
+- **Auto Skip & Notify Only modes**: Skip matching chapters automatically (`auto`, default) once per chapter, or switch to `notify` mode to show an on-screen prompt so you can decide whether to skip with `Alt+Shift+k`.
+- **One-key undo**: Changed your mind and want to watch an opening or ending? Press `Alt+u` to jump straight back to where the skipped chapter started.
+- **Last-chapter next-file skip**: When a matching ending or credits chapter extends to the end of the file (or when you manually skip the final chapter), playback advances cleanly to the next playlist entry.
+- **Safety duration cap**: Never auto-skips chapters longer than `max_duration_sec` (default `240` seconds), protecting full episodes or mislabeled acts from accidental skips.
+- **Customizable Lua patterns & zero plugin conflicts**: Ships ready for common `opening`, `OP`, `ED`, `ending`, `credits`, `sponsor`, `preview`, and `recap` titles, accepts custom case-insensitive Lua patterns, and uses a dedicated virtual slot (`slot:mpvhub.chapter-skip`) so it works alongside online SponsorBlock plugins without conflict.
+- **100% local & privacy-safe**: Inspects only embedded chapter titles inside your video file with zero internet requests; optional `sync_api_token` is protected with `0600` file permissions and write-only secret handling.
 
-## Install / 怎么装
+## Requirements
 
-Install in one click from the **`mpvhub` Plugin Store** (also included in the **mpvhub Official Essentials** and **Anime 4K + Danmaku** Starter Packs).
+- Stock **`mpv >= 0.37.0`**
+- **`mpvhub >= 0.2.0`** (recommended for one-click installation, visual Studio settings, managed shortcuts, and live OSD language sync; also works standalone in vanilla `mpv`)
 
-在 **`mpvhub` 插件商店** 中一键安装即可生效（也已内置在「官方精选基础包」与「追番 4K + 弹幕」套装中）。
+## Installation
 
-## How to Use / 日常怎么用
+- **Plugin Store (Recommended)**: Open **`mpvhub` Studio**, search for **Chapter Auto-Skip**, and click **Install**. Also bundled in the **mpvhub Official Essentials** and **Anime 4K + Danmaku** Starter Packs.
+- **CLI**:
+  ```bash
+  mpvhub install mpvhub/chapter-skip
+  ```
 
-| Key / 按键 | What Happens / 效果 |
+For standalone `mpv` without `mpvhub`, see **Manual Installation** in the Technical Details section below.
+
+## Shortcuts & Usage
+
+| Default Key | Action |
 | --- | --- |
-| `Alt+k` | Turn chapter auto-skip on or off / 开启或关闭章节自动跳过 |
-| `Alt+Shift+k` | Skip the current chapter immediately / 立即跳过当前章节 |
-| `Alt+u` | Undo the last skip and jump back to that chapter's start / 撤销上次跳过，退回刚才的章节起点 |
+| `Alt+k` | Toggle chapter auto-skip on or off |
+| `Alt+Shift+k` | Skip the current chapter immediately (advances to the next playlist item on the final chapter) |
+| `Alt+u` | Undo the last chapter skip and return to where it started |
 
-> When an ending chapter runs right to the end of an episode, auto-skip moves cleanly to the next file in your playlist. It also works alongside online sponsor-skipping plugins without conflict.
->
-> 当片尾章节一直延续到本集结尾时，会自动切到播放列表的下一集；并且与在线赞助跳过类插件和平共存、互不冲突。
+> All shortcuts can be customized visually inside **`mpvhub` Studio** without editing `input.conf`.
 
-## Easy Settings & Privacy Notes / 常用设置与隐私说明
+## Configuration
 
-Adjust everything visually inside **`mpvhub`** without editing config files — updates apply right away while watching:
-在 **`mpvhub`** 中可直接可视化调整以下设置，无需手动改配置，改完即时生效：
+Edit all settings visually inside **`mpvhub` Studio** (changes take effect live while watching) or directly in `~~/script-opts/chapter_skip.conf`:
 
-- **Master switch / 总开关**：Enable or pause automatic skipping by default (on by default).
-- **Skip or notify only / 自动跳过或仅提醒**：Skip matching chapters automatically (default), or only show an on-screen prompt so you can decide whether to press `Alt+Shift+k`.
-- **Safety duration cap / 最长章节保护**：Chapters longer than your limit (4 minutes by default, adjustable from 30 seconds to 10 minutes) are never skipped by mistake.
-- **Custom chapter keywords / 自定义章节匹配规则**：Add or edit the chapter title words you want to skip (comes ready for common opening, ending, credits, sponsor, preview, and recap titles).
-- **On-screen prompts / 屏幕提示外观**：Customize highlight color and language (follows `mpvhub` automatically).
-- **Privacy / 隐私说明**：Reads only the chapter names embedded inside your video file — 100% local with zero internet requests. Any optional sync token you enter is saved privately on your computer with restricted file permissions and is never shown back in plain text.
-
----
+| Option Key | Type / Range | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | `yes` \| `no` | `yes` | Enable chapter auto-skip by default. |
+| `skip_mode` | `auto` \| `notify` | `auto` | `auto` skips matching chapters automatically; `notify` only shows an OSD prompt. |
+| `max_duration_sec` | `30`–`600` s (step `10`) | `240` | Chapters longer than this limit are never auto-skipped. |
+| `osd_language` | `auto` \| `zh-CN` \| `en` | `auto` | On-screen message language (`auto` follows `mpvhub` Studio live via `user-data/mpvhub-locale`, or force Simplified Chinese `zh-CN` / English `en`). |
+| `osd_color` | hex color | `#FFB74D` | Hex accent color for on-screen status notices. |
+| `custom_patterns` | string | `opening,^op$,^op%s,^ed$,^ed%s,ending,credits,sponsor,preview,recap` | Comma-separated (or semicolon-separated) case-insensitive Lua patterns matched against chapter titles. |
+| `sync_api_token` | write-only secret | *(empty)* | Optional rule-sync API token stored with `0600` permissions; write-only protected even offline or after `--local` install. |
 
 <details>
-<summary><strong>Technical Details / 技术细节（配置项、协议架构、手动安装与构建）</strong></summary>
+<summary><strong>Technical Details & Manual Installation</strong></summary>
 
-### Architecture / 协议与架构
+### Architecture & Runtime Notes
 
-- **Tier / Runtime**: L2 clean-room Lua plugin for vanilla `mpv >= 0.37` with full manifest `optionsSchema` (`bool`, `select`, `range`, `color`, `string`, `secret` + `l10n["zh-CN"]`), live `script-opts` hot-push from `mpvhub` Studio, and `user-data/mpvhub-locale` sync.
-- **Virtual Slot**: Declares `provides: ["slot:mpvhub.chapter-skip"]` (custom namespace, so it never collides with `slot:sponsor-skip` / YouTube SponsorBlock plugins).
-- **Secret Protection**: `sync_api_token` uses `type: secret` — enforced via `LockedPackage.OptionsSchema` even offline or after `--local` install, written with `0600` file permissions, write-only 3-state semantics, and CAS 409 `secretsRedacted` protection.
+- Pure Lua L2 script (`scripts/chapter_skip.lua`) for stock `mpv >= 0.37` with full manifest `optionsSchema` (`bool`, `select`, `range`, `color`, `string`, `secret`), live `script-opts` hot-reload via `mp.options.read_options`, and live `user-data/mpvhub-locale` sync.
+- Declares `provides: ["slot:mpvhub.chapter-skip"]` so it never collides with `slot:sponsor-skip` or online SponsorBlock plugins.
+- Tracks skipped and notified chapter indices per file (resetting cleanly on `start-file`), matches patterns safely via `pcall`, escapes ASS control characters in chapter titles for OSD output, and triggers `playlist-next weak` when an ending chapter reaches within `0.5s` of file duration.
+- `sync_api_token` uses manifest `type: secret`, enforced via `LockedPackage.OptionsSchema` even offline or after `--local` install, written with `0600` permissions, write-only 3-state semantics, and CAS 409 `secretsRedacted` protection.
+- Publishes runtime state properties: `user-data/mpvhub-chapter-skip-enabled`, `user-data/mpvhub-chapter-skip-mode`, and `user-data/mpvhub-chapter-skip-last`.
 
-### Managed Shortcuts & Script Messages / 托管按键与消息命令
+### Managed Keybindings & Script Messages
 
 | Default Key | Command |
 | --- | --- |
@@ -57,26 +71,20 @@ Adjust everything visually inside **`mpvhub`** without editing config files — 
 | `Alt+Shift+k` | `script-message mpvhub-chapter-skip-now` |
 | `Alt+u` | `script-message mpvhub-chapter-skip-undo` |
 
-### Configuration / 配置文件 (`~~/script-opts/chapter_skip.conf`)
+### Manual Installation (Standalone `mpv >= 0.37`)
 
-| Option Key | Default | Description |
-| --- | --- | --- |
-| `enabled` | `yes` | Enable chapter auto-skip |
-| `skip_mode` | `auto` | `auto` (skip automatically) or `notify` (show OSD notice only) |
-| `max_duration_sec` | `240` | Maximum chapter length in seconds eligible for auto-skip (range `30`–`600`, step `10`) |
-| `osd_language` | `auto` | `auto` (follows `mpvhub`), `zh-CN`, or `en` |
-| `osd_color` | `#FFB74D` | Hex accent color for OSD messages |
-| `custom_patterns` | `opening,^op$,^op%s,^ed$,^ed%s,ending,credits,sponsor,preview,recap` | Comma/semicolon-separated case-insensitive Lua patterns |
-| `sync_api_token` | *(empty)* | Optional write-only secret (`0600`) |
+1. Copy [`scripts/chapter_skip.lua`](scripts/chapter_skip.lua) to `~~/scripts/chapter_skip.lua` (`~/.config/mpv/scripts/` on Linux/macOS or `%APPDATA%\mpv\scripts\` on Windows).
+2. Optionally copy [`script-opts/chapter_skip.conf`](script-opts/chapter_skip.conf) to `~~/script-opts/chapter_skip.conf`.
+3. Add the keybindings to `~~/input.conf`:
 
-### Manual Installation / 手动安装
-
-1. Copy `plugins/chapter-skip/scripts/chapter_skip.lua` to `~/.config/mpv/scripts/` (Linux/macOS) or `%APPDATA%\mpv\scripts\` (Windows).
-2. Optionally copy `plugins/chapter-skip/script-opts/chapter_skip.conf` to `~~/script-opts/chapter_skip.conf`.
-3. Add the `input.conf` bindings from the table above.
-
-### License / 开源许可
-
-MIT License (see [LICENSE](LICENSE)). Clean-room implementation inspired by `dyphire/chapterskip`.
+```ini
+Alt+k script-message mpvhub-chapter-skip-toggle
+Alt+Shift+k script-message mpvhub-chapter-skip-now
+Alt+u script-message mpvhub-chapter-skip-undo
+```
 
 </details>
+
+## License
+
+MIT License — see [LICENSE](LICENSE). Clean-room implementation inspired by `dyphire/chapterskip`.

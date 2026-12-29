@@ -1,51 +1,56 @@
-# Sharpen Lite / 轻度画面锐化 (`mpvhub/sharpen-lite`)
+# Sharpen Lite (`mpvhub/sharpen-lite`)
 
-[mpvhub](../../README.md) · [All Official Plugins / 全部官方插件](../README.md)
+[mpvhub](../../README.md) · [All Official Plugins](../README.md)
 
-## What It Does / 它能做什么
+Ultra-lightweight contrast-adaptive sharpening filter that crisps up soft videos with minimal GPU load.
 
-Gently sharpens soft or slightly blurry videos — like older shows, anime rips, or compressed cloud-drive streams — so lines and textures look crisp without harsh outlines, while using almost no graphics card power.
+## Features
 
-用极低的显卡开销为画面做柔和锐化，让偏糊的老片、番剧或高压缩网盘视频线条更清晰自然，同时避免生硬的白边与过锐感，轻薄本也能轻松开启。
+- **Subtle, halo-free sharpening**: Uses a lightweight 5-tap contrast-adaptive unsharp mask (`STRENGTH 0.35`, `CLAMP_LIMIT 0.08`) to bring out lines and fine textures on older shows, anime rips, and compressed streams without harsh ringing or artificial outlines.
+- **Safe for HDR and superwhite content**: Floors output at zero (`max(sharpened, vec3(0.0))`) without upper-clamping at `1.0`, preserving HDR specular highlights and superwhite headroom.
+- **Coexists cleanly with upscalers and custom shaders**: Registered in `mpvhub`'s 5-stage shader pipeline at `stage: sharpen` (`order: 10`) via `glsl-shaders-append`, so it always runs *after* upscalers (such as Anime4K, FSRCNNX, SSimSuperRes, or KrigBilateral) and preserves any custom user shaders.
+- **Instant `On` / `Off` preset switching**: Toggle between **`On` (`default`)** and **`Off`** presets live from **mpvhub Studio** or **Phone Companion** to compare before and after without uninstalling or affecting other shaders.
+- **Zero overhead and 100% local**: Runs purely on the GPU inside `mpv` with minimal battery or GPU impact, zero background processes, and zero network access.
 
-## Install / 怎么装
+## Requirements
 
-Install in one click from the **`mpvhub` Plugin Store** (also included in the **mpvhub Official Essentials** Starter Pack).
+- Stock **`mpv >= 0.37.0`** using a GPU video output that supports GLSL user shaders (`vo=gpu` or `vo=gpu-next`).
+- **`mpvhub >= 0.2.0`** for Plugin Store installation and live `On` / `Off` preset switching.
 
-在 **`mpvhub` 插件商店** 中一键安装即可自动启用（也已内置在「官方精选基础包」中）。
+## Installation
 
-## How to Use / 日常怎么用
+### mpvhub Plugin Store (Recommended)
 
-- **Works automatically — no keyboard shortcut needed / 安装即自动生效，无需记快捷键**：Once installed and enabled in `mpvhub`, every video gets subtle, low-overhead sharpening right away.
-- **Plays nicely with upscalers / 与超分插件完美兼容**：Automatically runs at the final sharpening step, so it pairs cleanly with upscalers like **Anime4K** or **FSRCNNX** without interfering with them.
-- **Toggle anytime / 随时开关**：Turn it on or off in one click from `mpvhub` whenever you want to compare the difference.
+Open **`mpvhub` Studio**, search for **Sharpen Lite**, and click **Install**. It is also included in the **mpvhub Official Essentials** Starter Pack.
 
-## Easy Settings & Privacy Notes / 常用设置与隐私说明
+### mpvhub CLI
 
-- **Zero setup required / 零配置开箱即用**：Tuned for a subtle, natural look out of the box — no config files to edit, just enable or disable in `mpvhub`.
-- **Privacy & performance / 隐私与性能说明**：Runs 100% locally on your graphics card during playback, with zero network access, zero background processes, and minimal battery or GPU impact.
+```bash
+mpvhub install mpvhub/sharpen-lite
+```
 
----
+### Manual Installation (Standalone `mpv`)
 
-<details>
-<summary><strong>Technical Details / 技术细节（配置项、协议架构、手动安装与构建）</strong></summary>
+1. Copy [`shaders/mpvhub_sharpen_lite.glsl`](shaders/mpvhub_sharpen_lite.glsl) to `~/.config/mpv/shaders/` (Linux/macOS) or `%APPDATA%\mpv\shaders\` (Windows).
+2. Append the following line to your `mpv.conf` *after* any upscaling shaders:
 
-### Shader Pipeline & Algorithm / 着色器管线与实现
+```ini
+glsl-shaders-append="~~/shaders/mpvhub_sharpen_lite.glsl"
+```
 
-- **Shader File**: `shaders/mpvhub_sharpen_lite.glsl` (`//!HOOK MAIN`, `//!BIND HOOKED`, vanilla `mpv >= 0.37`).
-- **5-Stage Pipeline Ordering**: Declared in `manifest.yaml` with `stage: sharpen, order: 10` (`path: ~~/shaders/mpvhub_sharpen_lite.glsl`) and applied declaratively via `glsl-shaders-append`, guaranteeing deterministic execution *after* `pre-scale`, `chroma-upscale`, `luma-upscale` (such as Anime4K or FSRCNNX), and `post-scale` shaders.
-- **Filter Parameters**: Lightweight 5-tap contrast-adaptive unsharp mask with `#define STRENGTH 0.35` and `#define CLAMP_LIMIT 0.08` (clamped detail boost to prevent halos/overshoot). Power users doing manual installs can adjust those two constants in their local shader copy.
+## Usage
 
-### Manual Installation / 手动安装
+- **Automatic once enabled**: No keyboard shortcut is required. Whenever `Sharpen Lite` is installed and set to `On`, sharpening applies automatically to every video you play.
+- **Live toggling**: Switch between **`On`** and **`Off`** presets anytime in **mpvhub Studio** or **Phone Companion** (saved in `~~/.mpvhub/shader-presets.json` so your choice persists across plugin upgrades).
 
-1. Copy `plugins/sharpen-lite/shaders/mpvhub_sharpen_lite.glsl` to `~/.config/mpv/shaders/` (Linux/macOS) or `%APPDATA%\mpv\shaders\` (Windows).
-2. Append the following line to `mpv.conf` (placed *after* any upscaling shaders):
-   ```ini
-   glsl-shaders-append="~~/shaders/mpvhub_sharpen_lite.glsl"
-   ```
+## Configuration
 
-### License / 开源许可
+`Sharpen Lite` requires zero configuration files and exposes no `script-opts`.
 
-MIT License (see [LICENSE](LICENSE)). Clean-room implementation inspired by `igv/adaptive-sharpen`.
+- **In `mpvhub` Studio / Companion**: Toggle the package preset between **`On`** (`default`) and **`Off`**.
+- **Advanced shader tuning (manual installs only)**: Power users running a standalone copy of [`shaders/mpvhub_sharpen_lite.glsl`](shaders/mpvhub_sharpen_lite.glsl) can edit `#define STRENGTH 0.35` and `#define CLAMP_LIMIT 0.08` directly in the GLSL file.
+- **Pipeline details**: Hooks `MAIN` (`//!HOOK MAIN`, `//!BIND HOOKED`) at `stage: sharpen`, `order: 10`, executing deterministically after `pre-scale`, `chroma-upscale`, `luma-upscale`, and `post-scale` shaders.
 
-</details>
+## License
+
+MIT License — see [LICENSE](LICENSE). Clean-room implementation inspired by `igv/adaptive-sharpen`.
