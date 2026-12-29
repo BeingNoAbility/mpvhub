@@ -1,15 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
+  applyCompanionServerDefaults,
   bootstrapCompanionSession,
   clearCompanionCsrf,
   compGet,
   compPost,
   pairWithCode,
   setCompanionUnauthorizedHandler,
+  writeCompanionPrefsCookie,
 } from './api';
 import { hasMaskedRichText, RichTextView } from '../shared/RichTextView';
-import { LocaleSwitcher, pickLocalizedField, translate, useI18n } from '../i18n';
-import { ThemeSwitcher } from '../shared/theme';
+import { LocaleSwitcher, onLocaleChange, pickLocalizedField, translate, useI18n } from '../i18n';
+import { setThemePersistHandler, ThemeSwitcher } from '../shared/theme';
 import {
   formatTime,
   formatUnixTs,
@@ -222,6 +224,7 @@ export function App() {
   const { locale, t } = useI18n();
   const [auth, setAuth] = useState<'loading' | 'ready' | 'pair'>('loading');
   const [pairCode, setPairCode] = useState('');
+  const [pairBusy, setPairBusy] = useState(false);
   const [pairErr, setPairErr] = useState('');
   const [sseErr, setSseErr] = useState('');
   const [actionErr, setActionErr] = useState('');
@@ -262,8 +265,13 @@ export function App() {
   const activeTabIdRef = useRef<string>('');
   activeTabIdRef.current = activeTabId;
 
+  const authRef = useRef<'loading' | 'ready' | 'pair'>(auth);
+  authRef.current = auth;
   const esRef = useRef<EventSource | null>(null);
   const sseFailCountRef = useRef(0);
+  const serverShutdownRef = useRef(false);
+  const hiddenAtRef = useRef(0);
+  const lastConnectAttemptRef = useRef(0);
   const clientSeqRef = useRef(Date.now());
   const lastStateRevRef = useRef(-1);
   const pendingTuneRef = useRef<Record<string, unknown>>({});
@@ -308,6 +316,8 @@ export function App() {
   const connectSSE = () => {
     closeSSE();
     sseFailCountRef.current = 0;
+    serverShutdownRef.current = false;
+    lastConnectAttemptRef.current = Date.now();
     setSseErr('');
     const es = new EventSource('/api/companion/events');
     esRef.current = es;
@@ -364,6 +374,7 @@ export function App() {
       } catch { /* ignore */ }
     });
     es.addEventListener('server.shutdown', () => {
+      serverShutdownRef.current = true;
       closeSSE();
       setSseErr(translate('comp.serverShutdown'));
     });
@@ -378,9 +389,73 @@ export function App() {
     };
   };
 
+  const formatPairError = (error?: string, attemptsRemaining?: number, status?: number): string => {
+    if (error === 'pairing_invalidated' || error === 'locked_out') {
+      return translate('comp.pairInvalidated');
+    }
+    if (error === 'pairing_expired' || error === 'expired') {
+      return translate('comp.pairExpired');
+    }
+    if (error === 'missing_credentials') {
+      return translate('comp.pairNeedSixDigits');
+    }
+    if (error === 'invalid_pairing_code' || error === 'invalid_code') {
+      if (typeof attemptsRemaining === 'number') {
+        return translate('comp.pairWrong', { remain: attemptsRemaining });
+      }
+      return translate('comp.pairFail', { msg: error });
+    }
+    if (error === 'network_unreachable') {
+      return translate('comp.pairNetErr', { msg: error });
+    }
+    return translate('comp.pairFail', { msg: error || String(status || 'error') });
+  };
+
   useEffect(() => {
+    setThemePersistHandler((theme) => {
+      writeCompanionPrefsCookie({ theme });
+    });
+    const unsubLocale = onLocaleChange((code) => {
+      if (code === 'en' || code === 'zh-CN') {
+        writeCompanionPrefsCookie({ locale: code });
+      }
+    });
+
+    const resumeSSEIfNeeded = (force = false) => {
+      if (authRef.current !== 'ready' || serverShutdownRef.current) return;
+      const es = esRef.current;
+      if (
+        !force
+        && es
+        && es.readyState === EventSource.CONNECTING
+        && Date.now() - lastConnectAttemptRef.current < 2000
+      ) {
+        return;
+      }
+      if (force || !es || es.readyState !== EventSource.OPEN) {
+        connectSSE();
+      }
+    };
+
     const onPageHide = () => closeSSE();
+    const onPageShow = (ev: PageTransitionEvent) => {
+      resumeSSEIfNeeded(Boolean(ev.persisted));
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAtRef.current = Date.now();
+        return;
+      }
+      if (document.visibilityState === 'visible') {
+        const sleptLong = hiddenAtRef.current > 0 && (Date.now() - hiddenAtRef.current) > 15000;
+        hiddenAtRef.current = 0;
+        resumeSSEIfNeeded(sleptLong);
+      }
+    };
+
     window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     setCompanionUnauthorizedHandler(() => {
       closeSSE();
       clearCompanionCsrf();
@@ -397,10 +472,11 @@ export function App() {
     (async () => {
       const r = await bootstrapCompanionSession();
       if (!r.ok) {
-        if (r.error) setPairErr(translate('comp.pairFail', { msg: r.error }));
+        if (r.error) setPairErr(formatPairError(r.error));
         setAuth('pair');
         return;
       }
+      applyCompanionServerDefaults(r);
       setAuth('ready');
       try {
         const res = await compGet<{ instances: CompanionPublicInstance[] }>('/api/companion/instances');
@@ -410,8 +486,12 @@ export function App() {
       connectSSE();
     })();
     return () => {
+      unsubLocale();
+      setThemePersistHandler(null);
       setCompanionUnauthorizedHandler(null);
       window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (tuneTimerRef.current !== null) window.clearTimeout(tuneTimerRef.current);
       onPageHide();
     };
@@ -770,17 +850,43 @@ export function App() {
     </div>
   );
 
+  const exitDetailView = () => {
+    setSelectedEntry(null);
+    if (offlineReading) {
+      setOfflineReading(false);
+      setMpvState(null);
+      setFeedData(null);
+      setBrowseData(null);
+      setBreadcrumbs([]);
+      const nextId = instances[0]?.instanceId || '';
+      setSelectedId(nextId);
+      if (!nextId) {
+        setManifest(null);
+        setExtState({});
+        setActiveTabId('');
+      }
+    }
+  };
+
   const handlePairSubmit = async (e: Event) => {
     e.preventDefault();
+    if (pairBusy) return;
+    const cleaned = pairCode.trim();
+    if (!/^\d{6}$/.test(cleaned)) {
+      setPairErr(t('comp.pairNeedSixDigits'));
+      return;
+    }
+    setPairBusy(true);
     setPairErr('');
     try {
-      const r = await pairWithCode(pairCode);
+      const r = await pairWithCode(cleaned);
       if (!r.ok) {
-        if (r.error === 'pairing_invalidated') setPairErr(t('comp.pairInvalidated'));
-        else if (r.error === 'pairing_expired') setPairErr(t('comp.pairExpired'));
-        else setPairErr(t('comp.pairWrong', { remain: r.attemptsRemaining ?? 0 }));
+        setPairErr(formatPairError(r.error, r.attemptsRemaining, r.status));
         return;
       }
+      applyCompanionServerDefaults(r);
+      setPairCode('');
+      serverShutdownRef.current = false;
       setAuth('ready');
       const res = await compGet<{ instances: CompanionPublicInstance[] }>('/api/companion/instances');
       setInstances(res.instances || []);
@@ -788,6 +894,8 @@ export function App() {
       connectSSE();
     } catch (err) {
       setPairErr(t('comp.pairNetErr', { msg: (err as Error).message }));
+    } finally {
+      setPairBusy(false);
     }
   };
 
@@ -811,13 +919,22 @@ export function App() {
           <input
             type="text"
             inputMode="numeric"
+            autoComplete="one-time-code"
+            pattern="[0-9]{6}"
             placeholder={t('comp.pairPlaceholder')}
             maxLength={6}
+            disabled={pairBusy}
             value={pairCode}
-            onInput={(e) => setPairCode((e.target as HTMLInputElement).value)}
+            onInput={(e) => {
+              const digits = (e.target as HTMLInputElement).value.replace(/\D/g, '').slice(0, 6);
+              setPairCode(digits);
+              if (pairErr) setPairErr('');
+            }}
             style={{ fontSize: '20px', letterSpacing: '6px', textAlign: 'center' }}
           />
-          <button type="submit" class="primary">{t('comp.pairSubmit')}</button>
+          <button type="submit" class="primary" disabled={pairBusy}>
+            {pairBusy ? t('common.working') : t('comp.pairSubmit')}
+          </button>
         </form>
       </div>
     );
@@ -826,7 +943,7 @@ export function App() {
   const metricVal = manifest?.statusMetric ? extState[manifest.statusMetric.key] : undefined;
 
   return (
-    <div style={{ paddingBottom: '104px', maxWidth: '720px', margin: '0 auto', padding: '12px 12px 110px' }} class="stack">
+    <div style={{ maxWidth: '720px', margin: '0 auto', padding: '12px 12px calc(110px + env(safe-area-inset-bottom))' }} class="stack">
       {/* Multi-window switcher bar + theme/language */}
       <div class="row between" style={{ gap: '6px' }}>
         <div class="row" style={{ overflowX: 'auto', flexWrap: 'nowrap', paddingBottom: '4px', flex: 1 }}>
@@ -886,7 +1003,7 @@ export function App() {
                   {sp.hasWhen && <span class="badge">{t('store.shaderAutoRes')}</span>}
                 </div>
                 {choices.length <= 4 ? (
-                  <div class="seg" style={{ display: 'flex', width: '100%' }}>
+                  <div class="seg-group full">
                     {choices.map((c) => (
                       <button
                         key={c.id}
@@ -973,6 +1090,11 @@ export function App() {
         </div>
       )}
 
+      {/* Clean empty state when no active mpv windows exist */}
+      {instances.length === 0 && !selectedEntry && !offlineReading && (
+        <div class="card small muted">{t('comp.noWindowsHint')}</div>
+      )}
+
       {/* Plain mpv window without extensions */}
       {activeInstance && instanceExts.length === 0 && !selectedEntry && (
         <div class="card small muted">{t('comp.noExtHint')}</div>
@@ -982,7 +1104,7 @@ export function App() {
       {selectedEntry && (
         <div class="card stack">
           <div class="row between">
-            <button onClick={() => setSelectedEntry(null)}>{t('comp.backToList')}</button>
+            <button onClick={exitDetailView}>{t('comp.backToList')}</button>
             {(hasMaskedRichText(selectedEntry.body) || selectedEntry.children?.some((c) => hasMaskedRichText(c.body)) || activeTab?.maskedToggle) && (
               <button onClick={() => setRevealMasked((v) => !v)}>
                 {revealMasked ? t('comp.hideMasked') : t('comp.showMasked')}
@@ -1448,6 +1570,7 @@ export function App() {
             borderTop: '1px solid var(--border)',
             boxShadow: '0 -4px 16px rgba(0, 0, 0, 0.08)',
             padding: '10px 14px',
+            paddingBottom: 'calc(10px + env(safe-area-inset-bottom))',
           }}
         >
           <div style={{ maxWidth: '720px', margin: '0 auto' }} class="row between">

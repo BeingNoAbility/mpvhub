@@ -64,7 +64,8 @@ type Config struct {
 	BangumiCommentsEnabled         bool     `json:"bangumiCommentsEnabled"`
 	CommentsAutoPause              bool     `json:"commentsAutoPause"`
 	LocalBiliXmlSidecar            bool     `json:"localBiliXmlSidecar"`
-	CustomPromptCommand            string   `json:"customPromptCommand"`
+	// CustomPromptCommand is strictly populated from UVU_PROMPT_CMD (never loaded from or persisted to uvu_plugin.json).
+	CustomPromptCommand            string   `json:"-"`
 	CacheDir                       string   `json:"cacheDir"`
 	RequestTimeoutMillis           int      `json:"requestTimeoutMillis"`
 	DebugState                     bool     `json:"-"`

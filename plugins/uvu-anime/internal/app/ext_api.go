@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"reflect"
 	"regexp"
@@ -102,15 +103,67 @@ func BuildSecretState(cfg config.Config) map[string]SecretFieldState {
 	return out
 }
 
-// SanitizedConfigMap returns cfg serialized as JSON values with all secret fields blanked out.
+// exposedAdminNonSecretKeys is the strict allowlist of non-secret JSON keys exposed by
+// handleAdminSchema. ValidateAndRenderConfig and SanitizedConfigMap only accept/expose these keys
+// (plus the 3 write-only secret keys in secretKeyDefs), preventing callers from overwriting
+// hidden/internal fields such as cacheDir, bangumiOfficialBaseUrl, dandanplayBaseUrl,
+// hashTimeoutMillis, requestTimeoutMillis, or customPromptCommand.
+var exposedAdminNonSecretKeys = map[string]struct{}{
+	// Group 1: Danmaku Look & Feel
+	"danmakuEnabled":     {},
+	"danmakuOpacity":     {},
+	"danmakuFontSize":    {},
+	"danmakuDurationSec": {},
+	"danmakuAreaRatio":   {},
+	"danmakuMaxLines":    {},
+	"danmakuChConvert":   {},
+	"danmakuStrokeWidth": {},
+	"danmakuBold":        {},
+	"danmakuFontName":    {},
+	"hudFontName":        {},
+	"danmakuOffsetSec":   {},
+	// Group 2: Filters & Comments
+	"danmakuMergeDuplicates": {},
+	"danmakuShowScroll":      {},
+	"danmakuShowTop":         {},
+	"danmakuShowBottom":      {},
+	"danmakuShowColored":     {},
+	"danmakuBlockedKeywords": {},
+	"danmakuBlockedSources":  {},
+	"bangumiCommentsEnabled": {},
+	"commentsAutoPause":      {},
+	// Group 3: Data Sources, Relay & Credentials (non-secret)
+	"dandanplayUseProxy":  {},
+	"dandanplayProxyUrl":  {},
+	"dandanplayAppId":     {},
+	"bangumiSourcePreset": {},
+	"bangumiGatewayUrl":   {},
+	"networkProxyUrl":     {},
+	// Group 4: Local Cache & Offline Sidecar
+	"localBiliXmlSidecar":             {},
+	"danmakuDiskCacheEnabled":         {},
+	"danmakuAllowInsecureHttpFallback": {},
+}
+
+// SanitizedConfigMap returns only exposed Admin schema keys serialized as JSON values,
+// with all write-only secret fields blanked out.
 func SanitizedConfigMap(cfg config.Config) map[string]any {
 	clean := cfg
 	for _, def := range secretKeyDefs {
 		def.set(&clean, "")
 	}
 	raw, _ := json.Marshal(clean)
-	out := map[string]any{}
-	_ = json.Unmarshal(raw, &out)
+	all := map[string]any{}
+	_ = json.Unmarshal(raw, &all)
+	out := make(map[string]any, len(exposedAdminNonSecretKeys)+len(secretKeyDefs))
+	for k := range exposedAdminNonSecretKeys {
+		if v, ok := all[k]; ok {
+			out[k] = v
+		}
+	}
+	if _, ok := out["bangumiGatewayUrl"]; !ok {
+		out["bangumiGatewayUrl"] = ""
+	}
 	for _, def := range secretKeyDefs {
 		out[def.jsonKey] = ""
 	}
@@ -677,14 +730,13 @@ func ValidateAndRenderConfig(req AdminValidateRequest) AdminValidateResult {
 		}
 	}
 
-	// Merge non-secret keys from values onto base (preserving all unexposed fields in base).
-	secretSet := map[string]struct{}{}
-	for _, def := range secretKeyDefs {
-		secretSet[def.jsonKey] = struct{}{}
-	}
+	// Strictly whitelist ONLY non-secret keys exposed in handleAdminSchema when merging
+	// req.Values onto base (preserving all unexposed fields already on disk in base and
+	// blocking overwrite of hidden fields like customPromptCommand, cacheDir,
+	// bangumiOfficialBaseUrl, dandanplayBaseUrl, hashTimeoutMillis, requestTimeoutMillis).
 	filteredPatch := make(map[string]json.RawMessage, len(patchMap))
 	for k, v := range patchMap {
-		if _, isSec := secretSet[k]; isSec {
+		if _, allowed := exposedAdminNonSecretKeys[k]; !allowed {
 			continue
 		}
 		filteredPatch[k] = v
@@ -864,6 +916,10 @@ func ValidateAndRenderConfig(req AdminValidateRequest) AdminValidateResult {
 		}
 		knownKeys := structJSONKeys(reflect.TypeOf(base))
 		for k, v := range rawDiskMap {
+			// Retired security-sensitive key: never preserve customPromptCommand on disk.
+			if strings.EqualFold(k, "customPromptCommand") {
+				continue
+			}
 			if _, isKnown := knownKeys[k]; !isKnown {
 				merged[k] = v
 			}
@@ -951,6 +1007,44 @@ func pickLocaleText(zh bool, zhText, enText string) string {
 		return zhText
 	}
 	return enText
+}
+
+// normalizeEndpointForKeyMatch canonicalizes an HTTP(S) endpoint URL (scheme, lowercase host,
+// default-port elision, trailing slash removal) so test_connection can reliably detect whether
+// a draft URL matches the previously saved endpoint before reusing saved/env API keys.
+func normalizeEndpointForKeyMatch(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return strings.TrimRight(strings.ToLower(trimmed), "/")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(strings.TrimRight(u.Hostname(), "."))
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	hostPort := host
+	if port != "" {
+		hostPort = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		hostPort = "[" + host + "]"
+	}
+	p := strings.TrimRight(u.EscapedPath(), "/")
+	out := scheme + "://" + hostPort + p
+	if u.RawQuery != "" {
+		out += "?" + u.RawQuery
+	}
+	return out
+}
+
+func sameNormalizedEndpointURL(a, b string) bool {
+	na := normalizeEndpointForKeyMatch(a)
+	nb := normalizeEndpointForKeyMatch(b)
+	return na != "" && nb != "" && na == nb
 }
 
 type connectionProbeSpec struct {
@@ -1048,10 +1142,16 @@ func runConnectionProbe(ctx context.Context, client *http.Client, spec connectio
 	_ = resp.Body.Close()
 	ms := time.Since(start).Milliseconds()
 
-	if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return connectionProbeOutcome{
 			ok:      true,
 			summary: fmt.Sprintf("%s: OK (HTTP %d, %dms)", spec.label, resp.StatusCode, ms),
+		}
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return connectionProbeOutcome{
+			ok:      false,
+			summary: fmt.Sprintf("%s: %s (HTTP %d, %dms)", spec.label, pickLocaleText(zh, "收到重定向响应，请填写最终直达地址", "redirect not followed; use final target URL"), resp.StatusCode, ms),
 		}
 	}
 	// Direct API root endpoints (non-gateway) may not implement HEAD / and return 404/405 while reachable.
@@ -1149,8 +1249,14 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 		if err != nil {
 			return AdminActionResult{OK: false, Message: err.Error()}
 		}
+		savedCfg := snap.Config
 		draftCfg := snap.Config
+		draftBgmKeyProvided := false
+		draftDandanKeyProvided := false
 		if req.DraftValues != nil {
+			// Strictly whitelist ONLY exposed Admin schema keys (never allow overriding unexposed
+			// bangumiOfficialBaseUrl, bangumiNextBaseUrl, bangumiImageBaseUrl, dandanplayBaseUrl,
+			// cacheDir, customPromptCommand, etc.).
 			if rawProxy, ok := req.DraftValues["networkProxyUrl"].(string); ok {
 				if strings.TrimSpace(rawProxy) != "" {
 					norm, valid := config.ValidateNetworkProxyURL(rawProxy)
@@ -1179,9 +1285,7 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 			}
 			if gwKey, ok := req.DraftValues["bangumiGatewayApiKey"].(string); ok && strings.TrimSpace(gwKey) != "" {
 				draftCfg.BangumiGatewayAPIKey = strings.TrimSpace(gwKey)
-			}
-			if offBase, ok := req.DraftValues["bangumiOfficialBaseUrl"].(string); ok && strings.TrimSpace(offBase) != "" {
-				draftCfg.BangumiOfficialBaseURL = strings.TrimSpace(offBase)
+				draftBgmKeyProvided = true
 			}
 			if useProxy, ok := req.DraftValues["dandanplayUseProxy"].(bool); ok {
 				draftCfg.DandanplayUseProxy = useProxy
@@ -1191,9 +1295,7 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 			}
 			if dProxyKey, ok := req.DraftValues["dandanplayProxyApiKey"].(string); ok && strings.TrimSpace(dProxyKey) != "" {
 				draftCfg.DandanplayProxyAPIKey = strings.TrimSpace(dProxyKey)
-			}
-			if dBase, ok := req.DraftValues["dandanplayBaseUrl"].(string); ok && strings.TrimSpace(dBase) != "" {
-				draftCfg.DandanplayBaseURL = strings.TrimSpace(dBase)
+				draftDandanKeyProvided = true
 			}
 			if appID, ok := req.DraftValues["dandanplayAppId"].(string); ok {
 				draftCfg.DandanplayAppID = strings.TrimSpace(appID)
@@ -1204,6 +1306,33 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 			if allowInsec, ok := req.DraftValues["danmakuAllowInsecureHttpFallback"].(bool); ok {
 				draftCfg.DanmakuAllowInsecureHTTP = allowInsec
 			}
+		}
+
+		// Security: NEVER transmit previously saved/env API keys to a different draft endpoint URL.
+		builtInDandanProxy := security.DandanplayProxyURL()
+		savedDandanTarget := strings.TrimSpace(savedCfg.DandanplayProxyURL)
+		if savedDandanTarget == "" {
+			savedDandanTarget = builtInDandanProxy
+		}
+		draftDandanTarget := strings.TrimSpace(draftCfg.DandanplayProxyURL)
+		if draftDandanTarget == "" {
+			draftDandanTarget = builtInDandanProxy
+		}
+		if !draftDandanKeyProvided && !sameNormalizedEndpointURL(savedDandanTarget, draftDandanTarget) {
+			draftCfg.DandanplayProxyAPIKey = ""
+		}
+
+		builtInBgmBase := security.BangumiGatewayAPIBaseURL()
+		savedBgmTarget := strings.TrimSpace(savedCfg.BangumiGatewayURL)
+		if savedBgmTarget == "" {
+			savedBgmTarget = builtInBgmBase
+		}
+		draftBgmTarget := strings.TrimSpace(draftCfg.BangumiGatewayURL)
+		if draftBgmTarget == "" {
+			draftBgmTarget = builtInBgmBase
+		}
+		if !draftBgmKeyProvided && !sameNormalizedEndpointURL(savedBgmTarget, draftBgmTarget) {
+			draftCfg.BangumiGatewayAPIKey = ""
 		}
 
 		fieldErrors := map[string]string{}
@@ -1220,7 +1349,7 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 		if draftCfg.DandanplayUseProxy {
 			dandanSpec.isGateway = true
 			dandanSpec.isDandanProxy = true
-			builtInProxy := security.DandanplayProxyURL()
+			builtInProxy := builtInDandanProxy
 			customProxy := strings.TrimRight(strings.TrimSpace(draftCfg.DandanplayProxyURL), "/")
 			switch {
 			case customProxy != "":
@@ -1230,7 +1359,7 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 					validationMsgs = append(validationMsgs, msg)
 				} else {
 					dandanSpec.targetURL = customProxy
-					if builtInProxy != "" && strings.EqualFold(customProxy, builtInProxy) {
+					if builtInProxy != "" && sameNormalizedEndpointURL(customProxy, builtInProxy) {
 						dandanSpec.isBuiltIn = true
 					}
 					key := strings.TrimSpace(draftCfg.DandanplayProxyAPIKey)
@@ -1309,14 +1438,23 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 		}
 		preset := strings.ToUpper(strings.TrimSpace(draftCfg.BangumiSourcePreset))
 		var bgmField string
+		switch preset {
+		case "", "OFFICIAL", "GATEWAY", "CUSTOM":
+		default:
+			msg := pickLocaleText(zh,
+				"Bangumi 预设必须为 GATEWAY、OFFICIAL 或 CUSTOM",
+				"Bangumi source preset must be GATEWAY, OFFICIAL, or CUSTOM")
+			fieldErrors["bangumiSourcePreset"] = msg
+			validationMsgs = append(validationMsgs, msg)
+		}
 		if preset == "GATEWAY" {
-			builtInBase := security.BangumiGatewayAPIBaseURL()
+			builtInBase := builtInBgmBase
 			gw := strings.TrimRight(strings.TrimSpace(draftCfg.BangumiGatewayURL), "/")
 			if gw != "" {
 				bgmSpec.targetURL = gw
 				bgmSpec.isGateway = true
 				bgmField = "bangumiGatewayUrl"
-				if builtInBase != "" && strings.EqualFold(gw, builtInBase) {
+				if builtInBase != "" && sameNormalizedEndpointURL(gw, builtInBase) {
 					bgmSpec.isBuiltIn = true
 				}
 				key := strings.TrimSpace(draftCfg.BangumiGatewayAPIKey)
@@ -1331,6 +1469,7 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 				bgmSpec.targetURL = builtInBase
 				bgmSpec.isGateway = true
 				bgmSpec.isBuiltIn = true
+				bgmField = "bangumiGatewayUrl"
 				key := strings.TrimSpace(draftCfg.BangumiGatewayAPIKey)
 				if key == "" {
 					key = security.GatewayAPIKey()
@@ -1354,12 +1493,14 @@ func (e *Engine) ExecuteAdminAction(ctx context.Context, req AdminActionRequest)
 			}
 			bgmField = "bangumiOfficialBaseUrl"
 		}
-		if verr := dandan.ValidateEndpointURL(bgmSpec.targetURL, draftCfg.DanmakuAllowInsecureHTTP); verr != nil {
-			msg := fmt.Sprintf(pickLocaleText(zh, "Bangumi 目标地址不合法：%v", "Invalid Bangumi URL: %v"), verr)
-			if bgmField != "" {
-				fieldErrors[bgmField] = msg
+		if bgmSpec.targetURL != "" {
+			if verr := dandan.ValidateEndpointURL(bgmSpec.targetURL, draftCfg.DanmakuAllowInsecureHTTP); verr != nil {
+				msg := fmt.Sprintf(pickLocaleText(zh, "Bangumi 目标地址不合法：%v", "Invalid Bangumi URL: %v"), verr)
+				if bgmField != "" {
+					fieldErrors[bgmField] = msg
+				}
+				validationMsgs = append(validationMsgs, msg)
 			}
-			validationMsgs = append(validationMsgs, msg)
 		}
 
 		if len(validationMsgs) > 0 {

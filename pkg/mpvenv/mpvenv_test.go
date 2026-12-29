@@ -45,6 +45,50 @@ func TestParseListOptionsHandlesModifiersAndCompoundChoices(t *testing.T) {
 	}
 }
 
+func TestParseListOptionsStripsBracketTagsAndPreservesBracketDefaults(t *testing.T) {
+	sample := `Options:
+
+ --sub-ass-vsfilter-aspect-compat removed [deprecated]
+ --gamma-auto                     Flag (default: no) [deprecated]
+ --ao-pcm-file                    String (default: ) [file]
+ --config-dir                     String (default: ) [not in config files] [file]
+ --vo-tct-buffering               Choices: pixel line frame (default: line) [deprecated]
+ --term-osd-bar-chars             String (default: [-+-])
+ --sub-border-size                alias for sub-outline-size
+ --sub-outline-size               Float (default: 1.65)
+`
+	opts := mpvenv.ParseListOptions(sample)
+
+	rem, ok := opts["sub-ass-vsfilter-aspect-compat"]
+	if !ok || rem.Type != "removed" || !rem.Deprecated {
+		t.Fatalf("expected removed [deprecated] -> Type=removed Deprecated=true, got %+v", rem)
+	}
+	ga, ok := opts["gamma-auto"]
+	if !ok || ga.Type != "flag" || ga.Default != "no" || !ga.Deprecated {
+		t.Fatalf("expected gamma-auto Flag (default: no) [deprecated], got %+v", ga)
+	}
+	pcm, ok := opts["ao-pcm-file"]
+	if !ok || pcm.Type != "string" || pcm.Default != "" || pcm.Deprecated {
+		t.Fatalf("expected ao-pcm-file String [file], got %+v", pcm)
+	}
+	cd, ok := opts["config-dir"]
+	if !ok || cd.Type != "string" || cd.Default != "" {
+		t.Fatalf("expected config-dir String [not in config files] [file], got %+v", cd)
+	}
+	tct, ok := opts["vo-tct-buffering"]
+	if !ok || tct.Type != "choices" || len(tct.Choices) != 3 || tct.Default != "line" || !tct.Deprecated {
+		t.Fatalf("expected vo-tct-buffering Choices with default line and Deprecated=true, got %+v", tct)
+	}
+	bar, ok := opts["term-osd-bar-chars"]
+	if !ok || bar.Type != "string" || bar.Default != "[-+-]" {
+		t.Fatalf("expected bracket default [-+-] preserved, got %+v", bar)
+	}
+	sbs, ok := opts["sub-border-size"]
+	if !ok || sbs.Type != "alias" || sbs.AliasFor != "sub-outline-size" || sbs.Deprecated {
+		t.Fatalf("expected sub-border-size alias for sub-outline-size, got %+v", sbs)
+	}
+}
+
 func TestParseVersionOutputHandlesOptionalVPrefix(t *testing.T) {
 	cases := []struct {
 		name           string

@@ -32,6 +32,9 @@ var reValidLocale = regexp.MustCompile(`^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$`)
 type Settings struct {
 	SchemaVersion  int    `json:"schemaVersion"`
 	Locale         string `json:"locale,omitempty"`
+	UIMode         string `json:"uiMode,omitempty"`
+	Theme          string `json:"theme,omitempty"`
+	OnboardingDone bool   `json:"onboardingDone,omitempty"`
 	MpvBin         string `json:"mpvBin,omitempty"`
 	MpvConfigDir   string `json:"mpvConfigDir,omitempty"`
 	ProxyMode      string `json:"proxyMode"` // system | custom | direct
@@ -39,6 +42,58 @@ type Settings struct {
 	GithubMirror   string `json:"githubMirror,omitempty"`
 	AutoExitOnIdle *bool  `json:"autoExitOnIdle,omitempty"`
 	IdleExitSec    int    `json:"idleExitSec"`
+}
+
+// UIPrefs represents the persisted Admin UI preference subset returned on session bootstrap
+// and updated via POST /api/admin/ui-prefs so preferences survive random :0 port restarts.
+type UIPrefs struct {
+	UIMode         string `json:"uiMode"`
+	Theme          string `json:"theme"`
+	OnboardingDone bool   `json:"onboardingDone"`
+}
+
+// UIPrefs extracts the Admin UI preference subset from Settings.
+func (s Settings) UIPrefs() UIPrefs {
+	return UIPrefs{
+		UIMode:         s.UIMode,
+		Theme:          s.Theme,
+		OnboardingDone: s.OnboardingDone,
+	}
+}
+
+// ValidateOptions controls optional filesystem existence checks during validation.
+// Security invariants (control chars, absolute paths, allowed mpv executable names, URL schemes)
+// are ALWAYS enforced regardless of options.
+type ValidateOptions struct {
+	CheckMpvBinExists bool
+}
+
+// ValidateUIMode validates and normalizes an optional UI mode ("", "simple", "pro").
+func ValidateUIMode(raw string) (string, error) {
+	if hasControlChar(raw) {
+		return "", fmt.Errorf("invalid uiMode %q (must not contain control characters)", raw)
+	}
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "", "simple", "pro":
+		return v, nil
+	default:
+		return "", fmt.Errorf("invalid uiMode %q (expected simple, pro, or empty)", raw)
+	}
+}
+
+// ValidateTheme validates and normalizes an optional theme preference ("", "auto", "light", "dark").
+func ValidateTheme(raw string) (string, error) {
+	if hasControlChar(raw) {
+		return "", fmt.Errorf("invalid theme %q (must not contain control characters)", raw)
+	}
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "", "auto", "light", "dark":
+		return v, nil
+	default:
+		return "", fmt.Errorf("invalid theme %q (expected auto, light, dark, or empty)", raw)
+	}
 }
 
 // ValidateLocale validates and normalizes an optional BCP-47 locale tag (e.g. "zh-CN", "en").
@@ -177,8 +232,16 @@ func isAllowedMpvName(p string) bool {
 		strings.HasPrefix(base, "mpv-") || strings.HasPrefix(base, "mpv_")
 }
 
-// Validate normalizes and validates settings before persisting or applying.
+// Validate normalizes and validates settings before persisting or applying,
+// including verifying that any configured MpvBin exists on disk.
 func Validate(in Settings) (Settings, error) {
+	return ValidateWithOptions(in, ValidateOptions{CheckMpvBinExists: true})
+}
+
+// ValidateWithOptions normalizes and validates settings with configurable MpvBin disk existence checking.
+// Security invariants (control chars, absolute path, allowed mpv executable basename, URL schemes)
+// are ALWAYS enforced even when CheckMpvBinExists is false.
+func ValidateWithOptions(in Settings, opts ValidateOptions) (Settings, error) {
 	out := in
 	out.SchemaVersion = 1
 	normLoc, lerr := ValidateLocale(out.Locale)
@@ -186,6 +249,16 @@ func Validate(in Settings) (Settings, error) {
 		return out, lerr
 	}
 	out.Locale = normLoc
+	normMode, merr := ValidateUIMode(out.UIMode)
+	if merr != nil {
+		return out, merr
+	}
+	out.UIMode = normMode
+	normTheme, terr := ValidateTheme(out.Theme)
+	if terr != nil {
+		return out, terr
+	}
+	out.Theme = normTheme
 	out.MpvBin = strings.TrimSpace(out.MpvBin)
 	out.MpvConfigDir = strings.TrimSpace(out.MpvConfigDir)
 	out.ProxyMode = strings.ToLower(strings.TrimSpace(out.ProxyMode))
@@ -221,12 +294,14 @@ func Validate(in Settings) (Settings, error) {
 			if !isAllowedMpvName(out.MpvBin) {
 				return out, fmt.Errorf("mpvBin filename must be mpv / mpv.exe / mpv.com (got %q)", filepath.Base(out.MpvBin))
 			}
-			st, err := os.Stat(out.MpvBin)
-			if err != nil {
-				return out, fmt.Errorf("mpvBin does not exist: %s", out.MpvBin)
-			}
-			if st.IsDir() {
-				return out, fmt.Errorf("mpvBin must point to an executable file, not a directory: %s", out.MpvBin)
+			if opts.CheckMpvBinExists {
+				st, err := os.Stat(out.MpvBin)
+				if err != nil {
+					return out, fmt.Errorf("mpvBin does not exist: %s", out.MpvBin)
+				}
+				if st.IsDir() {
+					return out, fmt.Errorf("mpvBin must point to an executable file, not a directory: %s", out.MpvBin)
+				}
 			}
 		}
 	}
@@ -327,12 +402,27 @@ func Load() Settings {
 	if s.IdleExitSec < MinIdleExitSec || s.IdleExitSec > MaxIdleExitSec {
 		s.IdleExitSec = DefaultIdleExitSec
 	}
+	if normMode, err := ValidateUIMode(s.UIMode); err == nil {
+		s.UIMode = normMode
+	} else {
+		s.UIMode = ""
+	}
+	if normTheme, err := ValidateTheme(s.Theme); err == nil {
+		s.Theme = normTheme
+	} else {
+		s.Theme = ""
+	}
 	return s
 }
 
-// Save validates and atomically writes settings.json with 0600 permissions.
+// Save validates (including MpvBin existence) and atomically writes settings.json with 0600 permissions.
 func Save(in Settings) (Settings, error) {
-	norm, err := Validate(in)
+	return SaveWithOptions(in, ValidateOptions{CheckMpvBinExists: true})
+}
+
+// SaveWithOptions validates using opts and atomically writes settings.json with 0600 permissions.
+func SaveWithOptions(in Settings, opts ValidateOptions) (Settings, error) {
+	norm, err := ValidateWithOptions(in, opts)
 	if err != nil {
 		return norm, err
 	}

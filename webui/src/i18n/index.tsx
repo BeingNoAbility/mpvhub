@@ -98,7 +98,15 @@ export function registerLocaleMessages(code: string, messages: PartialMessageCat
   listeners.forEach((fn) => fn());
 }
 
-export async function setLocale(code: string, opts?: { silent?: boolean }): Promise<void> {
+export function hasStoredLocale(): boolean {
+  try {
+    return matchSupportedLocale(window.localStorage.getItem(STORAGE_KEY)) !== null;
+  } catch {
+    return false;
+  }
+}
+
+export async function setLocale(code: string, opts?: { silent?: boolean; persistLocalStorage?: boolean }): Promise<void> {
   const matched = matchSupportedLocale(code) || 'en';
   if (!loadedCatalogs[matched]) {
     const meta = LOCALES.find((l) => l.code === matched);
@@ -109,9 +117,11 @@ export async function setLocale(code: string, opts?: { silent?: boolean }): Prom
   }
   currentLocale = matched;
   syncDocLang(matched);
-  try {
-    window.localStorage.setItem(STORAGE_KEY, matched);
-  } catch { /* ignore */ }
+  if (opts?.persistLocalStorage !== false) {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, matched);
+    } catch { /* ignore */ }
+  }
   listeners.forEach((fn) => fn());
   if (!opts?.silent) {
     localeChangeHooks.forEach((fn) => fn(matched));

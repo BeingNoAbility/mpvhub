@@ -804,3 +804,386 @@ func TestDoctorFixShadowedByDeterminismValueEqualityRules7And8AndLocaleGating(t 
 		}
 	}
 }
+
+func TestRollbackSnapshotOldestOf30AndRejectsSnapFileTraversal(t *testing.T) {
+	cfgDir := t.TempDir()
+	mpvConf := filepath.Join(cfgDir, "mpv.conf")
+	snapsRoot := mpvconf.SnapshotsDir(cfgDir)
+	if err := os.MkdirAll(snapsRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Populate exactly 30 retained snapshots with lexicographically ordered IDs so snap #01 is the oldest.
+	oldestID := "20260101-000001-001"
+	for i := 1; i <= 30; i++ {
+		id := "20260101-0000" + strings.ReplaceAll(time.Date(2026, 1, 1, 0, 0, i, 0, time.UTC).Format("05"), " ", "0") + "-" + strings.Repeat("0", 2-len(string(rune('0'+i/10)))) + string(rune('0'+i/10)) + string(rune('0'+i%10))
+		if i == 1 {
+			id = oldestID
+		}
+		dir := filepath.Join(snapsRoot, id)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		content := []byte("vo=snap-" + id + "\n")
+		if err := os.WriteFile(filepath.Join(dir, "f00_mpv.conf"), content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		meta := mpvconf.SnapshotMeta{
+			ID:        id,
+			Reason:    "batch",
+			CreatedAt: int64(1700000000000 + i*1000),
+			Files: []mpvconf.SnapshotFileRef{{
+				RelPath:  "mpv.conf",
+				Existed:  true,
+				SnapFile: "f00_mpv.conf",
+			}},
+		}
+		rawMeta, _ := json.MarshalIndent(meta, "", "  ")
+		if err := os.WriteFile(filepath.Join(dir, "meta.json"), rawMeta, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(mpvConf, []byte("vo=current-after-30\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rolling back the oldest of 30 snapshots MUST NOT delete its own files during pre-rollback pruning.
+	if _, err := mpvconf.RollbackSnapshot(cfgDir, oldestID); err != nil {
+		t.Fatalf("RollbackSnapshot on oldest of 30 snapshots failed: %v", err)
+	}
+	got, err := os.ReadFile(mpvConf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "vo=snap-" + oldestID + "\n"
+	if string(got) != want {
+		t.Fatalf("restored content mismatch: got %q, want %q", string(got), want)
+	}
+	snaps, err := mpvconf.ListSnapshots(cfgDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snaps) > 30 {
+		t.Fatalf("expected snapshot retention <= 30, got %d", len(snaps))
+	}
+
+	// Path traversal in meta.json f.SnapFile MUST be rejected before creating pre-rollback or mutating mpv.conf.
+	secretOutside := filepath.Join(snapsRoot, "outside.txt")
+	if err := os.WriteFile(secretOutside, []byte("SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	evilID := "20261231-235959-bad"
+	evilDir := filepath.Join(snapsRoot, evilID)
+	if err := os.MkdirAll(evilDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	evilMeta, _ := json.Marshal(mpvconf.SnapshotMeta{
+		ID:        evilID,
+		Reason:    "evil",
+		CreatedAt: time.Now().UnixMilli(),
+		Files: []mpvconf.SnapshotFileRef{{
+			RelPath:  "mpv.conf",
+			Existed:  true,
+			SnapFile: "../outside.txt",
+		}},
+	})
+	if err := os.WriteFile(filepath.Join(evilDir, "meta.json"), evilMeta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mpvconf.RollbackSnapshot(cfgDir, evilID); err == nil {
+		t.Fatal("expected RollbackSnapshot to reject SnapFile path traversal")
+	}
+	afterEvil, _ := os.ReadFile(mpvConf)
+	if string(afterEvil) != want {
+		t.Fatalf("rejected traversal rollback must not mutate mpv.conf, got %q", string(afterEvil))
+	}
+}
+
+func TestAnchorStrictFullLinePairingPreservesOrphanedBeginAndCommentMarkers(t *testing.T) {
+	// 1. Comment-quoted markers MUST NOT be treated as anchor boundaries (no truncation/data loss!).
+	commentQuoted := strings.Join([]string{
+		"# Docs quote: " + mpvconf.ManagedAnchorBegin,
+		"vo=gpu-next",
+		"# Docs end: " + mpvconf.ManagedAnchorEnd,
+		"hwdec=auto-safe",
+		"",
+	}, "\n")
+	mounted := string(mpvconf.MountManagedAnchor([]byte(commentQuoted)))
+	for _, keep := range []string{
+		"# Docs quote: " + mpvconf.ManagedAnchorBegin,
+		"vo=gpu-next",
+		"# Docs end: " + mpvconf.ManagedAnchorEnd,
+		"hwdec=auto-safe",
+		mpvconf.ManagedIncludeLine,
+	} {
+		if !strings.Contains(mounted, keep) {
+			t.Fatalf("MountManagedAnchor lost line %q:\n%s", keep, mounted)
+		}
+	}
+	if mounted2 := string(mpvconf.MountManagedAnchor([]byte(mounted))); mounted2 != mounted {
+		t.Fatalf("MountManagedAnchor not idempotent with comment-quoted markers:\n---1---\n%s\n---2---\n%s", mounted, mounted2)
+	}
+
+	// 2. Orphaned begin marker followed by user lines MUST NOT wipe user lines on first or second call!
+	orphaned := strings.Join([]string{
+		mpvconf.ManagedAnchorBegin,
+		"vo=gpu",
+		"keep-open=yes",
+		"",
+	}, "\n")
+	orphanedMounted1 := string(mpvconf.MountManagedAnchor([]byte(orphaned)))
+	if !strings.Contains(orphanedMounted1, "vo=gpu\nkeep-open=yes") {
+		t.Fatalf("MountManagedAnchor wiped user lines after orphaned begin:\n%s", orphanedMounted1)
+	}
+	orphanedMounted2 := string(mpvconf.MountManagedAnchor([]byte(orphanedMounted1)))
+	if orphanedMounted2 != orphanedMounted1 {
+		t.Fatalf("second MountManagedAnchor with orphaned begin wiped data or wasn't idempotent:\n---1---\n%s\n---2---\n%s", orphanedMounted1, orphanedMounted2)
+	}
+	entries, _ := mpvconf.ParseMpvConf([]byte(orphanedMounted1))
+	foundUserVO := false
+	for _, e := range entries {
+		if e.Key == "vo" && e.Value == "gpu" && !e.InsideAnchor {
+			foundUserVO = true
+		}
+	}
+	if !foundUserVO {
+		t.Fatalf("ParseMpvConf should keep user lines outside orphaned begin as InsideAnchor=false: %+v", entries)
+	}
+
+	// 3. Same protections for UpdateInputConf and ParseUserInputKeys!
+	origInput := strings.Join([]string{
+		"# Example: " + mpvconf.ManagedAnchorBegin,
+		"SPACE cycle pause",
+		mpvconf.ManagedAnchorBegin,
+		"MBTN_RIGHT script-binding uosc/menu",
+		"# Example end: " + mpvconf.ManagedAnchorEnd,
+		"",
+	}, "\n")
+	upd1, err := mpvconf.UpdateInputConf([]byte(origInput), []mpvconf.InputBinding{
+		{PluginID: "demo/p", Key: "Alt+1", Command: "show-text hi"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(upd1), "SPACE cycle pause") || !strings.Contains(string(upd1), "MBTN_RIGHT script-binding uosc/menu") {
+		t.Fatalf("UpdateInputConf wiped user bindings with orphaned/comment markers:\n%s", string(upd1))
+	}
+	upd2, err := mpvconf.UpdateInputConf(upd1, []mpvconf.InputBinding{
+		{PluginID: "demo/p", Key: "Alt+2", Command: "show-text bye"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(upd2), "SPACE cycle pause") || !strings.Contains(string(upd2), "MBTN_RIGHT script-binding uosc/menu") || !strings.Contains(string(upd2), "Alt+2 show-text bye") {
+		t.Fatalf("second UpdateInputConf lost user bindings:\n%s", string(upd2))
+	}
+	userKeys := mpvconf.ParseUserInputKeys(upd2)
+	if userKeys["SPACE"] == "" || userKeys["MBTN_RIGHT"] == "" || userKeys["Alt+2"] != "" {
+		t.Fatalf("ParseUserInputKeys unexpected result with orphaned begin: %+v", userKeys)
+	}
+}
+
+func TestParseMpvConfAfterAnchorUsesLastTopLevelManagedInclude(t *testing.T) {
+	// Manual managed include at L1, user vo=gpu at L2, anchor block with include at L6, user hwdec=no at L8,
+	// plus a profile-scoped include at L10 (NOT top-level) that must NOT shift the top-level boundary.
+	raw := strings.Join([]string{
+		`include="~~/.mpvhub/managed.mpv.conf"`,
+		"vo=gpu",
+		"",
+		mpvconf.ManagedAnchorBegin,
+		"[default]",
+		mpvconf.ManagedIncludeLine,
+		mpvconf.ManagedAnchorEnd,
+		"hwdec=no",
+		"[other-profile]",
+		`include="~~/.mpvhub/managed.mpv.conf"`,
+		"deband=no",
+		"",
+	}, "\n")
+	entries, _ := mpvconf.ParseMpvConf([]byte(raw))
+	byKey := map[string]mpvconf.ParsedEntry{}
+	for _, e := range entries {
+		if !e.InsideAnchor && e.Key != "include" {
+			byKey[e.Key] = e
+		}
+	}
+	if byKey["vo"].AfterAnchor {
+		t.Fatalf("vo=gpu between first and last top-level managed include MUST have AfterAnchor=false, got %+v", byKey["vo"])
+	}
+	if !byKey["hwdec"].AfterAnchor || byKey["hwdec"].Line != 8 {
+		t.Fatalf("hwdec=no after last top-level managed include MUST have AfterAnchor=true, got %+v", byKey["hwdec"])
+	}
+
+	// Reverse order: anchor block first, then user vo=gpu, then manual top-level include, then hwdec=no.
+	raw2 := strings.Join([]string{
+		mpvconf.ManagedAnchorBegin,
+		"[default]",
+		mpvconf.ManagedIncludeLine,
+		mpvconf.ManagedAnchorEnd,
+		"vo=gpu",
+		`include="~~/.mpvhub/managed.mpv.conf"`,
+		"hwdec=no",
+		"",
+	}, "\n")
+	entries2, _ := mpvconf.ParseMpvConf([]byte(raw2))
+	byKey2 := map[string]mpvconf.ParsedEntry{}
+	for _, e := range entries2 {
+		if !e.InsideAnchor && e.Key != "include" {
+			byKey2[e.Key] = e
+		}
+	}
+	if byKey2["vo"].AfterAnchor {
+		t.Fatalf("vo=gpu before final manual managed include MUST have AfterAnchor=false, got %+v", byKey2["vo"])
+	}
+	if !byKey2["hwdec"].AfterAnchor {
+		t.Fatalf("hwdec=no after final manual managed include MUST have AfterAnchor=true, got %+v", byKey2["hwdec"])
+	}
+}
+
+func TestBuildEnrichedCatalogRealMpvAndPluginProvenance(t *testing.T) {
+	mpv042List := `Options:
+ --vo                             Object settings list (default: )
+ --deband                         Flag (default: no)
+ --osc                            Flag (default: yes)
+ --border                         Flag (default: yes)
+ --osd-bar                        Flag (default: yes)
+ --sub-ass-vsfilter-aspect-compat removed [deprecated]
+ --sub-border-size                alias for sub-outline-size
+ --sub-outline-size               Float (default: 1.65)
+ --target-colorspace-hint         Choices: auto no yes (default: auto)
+ --hr-seek                        Choices: no absolute yes always default (default: default)
+ --demuxer-max-bytes              ByteSize (0 to 4.6116860184274e+18) (default: 150.000 MiB)
+ --demuxer-max-back-bytes         ByteSize (0 to 4.6116860184274e+18) (default: 50.000 MiB)
+ --cache-secs                     Double (0 to any) (default: 3600000)
+ --sub-font-size                  Float (1 to 9000) (default: 38)
+ --osd-font-size                  Float (1 to 9000) (default: 30)
+ --volume                         Float (-1 to 1000) (default: 100.000)
+`
+	caps042 := &mpvenv.Capabilities{
+		Options: mpvenv.ParseListOptions(mpv042List),
+	}
+	userConf := strings.Join([]string{
+		"osc=yes",
+		mpvconf.ManagedAnchorBegin,
+		"[default]",
+		mpvconf.ManagedIncludeLine,
+		mpvconf.ManagedAnchorEnd,
+		"osd-bar=yes",
+		"",
+	}, "\n")
+	userEntries, _ := mpvconf.ParseMpvConf([]byte(userConf))
+	managed := mpvconf.ManagedState{
+		PluginPatches: []mpvconf.PluginPatch{
+			{
+				PluginID: "tomasklaen/uosc",
+				Options: map[string]string{
+					"osc":     "no",
+					"border":  "no",
+					"osd-bar": "no",
+				},
+			},
+		},
+		GlobalOptions: map[string]string{
+			"border": "yes",
+		},
+	}
+
+	cat := mpvconf.BuildEnrichedCatalog(caps042, userEntries, managed)
+	byKey := map[string]mpvconf.EnrichedOption{}
+	for _, o := range cat {
+		byKey[o.Key] = o
+	}
+
+	// 1. Default vs Recommended separation
+	if o := byKey["vo"]; o.Source != "default" || o.Default != "" || o.Recommended != "gpu-next" || o.EffectiveValue != "" {
+		t.Fatalf("vo default/recommended mismatch: %+v", o)
+	}
+	if o := byKey["deband"]; o.Source != "default" || o.Default != "no" || o.Recommended != "yes" || o.EffectiveValue != "no" {
+		t.Fatalf("deband default/recommended mismatch: %+v", o)
+	}
+
+	// 2. 4-state provenance: user(before) -> plugin -> managed -> user(after)
+	if o := byKey["osc"]; o.Source != "plugin" || o.PluginSource != "tomasklaen/uosc" || o.PluginValue != "no" || o.EffectiveValue != "no" || o.UserLocation != "mpv.conf:L1" {
+		t.Fatalf("osc should have Source=plugin over user(before): %+v", o)
+	}
+	if o := byKey["border"]; o.Source != "managed" || o.PluginSource != "tomasklaen/uosc" || o.PluginValue != "no" || o.ManagedValue != "yes" || o.EffectiveValue != "yes" {
+		t.Fatalf("border should have Source=managed while keeping PluginSource/PluginValue: %+v", o)
+	}
+	if o := byKey["osd-bar"]; o.Source != "user" || !o.UserAfterAnchor || o.PluginSource != "tomasklaen/uosc" || o.PluginValue != "no" || o.EffectiveValue != "yes" {
+		t.Fatalf("osd-bar post-anchor user line should beat plugin while keeping PluginSource/PluginValue: %+v", o)
+	}
+
+	// 3. removed [deprecated] -> SupportedByMpv=false
+	if o := byKey["sub-ass-vsfilter-aspect-compat"]; o.SupportedByMpv {
+		t.Fatalf("removed option must have SupportedByMpv=false: %+v", o)
+	}
+	// Also test raw unstripped Type: "removed [deprecated]" directly
+	capsRawRemoved := &mpvenv.Capabilities{
+		Options: map[string]mpvenv.OptionSpec{
+			"sub-ass-vsfilter-aspect-compat": {Name: "sub-ass-vsfilter-aspect-compat", Type: "removed [deprecated]", Deprecated: true},
+		},
+	}
+	for _, o := range mpvconf.BuildEnrichedCatalog(capsRawRemoved, nil, mpvconf.ManagedState{}) {
+		if o.Key == "sub-ass-vsfilter-aspect-compat" && o.SupportedByMpv {
+			t.Fatalf("raw removed [deprecated] spec must have SupportedByMpv=false: %+v", o)
+		}
+	}
+
+	// 4. AliasFor resolution: sub-border-size -> sub-outline-size (1.65)
+	if o := byKey["sub-border-size"]; !o.SupportedByMpv || o.MpvDefault != "1.65" || o.EffectiveValue != "1.65" {
+		t.Fatalf("sub-border-size should follow AliasFor to sub-outline-size (1.65): %+v", o)
+	}
+
+	// 5. MpvDefault normalization (150.000 MiB -> 150MiB, 50.000 MiB -> 50MiB, 100.000 -> 100)
+	if o := byKey["demuxer-max-bytes"]; o.MpvDefault != "150MiB" || o.EffectiveValue != "150MiB" || o.Recommended != "256MiB" {
+		t.Fatalf("demuxer-max-bytes normalization mismatch: %+v", o)
+	}
+	if o := byKey["demuxer-max-back-bytes"]; o.MpvDefault != "50MiB" || o.EffectiveValue != "50MiB" || o.Recommended != "128MiB" {
+		t.Fatalf("demuxer-max-back-bytes normalization mismatch: %+v", o)
+	}
+	if o := byKey["volume"]; o.MpvDefault != "100" || o.EffectiveValue != "100" {
+		t.Fatalf("volume trailing .000 normalization mismatch: %+v", o)
+	}
+
+	// 6. target-colorspace-hint on mpv 0.42 (Choices: auto no yes) AND mpv 0.37/0.38 (Flag default: no)
+	tch042 := byKey["target-colorspace-hint"]
+	if tch042.Control != "select" || tch042.MpvDefault != "auto" || len(tch042.Choices) != 3 {
+		t.Fatalf("mpv 0.42 target-colorspace-hint mismatch: %+v", tch042)
+	}
+	caps037 := &mpvenv.Capabilities{
+		Options: mpvenv.ParseListOptions("Options:\n --target-colorspace-hint Flag (default: no)\n"),
+	}
+	for _, o := range mpvconf.BuildEnrichedCatalog(caps037, nil, mpvconf.ManagedState{}) {
+		if o.Key == "target-colorspace-hint" {
+			if o.Control != "select" || o.MpvDefault != "no" || o.EffectiveValue != "no" || len(o.Choices) != 2 {
+				t.Fatalf("mpv 0.37 Flag target-colorspace-hint should filter to yes/no: %+v", o)
+			}
+			for _, ch := range o.Choices {
+				if ch.Value == "auto" {
+					t.Fatalf("mpv 0.37 Flag target-colorspace-hint must NOT expose 'auto': %+v", o.Choices)
+				}
+			}
+		}
+	}
+
+	// 7. hr-seek includes "default", cache-secs has 3600000 default (no 600 clamp), sub-font-size=38, osd-font-size=30
+	hr := byKey["hr-seek"]
+	hasHRDefault := false
+	for _, ch := range hr.Choices {
+		if ch.Value == "default" {
+			hasHRDefault = true
+		}
+	}
+	if !hasHRDefault || hr.MpvDefault != "default" || hr.Default != "default" {
+		t.Fatalf("hr-seek must include 'default' choice and default: %+v", hr)
+	}
+	if cs := byKey["cache-secs"]; cs.Default != "3600000" || cs.MpvDefault != "3600000" || cs.Control != "select" {
+		t.Fatalf("cache-secs should default to 3600000 without 600 slider clamp: %+v", cs)
+	}
+	if sf := byKey["sub-font-size"]; sf.Default != "38" || sf.MpvDefault != "38" {
+		t.Fatalf("sub-font-size default mismatch: %+v", sf)
+	}
+	if of := byKey["osd-font-size"]; of.Default != "30" || of.MpvDefault != "30" {
+		t.Fatalf("osd-font-size default mismatch: %+v", of)
+	}
+}

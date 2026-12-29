@@ -246,6 +246,8 @@ func startOwnedServer(parentCtx context.Context, rtDir string, lock *singleinst.
 		runCtx:         runCtx,
 		cancelRun:      cancel,
 	}
+	s.adminGuard.ExtraSessionFields = s.adminExtraSessionFields
+	s.companionGuard.ExtraSessionFields = s.companionExtraSessionFields
 	registry.SetNetworkConfig(registry.NetworkConfig{
 		ProxyMode:    loadedSettings.ProxyMode,
 		ProxyURL:     loadedSettings.ProxyURL,
@@ -327,9 +329,30 @@ func (s *Server) CompanionPort() int {
 	return s.companionPort
 }
 
+func (s *Server) adminExtraSessionFields() map[string]any {
+	st := s.getSettings()
+	return map[string]any{
+		"uiPrefs": st.UIPrefs(),
+	}
+}
+
+func (s *Server) companionExtraSessionFields() map[string]any {
+	st := s.getSettings()
+	return map[string]any{
+		"defaultLocale": st.Locale,
+		"defaultTheme":  st.Theme,
+	}
+}
+
 func (s *Server) Close() {
 	if s.cancelRun != nil {
 		s.cancelRun()
+	}
+	if s.adminSSE != nil {
+		s.adminSSE.DisconnectAll()
+	}
+	if s.companionSSE != nil {
+		s.companionSSE.DisconnectAll()
 	}
 	if s.offlineExt != nil {
 		s.offlineExt.Close()
@@ -347,16 +370,22 @@ func (s *Server) Close() {
 		s.idleCtrl.Stop()
 	}
 	s.stopCompanion()
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
 	if s.adminServer != nil {
-		_ = s.adminServer.Shutdown(ctx)
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		if err := s.adminServer.Shutdown(ctx); err != nil {
+			_ = s.adminServer.Close()
+		}
+		cancel()
 	}
 	if s.adminListener != nil {
 		_ = s.adminListener.Close()
 	}
 	if s.ctrlServer != nil {
-		_ = s.ctrlServer.Shutdown(ctx)
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		if err := s.ctrlServer.Shutdown(ctx); err != nil {
+			_ = s.ctrlServer.Close()
+		}
+		cancel()
 	}
 	if s.ctrlListener != nil {
 		_ = s.ctrlListener.Close()
@@ -625,10 +654,12 @@ func (s *Server) adminSnapshot() map[string]any {
 	envCtx, envCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	env, caps := s.resolveEnvAndCaps(envCtx)
 	envCancel()
+	st := s.getSettings()
 	return map[string]any{
 		"mpvConfigDir":  env.ConfigDir,
 		"appVersion":    registry.AppVersion,
-		"locale":        s.getSettings().Locale,
+		"locale":        st.Locale,
+		"uiPrefs":       st.UIPrefs(),
 		"embeddedWebUI": webui.IsEmbedded(),
 		"env":           env,
 		"capabilities":  caps,
@@ -775,10 +806,15 @@ func (s *Server) stopCompanion() {
 	s.companionPort = 0
 	s.companionMu.Unlock()
 
+	if s.companionSSE != nil {
+		s.companionSSE.DisconnectAll()
+	}
 	if srv != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		defer cancel()
-		_ = srv.Shutdown(ctx)
+		if err := srv.Shutdown(ctx); err != nil {
+			_ = srv.Close()
+		}
+		cancel()
 	}
 	if ln != nil {
 		_ = ln.Close()
@@ -899,6 +935,9 @@ func (s *Server) handleCompanionRevokeAll(w http.ResponseWriter, r *http.Request
 		return
 	}
 	revoked := s.companionGuard.RevokeAll()
+	if s.companionSSE != nil {
+		s.companionSSE.DisconnectAll()
+	}
 	status := s.buildCompanionStatusPayload("")
 	status["revokedCount"] = revoked
 	s.adminSSE.Publish("companion.status", status)
@@ -965,10 +1004,12 @@ func RunCompanionStandalone(ctx context.Context, opts Options) error {
 	if opts.AttachSocket != "" && opts.AttachMpvPID > 0 {
 		_ = RegisterPlainMpvInstance(rtDir, opts.AttachMpvPID, opts.AttachSocket, opts.MpvConfigDir, opts.AttachTitle)
 	}
+	loadedSettings := settings.Load()
 	runCtx, cancelRun := context.WithCancel(ctx)
 	s := &Server{
 		runtimeDir:     rtDir,
 		mpvConfigDir:   opts.MpvConfigDir,
+		appSettings:    loadedSettings,
 		rtIndex:        runtimehub.NewRuntimeIndex(rtDir),
 		extSecrets:     make(map[string]bool),
 		sessionShaders: make(map[string]map[string]string),
@@ -977,6 +1018,7 @@ func RunCompanionStandalone(ctx context.Context, opts Options) error {
 		runCtx:         runCtx,
 		cancelRun:      cancelRun,
 	}
+	s.companionGuard.ExtraSessionFields = s.companionExtraSessionFields
 	s.extEvents = newExtEventMux(s)
 	s.companionSSE = ssehub.NewHub(func() any { return s.companionSnapshot() }, func(_ int) {
 		s.reconcileExtEventsAsync()

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -27,10 +28,26 @@ import (
 var stateMu sync.Mutex
 
 var (
-	ErrIndexRollback      = errors.New("registry index serial rollback detected")
-	ErrIndexSignature     = errors.New("registry index Ed25519 signature verification failed")
-	ErrIndexGzipBomb      = errors.New("registry index exceeds 16 MiB uncompressed limit")
-	ErrIndexDigestInvalid = errors.New("registry index sha256 or size mismatch")
+	ErrIndexRollback        = errors.New("registry index serial rollback detected")
+	ErrIndexSignature       = errors.New("registry index Ed25519 signature verification failed")
+	ErrIndexGzipBomb        = errors.New("registry index exceeds 16 MiB uncompressed limit")
+	ErrIndexDigestInvalid   = errors.New("registry index sha256 or size mismatch")
+	ErrRegistryStateCorrupt = errors.New("registry-state.json is corrupted")
+
+	prefixRFC1122        = netip.MustParsePrefix("0.0.0.0/8")
+	prefixCGNAT          = netip.MustParsePrefix("100.64.0.0/10")
+	prefixReservedClassE = netip.MustParsePrefix("240.0.0.0/4")
+
+	// Package-internal DNS resolver hook so unit tests can verify DNS-rebinding defenses deterministically.
+	lookupNetIP = func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+		return net.DefaultResolver.LookupNetIP(ctx, network, host)
+	}
+)
+
+const (
+	// MaxIndexClockSkewSeconds caps how far in the future env.GeneratedAt may be relative to local clock.
+	MaxIndexClockSkewSeconds = 24 * 3600
+	corruptStateSentinelKey  = "\x00corrupt-registry-state"
 )
 
 // SignerKey holds a private key for offline/CI index signing.
@@ -106,6 +123,9 @@ func VerifyIndexBytes(
 	if env.ExpiresAt <= 0 || env.GeneratedAt <= 0 || env.ExpiresAt <= env.GeneratedAt {
 		return VerifyResult{}, fmt.Errorf("invalid signature envelope timestamps (generatedAt=%d expiresAt=%d)", env.GeneratedAt, env.ExpiresAt)
 	}
+	if env.GeneratedAt > now.Unix()+MaxIndexClockSkewSeconds {
+		return VerifyResult{}, fmt.Errorf("%w: signature envelope generatedAt %d exceeds max 24h future clock skew (now=%d)", ErrIndexValidation, env.GeneratedAt, now.Unix())
+	}
 	if env.ExpiresAt-env.GeneratedAt > MaxIndexTTLDays*24*3600 {
 		return VerifyResult{}, fmt.Errorf("signature envelope TTL exceeds %d days", MaxIndexTTLDays)
 	}
@@ -173,6 +193,9 @@ func VerifyIndexBytes(
 	if idx.Serial != env.Serial {
 		return VerifyResult{}, fmt.Errorf("index serial %d mismatches envelope serial %d", idx.Serial, env.Serial)
 	}
+	if idx.GeneratedAt != env.GeneratedAt {
+		return VerifyResult{}, fmt.Errorf("%w: index generatedAt %d mismatches envelope generatedAt %d", ErrIndexValidation, idx.GeneratedAt, env.GeneratedAt)
+	}
 	if err := ValidateIndex(idx); err != nil {
 		return VerifyResult{}, err
 	}
@@ -212,25 +235,36 @@ func globalRegistryStatePath() string {
 	return filepath.Join(dir, "mpvhub", "registry-state.json")
 }
 
-func loadStateFromFileUnlocked(p string) RegistryState {
+func loadStateFromFileUnlocked(p string) (RegistryState, error) {
 	st := RegistryState{MaxSerialBySource: make(map[string]int64)}
 	if p == "" {
-		return st
+		return st, nil
 	}
 	raw, err := os.ReadFile(p)
 	if err != nil {
-		return st
+		if errors.Is(err, os.ErrNotExist) {
+			return st, nil
+		}
+		return st, fmt.Errorf("read registry state %s: %w", p, err)
 	}
-	_ = json.Unmarshal(raw, &st)
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return st, nil
+	}
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return RegistryState{}, fmt.Errorf("%w (%s): %v", ErrRegistryStateCorrupt, p, err)
+	}
 	if st.MaxSerialBySource == nil {
 		st.MaxSerialBySource = make(map[string]int64)
 	}
-	return st
+	return st, nil
 }
 
 func saveStateToFileUnlocked(p string, st RegistryState) error {
 	if p == "" {
 		return nil
+	}
+	if st.MaxSerialBySource != nil && st.MaxSerialBySource[corruptStateSentinelKey] != 0 {
+		return ErrRegistryStateCorrupt
 	}
 	if st.MaxSerialBySource == nil {
 		st.MaxSerialBySource = make(map[string]int64)
@@ -243,11 +277,18 @@ func saveStateToFileUnlocked(p string, st RegistryState) error {
 	return err
 }
 
-func loadRegistryStateUnlocked(mpvConfigDir string) RegistryState {
-	globalSt := loadStateFromFileUnlocked(globalRegistryStatePath())
+func loadRegistryStateUnlocked(mpvConfigDir string) (RegistryState, error) {
+	globalSt, gerr := loadStateFromFileUnlocked(globalRegistryStatePath())
+	if gerr != nil {
+		return RegistryState{}, gerr
+	}
 	localSt := RegistryState{MaxSerialBySource: make(map[string]int64)}
 	if mpvConfigDir != "" {
-		localSt = loadStateFromFileUnlocked(RegistryStatePath(mpvConfigDir))
+		var lerr error
+		localSt, lerr = loadStateFromFileUnlocked(RegistryStatePath(mpvConfigDir))
+		if lerr != nil {
+			return RegistryState{}, lerr
+		}
 	}
 	merged := RegistryState{
 		MaxSerialBySource: make(map[string]int64),
@@ -264,10 +305,13 @@ func loadRegistryStateUnlocked(mpvConfigDir string) RegistryState {
 	if len(merged.Taps) == 0 && len(globalSt.Taps) > 0 {
 		merged.Taps = append([]TapConfig(nil), globalSt.Taps...)
 	}
-	return merged
+	return merged, nil
 }
 
 func saveRegistryStateUnlocked(mpvConfigDir string, st RegistryState) error {
+	if st.MaxSerialBySource != nil && st.MaxSerialBySource[corruptStateSentinelKey] != 0 {
+		return ErrRegistryStateCorrupt
+	}
 	var firstErr error
 	if mpvConfigDir != "" {
 		if err := saveStateToFileUnlocked(RegistryStatePath(mpvConfigDir), st); err != nil {
@@ -285,10 +329,30 @@ func saveRegistryStateUnlocked(mpvConfigDir string, st RegistryState) error {
 	return firstErr
 }
 
-func LoadRegistryState(mpvConfigDir string) RegistryState {
+// LoadRegistryStateStrict loads and merges anti-rollback state, failing closed with
+// ErrRegistryStateCorrupt when a non-empty registry-state.json cannot be parsed.
+func LoadRegistryStateStrict(mpvConfigDir string) (RegistryState, error) {
 	stateMu.Lock()
 	defer stateMu.Unlock()
 	return loadRegistryStateUnlocked(mpvConfigDir)
+}
+
+// LoadRegistryState loads merged anti-rollback state. If a non-empty registry-state.json is
+// corrupted, it fails closed (never silently resetting MaxSerialBySource to 0) by returning a
+// poisoned sentinel state that blocks FetchSignedIndexWithOptions and SaveRegistryState.
+func LoadRegistryState(mpvConfigDir string) RegistryState {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	st, err := loadRegistryStateUnlocked(mpvConfigDir)
+	if err != nil {
+		return RegistryState{
+			MaxSerialBySource: map[string]int64{
+				corruptStateSentinelKey: math.MaxInt64,
+				"official":              math.MaxInt64,
+			},
+		}
+	}
+	return st
 }
 
 func SaveRegistryState(mpvConfigDir string, st RegistryState) error {
@@ -308,7 +372,10 @@ func BumpMaxSerial(mpvConfigDir, sourceID string, serial int64) error {
 	}
 	stateMu.Lock()
 	defer stateMu.Unlock()
-	st := loadRegistryStateUnlocked(mpvConfigDir)
+	st, err := loadRegistryStateUnlocked(mpvConfigDir)
+	if err != nil {
+		return err
+	}
 	if serial <= st.MaxSerialBySource[sourceID] {
 		return nil
 	}
@@ -320,7 +387,10 @@ func BumpMaxSerial(mpvConfigDir, sourceID string, serial int64) error {
 func MutateRegistryState(mpvConfigDir string, fn func(*RegistryState) error) (RegistryState, error) {
 	stateMu.Lock()
 	defer stateMu.Unlock()
-	st := loadRegistryStateUnlocked(mpvConfigDir)
+	st, err := loadRegistryStateUnlocked(mpvConfigDir)
+	if err != nil {
+		return st, err
+	}
 	if err := fn(&st); err != nil {
 		return st, err
 	}
@@ -330,8 +400,58 @@ func MutateRegistryState(mpvConfigDir string, fn func(*RegistryState) error) (Re
 	return st, nil
 }
 
+func allowLoopbackForTests() bool {
+	return strings.TrimSpace(os.Getenv("MPVHUB_REGISTRY_ALLOW_LOOPBACK")) == "1"
+}
+
 func normalizeRegistryHost(host string) string {
 	return strings.ToLower(strings.TrimRight(strings.TrimSpace(host), "."))
+}
+
+func isNumericIPv4Part(part string) bool {
+	if part == "" {
+		return false
+	}
+	if strings.HasPrefix(part, "0x") || strings.HasPrefix(part, "0X") {
+		if len(part) == 2 {
+			return false
+		}
+		for i := 2; i < len(part); i++ {
+			c := part[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				return false
+			}
+		}
+		return true
+	}
+	for i := 0; i < len(part); i++ {
+		if part[i] < '0' || part[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// isNonCanonicalIPv4Literal rejects legacy inet_aton IPv4 forms such as 127.1, 127.0.1,
+// octal 0177.0.0.1, decimal 2130706433, or hex 0x7f000001 / 0x7f.1.
+func isNonCanonicalIPv4Literal(host string) bool {
+	h := normalizeRegistryHost(host)
+	if h == "" || strings.Contains(h, ":") {
+		return false
+	}
+	if _, err := netip.ParseAddr(h); err == nil {
+		return false
+	}
+	parts := strings.Split(h, ".")
+	if len(parts) < 1 || len(parts) > 4 {
+		return false
+	}
+	for _, p := range parts {
+		if !isNumericIPv4Part(p) {
+			return false
+		}
+	}
+	return true
 }
 
 func isLoopbackHostname(host string) bool {
@@ -345,12 +465,28 @@ func isLoopbackHostname(host string) bool {
 	return false
 }
 
+func isBlockedAddr(addr netip.Addr) bool {
+	if addr.Zone() != "" {
+		return true
+	}
+	a := addr.Unmap()
+	return a.IsLoopback() ||
+		a.IsPrivate() ||
+		a.IsLinkLocalUnicast() ||
+		a.IsLinkLocalMulticast() ||
+		a.IsUnspecified() ||
+		a.IsMulticast() ||
+		prefixRFC1122.Contains(a) ||
+		prefixCGNAT.Contains(a) ||
+		prefixReservedClassE.Contains(a)
+}
+
 func isDisallowedAddr(addr netip.Addr, allowLoopback, initialIsLoopback bool) bool {
 	a := addr.Unmap()
-	if allowLoopback && initialIsLoopback && a.IsLoopback() {
+	if allowLoopback && initialIsLoopback && addr.Zone() == "" && a.IsLoopback() {
 		return false
 	}
-	return a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsUnspecified() || a.IsMulticast()
+	return isBlockedAddr(addr)
 }
 
 func isPrivateOrLocalIP(host string) bool {
@@ -358,9 +494,11 @@ func isPrivateOrLocalIP(host string) bool {
 	if h == "" || h == "localhost" || strings.HasSuffix(h, ".localhost") {
 		return true
 	}
+	if isNonCanonicalIPv4Literal(h) {
+		return true
+	}
 	if addr, err := netip.ParseAddr(h); err == nil {
-		a := addr.Unmap()
-		return a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsUnspecified() || a.IsMulticast()
+		return isBlockedAddr(addr)
 	}
 	return false
 }
@@ -377,7 +515,10 @@ func ValidateRegistryURL(rawURL string) (*url.URL, error) {
 	if host == "" {
 		return nil, fmt.Errorf("missing host in registry URL: %s", rawURL)
 	}
-	allowLoopback := strings.TrimSpace(os.Getenv("MPVHUB_REGISTRY_ALLOW_LOOPBACK")) == "1"
+	if isNonCanonicalIPv4Literal(host) {
+		return nil, fmt.Errorf("refusing non-canonical IPv4 literal host: %s", host)
+	}
+	allowLoopback := allowLoopbackForTests()
 	if u.Scheme == "https" {
 		if isPrivateOrLocalIP(host) && !(allowLoopback && isLoopbackHostname(host)) {
 			return nil, fmt.Errorf("refusing private/local registry URL host: %s", host)
@@ -390,12 +531,111 @@ func ValidateRegistryURL(rawURL string) (*url.URL, error) {
 	return nil, fmt.Errorf("refusing insecure or disallowed registry URL scheme: %s", rawURL)
 }
 
+type ctxKeyResolvedProxy struct{}
+
+type resolvedProxyMeta struct {
+	kind  string // "http" | "socks5"
+	proxy *url.URL
+	addr  string // canonical host:port for http/https proxy dial verification
+}
+
+func proxyDialAddr(u *url.URL) string {
+	host := u.Hostname()
+	port := u.Port()
+	if port == "" {
+		if strings.EqualFold(u.Scheme, "https") {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return net.JoinHostPort(host, port)
+}
+
+func validateProxiedTargetHost(ctx context.Context, host string, allowLoopback, initialIsLoopback bool) error {
+	h := normalizeRegistryHost(host)
+	if h == "" {
+		return errors.New("missing target host")
+	}
+	if isNonCanonicalIPv4Literal(h) {
+		return fmt.Errorf("refusing proxied connection to non-canonical IPv4 literal %s", host)
+	}
+	if isPrivateOrLocalIP(h) && !(allowLoopback && initialIsLoopback && isLoopbackHostname(h)) {
+		return fmt.Errorf("refusing proxied connection to private/local host %s", host)
+	}
+	if ip, err := netip.ParseAddr(h); err == nil {
+		if isDisallowedAddr(ip, allowLoopback, initialIsLoopback) {
+			return fmt.Errorf("refusing proxied connection to disallowed IP %s", ip.String())
+		}
+		return nil
+	}
+	// Resolve hostname locally when DNS is reachable to block DNS-rebinding / internal-host bypasses through proxies.
+	if ips, err := lookupNetIP(ctx, "ip", h); err == nil {
+		for _, ip := range ips {
+			if isDisallowedAddr(ip, allowLoopback, initialIsLoopback) {
+				return fmt.Errorf("refusing proxied connection to disallowed resolved IP %s for host %s", ip.String(), host)
+			}
+		}
+	}
+	return nil
+}
+
+type safeRegistryRoundTripper struct {
+	tr                *http.Transport
+	cfg               NetworkConfig
+	allowLoopback     bool
+	initialIsLoopback bool
+}
+
+func (s *safeRegistryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if _, err := ValidateRegistryURL(req.URL.String()); err != nil {
+		return nil, err
+	}
+	if !(s.allowLoopback && s.initialIsLoopback) {
+		if req.URL.Scheme != "https" {
+			return nil, fmt.Errorf("refusing non-HTTPS registry request to %s", req.URL.String())
+		}
+		if isPrivateOrLocalIP(req.URL.Hostname()) {
+			return nil, fmt.Errorf("refusing private/local registry request host %s", req.URL.Hostname())
+		}
+	}
+	proxyURL, _, proxyErr := ResolveEffectiveProxy(req.URL, s.cfg)
+	if proxyErr != nil {
+		return nil, proxyErr
+	}
+	if proxyURL != nil {
+		if err := validateProxiedTargetHost(req.Context(), req.URL.Hostname(), s.allowLoopback, s.initialIsLoopback); err != nil {
+			return nil, err
+		}
+		scheme := strings.ToLower(proxyURL.Scheme)
+		pCopy := *proxyURL
+		switch scheme {
+		case "socks5", "socks5h":
+			ctx := context.WithValue(req.Context(), ctxKeyResolvedProxy{}, resolvedProxyMeta{
+				kind:  "socks5",
+				proxy: &pCopy,
+			})
+			return s.tr.RoundTrip(req.Clone(ctx))
+		case "http", "https":
+			ctx := context.WithValue(req.Context(), ctxKeyResolvedProxy{}, resolvedProxyMeta{
+				kind:  "http",
+				proxy: &pCopy,
+				addr:  proxyDialAddr(&pCopy),
+			})
+			return s.tr.RoundTrip(req.Clone(ctx))
+		default:
+			return nil, fmt.Errorf("unsupported proxy scheme %q", proxyURL.Scheme)
+		}
+	}
+	return s.tr.RoundTrip(req)
+}
+
 func newSafeHTTPClient(initialURL *url.URL, timeout time.Duration) *http.Client {
 	return newSafeHTTPClientWithConfig(initialURL, timeout, GetNetworkConfig())
 }
 
 func newSafeHTTPClientWithConfig(initialURL *url.URL, timeout time.Duration, cfg NetworkConfig) *http.Client {
-	allowLoopback := strings.TrimSpace(os.Getenv("MPVHUB_REGISTRY_ALLOW_LOOPBACK")) == "1"
+	allowLoopback := allowLoopbackForTests()
 	initialIsLoopback := initialURL != nil && isLoopbackHostname(initialURL.Hostname())
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 
@@ -404,7 +644,10 @@ func newSafeHTTPClientWithConfig(initialURL *url.URL, timeout time.Duration, cfg
 		if err != nil {
 			return nil, err
 		}
-		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", normalizeRegistryHost(host))
+		if isNonCanonicalIPv4Literal(host) {
+			return nil, fmt.Errorf("refusing connection to non-canonical IPv4 literal %s", host)
+		}
+		ips, err := lookupNetIP(ctx, "ip", normalizeRegistryHost(host))
 		if err != nil {
 			return nil, err
 		}
@@ -427,42 +670,60 @@ func newSafeHTTPClientWithConfig(initialURL *url.URL, timeout time.Duration, cfg
 		return nil, lastErr
 	}
 
-	proxyURL, _, proxyErr := ResolveEffectiveProxy(initialURL, cfg)
 	tr := &http.Transport{
 		DisableKeepAlives: true,
-	}
-	if proxyErr != nil {
-		errCopy := proxyErr
-		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return nil, errCopy
-		}
-	} else if proxyURL != nil {
-		scheme := strings.ToLower(proxyURL.Scheme)
-		if scheme == "socks5" || scheme == "socks5h" {
-			pCopy := *proxyURL
-			tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return dialSOCKS5(ctx, &pCopy, addr)
+		Proxy: func(req *http.Request) (*url.URL, error) {
+			if meta, ok := req.Context().Value(ctxKeyResolvedProxy{}).(resolvedProxyMeta); ok {
+				if meta.kind == "http" {
+					return meta.proxy, nil
+				}
+				return nil, nil
 			}
-		} else {
-			// HTTP / HTTPS proxy (often 127.0.0.1:7890 for Clash/v2rayN): allow dialing the proxy host itself
-			// while CheckRedirect + ValidateRegistryURL continue enforcing strict public HTTPS target URLs.
-			pCopy := *proxyURL
-			tr.Proxy = http.ProxyURL(&pCopy)
-			tr.DialContext = dialer.DialContext
-		}
-	} else {
-		tr.DialContext = safeDirectDial
+			pURL, _, pErr := ResolveEffectiveProxy(req.URL, cfg)
+			if pErr != nil {
+				return nil, pErr
+			}
+			if pURL == nil {
+				return nil, nil
+			}
+			scheme := strings.ToLower(pURL.Scheme)
+			if scheme == "socks5" || scheme == "socks5h" {
+				return nil, nil
+			}
+			return pURL, nil
+		},
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if meta, ok := ctx.Value(ctxKeyResolvedProxy{}).(resolvedProxyMeta); ok {
+				switch meta.kind {
+				case "socks5":
+					return dialSOCKS5(ctx, meta.proxy, addr)
+				case "http":
+					if strings.EqualFold(addr, meta.addr) {
+						return dialer.DialContext(ctx, network, addr)
+					}
+				}
+			}
+			return safeDirectDial(ctx, network, addr)
+		},
 	}
 
 	return &http.Client{
-		Timeout:   timeout,
-		Transport: tr,
+		Timeout: timeout,
+		Transport: &safeRegistryRoundTripper{
+			tr:                tr,
+			cfg:               cfg,
+			allowLoopback:     allowLoopback,
+			initialIsLoopback: initialIsLoopback,
+		},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return errors.New("too many redirects (max 5)")
 			}
 			if _, err := ValidateRegistryURL(req.URL.String()); err != nil {
 				return err
+			}
+			if isNonCanonicalIPv4Literal(req.URL.Hostname()) {
+				return fmt.Errorf("refusing redirect to non-canonical IPv4 literal %s", req.URL.Hostname())
 			}
 			if !(allowLoopback && initialIsLoopback) {
 				if req.URL.Scheme != "https" {
@@ -568,6 +829,9 @@ func FetchSignedIndexWithOptions(ctx context.Context, source TapConfig, state *R
 
 	var lastMax int64
 	if state != nil && state.MaxSerialBySource != nil {
+		if state.MaxSerialBySource[corruptStateSentinelKey] != 0 {
+			return VerifyResult{}, fmt.Errorf("%w: %w", ErrIndexRollback, ErrRegistryStateCorrupt)
+		}
 		lastMax = state.MaxSerialBySource[source.ID]
 	}
 

@@ -15,7 +15,13 @@ export function getAdminCsrf(): string {
   return csrfToken;
 }
 
-export async function bootstrapAdminSession(): Promise<{ ok: boolean; error?: string }> {
+export interface AdminUiPrefs {
+  uiMode?: 'simple' | 'pro' | '';
+  theme?: 'auto' | 'light' | 'dark' | '';
+  onboardingDone?: boolean;
+}
+
+export async function bootstrapAdminSession(): Promise<{ ok: boolean; error?: string; uiPrefs?: AdminUiPrefs }> {
   try {
     const hash = window.location.hash || '';
     const m = hash.match(/token=([0-9a-fA-F]+)/);
@@ -31,7 +37,7 @@ export async function bootstrapAdminSession(): Promise<{ ok: boolean; error?: st
       if (resp.ok) {
         const data = await resp.json();
         setAdminCsrf(data.csrfToken || '');
-        return { ok: true };
+        return { ok: true, uiPrefs: data.uiPrefs };
       }
     }
     // Recover CSRF token across F5 refreshes or duplicated tabs using HttpOnly session cookie.
@@ -39,12 +45,18 @@ export async function bootstrapAdminSession(): Promise<{ ok: boolean; error?: st
     if (sess.ok) {
       const data = await sess.json();
       setAdminCsrf(data.csrfToken || '');
-      return { ok: true };
+      return { ok: true, uiPrefs: data.uiPrefs };
     }
     return { ok: false, error: translate('admin.authExpired') };
   } catch {
     return { ok: false, error: translate('admin.authUnreachable') };
   }
+}
+
+export async function saveAdminUiPrefs(
+  patch: Partial<AdminUiPrefs>,
+): Promise<{ ok: boolean; uiPrefs?: AdminUiPrefs }> {
+  return adminPost<{ ok: boolean; uiPrefs?: AdminUiPrefs }>('/api/admin/ui-prefs', patch);
 }
 
 export async function adminGet<T>(url: string): Promise<T> {

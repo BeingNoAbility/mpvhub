@@ -41,11 +41,21 @@ local current_is_network = false
 local last_pos = 0
 local last_duration = 0
 local healthy_anchor_pos = nil
+local healthy_anchor_wall = nil
+local prev_healthy_pos = nil
+local prev_healthy_wall = nil
 
 local retry_count = 0
 local reloading_path = nil
 local pending_seek_pos = nil
 local pending_unpause = false
+local saved_resume_path = nil
+local saved_resume_pos = nil
+local saved_duration = 0
+local awaiting_seek_settle = false
+local seek_in_flight = false
+local reconnect_seek_target = nil
+local saw_reconnect_seek_event = false
 local status = "idle" -- idle | stalled | reconnecting | exhausted
 
 local stall_timer = nil
@@ -164,6 +174,19 @@ local function detect_network()
     return is_network_path(current_path)
 end
 
+local function reset_healthy_anchor()
+    healthy_anchor_pos = nil
+    healthy_anchor_wall = nil
+    prev_healthy_pos = nil
+    prev_healthy_wall = nil
+end
+
+local function clear_saved_resume()
+    saved_resume_path = nil
+    saved_resume_pos = nil
+    saved_duration = 0
+end
+
 local function execute_reload(target_path, resume_pos, is_manual, unpause_on_load)
     if not target_path or target_path == "" then
         return
@@ -175,6 +198,11 @@ local function execute_reload(target_path, resume_pos, is_manual, unpause_on_loa
         pending_seek_pos = nil
     end
     pending_unpause = (unpause_on_load == true)
+    awaiting_seek_settle = true
+    seek_in_flight = false
+    reconnect_seek_target = nil
+    saw_reconnect_seek_event = false
+    reset_healthy_anchor()
     -- Use 2-arg `loadfile <path> replace` + seek on `file-loaded` for 100% mpv 0.37 & 0.38+ compatibility.
     mp.commandv("loadfile", target_path, "replace")
     if is_manual then
@@ -199,7 +227,30 @@ local function schedule_reconnect(reason)
     local base_delay = math.max(1, tonumber(opts.retry_delay_sec) or 2)
     local delay = math.min(MAX_BACKOFF_SEC, base_delay * (1.5 ^ (retry_count - 1)))
     local target_path = current_path
-    local resume_pos = (last_duration > 0 and last_pos > 0.5) and last_pos or nil
+
+    -- Update saved resume position only when live playback had settled, otherwise preserve
+    -- the prior saved_resume_pos/saved_duration across retry #2+ failures before file-loaded.
+    local eff_dur = (last_duration > 0) and last_duration or ((saved_resume_path == target_path) and saved_duration or 0)
+    if not awaiting_seek_settle and eff_dur > 0 and last_pos > 0.5 then
+        saved_resume_path = target_path
+        saved_resume_pos = last_pos
+        saved_duration = eff_dur
+    elseif saved_resume_path ~= target_path then
+        if eff_dur > 0 and last_pos > 0.5 then
+            saved_resume_path = target_path
+            saved_resume_pos = last_pos
+            saved_duration = eff_dur
+        else
+            clear_saved_resume()
+        end
+    elseif last_duration > 0 then
+        saved_duration = last_duration
+    end
+
+    local resume_pos = nil
+    if saved_resume_path == target_path and saved_duration > 0 and saved_resume_pos and saved_resume_pos > 0.5 then
+        resume_pos = saved_resume_pos
+    end
 
     status = "reconnecting"
     publish_state()
@@ -251,9 +302,11 @@ local function on_eof_reached(_, eof)
     if not opts.enabled or not opts.reload_on_premature_eof then return end
     if not current_is_network then return end
 
-    if last_duration > 0 then
+    local eff_dur = (last_duration > 0) and last_duration or ((saved_resume_path == current_path) and saved_duration or 0)
+    local eff_pos = (last_pos > 0.5) and last_pos or ((awaiting_seek_settle and saved_resume_path == current_path and saved_resume_pos) or 0)
+    if eff_dur > 0 then
         -- Never reload if playback genuinely reached the end of the file.
-        if last_pos <= 0 or last_pos >= (last_duration - EOF_SAFETY_MARGIN_SEC) then
+        if eff_pos <= 0 or eff_pos >= (eff_dur - EOF_SAFETY_MARGIN_SEC) then
             return
         end
         schedule_reconnect("dropped")
@@ -274,20 +327,60 @@ mp.observe_property("user-data/mpvhub-locale", "native", function(_, val)
     mpvhub_locale = (type(val) == "string") and val or ""
 end)
 
+mp.observe_property("seeking", "bool", function(_, is_seeking)
+    if is_seeking == true then
+        seek_in_flight = true
+        if reconnect_seek_target ~= nil then
+            saw_reconnect_seek_event = true
+        end
+        reset_healthy_anchor()
+    end
+end)
+
 mp.observe_property("time-pos", "number", function(_, pos)
     if type(pos) ~= "number" or pos < 0 then return end
     last_pos = pos
-    if retry_count > 0 and not mp.get_property_bool("paused-for-cache", false) then
-        if healthy_anchor_pos == nil then
-            healthy_anchor_pos = pos
-        elseif math.abs(pos - healthy_anchor_pos) >= HEALTHY_RESET_ADVANCE_SEC then
-            retry_count = 0
-            healthy_anchor_pos = nil
-            if status ~= "idle" then
-                status = "idle"
-            end
-            publish_state()
+    if retry_count <= 0 then return end
+    if awaiting_seek_settle or seek_in_flight then return end
+    if mp.get_property_bool("seeking", false) then return end
+    if mp.get_property_bool("paused-for-cache", false) then return end
+    if mp.get_property_bool("pause", false) then return end
+
+    local now = mp.get_time()
+    local speed = math.max(0.25, tonumber(mp.get_property_number("speed")) or 1.0)
+    if healthy_anchor_pos == nil then
+        healthy_anchor_pos = pos
+        healthy_anchor_wall = now
+        prev_healthy_pos = pos
+        prev_healthy_wall = now
+        return
+    end
+
+    local step_pos = pos - prev_healthy_pos
+    local step_wall = math.max(0, now - prev_healthy_wall)
+    -- Any backward jump or sudden discontinuity (unnoticed seek) re-anchors healthy tracking.
+    if step_pos < -0.1 or step_pos > math.max(1.5, step_wall * speed * 2.0 + 0.5) then
+        healthy_anchor_pos = pos
+        healthy_anchor_wall = now
+        prev_healthy_pos = pos
+        prev_healthy_wall = now
+        return
+    end
+
+    prev_healthy_pos = pos
+    prev_healthy_wall = now
+
+    local advance = pos - healthy_anchor_pos
+    local elapsed_wall = now - healthy_anchor_wall
+    local min_wall = (HEALTHY_RESET_ADVANCE_SEC / speed) * 0.5
+    if advance >= HEALTHY_RESET_ADVANCE_SEC and elapsed_wall >= min_wall then
+        retry_count = 0
+        reset_healthy_anchor()
+        clear_saved_resume()
+        if status ~= "idle" then
+            status = "idle"
         end
+        publish_state()
     end
 end)
 
@@ -306,12 +399,42 @@ end)
 mp.observe_property("paused-for-cache", "bool", on_paused_for_cache)
 mp.observe_property("eof-reached", "bool", on_eof_reached)
 
+mp.register_event("seek", function()
+    seek_in_flight = true
+    if reconnect_seek_target ~= nil then
+        saw_reconnect_seek_event = true
+    end
+    reset_healthy_anchor()
+end)
+
+mp.register_event("playback-restart", function()
+    if mp.get_property_bool("seeking", false) then
+        return
+    end
+    if reconnect_seek_target ~= nil and not saw_reconnect_seek_event then
+        local cur_pos = mp.get_property_number("time-pos")
+        if type(cur_pos) == "number" and reconnect_seek_target >= 2.0 and cur_pos < (reconnect_seek_target - 2.0) then
+            -- Pre-seek initial playback-restart before our pending reconnect seek completes.
+            return
+        end
+    end
+    reconnect_seek_target = nil
+    saw_reconnect_seek_event = false
+    seek_in_flight = false
+    awaiting_seek_settle = false
+    reset_healthy_anchor()
+end)
+
 mp.register_event("start-file", function()
     cancel_stall_timer()
     local new_path = mp.get_property("path") or ""
     if reloading_path ~= nil and new_path == reloading_path then
-        -- Expected reload of the same stream: keep retry_count and pending_seek_pos.
+        -- Expected reload of the same stream: keep retry_count, pending_seek_pos, and saved_resume_*.
         reloading_path = nil
+        awaiting_seek_settle = true
+        seek_in_flight = false
+        reconnect_seek_target = nil
+        saw_reconnect_seek_event = false
     else
         -- User switched to another file: reset everything cleanly.
         cancel_retry_timer()
@@ -319,25 +442,42 @@ mp.register_event("start-file", function()
         pending_seek_pos = nil
         pending_unpause = false
         reloading_path = nil
+        clear_saved_resume()
+        awaiting_seek_settle = false
+        seek_in_flight = false
+        reconnect_seek_target = nil
+        saw_reconnect_seek_event = false
         status = "idle"
     end
     current_path = new_path
     current_is_network = is_network_path(new_path)
     last_pos = 0
     last_duration = 0
-    healthy_anchor_pos = nil
+    reset_healthy_anchor()
     publish_state()
 end)
 
 mp.register_event("file-loaded", function()
     current_is_network = detect_network()
     last_duration = mp.get_property_number("duration") or 0
+    if last_duration > 0 and saved_resume_path == current_path then
+        saved_duration = last_duration
+    end
     if pending_seek_pos ~= nil then
         local target = pending_seek_pos
         pending_seek_pos = nil
         local seekable = mp.get_property_bool("seekable", false)
         if seekable and (last_duration <= 0 or target < last_duration - 1.0) then
-            mp.set_property_number("time-pos", target)
+            awaiting_seek_settle = true
+            seek_in_flight = true
+            reconnect_seek_target = target
+            saw_reconnect_seek_event = false
+            reset_healthy_anchor()
+            local ok = mp.set_property_number("time-pos", target)
+            if ok == false then
+                reconnect_seek_target = nil
+                seek_in_flight = false
+            end
         end
     end
     if pending_unpause then
@@ -356,8 +496,12 @@ mp.register_event("end-file", function(ev)
     if ev.reason == "error" and opts.enabled and current_is_network and current_path ~= "" then
         schedule_reconnect("error")
     elseif ev.reason == "eof" and opts.enabled and opts.reload_on_premature_eof and current_is_network then
-        if last_duration > 0 and last_pos > 0.5 and last_pos < (last_duration - EOF_SAFETY_MARGIN_SEC) then
+        local eff_dur = (last_duration > 0) and last_duration or ((saved_resume_path == current_path) and saved_duration or 0)
+        local eff_pos = (last_pos > 0.5) and last_pos or ((awaiting_seek_settle and saved_resume_path == current_path and saved_resume_pos) or 0)
+        if eff_dur > 0 and eff_pos > 0.5 and eff_pos < (eff_dur - EOF_SAFETY_MARGIN_SEC) then
             schedule_reconnect("dropped")
+        elseif eff_dur <= 0 and last_pos > 1.0 then
+            schedule_reconnect("disconnected")
         end
     end
 end)
@@ -398,6 +542,13 @@ mp.register_script_message("mpvhub-stream-reload-now", function()
     local pos = mp.get_property_number("time-pos") or last_pos or 0
     local dur = mp.get_property_number("duration") or last_duration or 0
     local resume_pos = (dur > 0 and pos > 0.5) and pos or nil
+    if resume_pos then
+        saved_resume_path = path
+        saved_resume_pos = resume_pos
+        saved_duration = dur
+    else
+        clear_saved_resume()
+    end
     status = "reconnecting"
     publish_state()
     execute_reload(path, resume_pos, true)

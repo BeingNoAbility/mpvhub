@@ -248,7 +248,7 @@ export function FormRenderer({
         && normOpts.every((o) => pickOptionChoiceLabel(o, locale).length <= 16);
       if (useSeg) {
         return (
-          <div class="seg" style={{ width: '100%', display: 'flex' }}>
+          <div class="seg-group full">
             {normOpts.map((opt) => (
               <button
                 key={String(opt.value)}

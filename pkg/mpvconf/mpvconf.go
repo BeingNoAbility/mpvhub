@@ -110,26 +110,51 @@ func isManagedIncludeValue(val string) bool {
 	return norm == ManagedRelPath || strings.HasSuffix(norm, "/"+ManagedRelPath)
 }
 
+func findAnchorLineRange(lines []string) (int, int, bool) {
+	beginIdx := -1
+	for i, line := range lines {
+		trim := strings.TrimSpace(line)
+		if trim == ManagedAnchorBegin {
+			beginIdx = i
+		} else if trim == ManagedAnchorEnd && beginIdx >= 0 {
+			return beginIdx, i, true
+		}
+	}
+	return -1, -1, false
+}
+
+func findPairedAnchorMask(lines []string) []bool {
+	mask := make([]bool, len(lines))
+	beginIdx := -1
+	for i, line := range lines {
+		trim := strings.TrimSpace(line)
+		if trim == ManagedAnchorBegin {
+			beginIdx = i
+		} else if trim == ManagedAnchorEnd && beginIdx >= 0 {
+			for j := beginIdx; j <= i; j++ {
+				mask[j] = true
+			}
+			beginIdx = -1
+		}
+	}
+	return mask
+}
+
 // ParseMpvConf parses user or managed mpv.conf lines cleanly, tracking active [profile] sections,
-// whether each option sits inside or after the mpvhub managed include anchor, and 1-based line numbers
-// (stripping optional UTF-8 BOM before parsing line 1).
+// whether each option sits inside a paired managed anchor block or after the last top-level managed
+// include, and 1-based line numbers (stripping optional UTF-8 BOM before parsing line 1).
 func ParseMpvConf(raw []byte) ([]ParsedEntry, FileFormat) {
 	norm, fmtInfo := DetectFormat(raw)
 	lines := strings.Split(norm, "\n")
+	anchorMask := findPairedAnchorMask(lines)
 	var out []ParsedEntry
 	curProfile := ""
-	inAnchor := false
-	seenManagedInclude := false
+	lastManagedIncludeLine := 0
 
 	for idx, line := range lines {
+		inAnchor := anchorMask[idx]
 		trim := strings.TrimSpace(line)
-		if trim == ManagedAnchorBegin {
-			inAnchor = true
-			continue
-		}
-		if trim == ManagedAnchorEnd {
-			inAnchor = false
-			seenManagedInclude = true
+		if trim == ManagedAnchorBegin || trim == ManagedAnchorEnd {
 			continue
 		}
 		if trim == "" || strings.HasPrefix(trim, "#") {
@@ -150,17 +175,24 @@ func ParseMpvConf(raw []byte) ([]ParsedEntry, FileFormat) {
 		if key == "" {
 			continue
 		}
-		isManualManagedInc := !inAnchor && curProfile == "" && strings.EqualFold(key, "include") && isManagedIncludeValue(val)
+		lineNum := idx + 1
+		isTopLevelManagedInc := curProfile == "" && strings.EqualFold(key, "include") && isManagedIncludeValue(val)
+		if isTopLevelManagedInc {
+			lastManagedIncludeLine = lineNum
+		}
 		out = append(out, ParsedEntry{
 			Key:          key,
 			Value:        val,
-			Line:         idx + 1,
+			Line:         lineNum,
 			Profile:      curProfile,
 			InsideAnchor: inAnchor,
-			AfterAnchor:  !inAnchor && seenManagedInclude && !isManualManagedInc,
 		})
-		if isManualManagedInc {
-			seenManagedInclude = true
+	}
+	if lastManagedIncludeLine > 0 {
+		for i := range out {
+			if !out[i].InsideAnchor && out[i].Line > lastManagedIncludeLine {
+				out[i].AfterAnchor = true
+			}
 		}
 	}
 	return out, fmtInfo
@@ -232,22 +264,26 @@ func splitOptionLine(line string) (string, string) {
 // MountManagedAnchor ensures user mpv.conf contains the isolated anchored block with a
 // mandatory [default] scope reset header before include="~~/.mpvhub/managed.mpv.conf",
 // guaranteeing trailing user [profile] blocks NEVER swallow the include.
-// Preserves all untouched user content, UTF-8 BOM, and CRLF/LF endings byte-for-byte.
+// Uses strict full-line anchor pairing (ignoring comment-quoted or orphaned markers) and
+// preserves all untouched user content, UTF-8 BOM, and CRLF/LF endings byte-for-byte.
 func MountManagedAnchor(existingRaw []byte) []byte {
 	norm, fmtInfo := DetectFormat(existingRaw)
-	anchorBlock := strings.Join([]string{
+	anchorLines := []string{
 		ManagedAnchorBegin,
 		"[default]",
 		ManagedIncludeLine,
 		ManagedAnchorEnd,
-	}, "\n")
+	}
+	anchorBlock := strings.Join(anchorLines, "\n")
 
-	beginIdx := strings.Index(norm, ManagedAnchorBegin)
-	endIdx := strings.Index(norm, ManagedAnchorEnd)
+	lines := strings.Split(norm, "\n")
 	var updated string
-	if beginIdx >= 0 && endIdx > beginIdx {
-		afterEnd := endIdx + len(ManagedAnchorEnd)
-		updated = norm[:beginIdx] + anchorBlock + norm[afterEnd:]
+	if beginIdx, endIdx, found := findAnchorLineRange(lines); found {
+		outLines := make([]string, 0, len(lines)-(endIdx-beginIdx+1)+len(anchorLines))
+		outLines = append(outLines, lines[:beginIdx]...)
+		outLines = append(outLines, anchorLines...)
+		outLines = append(outLines, lines[endIdx+1:]...)
+		updated = strings.Join(outLines, "\n")
 	} else {
 		trimmed := strings.TrimRight(norm, "\n")
 		if trimmed == "" {

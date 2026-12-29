@@ -68,9 +68,10 @@ var (
 )
 
 var (
-	reOptLine     = regexp.MustCompile(`^ --([a-zA-Z0-9][a-zA-Z0-9_-]*)\s+(.*)$`)
-	reSubOptLine  = regexp.MustCompile(`^\s{2,}--([a-zA-Z0-9][a-zA-Z0-9_-]*)\s*$`)
-	reDefaultVal  = regexp.MustCompile(`\(default:\s*(.*?)\)\s*$`)
+	reOptLine             = regexp.MustCompile(`^ --([a-zA-Z0-9][a-zA-Z0-9_-]*)\s+(.*)$`)
+	reSubOptLine          = regexp.MustCompile(`^\s{2,}--([a-zA-Z0-9][a-zA-Z0-9_-]*)\s*$`)
+	reTrailingBracketTags = regexp.MustCompile(`(?:\s*\[[^\]]*\])+\s*$`)
+	reDefaultVal          = regexp.MustCompile(`\(default:\s*(.*?)\)\s*$`)
 	reAliasFor    = regexp.MustCompile(`alias(?:\s+\[deprecated\])?\s+for\s+([a-zA-Z0-9_-]+)`)
 	reSemver      = regexp.MustCompile(`mpv\s+v?([0-9]+\.[0-9]+(?:\.[0-9]+)?[^\s]*)`)
 	reLogError    = regexp.MustCompile(`(?i)(Error parsing option|setting option .* failed|Error in |missing closing|unparsable|Failed to open|Option .* was removed|File not found|Cannot open file|unknown profile)`)
@@ -108,6 +109,10 @@ func ParseListOptions(raw string) map[string]OptionSpec {
 			RawSpec:    spec,
 			Deprecated: strings.Contains(strings.ToLower(spec), "[deprecated]"),
 		}
+		// Strip trailing metadata tags like [deprecated], [file], [not in config files] AFTER
+		// recording RawSpec/Deprecated so defaults like (default: [-+-]) stay intact while
+		// (default: ...) and Type (e.g. "removed [deprecated]" -> "removed") parse cleanly.
+		spec = strings.TrimSpace(reTrailingBracketTags.ReplaceAllString(spec, ""))
 		if dm := reDefaultVal.FindStringSubmatch(spec); dm != nil {
 			opt.Default = strings.TrimSpace(dm[1])
 			spec = strings.TrimSpace(spec[:len(spec)-len(dm[0])])
@@ -155,9 +160,12 @@ func ParseListOptions(raw string) map[string]OptionSpec {
 			flush()
 			opt.Choices = choices
 		} else {
-			// Take first descriptor phrase before '('
+			// Take first descriptor phrase before '(' or '['
 			base := spec
 			if idx := strings.IndexByte(base, '('); idx > 0 {
+				base = strings.TrimSpace(base[:idx])
+			}
+			if idx := strings.IndexByte(base, '['); idx >= 0 {
 				base = strings.TrimSpace(base[:idx])
 			}
 			opt.Type = strings.ToLower(strings.TrimSpace(base))

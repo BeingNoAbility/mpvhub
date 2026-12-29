@@ -485,7 +485,7 @@ export default function ExtPanel({
           </div>
           <div class="row" style={{ gap: '8px', flexWrap: 'wrap' }}>
             {!embedded && onOpenBridgeSettings && (
-              <div class="seg" role="tablist">
+              <div class="seg-group" role="tablist">
                 <button type="button" class="seg-btn active">
                   {t('store.tabDetailedSettings')}
                 </button>

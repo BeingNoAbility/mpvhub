@@ -93,23 +93,19 @@ func IsValidManagedKey(k string) bool {
 	return !strings.ContainsAny(t, " \t\r\n#;")
 }
 
-// ParseUserInputKeys extracts hand-written key -> command bindings OUTSIDE the mpvhub managed anchor
+// ParseUserInputKeys extracts hand-written key -> command bindings OUTSIDE paired mpvhub managed anchors
 // so package installs can detect and warn about conflicts with user-customized shortcuts.
 func ParseUserInputKeys(existingRaw []byte) map[string]string {
 	norm, _ := DetectFormat(existingRaw)
+	lines := strings.Split(norm, "\n")
+	anchorMask := findPairedAnchorMask(lines)
 	out := make(map[string]string)
-	inAnchor := false
-	for _, line := range strings.Split(norm, "\n") {
+	for idx, line := range lines {
+		if anchorMask[idx] {
+			continue
+		}
 		trim := strings.TrimSpace(line)
-		if trim == ManagedAnchorBegin {
-			inAnchor = true
-			continue
-		}
-		if trim == ManagedAnchorEnd {
-			inAnchor = false
-			continue
-		}
-		if inAnchor || trim == "" || strings.HasPrefix(trim, "#") {
+		if trim == "" || strings.HasPrefix(trim, "#") {
 			continue
 		}
 		fields := strings.Fields(trim)
@@ -172,14 +168,12 @@ func UpdateInputConf(existingRaw []byte, bindings []InputBinding) ([]byte, error
 	blockLines = append(blockLines, ManagedAnchorEnd)
 	block := strings.Join(blockLines, "\n")
 
-	beginIdx := strings.Index(norm, ManagedAnchorBegin)
-	endIdx := strings.Index(norm, ManagedAnchorEnd)
+	lines := strings.Split(norm, "\n")
 	var updated string
-	if beginIdx >= 0 && endIdx > beginIdx {
-		afterEnd := endIdx + len(ManagedAnchorEnd)
+	if beginIdx, endIdx, found := findAnchorLineRange(lines); found {
 		if len(cleaned) == 0 {
-			before := strings.TrimRight(norm[:beginIdx], "\n")
-			after := strings.TrimLeft(norm[afterEnd:], "\n")
+			before := strings.TrimRight(strings.Join(lines[:beginIdx], "\n"), "\n")
+			after := strings.TrimLeft(strings.Join(lines[endIdx+1:], "\n"), "\n")
 			if before == "" {
 				updated = after
 			} else if after == "" {
@@ -188,7 +182,11 @@ func UpdateInputConf(existingRaw []byte, bindings []InputBinding) ([]byte, error
 				updated = before + "\n\n" + after
 			}
 		} else {
-			updated = norm[:beginIdx] + block + norm[afterEnd:]
+			outLines := make([]string, 0, len(lines)-(endIdx-beginIdx+1)+len(blockLines))
+			outLines = append(outLines, lines[:beginIdx]...)
+			outLines = append(outLines, blockLines...)
+			outLines = append(outLines, lines[endIdx+1:]...)
+			updated = strings.Join(outLines, "\n")
 		}
 	} else {
 		if len(cleaned) == 0 {

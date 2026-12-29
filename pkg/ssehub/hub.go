@@ -17,6 +17,11 @@ type sseFrame struct {
 	data  []byte
 }
 
+type sseSub struct {
+	ch   chan sseFrame
+	done chan struct{}
+}
+
 // Hub multiplexes read-only Server-Sent Events with monotonic IDs, boot ID,
 // initial snapshot delivery on every connect/reconnect, and 20s heartbeats.
 type Hub struct {
@@ -27,7 +32,7 @@ type Hub struct {
 	onCountChange func(int)
 
 	mu   sync.Mutex
-	subs map[chan sseFrame]struct{}
+	subs map[*sseSub]struct{}
 }
 
 func NewHub(snapshotFn func() any, onCountChange func(int)) *Hub {
@@ -38,7 +43,7 @@ func NewHub(snapshotFn func() any, onCountChange func(int)) *Hub {
 		heartbeat:     20 * time.Second,
 		snapshotFn:    snapshotFn,
 		onCountChange: onCountChange,
-		subs:          make(map[chan sseFrame]struct{}),
+		subs:          make(map[*sseSub]struct{}),
 	}
 }
 
@@ -52,6 +57,28 @@ func (h *Hub) ActiveCount() int {
 	return len(h.subs)
 }
 
+// DisconnectAll immediately terminates all currently connected SSE subscribers
+// (e.g. on Companion device revocation or graceful server shutdown) while leaving
+// the Hub open to accept future newly authenticated subscribers.
+func (h *Hub) DisconnectAll() int {
+	h.mu.Lock()
+	n := len(h.subs)
+	if n == 0 {
+		h.mu.Unlock()
+		return 0
+	}
+	old := h.subs
+	h.subs = make(map[*sseSub]struct{})
+	for sub := range old {
+		close(sub.done)
+	}
+	h.mu.Unlock()
+	if h.onCountChange != nil {
+		h.onCountChange(0)
+	}
+	return n
+}
+
 func (h *Hub) Publish(event string, payload any) {
 	id := h.seq.Add(1)
 	raw, err := json.Marshal(map[string]any{
@@ -63,17 +90,17 @@ func (h *Hub) Publish(event string, payload any) {
 	}
 	frame := sseFrame{id: id, event: event, data: raw}
 	h.mu.Lock()
-	for ch := range h.subs {
+	for sub := range h.subs {
 		select {
-		case ch <- frame:
+		case sub.ch <- frame:
 		default:
 			// Shed oldest frame for slow consumer rather than stalling broadcaster.
 			select {
-			case <-ch:
+			case <-sub.ch:
 			default:
 			}
 			select {
-			case ch <- frame:
+			case sub.ch <- frame:
 			default:
 			}
 		}
@@ -97,9 +124,12 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	ch := make(chan sseFrame, 32)
+	sub := &sseSub{
+		ch:   make(chan sseFrame, 32),
+		done: make(chan struct{}),
+	}
 	h.mu.Lock()
-	h.subs[ch] = struct{}{}
+	h.subs[sub] = struct{}{}
 	count := len(h.subs)
 	h.mu.Unlock()
 	if h.onCountChange != nil {
@@ -107,13 +137,25 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() {
 		h.mu.Lock()
-		delete(h.subs, ch)
+		_, stillPresent := h.subs[sub]
+		if stillPresent {
+			delete(h.subs, sub)
+		}
 		rem := len(h.subs)
 		h.mu.Unlock()
-		if h.onCountChange != nil {
+		if stillPresent && h.onCountChange != nil {
 			h.onCountChange(rem)
 		}
 	}()
+
+	ctx := r.Context()
+	select {
+	case <-ctx.Done():
+		return
+	case <-sub.done:
+		return
+	default:
+	}
 
 	// Always emit initial full snapshot on connect/reconnect to prevent state drift.
 	var snap any
@@ -132,12 +174,18 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ticker := time.NewTicker(h.heartbeat)
 	defer ticker.Stop()
 
-	ctx := r.Context()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case f := <-ch:
+		case <-sub.done:
+			return
+		case f := <-sub.ch:
+			select {
+			case <-sub.done:
+				return
+			default:
+			}
 			_, _ = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", f.id, f.event, f.data)
 			flusher.Flush()
 		case <-ticker.C:

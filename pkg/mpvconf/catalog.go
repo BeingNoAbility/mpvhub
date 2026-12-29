@@ -2,6 +2,8 @@ package mpvconf
 
 import (
 	"fmt"
+	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
@@ -30,6 +32,7 @@ type CatalogOption struct {
 	Aliases         []string       `json:"aliases,omitempty"`
 	Control         string         `json:"control"` // select | bool | number | string
 	Default         string         `json:"default"`
+	Recommended     string         `json:"recommended,omitempty"`
 	Min             *float64       `json:"min,omitempty"`
 	Max             *float64       `json:"max,omitempty"`
 	Step            *float64       `json:"step,omitempty"`
@@ -38,19 +41,51 @@ type CatalogOption struct {
 	RestartRequired bool           `json:"restartRequired"`
 }
 
-// EnrichedOption merges a CatalogOption with live mpv capabilities and 3-state config provenance.
+// EnrichedOption merges a CatalogOption with live mpv capabilities and 4-state config provenance.
 type EnrichedOption struct {
 	CatalogOption
 	SupportedByMpv bool   `json:"supportedByMpv"`
 	MpvDefault     string `json:"mpvDefault,omitempty"`
-	// 3-state provenance: "default" | "user" | "managed"
+	// 4-state provenance: "default" | "user" | "plugin" | "managed"
 	Source          string `json:"source"`
-	SourceLocation  string `json:"sourceLocation,omitempty"` // e.g. "mpv.conf:L14"
-	UserLocation    string `json:"userLocation,omitempty"`   // e.g. "mpv.conf:L14" (never overwritten when managed wins)
+	SourceLocation  string `json:"sourceLocation,omitempty"` // e.g. "mpv.conf:L14" | ".mpvhub/managed.mpv.conf"
+	UserLocation    string `json:"userLocation,omitempty"`   // e.g. "mpv.conf:L14" (never overwritten when plugin/managed wins)
 	EffectiveValue  string `json:"effectiveValue"`
 	UserValue       string `json:"userValue,omitempty"`
+	PluginSource    string `json:"pluginSource,omitempty"`
+	PluginValue     string `json:"pluginValue,omitempty"`
 	ManagedValue    string `json:"managedValue,omitempty"`
 	UserAfterAnchor bool   `json:"userAfterAnchor,omitempty"`
+}
+
+var (
+	reByteSizeDefault = regexp.MustCompile(`^(\d+)(?:\.(\d+))?\s*([KMGTPE]i?B)$`)
+	reNumericDefault  = regexp.MustCompile(`^(-?\d+)\.(\d+)$`)
+)
+
+func normalizeMpvDefault(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if m := reByteSizeDefault.FindStringSubmatch(s); m != nil {
+		intPart, fracPart, unit := m[1], strings.TrimRight(m[2], "0"), m[3]
+		if fracPart == "" {
+			return intPart + unit
+		}
+		return intPart + "." + fracPart + unit
+	}
+	if m := reNumericDefault.FindStringSubmatch(s); m != nil {
+		intPart, fracPart := m[1], strings.TrimRight(m[2], "0")
+		if fracPart == "" {
+			if intPart == "-0" {
+				return "0"
+			}
+			return intPart
+		}
+		return intPart + "." + fracPart
+	}
+	return s
 }
 
 func fptr(v float64) *float64 { return &v }
@@ -76,7 +111,7 @@ func CuratedCatalog() []CatalogOption {
 			Key: "vo", Group: "video", Tier: "basic", LabelZH: "视频输出驱动", LabelEN: "Video Output",
 			Description:   "推荐现代显卡使用 gpu-next（基于 libplacebo，HDR/色调映射更强），老旧设备回退 gpu。",
 			DescriptionEN: "Use gpu-next (libplacebo) on modern GPUs for superior HDR & tone mapping; fall back to gpu on older hardware.",
-			Aliases: []string{"渲染器", "libplacebo", "gpu-next", "renderer"}, Control: "select", Default: "gpu-next",
+			Aliases: []string{"渲染器", "libplacebo", "gpu-next", "renderer"}, Control: "select", Default: "", Recommended: "gpu-next",
 			Choices: choicesBi(
 				"gpu-next", "gpu-next (推荐 / libplacebo)", "gpu-next (Recommended / libplacebo)",
 				"gpu", "gpu (经典稳定)", "gpu (Classic stable)",
@@ -90,7 +125,7 @@ func CuratedCatalog() []CatalogOption {
 			Key: "gpu-api", Group: "video", Tier: "basic", LabelZH: "图形 API", LabelEN: "GPU API",
 			Description:   "Windows 推荐 d3d11 或 vulkan；Linux 推荐 vulkan/opengl；macOS 推荐 vulkan/opengl。",
 			DescriptionEN: "d3d11 or vulkan on Windows; vulkan or opengl on Linux and macOS (auto works well on most systems).",
-			Aliases: []string{"vulkan", "d3d11", "opengl", "dx11"}, Control: "select", Default: "auto",
+			Aliases: []string{"vulkan", "d3d11", "opengl", "dx11"}, Control: "select", Default: "", Recommended: "auto",
 			Choices: choicesBi(
 				"auto", "auto (自动选择)", "auto (Auto-detect)",
 				"vulkan", "vulkan", "vulkan",
@@ -103,7 +138,7 @@ func CuratedCatalog() []CatalogOption {
 			Key: "profile", Group: "video", Tier: "basic", LabelZH: "内置画质预设", LabelEN: "Built-in Profile",
 			Description:   "mpv >= 0.37 推荐 high-quality（已替代旧版 gpu-hq）；核显省电选 fast。",
 			DescriptionEN: "high-quality is recommended on mpv 0.37+ (replaces legacy gpu-hq); choose fast for battery savings.",
-			Aliases: []string{"画质", "high-quality", "gpu-hq", "fast"}, Control: "select", Default: "high-quality",
+			Aliases: []string{"画质", "high-quality", "gpu-hq", "fast"}, Control: "select", Default: "", Recommended: "high-quality",
 			Choices: choicesBi(
 				"high-quality", "high-quality (高画质推荐)", "high-quality (Recommended)",
 				"fast", "fast (低功耗省电)", "fast (Low power)",
@@ -115,7 +150,7 @@ func CuratedCatalog() []CatalogOption {
 			Key: "scale", Group: "video", Tier: "basic", LabelZH: "亮度放大算法", LabelEN: "Luma Upscaler",
 			Description:   "视频放大时的主插值滤镜，spline36 兼顾锐度与性能，ewa_lanczossharp 更锐利。",
 			DescriptionEN: "Primary upscaling filter; spline36 balances sharpness and GPU load, ewa_lanczossharp is crisper.",
-			Aliases: []string{"放大", "升频", "upscale", "lanczos"}, Control: "select", Default: "spline36",
+			Aliases: []string{"放大", "升频", "upscale", "lanczos"}, Control: "select", Default: "lanczos", Recommended: "spline36",
 			Choices: choicesBi(
 				"bilinear", "bilinear (最省电)", "bilinear (Lowest GPU)",
 				"spline36", "spline36 (均衡推荐)", "spline36 (Balanced recommended)",
@@ -130,7 +165,7 @@ func CuratedCatalog() []CatalogOption {
 			Key: "cscale", Group: "video", Tier: "standard", LabelZH: "色度放大算法", LabelEN: "Chroma Upscaler",
 			Description:   "用于 4:2:0 视频的色度升频，推荐 spline36 或 mitchell。",
 			DescriptionEN: "Chroma plane upscaler for 4:2:0 video; spline36 or mitchell is recommended.",
-			Aliases: []string{"色度", "chroma"}, Control: "select", Default: "spline36",
+			Aliases: []string{"色度", "chroma"}, Control: "select", Default: "", Recommended: "spline36",
 			Choices: choicesBi(
 				"bilinear", "bilinear", "bilinear",
 				"mitchell", "mitchell", "mitchell",
@@ -143,7 +178,7 @@ func CuratedCatalog() []CatalogOption {
 			Key: "dscale", Group: "video", Tier: "standard", LabelZH: "缩小算法", LabelEN: "Downscaler",
 			Description:   "高分辨率视频缩放到小屏时的抗锯齿滤镜，mitchell / hermite 观感自然。",
 			DescriptionEN: "Filter used when scaling high-res video down to smaller screens; mitchell or hermite looks natural.",
-			Aliases: []string{"缩小", "downscale"}, Control: "select", Default: "mitchell",
+			Aliases: []string{"缩小", "downscale"}, Control: "select", Default: "hermite", Recommended: "mitchell",
 			Choices: choicesBi(
 				"bilinear", "bilinear", "bilinear",
 				"hermite", "hermite", "hermite",
@@ -156,7 +191,7 @@ func CuratedCatalog() []CatalogOption {
 			Key: "deband", Group: "video", Tier: "basic", LabelZH: "去色带（Deband）", LabelEN: "Debanding",
 			Description:   "显著消除动漫暗场/渐变天空的 8-bit 色彩断层，强烈推荐番剧开启。",
 			DescriptionEN: "Removes 8-bit color banding in dark scenes and sky gradients; strongly recommended for anime.",
-			Aliases: []string{"色带", "动漫", "banding"}, Control: "bool", Default: "yes", LivePreview: true,
+			Aliases: []string{"色带", "动漫", "banding"}, Control: "bool", Default: "no", Recommended: "yes", LivePreview: true,
 		},
 		{
 			Key: "deband-iterations", Group: "video", Tier: "standard", LabelZH: "去色带迭代次数", LabelEN: "Deband Iterations",
@@ -168,7 +203,7 @@ func CuratedCatalog() []CatalogOption {
 			Key: "deband-threshold", Group: "video", Tier: "standard", LabelZH: "去色带阈值", LabelEN: "Deband Threshold",
 			Description:   "越大去色带越激进（过高可能抹掉暗部细节），推荐 32~48。",
 			DescriptionEN: "Controls debanding strength (too high blurs fine dark details); 32–48 works well.",
-			Control: "number", Default: "35", Min: fptr(8), Max: fptr(128), Step: fptr(1), LivePreview: true,
+			Control: "number", Default: "48", Recommended: "35", Min: fptr(8), Max: fptr(128), Step: fptr(1), LivePreview: true,
 		},
 		{
 			Key: "deband-range", Group: "video", Tier: "standard", LabelZH: "去色带采样半径", LabelEN: "Deband Range",
@@ -180,7 +215,7 @@ func CuratedCatalog() []CatalogOption {
 			Key: "deband-grain", Group: "video", Tier: "standard", LabelZH: "去色带微噪点", LabelEN: "Deband Grain",
 			Description:   "加入轻微动态胶片颗粒掩盖残留色带（0 关闭，推荐 16~24）。",
 			DescriptionEN: "Adds subtle dynamic grain to mask residual banding (0 disables; 16–24 recommended).",
-			Control: "number", Default: "16", Min: fptr(0), Max: fptr(64), Step: fptr(2), LivePreview: true,
+			Control: "number", Default: "32", Recommended: "16", Min: fptr(0), Max: fptr(64), Step: fptr(2), LivePreview: true,
 		},
 		{
 			Key: "dither-depth", Group: "video", Tier: "standard", LabelZH: "色彩抖动位深", LabelEN: "Dither Depth",
@@ -217,7 +252,7 @@ func CuratedCatalog() []CatalogOption {
 			Key: "tone-mapping", Group: "video", Tier: "basic", LabelZH: "HDR 色调映射算法", LabelEN: "HDR Tone Mapping",
 			Description:   "在 SDR 屏幕播放 HDR 原盘时的亮度压缩算法，bt.2446a / spline 观感最自然。",
 			DescriptionEN: "Algorithm for mapping HDR video onto SDR monitors; spline and bt.2446a look most natural.",
-			Aliases: []string{"hdr", "映射", "发灰"}, Control: "select", Default: "auto",
+			Aliases: []string{"hdr", "映射", "发灰"}, Control: "select", Default: "auto", Recommended: "spline",
 			Choices: choicesBi(
 				"auto", "auto (自动)", "auto (Auto)",
 				"spline", "spline (推荐)", "spline (Recommended)",
@@ -243,9 +278,15 @@ func CuratedCatalog() []CatalogOption {
 		},
 		{
 			Key: "target-colorspace-hint", Group: "video", Tier: "standard", LabelZH: "HDR 直通信号输出", LabelEN: "Target Colorspace Hint",
-			Description:   "搭配 vo=gpu-next 向 HDR 显示器直通 HDR 元数据（非 HDR 屏保持 no）。",
-			DescriptionEN: "Passes native HDR metadata to HDR displays with vo=gpu-next (keep off on SDR displays).",
-			Aliases: []string{"hdr直通", "passthrough"}, Control: "bool", Default: "no", RestartRequired: true,
+			Description:   "搭配 vo=gpu-next 向 HDR 显示器直通 HDR 元数据（mpv 0.42+ 默认 auto；旧版为 yes/no，非 HDR 屏可设为 no）。",
+			DescriptionEN: "Passes native HDR metadata to HDR displays with vo=gpu-next (auto on mpv 0.42+; yes/no on older builds; set no on SDR displays).",
+			Aliases: []string{"hdr直通", "passthrough"}, Control: "select", Default: "auto",
+			Choices: choicesBi(
+				"auto", "auto (自动)", "auto (Auto)",
+				"no", "no (关闭)", "no (Off)",
+				"yes", "yes (开启)", "yes (On)",
+			),
+			RestartRequired: true,
 		},
 		{
 			Key: "icc-profile-auto", Group: "video", Tier: "standard", LabelZH: "自动加载系统 ICC 校色", LabelEN: "Auto ICC Profile",
@@ -308,7 +349,7 @@ func CuratedCatalog() []CatalogOption {
 			Key: "hwdec", Group: "hwdec", Tier: "basic", LabelZH: "硬件解码模式", LabelEN: "Hardware Decoding",
 			Description:   "推荐 auto-safe（零拷贝省电）或 auto-copy（兼容全部视频滤镜/截图）；老卡异常选 no 软解。",
 			DescriptionEN: "auto-safe saves power via zero-copy decoding; use auto-copy if you rely on CPU video filters, or no for software decode.",
-			Aliases: []string{"硬解", "gpu解码", "dxva", "vaapi", "nvdec", "videotoolbox"}, Control: "select", Default: "auto-safe",
+			Aliases: []string{"硬解", "gpu解码", "dxva", "vaapi", "nvdec", "videotoolbox"}, Control: "select", Default: "no", Recommended: "auto-safe",
 			Choices: choicesBi(
 				"auto-safe", "auto-safe (安全自动推荐)", "auto-safe (Safe auto recommended)",
 				"auto-copy", "auto-copy (滤镜兼容推荐)", "auto-copy (Filter compatible)",
@@ -329,7 +370,7 @@ func CuratedCatalog() []CatalogOption {
 			Key: "hwdec-codecs", Group: "hwdec", Tier: "standard", LabelZH: "启用硬解的编码白名单", LabelEN: "Hwdec Codecs",
 			Description:   "默认仅常见编码；设为 all 对 AV1/VP9/HEVC 等全格式启用硬解。",
 			DescriptionEN: "Codecs allowed to use hardware decoding; set all to include AV1, VP9, and HEVC.",
-			Aliases: []string{"av1", "hevc", "编码"}, Control: "select", Default: "all",
+			Aliases: []string{"av1", "hevc", "编码"}, Control: "select", Default: "", Recommended: "all",
 			Choices: choicesBi(
 				"all", "all (全编码启用)", "all (All supported codecs)",
 				"h264,hevc,vp9,av1", "h264,hevc,vp9,av1", "h264,hevc,vp9,av1",
@@ -348,7 +389,7 @@ func CuratedCatalog() []CatalogOption {
 			Key: "sub-auto", Group: "sub", Tier: "basic", LabelZH: "自动加载外挂字幕", LabelEN: "Auto-load Subtitles",
 			Description:   "fuzzy 自动加载同目录含相同前缀的外挂字幕；exact 仅加载完全同名。",
 			DescriptionEN: "fuzzy loads nearby subtitles matching the filename prefix; exact requires an identical filename.",
-			Aliases: []string{"字幕", "外挂字幕"}, Control: "select", Default: "fuzzy",
+			Aliases: []string{"字幕", "外挂字幕"}, Control: "select", Default: "exact", Recommended: "fuzzy",
 			Choices: choicesBi(
 				"fuzzy", "fuzzy (模糊匹配推荐)", "fuzzy (Fuzzy match recommended)",
 				"exact", "exact (仅同名)", "exact (Exact filename only)",
@@ -361,13 +402,13 @@ func CuratedCatalog() []CatalogOption {
 			Key: "slang", Group: "sub", Tier: "basic", LabelZH: "首选字幕语言", LabelEN: "Preferred Subtitle Languages",
 			Description:   "按逗号优先级自动选轨，如 chs,sc,zh-Hans,zh,chi,cht,tc,en。",
 			DescriptionEN: "Comma-separated language preference order for auto-selecting subtitle tracks (e.g. en,eng,zh-Hans,chs).",
-			Aliases: []string{"中文", "简中", "语言"}, Control: "string", Default: "chs,sc,zh-Hans,zh,chi,cht,tc,en", RestartRequired: true,
+			Aliases: []string{"中文", "简中", "语言"}, Control: "string", Default: "", Recommended: "chs,sc,zh-Hans,zh,chi,cht,tc,en", RestartRequired: true,
 		},
 		{
 			Key: "alang", Group: "sub", Tier: "basic", LabelZH: "首选音轨语言", LabelEN: "Preferred Audio Languages",
 			Description:   "如追番优先日语：jpn,ja,chi,zh,en。",
 			DescriptionEN: "Comma-separated language preference order for audio tracks (e.g. jpn,ja,en,eng).",
-			Aliases: []string{"日语", "音轨", "语言"}, Control: "string", Default: "jpn,ja,chi,zh,en", RestartRequired: true,
+			Aliases: []string{"日语", "音轨", "语言"}, Control: "string", Default: "", Recommended: "jpn,ja,chi,zh,en", RestartRequired: true,
 		},
 		{
 			Key: "sub-font", Group: "sub", Tier: "basic", LabelZH: "默认字幕字体", LabelEN: "Subtitle Font",
@@ -377,21 +418,21 @@ func CuratedCatalog() []CatalogOption {
 		},
 		{
 			Key: "sub-font-size", Group: "sub", Tier: "basic", LabelZH: "字幕字号", LabelEN: "Subtitle Font Size",
-			Description:   "纯文本字幕基准字号（默认 55）。",
-			DescriptionEN: "Base font size for plain-text subtitles (default 55).",
-			Aliases: []string{"字号", "大小"}, Control: "number", Default: "55", Min: fptr(20), Max: fptr(96), Step: fptr(1), LivePreview: true,
+			Description:   "纯文本字幕基准字号（mpv 默认 38）。",
+			DescriptionEN: "Base font size for plain-text subtitles (mpv default 38).",
+			Aliases: []string{"字号", "大小"}, Control: "number", Default: "38", Min: fptr(20), Max: fptr(96), Step: fptr(1), LivePreview: true,
 		},
 		{
 			Key: "sub-scale", Group: "sub", Tier: "standard", LabelZH: "字幕整体缩放倍率", LabelEN: "Subtitle Scale",
-			Description:   "等比缩放全部字幕（1.0 为原始大小）。",
-			DescriptionEN: "Uniform scale multiplier for subtitles (1.0 = original size).",
-			Control: "number", Default: "1.0", Min: fptr(0.5), Max: fptr(2.0), Step: fptr(0.05), LivePreview: true,
+			Description:   "等比缩放全部字幕（1 为原始大小）。",
+			DescriptionEN: "Uniform scale multiplier for subtitles (1 = original size).",
+			Control: "number", Default: "1", Min: fptr(0.5), Max: fptr(2.0), Step: fptr(0.05), LivePreview: true,
 		},
 		{
 			Key: "sub-ass-override", Group: "sub", Tier: "basic", LabelZH: "ASS 特效字幕覆写策略", LabelEN: "ASS Style Override",
 			Description:   "推荐 yes 或 no；设为 force/strip 会破坏动漫特效字幕与弹幕动画！",
 			DescriptionEN: "Use yes or no; setting force or strip strips styled ASS animations, signs, and danmaku.",
-			Aliases: []string{"特效字幕", "弹幕", "ass"}, Control: "select", Default: "yes",
+			Aliases: []string{"特效字幕", "弹幕", "ass"}, Control: "select", Default: "scale", Recommended: "yes",
 			Choices: choicesBi(
 				"no", "no (100% 保留原始特效)", "no (Preserve all original ASS styles)",
 				"yes", "yes (默认平衡)", "yes (Balanced default)",
@@ -421,9 +462,9 @@ func CuratedCatalog() []CatalogOption {
 		},
 		{
 			Key: "sub-border-size", Group: "sub", Tier: "standard", LabelZH: "字幕描边粗细", LabelEN: "Subtitle Border Size",
-			Description:   "纯文本字幕描边宽度。",
-			DescriptionEN: "Outline thickness around plain-text subtitles.",
-			Control: "number", Default: "3", Min: fptr(0), Max: fptr(8), Step: fptr(0.5), LivePreview: true,
+			Description:   "纯文本字幕描边宽度（mpv 0.38+ 别名指向 sub-outline-size，默认 1.65）。",
+			DescriptionEN: "Outline thickness around plain-text subtitles (alias for sub-outline-size on mpv 0.38+, default 1.65).",
+			Control: "number", Default: "1.65", Min: fptr(0), Max: fptr(8), Step: fptr(0.5), LivePreview: true,
 		},
 		{
 			Key: "sub-pos", Group: "sub", Tier: "standard", LabelZH: "字幕垂直位置 (%)", LabelEN: "Subtitle Vertical Position",
@@ -479,7 +520,7 @@ func CuratedCatalog() []CatalogOption {
 			Key: "audio-file-auto", Group: "audio", Tier: "standard", LabelZH: "自动加载外挂音轨", LabelEN: "Auto-load External Audio",
 			Description:   "加载同目录外挂音轨文件。",
 			DescriptionEN: "Automatically loads external audio tracks from the same folder.",
-			Control: "select", Default: "fuzzy",
+			Control: "select", Default: "no", Recommended: "fuzzy",
 			Choices: choicesBi(
 				"no", "no", "no",
 				"exact", "exact", "exact",
@@ -499,7 +540,7 @@ func CuratedCatalog() []CatalogOption {
 			Key: "cache", Group: "cache", Tier: "basic", LabelZH: "流媒体/网络缓存", LabelEN: "Stream Cache",
 			Description:   "播放 NAS/SMB/WebDAV/Emby 时推荐 yes 或 auto。",
 			DescriptionEN: "Enable buffering for smooth NAS, SMB, WebDAV, or HTTP streaming.",
-			Aliases: []string{"缓存", "网络", "nas", "卡顿"}, Control: "select", Default: "auto",
+			Aliases: []string{"缓存", "网络", "nas", "卡顿"}, Control: "select", Default: "auto", Recommended: "yes",
 			Choices: choicesBi(
 				"auto", "auto (自动)", "auto (Auto)",
 				"yes", "yes (强制开启)", "yes (Always on)",
@@ -511,7 +552,7 @@ func CuratedCatalog() []CatalogOption {
 			Key: "demuxer-max-bytes", Group: "cache", Tier: "basic", LabelZH: "最大前向缓冲内存", LabelEN: "Demuxer Max Forward Bytes",
 			Description:   "网络流预加载缓冲上限（推荐 256MiB~512MiB，拖拽进度条更顺滑）。",
 			DescriptionEN: "Forward read-ahead RAM buffer limit (256MiB–512MiB makes network seeking snappy).",
-			Aliases: []string{"缓冲", "预加载", "内存"}, Control: "select", Default: "256MiB",
+			Aliases: []string{"缓冲", "预加载", "内存"}, Control: "select", Default: "150MiB", Recommended: "256MiB",
 			Choices: choicesBi(
 				"64MiB", "64MiB (轻薄本省内存)", "64MiB (Low RAM)",
 				"150MiB", "150MiB (默认)", "150MiB (Default)",
@@ -525,7 +566,7 @@ func CuratedCatalog() []CatalogOption {
 			Key: "demuxer-max-back-bytes", Group: "cache", Tier: "standard", LabelZH: "最大后向回退缓存", LabelEN: "Demuxer Max Back Bytes",
 			Description:   "保留已播放片段方便瞬时倒退重看。",
 			DescriptionEN: "Keeps recently played segments in RAM for instant backward seeks.",
-			Control: "select", Default: "128MiB",
+			Control: "select", Default: "50MiB", Recommended: "128MiB",
 			Choices: choicesBi(
 				"32MiB", "32MiB", "32MiB",
 				"50MiB", "50MiB (默认)", "50MiB (Default)",
@@ -536,9 +577,18 @@ func CuratedCatalog() []CatalogOption {
 		},
 		{
 			Key: "cache-secs", Group: "cache", Tier: "standard", LabelZH: "预缓冲时长上限 (秒)", LabelEN: "Cache Seconds",
-			Description:   "网络播放提前缓冲的秒数上限。",
-			DescriptionEN: "Maximum number of seconds to buffer ahead on network streams.",
-			Control: "number", Default: "120", Min: fptr(10), Max: fptr(600), Step: fptr(10), LivePreview: true,
+			Description:   "网络播放提前缓冲的秒数上限（mpv 默认 3600000 即不限时，受最大缓冲内存限制；设为 60~600 可限制预读时长）。",
+			DescriptionEN: "Maximum seconds to buffer ahead on network streams (mpv default 3600000 is effectively unlimited and capped by demuxer-max-bytes).",
+			Control: "select", Default: "3600000", Recommended: "120",
+			Choices: choicesBi(
+				"60", "60s (1 分钟)", "60s (1 min)",
+				"120", "120s (2 分钟)", "120s (2 min)",
+				"300", "300s (5 分钟)", "300s (5 min)",
+				"600", "600s (10 分钟)", "600s (10 min)",
+				"3600", "3600s (1 小时)", "3600s (1 hour)",
+				"3600000", "3600000s (mpv 默认/不限时)", "3600000s (mpv default / unlimited)",
+			),
+			LivePreview: true,
 		},
 		{
 			Key: "network-timeout", Group: "cache", Tier: "standard", LabelZH: "网络请求超时 (秒)", LabelEN: "Network Timeout",
@@ -548,9 +598,9 @@ func CuratedCatalog() []CatalogOption {
 		},
 		{
 			Key: "demuxer-readahead-secs", Group: "cache", Tier: "standard", LabelZH: "解复用预读秒数", LabelEN: "Demuxer Readahead Secs",
-			Description:   "本地/网络预读缓冲时长。",
-			DescriptionEN: "Minimum seconds the demuxer tries to read ahead.",
-			Control: "number", Default: "20", Min: fptr(1), Max: fptr(120), Step: fptr(5), LivePreview: true,
+			Description:   "本地/网络预读缓冲时长（mpv 默认 1 秒，流媒体推荐 20 秒）。",
+			DescriptionEN: "Minimum seconds the demuxer tries to read ahead (mpv default 1s; 20s recommended for streaming).",
+			Control: "number", Default: "1", Recommended: "20", Min: fptr(1), Max: fptr(120), Step: fptr(5), LivePreview: true,
 		},
 
 		// ==================== 6. Interface & Behavior (界面与行为) ====================
@@ -576,7 +626,7 @@ func CuratedCatalog() []CatalogOption {
 			Key: "keep-open", Group: "ui", Tier: "basic", LabelZH: "播完不自动关闭窗口", LabelEN: "Keep Open After EOF",
 			Description:   "推荐 yes：放完最后一秒停在末帧而不是直接闪退关闭窗口。",
 			DescriptionEN: "Recommended yes: pause on the last frame at end-of-file instead of immediately closing mpv.",
-			Aliases: []string{"播完不关", "退出"}, Control: "select", Default: "yes",
+			Aliases: []string{"播完不关", "退出"}, Control: "select", Default: "no", Recommended: "yes",
 			Choices: choicesBi(
 				"no", "no (播完退出)", "no (Close at EOF)",
 				"yes", "yes (停在末帧推荐)", "yes (Pause at end, recommended)",
@@ -588,29 +638,31 @@ func CuratedCatalog() []CatalogOption {
 			Key: "save-position-on-quit", Group: "ui", Tier: "basic", LabelZH: "退出时记住播放进度", LabelEN: "Save Position on Quit",
 			Description:   "下次打开同一视频自动续播。",
 			DescriptionEN: "Automatically resumes where you left off next time you open the same video.",
-			Aliases: []string{"续播", "记忆进度", "断点"}, Control: "bool", Default: "yes", LivePreview: true,
+			Aliases: []string{"续播", "记忆进度", "断点"}, Control: "bool", Default: "no", Recommended: "yes", LivePreview: true,
 		},
 		{
 			Key: "autofit-larger", Group: "ui", Tier: "standard", LabelZH: "窗口最大初始尺寸", LabelEN: "Autofit Larger",
 			Description:   "防止 4K 视频打开时撑爆 1080p 屏幕（推荐 85%x85%）。",
 			DescriptionEN: "Caps initial window size so 4K videos fit comfortably on smaller screens (e.g. 85%x85%).",
-			Aliases: []string{"窗口大小", "适应屏幕"}, Control: "string", Default: "85%x85%", RestartRequired: true,
+			Aliases: []string{"窗口大小", "适应屏幕"}, Control: "string", Default: "", Recommended: "85%x85%", RestartRequired: true,
 		},
 		{
 			Key: "autofit-smaller", Group: "ui", Tier: "standard", LabelZH: "窗口最小初始尺寸", LabelEN: "Autofit Smaller",
 			Description:   "防止低清老番窗口过小（如 40%x40%）。",
 			DescriptionEN: "Sets a minimum initial window size for low-resolution videos (e.g. 40%x40%).",
-			Control: "string", Default: "40%x40%", RestartRequired: true,
+			Control: "string", Default: "", Recommended: "40%x40%", RestartRequired: true,
 		},
 		{
 			Key: "hr-seek", Group: "ui", Tier: "standard", LabelZH: "精确帧级跳转（HR Seek）", LabelEN: "Exact Seeking",
-			Description:   "设为 yes 后快进/快退可精准落到目标秒而非仅跳关键帧。",
-			DescriptionEN: "Seeks accurately to the exact target timestamp instead of snapping only to keyframes.",
-			Aliases: []string{"快进", "精准跳转"}, Control: "select", Default: "yes",
+			Description:   "设为 yes 后快进/快退可精准落到目标秒而非仅跳关键帧（mpv 默认 default）。",
+			DescriptionEN: "Seeks accurately to the exact target timestamp instead of snapping only to keyframes (mpv default: default).",
+			Aliases: []string{"快进", "精准跳转"}, Control: "select", Default: "default", Recommended: "yes",
 			Choices: choicesBi(
+				"default", "default (mpv 默认)", "default (mpv default)",
 				"no", "no (仅关键帧)", "no (Keyframes only)",
 				"absolute", "absolute", "absolute",
 				"yes", "yes (精确跳转推荐)", "yes (Exact seek recommended)",
+				"always", "always (始终精确)", "always (Always exact)",
 			),
 			LivePreview: true,
 		},
@@ -618,10 +670,10 @@ func CuratedCatalog() []CatalogOption {
 			Key: "screenshot-format", Group: "ui", Tier: "standard", LabelZH: "截图格式", LabelEN: "Screenshot Format",
 			Description:   "推荐 png（无损）或 webp/avif（体积小）。",
 			DescriptionEN: "Image format for mpv screenshots; png is lossless and webp is compact.",
-			Aliases: []string{"截图"}, Control: "select", Default: "png",
+			Aliases: []string{"截图"}, Control: "select", Default: "jpg", Recommended: "png",
 			Choices: choicesBi(
 				"png", "png (无损)", "png (Lossless)",
-				"jpg", "jpg", "jpg",
+				"jpg", "jpg (默认)", "jpg (Default)",
 				"webp", "webp (推荐均衡)", "webp (Compact balanced)",
 				"jxl", "jxl", "jxl",
 			),
@@ -641,9 +693,9 @@ func CuratedCatalog() []CatalogOption {
 		},
 		{
 			Key: "osd-font-size", Group: "ui", Tier: "standard", LabelZH: "OSD 提示字号", LabelEN: "OSD Font Size",
-			Description:   "默认 32~40 较舒适。",
-			DescriptionEN: "Font size for OSD status messages (32–40 is comfortable on most monitors).",
-			Control: "number", Default: "36", Min: fptr(16), Max: fptr(72), Step: fptr(2), LivePreview: true,
+			Description:   "左上角时间/提示字号（mpv 默认 30）。",
+			DescriptionEN: "Font size for OSD status messages (mpv default 30).",
+			Control: "number", Default: "30", Min: fptr(16), Max: fptr(72), Step: fptr(2), LivePreview: true,
 		},
 		{
 			Key: "cursor-autohide", Group: "ui", Tier: "standard", LabelZH: "鼠标自动隐藏延迟 (ms)", LabelEN: "Cursor Autohide (ms)",
@@ -655,7 +707,7 @@ func CuratedCatalog() []CatalogOption {
 			Key: "force-window", Group: "ui", Tier: "standard", LabelZH: "立即弹出播放窗口", LabelEN: "Force Window",
 			Description:   "网络缓冲期间立即显示窗口而非等待首帧解码。",
 			DescriptionEN: "Opens the mpv window immediately while buffering network streams instead of waiting for the first frame.",
-			Control: "select", Default: "immediate",
+			Control: "select", Default: "no", Recommended: "immediate",
 			Choices: choicesBi(
 				"no", "no", "no",
 				"yes", "yes", "yes",
@@ -666,8 +718,8 @@ func CuratedCatalog() []CatalogOption {
 	}
 }
 
-// BuildEnrichedCatalog merges curated options with live mpvenv capabilities and 3-state provenance
-// ("default" | "user" with mpv.conf:Lxx | "managed" from ~~/.mpvhub/managed.mpv.conf).
+// BuildEnrichedCatalog merges curated options with live mpvenv capabilities and 4-state provenance
+// ("default" -> "user" before anchor -> "plugin" -> "managed" -> "user" after anchor).
 func BuildEnrichedCatalog(caps *mpvenv.Capabilities, userEntries []ParsedEntry, managed ManagedState) []EnrichedOption {
 	voSet := make(map[string]bool)
 	hwSet := make(map[string]bool)
@@ -693,6 +745,23 @@ func BuildEnrichedCatalog(caps *mpvenv.Capabilities, userEntries []ParsedEntry, 
 		}
 	}
 
+	type pluginPatchVal struct {
+		pluginID string
+		value    string
+	}
+	pluginOpts := make(map[string]pluginPatchVal)
+	if len(managed.PluginPatches) > 0 {
+		patches := append([]PluginPatch(nil), managed.PluginPatches...)
+		sort.Slice(patches, func(i, j int) bool { return patches[i].PluginID < patches[j].PluginID })
+		for _, p := range patches {
+			for k, v := range p.Options {
+				if strings.TrimSpace(v) != "" {
+					pluginOpts[k] = pluginPatchVal{pluginID: p.PluginID, value: v}
+				}
+			}
+		}
+	}
+
 	base := CuratedCatalog()
 	out := make([]EnrichedOption, 0, len(base))
 	for _, item := range base {
@@ -702,21 +771,52 @@ func BuildEnrichedCatalog(caps *mpvenv.Capabilities, userEntries []ParsedEntry, 
 			Source:         "default",
 			EffectiveValue: item.Default,
 		}
+		var resolvedSpec *mpvenv.OptionSpec
 		if caps != nil && len(caps.Options) > 0 {
 			if spec, ok := caps.Options[item.Key]; ok {
-				en.SupportedByMpv = true
-				if spec.Default != "" {
-					en.MpvDefault = spec.Default
+				cur := spec
+				for depth := 0; depth < 4 && cur.AliasFor != ""; depth++ {
+					next, exists := caps.Options[cur.AliasFor]
+					if !exists {
+						break
+					}
+					cur = next
+				}
+				resolvedSpec = &cur
+				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(cur.Type)), "removed") {
+					en.SupportedByMpv = false
+				} else {
+					en.SupportedByMpv = true
+					if normDef := normalizeMpvDefault(cur.Default); normDef != "" {
+						en.MpvDefault = normDef
+						en.EffectiveValue = normDef
+					}
 				}
 			} else {
 				en.SupportedByMpv = false
 			}
 		}
 
-		// Filter / annotate dynamic VO and hwdec choices against local mpv capabilities
+		// Filter / annotate dynamic VO, hwdec, and spec-constrained Choices against local mpv capabilities
 		if len(item.Choices) > 0 {
-			en.Choices = make([]ChoiceOption, len(item.Choices))
-			for i, ch := range item.Choices {
+			var allowedChoices map[string]bool
+			if resolvedSpec != nil && (item.Key == "target-colorspace-hint" || item.Key == "hr-seek") {
+				if len(resolvedSpec.Choices) > 0 {
+					allowedChoices = make(map[string]bool, len(resolvedSpec.Choices))
+					for _, c := range resolvedSpec.Choices {
+						if t := strings.TrimSpace(c); t != "" {
+							allowedChoices[t] = true
+						}
+					}
+				} else if item.Key == "target-colorspace-hint" && strings.EqualFold(strings.TrimSpace(resolvedSpec.Type), "flag") {
+					allowedChoices = map[string]bool{"yes": true, "no": true}
+				}
+			}
+			en.Choices = make([]ChoiceOption, 0, len(item.Choices))
+			for _, ch := range item.Choices {
+				if len(allowedChoices) > 0 && !allowedChoices[ch.Value] {
+					continue
+				}
 				cp := ch
 				if item.Key == "vo" && len(voSet) > 0 && !voSet[ch.Value] {
 					cp.Supported = false
@@ -730,14 +830,16 @@ func BuildEnrichedCatalog(caps *mpvenv.Capabilities, userEntries []ParsedEntry, 
 					cp.Unsupported = "当前系统/mpv 不支持该硬解后端"
 					cp.UnsupportedEN = "Unsupported on this OS/mpv build"
 				}
-				en.Choices[i] = cp
+				en.Choices = append(en.Choices, cp)
 			}
 		}
 
 		// Evaluate in true mpv top-to-bottom precedence:
-		//   1. user entries before the managed include anchor
-		//   2. managed GlobalOptions (~~/.mpvhub/managed.mpv.conf)
-		//   3. user entries manually placed AFTER the managed include anchor (they override managed!)
+		//   1. mpv upstream default
+		//   2. user entries before the last managed include anchor
+		//   3. enabled plugin patches (~~/.mpvhub/managed.mpv.conf)
+		//   4. managed GlobalOptions (~~/.mpvhub/managed.mpv.conf)
+		//   5. user entries manually placed AFTER the last managed include anchor (they override managed!)
 		if ue, ok := userBefore[item.Key]; ok {
 			loc := fmt.Sprintf("mpv.conf:L%d", ue.Line)
 			en.UserValue = ue.Value
@@ -745,6 +847,13 @@ func BuildEnrichedCatalog(caps *mpvenv.Capabilities, userEntries []ParsedEntry, 
 			en.Source = "user"
 			en.SourceLocation = loc
 			en.EffectiveValue = ue.Value
+		}
+		if po, ok := pluginOpts[item.Key]; ok {
+			en.PluginSource = po.pluginID
+			en.PluginValue = po.value
+			en.Source = "plugin"
+			en.SourceLocation = ManagedRelPath
+			en.EffectiveValue = po.value
 		}
 		if mv, ok := managed.GlobalOptions[item.Key]; ok && strings.TrimSpace(mv) != "" {
 			en.ManagedValue = mv

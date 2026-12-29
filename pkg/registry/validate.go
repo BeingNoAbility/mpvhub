@@ -127,16 +127,27 @@ func validateSafeRelFragment(scope, field, p string) error {
 	return nil
 }
 
-// IsDisallowedPatchKey rejects mpv options that can execute scripts/commands (including yt-dlp --exec),
-// include arbitrary files, hijack IPC/input/network TLS configs, attach raw shader paths, or redirect
-// core config/state/output files outside the package ledger.
-func IsDisallowedPatchKey(rawKey string) bool {
-	k := strings.ToLower(strings.TrimSpace(rawKey))
-	if k == "" {
-		return true
+var mpvListOptionSuffixes = []string{
+	"-set",
+	"-append",
+	"-add",
+	"-pre",
+	"-clr",
+	"-del",
+	"-remove",
+	"-toggle",
+}
+
+func stripMpvListOptionSuffix(k string) string {
+	for _, suf := range mpvListOptionSuffixes {
+		if strings.HasSuffix(k, suf) {
+			return strings.TrimSuffix(k, suf)
+		}
 	}
-	k = strings.TrimPrefix(k, "--")
-	k = strings.TrimPrefix(k, "no-")
+	return k
+}
+
+func isDisallowedPatchBaseKey(k string) bool {
 	if k == "" {
 		return true
 	}
@@ -149,8 +160,13 @@ func IsDisallowedPatchKey(rawKey string) bool {
 	if k == "ytdl-raw-options" || strings.HasPrefix(k, "ytdl-raw-options-") || k == "ytdl-path" {
 		return true
 	}
+	for _, pref := range []string{"stream-lavf-o", "demuxer-lavf-o", "ovcopts", "oacopts", "ofopts"} {
+		if k == pref || strings.HasPrefix(k, pref+"-") {
+			return true
+		}
+	}
 	for _, listBase := range []string{"external-file", "external-files", "audio-file", "audio-files", "sub-file", "sub-files"} {
-		if k == listBase || strings.HasPrefix(k, listBase+"-") && k != "audio-file-auto" {
+		if k == listBase || (strings.HasPrefix(k, listBase+"-") && k != "audio-file-auto") {
 			return true
 		}
 	}
@@ -158,11 +174,34 @@ func IsDisallowedPatchKey(rawKey string) bool {
 	case "config", "load-scripts", "include", "profile-cond",
 		"input-conf", "input-commands", "input-file",
 		"config-dir", "log-file", "watch-later-dir", "watch-later-directory",
-		"dump-stats", "stream-dump", "stream-record", "ao-pcm-file",
+		"dump-stats", "stream-dump", "stream-record", "record-file", "ao-pcm-file",
 		"vo-image-outdir", "demuxer-cache-dir", "cache-dir", "gpu-shader-cache-dir", "icc-cache-dir",
-		"demuxer-lavf-o", "http-proxy", "http-header-fields",
+		"demuxer-lavf-o", "stream-lavf-o", "http-proxy", "http-header-fields",
 		"screenshot-dir", "screenshot-directory", "cookies-file", "load-unsafe-playlists",
-		"o", "of", "ovc", "oac", "ofopts":
+		"o", "of", "ovc", "oac", "ofopts", "ovcopts", "oacopts":
+		return true
+	}
+	return false
+}
+
+// IsDisallowedPatchKey rejects mpv options that can execute scripts/commands (including yt-dlp --exec),
+// include arbitrary files, hijack IPC/input/network TLS configs, attach raw shader paths, or redirect
+// core config/state/output files outside the package ledger.
+func IsDisallowedPatchKey(rawKey string) bool {
+	k := strings.ToLower(strings.TrimSpace(rawKey))
+	if k == "" {
+		return true
+	}
+	k = strings.TrimPrefix(k, "--")
+	k = strings.ReplaceAll(k, "_", "-")
+	k = strings.TrimPrefix(k, "no-")
+	if k == "" {
+		return true
+	}
+	if isDisallowedPatchBaseKey(k) {
+		return true
+	}
+	if base := stripMpvListOptionSuffix(k); base != k && isDisallowedPatchBaseKey(base) {
 		return true
 	}
 	return false
@@ -209,6 +248,10 @@ func IsSensitiveScriptOptKeyName(key string) bool {
 	return false
 }
 
+func hasVapourSynthFilter(args string) bool {
+	return strings.Contains(strings.ToLower(args), "vapoursynth")
+}
+
 func validateInputBindingCommand(scope, cmd string) error {
 	for _, sub := range strings.Split(cmd, ";") {
 		tokens := strings.Fields(strings.TrimSpace(sub))
@@ -222,17 +265,33 @@ func validateInputBindingCommand(scope, cmd string) error {
 		if i >= len(tokens) {
 			continue
 		}
-		verb := strings.ToLower(tokens[i])
+		verb := strings.ReplaceAll(strings.ToLower(strings.Trim(tokens[i], `"'`)), "_", "-")
 		switch verb {
-		case "run", "subprocess", "load-script", "load-config-file":
+		case "run", "subprocess", "load-script", "load-config-file", "load-input-conf",
+			"keybind", "define-section", "dump-cache", "ab-loop-dump-cache", "screenshot-to-file":
 			return fmt.Errorf("%w: %s input binding uses disallowed command %q", ErrIndexValidation, scope, verb)
+		case "vf", "vf-append", "vf-add", "vf-pre", "vf-set", "vf-toggle":
+			if hasVapourSynthFilter(strings.Join(tokens[i+1:], " ")) {
+				return fmt.Errorf("%w: %s input binding uses disallowed vapoursynth filter via %s", ErrIndexValidation, scope, verb)
+			}
 		case "set", "change-list", "cycle", "cycle-values", "add", "multiply":
-			if i+1 < len(tokens) {
-				prop := strings.Trim(tokens[i+1], `"'`)
+			propIdx := i + 1
+			if verb == "cycle-values" {
+				for propIdx < len(tokens) && strings.HasPrefix(strings.Trim(tokens[propIdx], `"'`), "!") {
+					propIdx++
+				}
+			}
+			if propIdx < len(tokens) {
+				prop := strings.Trim(tokens[propIdx], `"'`)
+				prop = strings.ReplaceAll(strings.ToLower(prop), "_", "-")
 				prop = strings.TrimPrefix(prop, "options/")
 				prop = strings.TrimPrefix(prop, "file-local-options/")
 				if IsDisallowedPatchKey(prop) {
 					return fmt.Errorf("%w: %s input binding mutates disallowed option %q via %s", ErrIndexValidation, scope, prop, verb)
+				}
+				propBase := stripMpvListOptionSuffix(strings.TrimPrefix(strings.TrimPrefix(prop, "--"), "no-"))
+				if (prop == "vf" || propBase == "vf") && hasVapourSynthFilter(strings.Join(tokens[propIdx+1:], " ")) {
+					return fmt.Errorf("%w: %s input binding sets disallowed vapoursynth filter via %s", ErrIndexValidation, scope, verb)
 				}
 			}
 		}
@@ -253,9 +312,12 @@ func validateInputBinding(scope string, b mpvconf.InputBinding, allowDisabled bo
 		if !allowDisabled {
 			return fmt.Errorf("%w: %s top-level input binding cannot set disabled=true (only allowed in osOverrides)", ErrIndexValidation, scope)
 		}
+		if k != "" && !mpvconf.IsValidManagedKey(k) {
+			return fmt.Errorf("%w: %s has invalid input binding key=%q", ErrIndexValidation, scope, b.Key)
+		}
 		return validateInputBindingCommand(scope, cmd)
 	}
-	if k == "" || strings.ContainsAny(k, " \t") {
+	if !mpvconf.IsValidManagedKey(k) {
 		return fmt.Errorf("%w: %s has invalid input binding key=%q", ErrIndexValidation, scope, b.Key)
 	}
 	if err := validateInputBindingCommand(scope, cmd); err != nil {
@@ -288,6 +350,10 @@ func validateOptionMap(scope string, opts map[string]string) error {
 		}
 		if hasControlChar(v) {
 			return fmt.Errorf("%w: %s option %q value contains disallowed control characters", ErrIndexValidation, scope, k)
+		}
+		kNorm := stripMpvListOptionSuffix(strings.TrimPrefix(strings.TrimPrefix(strings.ReplaceAll(strings.ToLower(k), "_", "-"), "--"), "no-"))
+		if kNorm == "vf" && hasVapourSynthFilter(v) {
+			return fmt.Errorf("%w: %s option %q sets disallowed vapoursynth video filter", ErrIndexValidation, scope, k)
 		}
 	}
 	return nil

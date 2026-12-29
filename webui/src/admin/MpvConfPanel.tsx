@@ -37,6 +37,7 @@ interface EnrichedOption {
   aliases?: string[];
   control: 'select' | 'bool' | 'number' | 'string';
   default: string;
+  recommended?: string;
   min?: number;
   max?: number;
   step?: number;
@@ -45,9 +46,11 @@ interface EnrichedOption {
   restartRequired: boolean;
   supportedByMpv: boolean;
   mpvDefault?: string;
-  source: 'default' | 'user' | 'managed';
+  source: 'default' | 'user' | 'plugin' | 'managed';
   sourceLocation?: string;
   userLocation?: string;
+  pluginSource?: string;
+  pluginValue?: string;
   effectiveValue: string;
   userValue?: string;
   managedValue?: string;
@@ -297,6 +300,12 @@ export default function MpvConfPanel({
     }, 100);
   };
 
+  const resolveFallbackValue = (opt: EnrichedOption): string => (
+    (opt.userAfterAnchor && opt.userValue)
+      ? opt.userValue
+      : (opt.pluginValue || opt.userValue || opt.mpvDefault || opt.default || '')
+  );
+
   const setOptValue = (opt: EnrichedOption, val: string, removeFromDraft = false) => {
     const next = { ...draft };
     if (removeFromDraft || (val === '' && opt.control !== 'string')) {
@@ -306,7 +315,7 @@ export default function MpvConfPanel({
     }
     setDraft(next);
     if (preview.active && opt.livePreview) {
-      const targetVal = (removeFromDraft || val === '') ? (opt.userValue || opt.mpvDefault || opt.default || '') : val;
+      const targetVal = (removeFromDraft || val === '') ? resolveFallbackValue(opt) : val;
       if (targetVal !== '') {
         schedulePreviewApply(opt.key, targetVal);
       }
@@ -320,6 +329,54 @@ export default function MpvConfPanel({
   }, [data]);
 
   const modifiedCount = Object.keys(draft).length;
+
+  const draftDelta = useMemo(() => {
+    const committed = data?.managedState?.globalOptions || {};
+    const added: Array<{ key: string; next: string }> = [];
+    const modified: Array<{ key: string; prev: string; next: string }> = [];
+    const removed: Array<{ key: string; prev: string }> = [];
+    const allKeys = Array.from(new Set([...Object.keys(committed), ...Object.keys(draft)])).sort();
+    for (const k of allKeys) {
+      const inCommitted = Object.prototype.hasOwnProperty.call(committed, k);
+      const inDraft = Object.prototype.hasOwnProperty.call(draft, k);
+      if (!inCommitted && inDraft) {
+        added.push({ key: k, next: draft[k] });
+      } else if (inCommitted && !inDraft) {
+        removed.push({ key: k, prev: committed[k] });
+      } else if (inCommitted && inDraft && committed[k] !== draft[k]) {
+        modified.push({ key: k, prev: committed[k], next: draft[k] });
+      }
+    }
+    return {
+      added,
+      modified,
+      removed,
+      total: added.length + modified.length + removed.length,
+    };
+  }, [data?.managedState?.globalOptions, draft]);
+
+  const isDirty = draftDelta.total > 0;
+
+  const discardDraft = () => {
+    if (!data) return;
+    const committed = { ...(data.managedState?.globalOptions || {}) };
+    const prevDraft = draft;
+    setDraft(committed);
+    setMsg({ kind: 'ok', text: t('mpvconf.draftDiscarded') });
+    if (preview.active) {
+      for (const key of new Set([...Object.keys(prevDraft), ...Object.keys(committed)])) {
+        if (prevDraft[key] === committed[key]) continue;
+        const opt = catalogByKey[key];
+        if (!opt?.livePreview) continue;
+        const targetVal = Object.prototype.hasOwnProperty.call(committed, key)
+          ? committed[key]
+          : resolveFallbackValue(opt);
+        if (targetVal !== '') {
+          schedulePreviewApply(key, targetVal);
+        }
+      }
+    }
+  };
 
   const filteredCatalog = useMemo(() => {
     if (!data) return [];
@@ -361,6 +418,14 @@ export default function MpvConfPanel({
             </div>
           </div>
           <div class="row">
+            {isDirty && (
+              <span class="badge warn">{t('mpvconf.dirtyBadge', { count: draftDelta.total })}</span>
+            )}
+            {isDirty && (
+              <button type="button" disabled={busy} onClick={discardDraft}>
+                {t('mpvconf.discardDraftBtn')}
+              </button>
+            )}
             {isPro && (
               <button onClick={() => setShowSnaps((v) => !v)}>{t('mpvconf.snapshotsBtn', { count: data.snapshots?.length || 0 })}</button>
             )}
@@ -618,9 +683,13 @@ export default function MpvConfPanel({
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))', gap: '12px' }}>
           {filteredCatalog.map((opt) => {
             const hasDraft = opt.key in draft;
-            const fallbackVal = opt.userValue || opt.mpvDefault || opt.default || '';
+            const fallbackVal = resolveFallbackValue(opt);
             const curVal = hasDraft ? draft[opt.key] : (opt.source === 'managed' ? fallbackVal : opt.effectiveValue);
             const hasUserVal = Boolean(opt.userValue);
+            const hasPluginVal = Boolean(opt.pluginValue);
+            const isPluginEffective = !hasDraft && (
+              opt.source === 'plugin' || (opt.source === 'managed' && !opt.userAfterAnchor && hasPluginVal)
+            );
             const shadowedByPostAnchor = Boolean(opt.userAfterAnchor && hasDraft && hasUserVal);
             const postAnchorDiffers = Boolean(shadowedByPostAnchor && draft[opt.key] !== opt.userValue);
             const userLoc = opt.userLocation || opt.sourceLocation || 'mpv.conf';
@@ -632,10 +701,20 @@ export default function MpvConfPanel({
                 ? (isPro ? t('mpvconf.srcUser', { loc: userLoc }).trim() : t('mpvconf.srcSimpleUser'))
                 : hasDraft
                   ? (isPro ? t('mpvconf.srcManaged') : t('mpvconf.srcSimpleManaged'))
+                  : isPluginEffective
+                    ? t('mpvconf.srcPlugin', { plugin: opt.pluginSource || 'plugin' })
+                    : hasUserVal
+                      ? (isPro ? t('mpvconf.srcUser', { loc: userLoc }).trim() : t('mpvconf.srcSimpleUser'))
+                      : t('mpvconf.srcDefault');
+            const sourceClass = shadowedByPostAnchor
+              ? 'badge warn'
+              : hasDraft
+                ? 'badge ok'
+                : isPluginEffective
+                  ? 'badge accent'
                   : hasUserVal
-                    ? (isPro ? t('mpvconf.srcUser', { loc: userLoc }).trim() : t('mpvconf.srcSimpleUser'))
-                    : t('mpvconf.srcDefault');
-            const sourceClass = shadowedByPostAnchor ? 'badge warn' : hasDraft ? 'badge ok' : hasUserVal ? 'badge warn' : 'badge';
+                    ? 'badge warn'
+                    : 'badge';
             const parsedNum = Number(curVal);
             const sliderVal = curVal !== '' && Number.isFinite(parsedNum) ? parsedNum : (opt.min ?? 0);
             const primaryLabel = locale === 'en' ? opt.labelEn : opt.labelZh;
@@ -663,7 +742,7 @@ export default function MpvConfPanel({
                       )}
                     </div>
                     <div class="row" style={{ gap: '4px', flexWrap: 'nowrap', flexShrink: 0 }}>
-                      {(isPro || hasDraft || hasUserVal) && <span class={sourceClass}>{sourceLabel}</span>}
+                      {(isPro || hasDraft || isPluginEffective || hasUserVal) && <span class={sourceClass}>{sourceLabel}</span>}
                       {isPro && (
                         <span class="badge" title={opt.livePreview ? t('mpvconf.tipLive') : t('mpvconf.tipRestart')}>
                           {opt.livePreview ? <IconBolt size={11} /> : <IconRefresh size={11} />}
@@ -730,6 +809,9 @@ export default function MpvConfPanel({
                     }
                     return (
                       <select value={curVal} disabled={!opt.supportedByMpv} onChange={(e) => setOptValue(opt, (e.target as HTMLSelectElement).value)}>
+                        {curVal === '' && !choices.some((c) => c.value === '') && (
+                          <option value="">{t('mpvconf.mpvDefaultOption')}</option>
+                        )}
                         {!choices.some((c) => c.value === curVal) && curVal && (
                           <option value={curVal}>{t('mpvconf.currentVal', { val: curVal })}</option>
                         )}
@@ -833,16 +915,65 @@ export default function MpvConfPanel({
 
             {isSimple ? (
               <div class="stack">
-                <div class="small muted">{t('mpvconf.simpleChangedCount', { count: modifiedCount })}</div>
-                {modifiedCount > 0 && (
+                <div class="small muted">
+                  {draftDelta.total > 0
+                    ? t('mpvconf.simpleDeltaSummary', {
+                      added: draftDelta.added.length,
+                      modified: draftDelta.modified.length,
+                      removed: draftDelta.removed.length,
+                    })
+                    : t('mpvconf.simpleNoDelta')}
+                </div>
+                {draftDelta.added.length > 0 && (
                   <div class="card inset stack" style={{ gap: '6px', padding: '12px' }}>
-                    {Object.entries(draft).map(([k, v]) => {
-                      const opt = catalogByKey[k];
-                      const lbl = opt ? (locale === 'en' ? opt.labelEn : opt.labelZh) : k;
+                    <strong class="small" style={{ color: 'var(--ok-text)' }}>
+                      {t('mpvconf.deltaAddedHeading', { count: draftDelta.added.length })}
+                    </strong>
+                    {draftDelta.added.map(({ key, next }) => {
+                      const opt = catalogByKey[key];
+                      const lbl = opt ? (locale === 'en' ? opt.labelEn : opt.labelZh) : key;
                       return (
-                        <div key={k} class="row between small">
+                        <div key={key} class="row between small">
                           <span>{lbl}</span>
-                          <span class="badge ok">{v}</span>
+                          <span class="badge ok">+ {next}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                {draftDelta.modified.length > 0 && (
+                  <div class="card inset stack" style={{ gap: '6px', padding: '12px' }}>
+                    <strong class="small" style={{ color: 'var(--warn-text)' }}>
+                      {t('mpvconf.deltaModifiedHeading', { count: draftDelta.modified.length })}
+                    </strong>
+                    {draftDelta.modified.map(({ key, prev, next }) => {
+                      const opt = catalogByKey[key];
+                      const lbl = opt ? (locale === 'en' ? opt.labelEn : opt.labelZh) : key;
+                      return (
+                        <div key={key} class="row between small">
+                          <span>{lbl}</span>
+                          <span class="row" style={{ gap: '6px' }}>
+                            <span class="badge">{prev}</span>
+                            <span class="muted">→</span>
+                            <span class="badge warn">{next}</span>
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                {draftDelta.removed.length > 0 && (
+                  <div class="card inset stack" style={{ gap: '6px', padding: '12px' }}>
+                    <strong class="small" style={{ color: 'var(--err-text)' }}>
+                      {t('mpvconf.deltaRemovedHeading', { count: draftDelta.removed.length })}
+                    </strong>
+                    {draftDelta.removed.map(({ key, prev }) => {
+                      const opt = catalogByKey[key];
+                      const lbl = opt ? (locale === 'en' ? opt.labelEn : opt.labelZh) : key;
+                      return (
+                        <div key={key} class="row between small">
+                          <span>{lbl}</span>
+                          <span class="badge err">- {prev}</span>
                         </div>
                       );
                     })}

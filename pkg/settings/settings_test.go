@@ -136,3 +136,72 @@ func TestLocaleDetectionAndNormalization(t *testing.T) {
 		t.Fatalf("EffectiveLocale fallback = %q, want zh-CN", got)
 	}
 }
+
+func TestUIPrefsAndValidateWithOptions(t *testing.T) {
+	tmp := t.TempDir()
+	cfgFile := filepath.Join(tmp, "settings.json")
+	t.Setenv("MPVHUB_SETTINGS_PATH", cfgFile)
+
+	// 1. Valid UIPrefs persistence and allowlist normalization
+	saved, err := Save(Settings{
+		Locale:         "zh-CN",
+		UIMode:         "PRO",
+		Theme:          "Dark",
+		OnboardingDone: true,
+		ProxyMode:      "system",
+		IdleExitSec:    30,
+	})
+	if err != nil {
+		t.Fatalf("Save UIPrefs failed: %v", err)
+	}
+	if saved.UIMode != "pro" || saved.Theme != "dark" || !saved.OnboardingDone {
+		t.Fatalf("expected normalized UIPrefs, got %+v", saved)
+	}
+	prefs := Load().UIPrefs()
+	if prefs.UIMode != "pro" || prefs.Theme != "dark" || !prefs.OnboardingDone {
+		t.Fatalf("Load().UIPrefs() mismatch: %+v", prefs)
+	}
+
+	// 2. Reject invalid UIMode / Theme values
+	for _, badMode := range []string{"expert", "simple\n", "admin"} {
+		if _, err := Validate(Settings{UIMode: badMode}); err == nil {
+			t.Fatalf("expected invalid uiMode %q to be rejected", badMode)
+		}
+	}
+	for _, badTheme := range []string{"neon", "dark\r", "system"} {
+		if _, err := Validate(Settings{Theme: badTheme}); err == nil {
+			t.Fatalf("expected invalid theme %q to be rejected", badTheme)
+		}
+	}
+
+	// 3. ValidateWithOptions / SaveWithOptions with CheckMpvBinExists: false
+	vanishedBin := filepath.Join(tmp, "gone", "mpv.exe")
+	if _, err := Validate(Settings{MpvBin: vanishedBin}); err == nil {
+		t.Fatalf("Validate (CheckMpvBinExists=true) MUST reject vanished mpvBin %q", vanishedBin)
+	}
+	if _, err := SaveWithOptions(Settings{
+		MpvBin:         vanishedBin,
+		UIMode:         "simple",
+		Theme:          "light",
+		OnboardingDone: true,
+	}, ValidateOptions{CheckMpvBinExists: false}); err != nil {
+		t.Fatalf("SaveWithOptions(CheckMpvBinExists: false) should allow vanished mpvBin: %v", err)
+	}
+	if got := Load(); got.MpvBin != vanishedBin || got.UIMode != "simple" || got.Theme != "light" {
+		t.Fatalf("SaveWithOptions roundtrip mismatch: %+v", got)
+	}
+
+	// 4. Security invariants MUST STILL be enforced even when CheckMpvBinExists is false!
+	badBins := []string{
+		filepath.Join(tmp, "cmd.exe"),
+		filepath.Join(tmp, "sh"),
+		"relative/mpv.exe",
+		filepath.Join(tmp, "mpv\n.exe"),
+		"flatpak:--command=/bin/sh",
+	}
+	for _, bad := range badBins {
+		if _, err := ValidateWithOptions(Settings{MpvBin: bad}, ValidateOptions{CheckMpvBinExists: false}); err == nil {
+			t.Fatalf("ValidateWithOptions(CheckMpvBinExists: false) MUST still reject unsafe mpvBin %q", bad)
+		}
+	}
+}

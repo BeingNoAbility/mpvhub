@@ -51,6 +51,16 @@ interface SettingsResp {
   cache?: { entries: number; totalBytes: number; newestFetchedAt: number };
 }
 
+function resolveIdleSec(raw: string, fallback = 30): number {
+  const trimmed = raw.trim();
+  if (trimmed === '') return fallback;
+  const n = Number.parseInt(trimmed, 10);
+  if (!Number.isFinite(n)) return fallback;
+  if (n < 10) return 10;
+  if (n > 3600) return 3600;
+  return n;
+}
+
 export default function SettingsPanel({
   onQuitStudio,
   onSettingsSaved,
@@ -61,11 +71,13 @@ export default function SettingsPanel({
   const { t } = useI18n();
   const { isPro } = useUiMode();
   const [data, setData] = useState<SettingsResp | null>(null);
+  const [loadErr, setLoadErr] = useState('');
   const [draft, setDraft] = useState<AppSettings>({
     proxyMode: 'system',
     autoExitOnIdle: true,
     idleExitSec: 30,
   });
+  const [idleSecInput, setIdleSecInput] = useState('30');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -76,10 +88,13 @@ export default function SettingsPanel({
 
   const load = async () => {
     setLoading(true);
+    setLoadErr('');
     setMsg(null);
     try {
       const resp = await adminGet<SettingsResp>('/api/admin/settings');
+      const sec = resp.settings.idleExitSec || 30;
       setData(resp);
+      setIdleSecInput(String(sec));
       setDraft({
         mpvBin: resp.settings.mpvBin || '',
         mpvConfigDir: resp.settings.mpvConfigDir || '',
@@ -87,10 +102,11 @@ export default function SettingsPanel({
         proxyUrl: resp.settings.proxyUrl || '',
         githubMirror: resp.settings.githubMirror || '',
         autoExitOnIdle: resp.settings.autoExitOnIdle !== false,
-        idleExitSec: resp.settings.idleExitSec || 30,
+        idleExitSec: sec,
       });
     } catch (e) {
-      setMsg({ kind: 'err', text: (e as Error).message });
+      setData(null);
+      setLoadErr((e as Error).message || '');
     } finally {
       setLoading(false);
     }
@@ -101,12 +117,18 @@ export default function SettingsPanel({
   }, []);
 
   const save = async (override?: AppSettings) => {
-    const target = override || draft;
+    if (!data) return;
+    const fallbackSec = data.settings.idleExitSec || 30;
+    const resolvedSec = override ? override.idleExitSec : resolveIdleSec(idleSecInput, fallbackSec);
+    const target: AppSettings = override || { ...draft, idleExitSec: resolvedSec };
+    setIdleSecInput(String(resolvedSec));
     setBusy(true);
     setMsg(null);
     try {
       const resp = await adminPost<SettingsResp>('/api/admin/settings', target);
+      const sec = resp.settings.idleExitSec || 30;
       setData(resp);
+      setIdleSecInput(String(sec));
       setDraft({
         mpvBin: resp.settings.mpvBin || '',
         mpvConfigDir: resp.settings.mpvConfigDir || '',
@@ -114,7 +136,7 @@ export default function SettingsPanel({
         proxyUrl: resp.settings.proxyUrl || '',
         githubMirror: resp.settings.githubMirror || '',
         autoExitOnIdle: resp.settings.autoExitOnIdle !== false,
-        idleExitSec: resp.settings.idleExitSec || 30,
+        idleExitSec: sec,
       });
       setMsg({ kind: 'ok', text: t('settings.savedOk', { path: resp.settingsPath || 'settings.json' }) });
       onSettingsSaved?.(resp.env, resp.capabilities?.version, resp.bridge, resp.capabilities?.optionCount);
@@ -225,6 +247,7 @@ export default function SettingsPanel({
 
   if (loading) return <div class="card muted">{t('admin.loadingSettings')}</div>;
 
+  const loadFailed = data === null;
   const env = data?.env;
   const cacheKb = Math.round(((data?.cache?.totalBytes || 0) / 1024) * 10) / 10;
 
@@ -235,10 +258,17 @@ export default function SettingsPanel({
           <h2 style={{ margin: '0 0 4px' }}>{isPro ? t('settings.title') : t('settings.simpleTitle')}</h2>
           <div class="small muted">{isPro ? t('settings.subtitle') : t('settings.simpleSubtitle')}</div>
         </div>
-        <button class="primary" disabled={busy} onClick={() => void save()}>
+        <button class="primary" disabled={busy || loadFailed} onClick={() => void save()}>
           {busy ? t('common.saving') : t('settings.saveBtn')}
         </button>
       </div>
+
+      {loadFailed && (
+        <div class="banner err row between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+          <span>{t('settings.loadFailedBanner', { msg: loadErr || t('settings.loadErrFallback') })}</span>
+          <button type="button" onClick={() => void load()}>{t('common.retry')}</button>
+        </div>
+      )}
 
       {msg && <div class={`banner ${msg.kind}`}>{msg.text}</div>}
 
@@ -315,7 +345,7 @@ export default function SettingsPanel({
           <button
             type="button"
             class="ghost small"
-            disabled={busy}
+            disabled={busy || loadFailed}
             onClick={() => void save({ ...draft, mpvBin: '', mpvConfigDir: '' })}
           >
             {t('settings.autoResetBtn')}
@@ -421,7 +451,7 @@ export default function SettingsPanel({
             <span class="small muted">
               {t('settings.cacheSummary', { entries: data?.cache?.entries || 0, kb: cacheKb })}
             </span>
-            <button type="button" class="small" disabled={busy} onClick={() => void clearCache()}>
+            <button type="button" class="small" disabled={busy || loadFailed} onClick={() => void clearCache()}>
               {t('settings.clearCacheBtn')}
             </button>
           </div>
@@ -446,14 +476,26 @@ export default function SettingsPanel({
               type="number"
               min={10}
               max={3600}
-              value={draft.idleExitSec}
-              onInput={(e) => setDraft({ ...draft, idleExitSec: parseInt((e.target as HTMLInputElement).value, 10) || 30 })}
+              value={idleSecInput}
+              onInput={(e) => {
+                const raw = (e.target as HTMLInputElement).value;
+                setIdleSecInput(raw);
+                const parsed = Number.parseInt(raw.trim(), 10);
+                if (Number.isFinite(parsed)) {
+                  setDraft((prev) => ({ ...prev, idleExitSec: parsed }));
+                }
+              }}
+              onBlur={() => {
+                const clamped = resolveIdleSec(idleSecInput, data?.settings.idleExitSec || 30);
+                setIdleSecInput(String(clamped));
+                setDraft((prev) => ({ ...prev, idleExitSec: clamped }));
+              }}
               style={{ width: '110px' }}
             />
           </div>
         )}
         <div class="row between" style={{ paddingTop: '8px', borderTop: '1px solid var(--border)' }}>
-          <button type="button" class="primary" disabled={busy} onClick={() => void save()}>
+          <button type="button" class="primary" disabled={busy || loadFailed} onClick={() => void save()}>
             {busy ? t('common.saving') : t('settings.saveBtn')}
           </button>
           <button type="button" class="danger" onClick={onQuitStudio}>

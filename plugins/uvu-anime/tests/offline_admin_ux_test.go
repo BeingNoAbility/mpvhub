@@ -128,6 +128,7 @@ func TestOfflineAdminOnlyEndToEndProtocolAndZeroPollution(t *testing.T) {
 		"MPVHUB_MPV_SOCKET=",
 		"MPVHUB_MPV_CONFIG_DIR="+cfgDir,
 		"UVU_CACHE_DIR="+cacheDir,
+		"UVU_BANGUMI_BASE_URL="+mockUpstream.URL+"/bgm",
 	)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("failed to start uvu-anime --admin-only: %v", err)
@@ -381,7 +382,6 @@ func TestOfflineAdminOnlyEndToEndProtocolAndZeroPollution(t *testing.T) {
 			"dandanplayProxyUrl":               mockUpstream.URL + "/dandan",
 			"dandanplayProxyApiKey":            "", // blank preserves reloaded saved key!
 			"bangumiSourcePreset":              "OFFICIAL",
-			"bangumiOfficialBaseUrl":           mockUpstream.URL + "/bgm",
 			"danmakuAllowInsecureHttpFallback": true,
 		},
 	})
@@ -396,7 +396,6 @@ func TestOfflineAdminOnlyEndToEndProtocolAndZeroPollution(t *testing.T) {
 			"dandanplayUseProxy":               true,
 			"dandanplayProxyUrl":               "http://127.0.0.1:1/dandan",
 			"bangumiSourcePreset":              "OFFICIAL",
-			"bangumiOfficialBaseUrl":           mockUpstream.URL + "/bgm",
 			"danmakuAllowInsecureHttpFallback": true,
 		},
 	})

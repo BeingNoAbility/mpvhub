@@ -1502,7 +1502,7 @@ export default function StorePanel({
                           {pkgHasShaderWhen(lp) && <span class="badge">{t('store.shaderAutoRes')}</span>}
                         </div>
                         {shaderChoices.length <= 4 ? (
-                          <div class="seg">
+                          <div class="seg-group">
                             {shaderChoices.map((ch) => (
                               <button
                                 key={ch.id}
@@ -1581,7 +1581,7 @@ export default function StorePanel({
                 </div>
                 <div class="row" style={{ flexWrap: 'wrap', gap: '6px' }}>
                   {showTabBar && (
-                    <div class="seg" role="tablist">
+                    <div class="seg-group" role="tablist">
                       {hasExt && (
                         <button
                           type="button"

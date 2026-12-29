@@ -33,9 +33,23 @@ let currentTheme: ThemePref = readStoredTheme();
 applyThemeToDom(currentTheme);
 
 const listeners = new Set<() => void>();
+let persistHandler: ((pref: ThemePref) => void) | null = null;
 
 function notify() {
   listeners.forEach((fn) => fn());
+}
+
+export function hasStoredThemePref(): boolean {
+  try {
+    const v = window.localStorage.getItem(THEME_KEY);
+    return v === 'auto' || v === 'light' || v === 'dark';
+  } catch {
+    return false;
+  }
+}
+
+export function setThemePersistHandler(fn: ((pref: ThemePref) => void) | null): void {
+  persistHandler = fn;
 }
 
 if (typeof window !== 'undefined' && window.matchMedia) {
@@ -50,13 +64,18 @@ if (typeof window !== 'undefined' && window.matchMedia) {
   else if (mq.addListener) mq.addListener(onMediaChange);
 }
 
-export function setThemePref(pref: ThemePref): void {
+export function setThemePref(pref: ThemePref, opts?: { silent?: boolean; persistLocalStorage?: boolean }): void {
   currentTheme = pref;
   applyThemeToDom(pref);
-  try {
-    window.localStorage.setItem(THEME_KEY, pref);
-  } catch { /* ignore */ }
+  if (opts?.persistLocalStorage !== false) {
+    try {
+      window.localStorage.setItem(THEME_KEY, pref);
+    } catch { /* ignore */ }
+  }
   notify();
+  if (!opts?.silent && persistHandler) {
+    persistHandler(pref);
+  }
 }
 
 export function cycleThemePref(): void {

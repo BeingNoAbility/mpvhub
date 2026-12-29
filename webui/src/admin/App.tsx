@@ -1,13 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { adminGet, adminPost, bootstrapAdminSession, setAdminUnauthorizedHandler } from './api';
+import {
+  adminGet,
+  adminPost,
+  bootstrapAdminSession,
+  getAdminCsrf,
+  saveAdminUiPrefs,
+  setAdminUnauthorizedHandler,
+  type AdminUiPrefs,
+} from './api';
 import { CompanionPanel, type CompanionStatus } from './CompanionPanel';
 import type { PreviewStatus } from './MpvConfPanel';
 import type { StoreProgress } from './StorePanel';
 import type { EnvInfo } from './SettingsPanel';
 import { pickExtDisplayName, type PublicInstance } from '../shared/types';
 import { getLocale, LocaleSwitcher, onLocaleChange, setLocale, translate, useI18n } from '../i18n';
-import { UiModeSwitcher, useUiMode } from './uiMode';
-import { ThemeSwitcher } from '../shared/theme';
+import { setOnboardingDone, setUiMode, setUiPrefsPersistHandler, UiModeSwitcher, useUiMode } from './uiMode';
+import { setThemePersistHandler, setThemePref, ThemeSwitcher } from '../shared/theme';
 import SetupWizard from './SetupWizard';
 import {
   BrandMark,
@@ -43,6 +51,7 @@ interface AdminStatus {
   mpvConfigDir: string;
   appVersion?: string;
   locale?: string;
+  uiPrefs?: AdminUiPrefs;
   embeddedWebUI: boolean;
   env?: EnvInfo;
   capabilities?: { version?: string; optionCount?: number } | null;
@@ -91,6 +100,7 @@ export function App() {
   const esRef = useRef<EventSource | null>(null);
   const failCountRef = useRef(0);
   const shutdownRef = useRef(false);
+  const localPrefTouchedRef = useRef({ uiMode: false, theme: false, onboardingDone: false });
 
   const connectSSE = () => {
     if (esRef.current) {
@@ -202,6 +212,45 @@ export function App() {
   };
 
   useEffect(() => {
+    let pendingPrefs: Partial<AdminUiPrefs> = {};
+    let prefsFlushQueued = false;
+    const queueUiPrefsSave = (patch: Partial<AdminUiPrefs>) => {
+      if (!getAdminCsrf()) return;
+      pendingPrefs = { ...pendingPrefs, ...patch };
+      if (prefsFlushQueued) return;
+      prefsFlushQueued = true;
+      queueMicrotask(() => {
+        prefsFlushQueued = false;
+        const body = pendingPrefs;
+        pendingPrefs = {};
+        if (Object.keys(body).length === 0 || !getAdminCsrf()) return;
+        void saveAdminUiPrefs(body).catch(() => { /* ignore */ });
+      });
+    };
+
+    const hydrateAdminUiPrefs = (prefs?: AdminUiPrefs | null) => {
+      if (!prefs || typeof prefs !== 'object') return;
+      if (!localPrefTouchedRef.current.uiMode && (prefs.uiMode === 'simple' || prefs.uiMode === 'pro')) {
+        setUiMode(prefs.uiMode, { silent: true });
+      }
+      if (!localPrefTouchedRef.current.theme && (prefs.theme === 'auto' || prefs.theme === 'light' || prefs.theme === 'dark')) {
+        setThemePref(prefs.theme, { silent: true });
+      }
+      if (!localPrefTouchedRef.current.onboardingDone && prefs.onboardingDone === true) {
+        setOnboardingDone(true, { silent: true });
+      }
+    };
+
+    setThemePersistHandler((theme) => {
+      localPrefTouchedRef.current.theme = true;
+      queueUiPrefsSave({ theme });
+    });
+    setUiPrefsPersistHandler((patch) => {
+      if (patch.uiMode !== undefined) localPrefTouchedRef.current.uiMode = true;
+      if (patch.onboardingDone !== undefined) localPrefTouchedRef.current.onboardingDone = true;
+      queueUiPrefsSave(patch);
+    });
+
     const onPageHide = () => {
       if (esRef.current) {
         esRef.current.close();
@@ -220,10 +269,13 @@ export function App() {
         setAuthState('unauth');
         return;
       }
+      // Hydrate persisted UI prefs from /exchange or /session BEFORE flipping to ready to prevent first-frame flash.
+      hydrateAdminUiPrefs(res.uiPrefs);
       setAuthState('ready');
       try {
         const st = await adminGet<AdminStatus>('/api/admin/status');
         setStatus(st);
+        hydrateAdminUiPrefs(st.uiPrefs);
         const curLoc = getLocale();
         if (st.locale && !window.localStorage.getItem('mpvhub_locale')) {
           void setLocale(st.locale, { silent: true });
@@ -240,6 +292,8 @@ export function App() {
 
     return () => {
       unsubLocale();
+      setThemePersistHandler(null);
+      setUiPrefsPersistHandler(null);
       setAdminUnauthorizedHandler(null);
       window.removeEventListener('pagehide', onPageHide);
       onPageHide();

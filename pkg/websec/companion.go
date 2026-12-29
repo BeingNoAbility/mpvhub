@@ -42,7 +42,8 @@ type companionSession struct {
 // CompanionGuard isolates LAN companion sessions with 60s QR / 6-digit pairing codes
 // (global 5-failure invalidation), session-bound CSRF recovery, and epoch-based instant revocation.
 type CompanionGuard struct {
-	nowFunc func() time.Time
+	nowFunc            func() time.Time
+	ExtraSessionFields func() map[string]any
 
 	mu           sync.Mutex
 	pairing      *activePairing
@@ -262,11 +263,20 @@ func (g *CompanionGuard) HandlePair(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
 	})
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"authenticated": true,
 		"csrfToken":     csrf,
 		"expiresAt":     exp.UnixMilli(),
-	})
+	}
+	if fn := g.ExtraSessionFields; fn != nil {
+		for k, v := range fn() {
+			if k == "authenticated" || k == "csrfToken" || k == "expiresAt" {
+				continue
+			}
+			resp[k] = v
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (g *CompanionGuard) lookupSession(r *http.Request) (companionSession, string, bool) {
@@ -303,11 +313,20 @@ func (g *CompanionGuard) HandleSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"authenticated": true,
 		"csrfToken":     sess.csrfToken,
 		"expiresAt":     sess.expiresAt.UnixMilli(),
-	})
+	}
+	if fn := g.ExtraSessionFields; fn != nil {
+		for k, v := range fn() {
+			if k == "authenticated" || k == "csrfToken" || k == "expiresAt" {
+				continue
+			}
+			resp[k] = v
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (g *CompanionGuard) HandleLogout(w http.ResponseWriter, r *http.Request) {

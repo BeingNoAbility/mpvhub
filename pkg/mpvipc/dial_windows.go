@@ -14,13 +14,15 @@ import (
 )
 
 const (
-	fileFlagOverlapped = 0x40000000
-	errorIOPending     = syscall.Errno(997)
-	errorPipeBusy      = syscall.Errno(231)
-	errorBrokenPipe    = syscall.Errno(109)
-	errorOperationAbrt = syscall.Errno(995)
-	waitObject0        = 0x00000000
-	waitInfinite       = 0xFFFFFFFF
+	fileFlagOverlapped     = 0x40000000
+	securitySQOSPresent    = 0x00100000
+	securityIdentification = 0x00010000
+	errorIOPending         = syscall.Errno(997)
+	errorPipeBusy          = syscall.Errno(231)
+	errorBrokenPipe        = syscall.Errno(109)
+	errorOperationAbrt     = syscall.Errno(995)
+	waitObject0            = 0x00000000
+	waitInfinite           = 0xFFFFFFFF
 )
 
 var (
@@ -35,14 +37,32 @@ var (
 
 // overlappedPipe wraps a Windows Named Pipe opened with FILE_FLAG_OVERLAPPED so
 // concurrent Read (in readLoop) and Write (in Command) NEVER deadlock on the
-// kernel's synchronous file-object lock, and Close unblocks pending I/O cleanly.
+// kernel's synchronous file-object lock, and Close unblocks pending I/O cleanly
+// without closing kernel handles while any Read/Write is still in flight.
 type overlappedPipe struct {
 	handle   syscall.Handle
 	closeEvt syscall.Handle
 	closed   atomic.Bool
+	stateMu  sync.Mutex
+	ioWG     sync.WaitGroup
 	closeMu  sync.Mutex
 	rmu      sync.Mutex
 	wmu      sync.Mutex
+}
+
+func (p *overlappedPipe) beginIO() bool {
+	p.stateMu.Lock()
+	if p.closed.Load() {
+		p.stateMu.Unlock()
+		return false
+	}
+	p.ioWG.Add(1)
+	p.stateMu.Unlock()
+	return true
+}
+
+func (p *overlappedPipe) endIO() {
+	p.ioWG.Done()
 }
 
 func createManualResetEvent() (syscall.Handle, error) {
@@ -93,9 +113,11 @@ func (p *overlappedPipe) Read(b []byte) (int, error) {
 	if len(b) == 0 {
 		return 0, nil
 	}
-	if p.closed.Load() {
+	if !p.beginIO() {
 		return 0, io.EOF
 	}
+	defer p.endIO()
+
 	p.rmu.Lock()
 	defer p.rmu.Unlock()
 	if p.closed.Load() {
@@ -139,9 +161,11 @@ func (p *overlappedPipe) Write(b []byte) (int, error) {
 	if len(b) == 0 {
 		return 0, nil
 	}
-	if p.closed.Load() {
+	if !p.beginIO() {
 		return 0, errors.New("ipc pipe closed")
 	}
+	defer p.endIO()
+
 	p.wmu.Lock()
 	defer p.wmu.Unlock()
 	if p.closed.Load() {
@@ -155,6 +179,9 @@ func (p *overlappedPipe) Write(b []byte) (int, error) {
 
 	total := 0
 	for total < len(b) {
+		if p.closed.Load() {
+			return total, errors.New("ipc pipe closed")
+		}
 		ov := &syscall.Overlapped{HEvent: ev}
 		var done uint32
 		err = syscall.WriteFile(p.handle, b[total:], &done, ov)
@@ -179,13 +206,26 @@ func (p *overlappedPipe) Write(b []byte) (int, error) {
 func (p *overlappedPipe) Close() error {
 	p.closeMu.Lock()
 	defer p.closeMu.Unlock()
-	if p.closed.Swap(true) {
+
+	p.stateMu.Lock()
+	if p.closed.Load() {
+		p.stateMu.Unlock()
 		return nil
 	}
-	_, _, _ = procSetEvent.Call(uintptr(p.closeEvt))
-	_, _, _ = procCancelIoEx.Call(uintptr(p.handle), 0)
-	err := syscall.CloseHandle(p.handle)
-	_ = syscall.CloseHandle(p.closeEvt)
+	p.closed.Store(true)
+	h := p.handle
+	evt := p.closeEvt
+	p.stateMu.Unlock()
+
+	_, _, _ = procSetEvent.Call(uintptr(evt))
+	_, _, _ = procCancelIoEx.Call(uintptr(h), 0)
+
+	// Wait until all in-flight Read/Write calls finish GetOverlappedResult and exit
+	// BEFORE closing kernel handles (prevents Win32 handle recycling UAF).
+	p.ioWG.Wait()
+
+	err := syscall.CloseHandle(h)
+	_ = syscall.CloseHandle(evt)
 	return err
 }
 
@@ -203,7 +243,7 @@ func dialSocket(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
 			0,
 			nil,
 			syscall.OPEN_EXISTING,
-			fileFlagOverlapped,
+			fileFlagOverlapped|securitySQOSPresent|securityIdentification,
 			0,
 		)
 		if cerr == nil {

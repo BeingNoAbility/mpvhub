@@ -164,7 +164,7 @@ jobs:
             mkdir -p "$hub_dir"
             CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -tags embed_webui -ldflags="$ldflags" -o "$hub_dir/mpvhub${ext}" ./cmd/mpvhub
             if [[ "$goos" == "windows" ]]; then
-              CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -tags cui_shim -ldflags="-s -w ${KEY_LDFLAGS}" -o "$hub_dir/mpvhub.com" ./cmd/mpvhub
+              CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -tags "cui_shim embed_webui" -ldflags="-s -w ${KEY_LDFLAGS}" -o "$hub_dir/mpvhub.com" ./cmd/mpvhub
             fi
             cp lua/mpvhub.lua README.md LICENSE THIRD-PARTY-LICENSES.txt "$hub_dir/"
             if [[ "$goos" == "windows" ]]; then

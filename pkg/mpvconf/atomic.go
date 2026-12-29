@@ -261,6 +261,10 @@ func SnapshotsDir(mpvConfigDir string) string {
 
 // CreateSnapshot records the exact pre-change state of relPaths under mpvConfigDir into snapshotRoot.
 func CreateSnapshot(mpvConfigDir, snapshotRoot, reason string, relPaths []string) (SnapshotMeta, error) {
+	return createSnapshot(mpvConfigDir, snapshotRoot, reason, relPaths, "")
+}
+
+func createSnapshot(mpvConfigDir, snapshotRoot, reason string, relPaths []string, protectSnapshotID string) (SnapshotMeta, error) {
 	if snapshotRoot == "" {
 		snapshotRoot = SnapshotsDir(mpvConfigDir)
 	}
@@ -301,14 +305,20 @@ func CreateSnapshot(mpvConfigDir, snapshotRoot, reason string, relPaths []string
 	if err := os.WriteFile(filepath.Join(snapDir, "meta.json"), rawMeta, 0o600); err != nil {
 		return SnapshotMeta{}, err
 	}
-	pruneOldSnapshots(snapshotRoot)
+	pruneOldSnapshots(snapshotRoot, protectSnapshotID, id)
 	return meta, nil
 }
 
-func pruneOldSnapshots(snapshotRoot string) {
+func pruneOldSnapshots(snapshotRoot string, protectIDs ...string) {
 	entries, err := os.ReadDir(snapshotRoot)
 	if err != nil || len(entries) <= maxRetainedSnaps {
 		return
+	}
+	protected := make(map[string]bool, len(protectIDs))
+	for _, pid := range protectIDs {
+		if pid != "" {
+			protected[pid] = true
+		}
 	}
 	var dirs []string
 	for _, e := range entries {
@@ -317,9 +327,16 @@ func pruneOldSnapshots(snapshotRoot string) {
 		}
 	}
 	sort.Strings(dirs)
-	for len(dirs) > maxRetainedSnaps {
-		_ = os.RemoveAll(filepath.Join(snapshotRoot, dirs[0]))
-		dirs = dirs[1:]
+	toRemove := len(dirs) - maxRetainedSnaps
+	for _, d := range dirs {
+		if toRemove <= 0 {
+			break
+		}
+		if protected[d] {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(snapshotRoot, d))
+		toRemove--
 	}
 }
 
@@ -371,27 +388,49 @@ func RollbackSnapshot(mpvConfigDir, snapshotID string) (SnapshotMeta, error) {
 		return SnapshotMeta{}, err
 	}
 
-	// Backup current state before rolling back so rollback itself is undoable.
+	// Read and validate ALL target snapshot files into memory BEFORE creating the pre-rollback
+	// snapshot so rolling back the oldest of maxRetainedSnaps snapshots NEVER deletes its own
+	// files during pruning, and corrupt/traversal snapshot entries fail before mutating disk.
+	type pendingRestore struct {
+		dst     string
+		existed bool
+		data    []byte
+	}
+	var pending []pendingRestore
 	var rels []string
 	for _, f := range meta.Files {
-		rels = append(rels, f.RelPath)
+		cleanRel := filepath.ToSlash(filepath.Clean(f.RelPath))
+		if f.RelPath == "" || strings.Contains(f.RelPath, "..") || strings.HasPrefix(cleanRel, "..") || filepath.IsAbs(f.RelPath) {
+			continue
+		}
+		item := pendingRestore{
+			dst:     filepath.Join(mpvConfigDir, filepath.FromSlash(cleanRel)),
+			existed: f.Existed,
+		}
+		if f.Existed {
+			if f.SnapFile == "" || strings.ContainsAny(f.SnapFile, `/\`) || f.SnapFile == "." || f.SnapFile == ".." || filepath.Base(f.SnapFile) != f.SnapFile {
+				return SnapshotMeta{}, fmt.Errorf("invalid snapshot file reference %q", f.SnapFile)
+			}
+			data, rerr := os.ReadFile(filepath.Join(snapDir, f.SnapFile))
+			if rerr != nil {
+				return SnapshotMeta{}, rerr
+			}
+			item.data = data
+		}
+		pending = append(pending, item)
+		rels = append(rels, cleanRel)
 	}
-	_, _ = CreateSnapshot(mpvConfigDir, SnapshotsDir(mpvConfigDir), "pre-rollback:"+snapshotID, rels)
 
-	for _, f := range meta.Files {
-		if strings.Contains(f.RelPath, "..") || filepath.IsAbs(f.RelPath) {
+	// Backup current state before rolling back so rollback itself is undoable,
+	// protecting snapshotID from retention pruning during pre-rollback backup.
+	_, _ = createSnapshot(mpvConfigDir, SnapshotsDir(mpvConfigDir), "pre-rollback:"+snapshotID, rels, snapshotID)
+
+	for _, item := range pending {
+		if !item.existed {
+			_ = os.Remove(item.dst)
 			continue
 		}
-		dst := filepath.Join(mpvConfigDir, filepath.FromSlash(f.RelPath))
-		if !f.Existed {
-			_ = os.Remove(dst)
-			continue
-		}
-		data, rerr := os.ReadFile(filepath.Join(snapDir, f.SnapFile))
-		if rerr != nil {
-			return SnapshotMeta{}, rerr
-		}
-		if _, werr := AtomicWriteFile(dst, data); werr != nil {
+		if _, werr := AtomicWriteFile(item.dst, item.data); werr != nil {
 			return SnapshotMeta{}, werr
 		}
 	}

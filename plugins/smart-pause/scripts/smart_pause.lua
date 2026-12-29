@@ -16,12 +16,15 @@ local opts = {
     osd_color = "#60A5FA",
 }
 
+local PENDING_PAUSE_TIMEOUT_SEC = 1.0
+
 local mpvhub_locale = ""
 local is_minimized = false
 local is_focused = true
 local focused_observed = false
 local auto_paused = false
-local internal_pause_op = false
+local expected_pause_target = nil
+local expected_pause_deadline = 0
 local resume_timer = nil
 
 local MESSAGES = {
@@ -116,10 +119,24 @@ local function should_auto_pause()
     return false
 end
 
+local function clear_expected_pause()
+    expected_pause_target = nil
+    expected_pause_deadline = 0
+end
+
 local function set_pause_internal(val)
-    internal_pause_op = true
-    mp.set_property_bool("pause", val)
-    internal_pause_op = false
+    local cur = mp.get_property_bool("pause", false)
+    if cur == val then
+        return true
+    end
+    expected_pause_target = val
+    expected_pause_deadline = mp.get_time() + PENDING_PAUSE_TIMEOUT_SEC
+    local ok = mp.set_property_bool("pause", val)
+    if not ok then
+        clear_expected_pause()
+        return false
+    end
+    return true
 end
 
 local function evaluate()
@@ -131,9 +148,10 @@ local function evaluate()
         if opts.video_only and not has_real_video() then return end
         if mp.get_property_bool("eof-reached", false) then return end
         if not mp.get_property_bool("pause", false) then
-            auto_paused = true
-            set_pause_internal(true)
-            publish_state()
+            if set_pause_internal(true) then
+                auto_paused = true
+                publish_state()
+            end
         end
     else
         if not auto_paused then return end
@@ -188,6 +206,7 @@ local function on_opts_update()
     sync_focus_observer()
     if not opts.enabled then
         cancel_resume_timer()
+        clear_expected_pause()
         auto_paused = false
     else
         evaluate()
@@ -206,16 +225,21 @@ mp.observe_property("user-data/mpvhub-locale", "native", function(_, val)
     mpvhub_locale = (type(val) == "string") and val or ""
 end)
 
-options.read_options(opts, "smart_pause", on_opts_update)
-sync_focus_observer()
-
-mp.observe_property("window-minimized", "bool", function(_, val)
-    is_minimized = (val == true)
-    evaluate()
-end)
-
 mp.observe_property("pause", "bool", function(_, paused)
-    if internal_pause_op then return end
+    if expected_pause_target ~= nil then
+        local now = mp.get_time()
+        if now <= expected_pause_deadline then
+            if paused == expected_pause_target then
+                clear_expected_pause()
+                return
+            end
+            -- Ignore stale pre-transition events if live pause still matches our pending target.
+            if mp.get_property_bool("pause", false) == expected_pause_target then
+                return
+            end
+        end
+        clear_expected_pause()
+    end
     -- Any manual pause/unpause invalidates our auto_paused ownership so we never override user intent.
     if auto_paused then
         cancel_resume_timer()
@@ -224,14 +248,24 @@ mp.observe_property("pause", "bool", function(_, paused)
     end
 end)
 
+options.read_options(opts, "smart_pause", on_opts_update)
+sync_focus_observer()
+
+mp.observe_property("window-minimized", "bool", function(_, val)
+    is_minimized = (val == true)
+    evaluate()
+end)
+
 mp.register_event("start-file", function()
     cancel_resume_timer()
+    clear_expected_pause()
     auto_paused = false
     publish_state()
 end)
 
 mp.register_event("end-file", function()
     cancel_resume_timer()
+    clear_expected_pause()
     auto_paused = false
     publish_state()
 end)
@@ -240,6 +274,7 @@ mp.register_script_message("mpvhub-smart-pause-toggle", function()
     opts.enabled = not opts.enabled
     if not opts.enabled then
         cancel_resume_timer()
+        clear_expected_pause()
         auto_paused = false
     end
     publish_state()

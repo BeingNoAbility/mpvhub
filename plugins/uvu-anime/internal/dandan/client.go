@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -349,24 +350,134 @@ func (c *Client) effectiveBaseURL() (string, error) {
 	return target, nil
 }
 
-// ValidateEndpointURL enforces HTTPS for non-loopback targets unless insecure fallback is opted in.
+var (
+	prefixLinkLocalV4    = netip.MustParsePrefix("169.254.0.0/16")
+	prefixLinkLocalV6    = netip.MustParsePrefix("fe80::/10")
+	prefixUnspecifiedV4  = netip.MustParsePrefix("0.0.0.0/8")
+	prefixNAT64WellKnown = netip.MustParsePrefix("64:ff9b::/96")
+)
+
+func isInetAtonPart(part string) bool {
+	if part == "" {
+		return false
+	}
+	if strings.HasPrefix(part, "0x") || strings.HasPrefix(part, "0X") {
+		if len(part) <= 2 {
+			return false
+		}
+		for i := 2; i < len(part); i++ {
+			c := part[i]
+			isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+			if !isHex {
+				return false
+			}
+		}
+		return true
+	}
+	for i := 0; i < len(part); i++ {
+		if part[i] < '0' || part[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isNonCanonicalIPv4Host(host string) bool {
+	parts := strings.Split(host, ".")
+	if len(parts) < 1 || len(parts) > 4 {
+		return false
+	}
+	for _, p := range parts {
+		if !isInetAtonPart(p) {
+			return false
+		}
+	}
+	if len(parts) == 4 {
+		if addr, err := netip.ParseAddr(host); err == nil && addr.Is4() && addr.String() == host {
+			return false
+		}
+	}
+	return true
+}
+
+func isBlockedEndpointIP(addr netip.Addr) bool {
+	a := addr.WithZone("").Unmap()
+	if a.IsUnspecified() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() {
+		return true
+	}
+	if prefixLinkLocalV4.Contains(a) || prefixLinkLocalV6.Contains(a) || prefixUnspecifiedV4.Contains(a) {
+		return true
+	}
+	if a.Is6() && prefixNAT64WellKnown.Contains(a) {
+		b := a.As16()
+		embedded := netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
+		return isBlockedEndpointIP(embedded)
+	}
+	return false
+}
+
+// ValidateEndpointURL enforces strict HTTP(S) endpoint hygiene:
+//   - requires http/https scheme, non-empty hostname, valid port, and zero embedded credentials;
+//   - always blocks link-local / cloud-metadata / multicast / unspecified IPs (169.254.0.0/16,
+//     fe80::/10, 0.0.0.0/8, ::) and non-canonical IPv4 literals (0177.0.0.1, 127.1, decimal/hex IP)
+//     even when allowInsecure is true;
+//   - enforces HTTPS for non-loopback targets unless allowInsecure is true, while preserving
+//     canonical loopback hosts (127.0.0.1, localhost, ::1).
 func ValidateEndpointURL(raw string, allowInsecure bool) error {
-	u, err := url.Parse(raw)
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return errors.New("empty URL")
+	}
+	if strings.ContainsAny(trimmed, "\\\r\n\t\x00") {
+		return errors.New("URL contains disallowed characters")
+	}
+	u, err := url.Parse(trimmed)
 	if err != nil {
 		return err
 	}
-	switch strings.ToLower(u.Scheme) {
-	case "https":
-		return nil
-	case "http":
-		host := strings.ToLower(u.Hostname())
-		if allowInsecure || host == "127.0.0.1" || host == "localhost" || host == "::1" {
-			return nil
-		}
-		return fmt.Errorf("insecure http URL rejected: %s", u.Host)
-	default:
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
 		return fmt.Errorf("unsupported URL scheme: %s", u.Scheme)
 	}
+	if u.User != nil {
+		return errors.New("embedded credentials in URL are not allowed")
+	}
+	rawHost := strings.TrimSpace(u.Hostname())
+	if rawHost == "" {
+		return errors.New("missing host in URL")
+	}
+	if p := u.Port(); p != "" {
+		n, perr := strconv.Atoi(p)
+		if perr != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("invalid URL port: %s", p)
+		}
+	}
+	hostLower := strings.ToLower(rawHost)
+	hostNorm := strings.TrimRight(hostLower, ".")
+	if hostNorm == "" {
+		return errors.New("missing host in URL")
+	}
+	if isNonCanonicalIPv4Host(hostNorm) {
+		return fmt.Errorf("non-canonical IPv4 host rejected: %s", rawHost)
+	}
+	if addr, perr := netip.ParseAddr(hostNorm); perr == nil {
+		if hostLower != hostNorm {
+			return fmt.Errorf("non-canonical IP literal rejected: %s", rawHost)
+		}
+		if isBlockedEndpointIP(addr) {
+			return fmt.Errorf("disallowed endpoint IP address: %s", rawHost)
+		}
+	}
+	if hostNorm == "metadata.google.internal" {
+		return fmt.Errorf("disallowed metadata host: %s", rawHost)
+	}
+	if scheme == "https" {
+		return nil
+	}
+	if allowInsecure || hostNorm == "127.0.0.1" || hostNorm == "localhost" || hostNorm == "::1" {
+		return nil
+	}
+	return fmt.Errorf("insecure http URL rejected: %s", u.Host)
 }
 
 func (c *Client) doRequest(ctx context.Context, method, path, query string, body []byte) ([]byte, error) {

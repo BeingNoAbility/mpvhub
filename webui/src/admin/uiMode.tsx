@@ -25,26 +25,39 @@ function readOnboardDone(): boolean {
 let currentMode: UiMode = readStoredMode();
 let onboardDone: boolean = readOnboardDone();
 const listeners = new Set<() => void>();
+let persistHandler: ((patch: { uiMode?: UiMode; onboardingDone?: boolean }) => void) | null = null;
 
 function notify() {
   listeners.forEach((fn) => fn());
 }
 
-export function setUiMode(mode: UiMode): void {
+export function setUiPrefsPersistHandler(
+  fn: ((patch: { uiMode?: UiMode; onboardingDone?: boolean }) => void) | null,
+): void {
+  persistHandler = fn;
+}
+
+export function setUiMode(mode: UiMode, opts?: { silent?: boolean }): void {
   currentMode = mode;
   try {
     window.localStorage.setItem(MODE_KEY, mode);
   } catch { /* ignore */ }
   notify();
+  if (!opts?.silent && persistHandler) {
+    persistHandler({ uiMode: mode });
+  }
 }
 
-export function setOnboardingDone(done: boolean): void {
+export function setOnboardingDone(done: boolean, opts?: { silent?: boolean }): void {
   onboardDone = done;
   try {
     if (done) window.localStorage.setItem(ONBOARD_KEY, '1');
     else window.localStorage.removeItem(ONBOARD_KEY);
   } catch { /* ignore */ }
   notify();
+  if (!opts?.silent && persistHandler) {
+    persistHandler({ onboardingDone: done });
+  }
 }
 
 export function useUiMode() {

@@ -36,8 +36,9 @@ type adminSession struct {
 // AdminGuard enforces localhost-only anti-DNS-Rebinding, strict CSP, zero CORS,
 // single-use URL fragment #token bootstrap exchange, F5 session recovery, and CSRF checks.
 type AdminGuard struct {
-	expectedHostPort string
-	nowFunc          func() time.Time
+	expectedHostPort   string
+	nowFunc            func() time.Time
+	ExtraSessionFields func() map[string]any
 
 	mu        sync.Mutex
 	bootstrap []bootstrapEntry
@@ -221,11 +222,20 @@ func (g *AdminGuard) HandleExchange(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
 	})
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"authenticated": true,
 		"csrfToken":     csrf,
 		"expiresAt":     exp.UnixMilli(),
-	})
+	}
+	if fn := g.ExtraSessionFields; fn != nil {
+		for k, v := range fn() {
+			if k == "authenticated" || k == "csrfToken" || k == "expiresAt" {
+				continue
+			}
+			resp[k] = v
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (g *AdminGuard) lookupSession(r *http.Request) (adminSession, bool) {
@@ -264,11 +274,20 @@ func (g *AdminGuard) HandleSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"authenticated": true,
 		"csrfToken":     sess.csrfToken,
 		"expiresAt":     sess.expiresAt.UnixMilli(),
-	})
+	}
+	if fn := g.ExtraSessionFields; fn != nil {
+		for k, v := range fn() {
+			if k == "authenticated" || k == "csrfToken" || k == "expiresAt" {
+				continue
+			}
+			resp[k] = v
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // RequireAuth protects Admin API and SSE routes.

@@ -278,3 +278,141 @@ func TestCompanionGuardPairingLockoutAndRevocation(t *testing.T) {
 		t.Fatalf("revoked companion cookie: want 401, got %d", ws.Code)
 	}
 }
+
+func TestExtraSessionFieldsAndForeignCookieIsolationOnLoopback(t *testing.T) {
+	const adminHost = "127.0.0.1:43211"
+	const compHost = "127.0.0.1:43212"
+
+	ag := websec.NewAdminGuard(adminHost)
+	ag.ExtraSessionFields = func() map[string]any {
+		return map[string]any{
+			"uiPrefs": map[string]any{
+				"uiMode":         "pro",
+				"theme":          "dark",
+				"onboardingDone": true,
+			},
+			// Attempt to overwrite reserved auth fields MUST be ignored.
+			"authenticated": false,
+			"csrfToken":     "hijacked",
+		}
+	}
+	cg := websec.NewCompanionGuard()
+	cg.ExtraSessionFields = func() map[string]any {
+		return map[string]any{
+			"defaultLocale": "zh-CN",
+			"defaultTheme":  "dark",
+			"authenticated": false,
+			"csrfToken":     "hijacked",
+		}
+	}
+
+	adminMux := http.NewServeMux()
+	adminMux.HandleFunc("/api/auth/exchange", ag.HandleExchange)
+	adminMux.HandleFunc("/api/auth/session", ag.HandleSession)
+	adminHandler := ag.Middleware(adminMux)
+
+	compMux := http.NewServeMux()
+	compMux.HandleFunc("/api/companion/pair", cg.HandlePair)
+	compMux.HandleFunc("/api/companion/session", cg.HandleSession)
+	compHandler := cg.Middleware(compMux)
+
+	// 1. Admin exchange & session inject uiPrefs without overwriting reserved auth fields
+	tok := ag.MintBootstrapToken()
+	req := httptest.NewRequest(http.MethodPost, "http://"+adminHost+"/api/auth/exchange", bytes.NewBufferString(`{"token":"`+tok+`"}`))
+	req.Host = adminHost
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	adminHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin exchange failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var adminEx map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &adminEx)
+	if adminEx["authenticated"] != true || adminEx["csrfToken"] == "hijacked" {
+		t.Fatalf("reserved admin auth fields must not be overwritten: %+v", adminEx)
+	}
+	uiPrefs, _ := adminEx["uiPrefs"].(map[string]any)
+	if uiPrefs["uiMode"] != "pro" || uiPrefs["theme"] != "dark" || uiPrefs["onboardingDone"] != true {
+		t.Fatalf("admin exchange missing uiPrefs: %+v", adminEx)
+	}
+	adminCookie := rec.Result().Cookies()[0]
+
+	// 2. Companion pair & session inject defaultLocale & defaultTheme without overwriting reserved auth fields
+	p := cg.GeneratePairing()
+	preq := httptest.NewRequest(http.MethodPost, "http://"+compHost+"/api/companion/pair", bytes.NewBufferString(`{"token":"`+p.QRToken+`"}`))
+	preq.Host = compHost
+	preq.Header.Set("Content-Type", "application/json")
+	prec := httptest.NewRecorder()
+	compHandler.ServeHTTP(prec, preq)
+	if prec.Code != http.StatusOK {
+		t.Fatalf("companion pair failed: %d %s", prec.Code, prec.Body.String())
+	}
+	var compEx map[string]any
+	_ = json.Unmarshal(prec.Body.Bytes(), &compEx)
+	if compEx["authenticated"] != true || compEx["csrfToken"] == "hijacked" || compEx["defaultLocale"] != "zh-CN" || compEx["defaultTheme"] != "dark" {
+		t.Fatalf("companion pair extra fields mismatch: %+v", compEx)
+	}
+	compCookie := prec.Result().Cookies()[0]
+
+	// 3. Shared 127.0.0.1 host: AdminGuard strictly ignores mpvhub_comp_prefs & mpvhub_companion
+	{
+		r := httptest.NewRequest(http.MethodGet, "http://"+adminHost+"/api/auth/session", nil)
+		r.Host = adminHost
+		r.AddCookie(&http.Cookie{Name: "mpvhub_comp_prefs", Value: "locale=en&theme=light"})
+		r.AddCookie(&http.Cookie{Name: websec.CompanionCookieName, Value: adminCookie.Value})
+		w := httptest.NewRecorder()
+		adminHandler.ServeHTTP(w, r)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("AdminGuard must reject requests with only foreign cookies on 127.0.0.1, got %d", w.Code)
+		}
+	}
+	{
+		// When valid mpvhub_admin is present alongside foreign cookies, AdminGuard succeeds & returns uiPrefs
+		r := httptest.NewRequest(http.MethodGet, "http://"+adminHost+"/api/auth/session", nil)
+		r.Host = adminHost
+		r.AddCookie(&http.Cookie{Name: "mpvhub_comp_prefs", Value: "locale=en&theme=light"})
+		r.AddCookie(compCookie)
+		r.AddCookie(adminCookie)
+		w := httptest.NewRecorder()
+		adminHandler.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("AdminGuard should accept valid mpvhub_admin while ignoring foreign cookies, got %d", w.Code)
+		}
+		var sess map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &sess)
+		if m, _ := sess["uiPrefs"].(map[string]any); m["theme"] != "dark" {
+			t.Fatalf("AdminGuard /session missing uiPrefs: %+v", sess)
+		}
+	}
+
+	// 4. Shared 127.0.0.1 host: CompanionGuard strictly ignores mpvhub_comp_prefs & mpvhub_admin
+	{
+		r := httptest.NewRequest(http.MethodGet, "http://"+compHost+"/api/companion/session", nil)
+		r.Host = compHost
+		r.AddCookie(&http.Cookie{Name: "mpvhub_comp_prefs", Value: "locale=en&theme=light"})
+		r.AddCookie(&http.Cookie{Name: websec.AdminCookieName, Value: compCookie.Value})
+		w := httptest.NewRecorder()
+		compHandler.ServeHTTP(w, r)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("CompanionGuard must reject requests with only foreign cookies on 127.0.0.1, got %d", w.Code)
+		}
+	}
+	{
+		// When valid mpvhub_companion is present alongside foreign cookies, CompanionGuard succeeds & returns defaultLocale/defaultTheme
+		r := httptest.NewRequest(http.MethodGet, "http://"+compHost+"/api/companion/session", nil)
+		r.Host = compHost
+		r.AddCookie(&http.Cookie{Name: "mpvhub_comp_prefs", Value: "locale=en&theme=light"})
+		r.AddCookie(adminCookie)
+		r.AddCookie(compCookie)
+		w := httptest.NewRecorder()
+		compHandler.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("CompanionGuard should accept valid mpvhub_companion while ignoring foreign cookies, got %d", w.Code)
+		}
+		var sess map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &sess)
+		if sess["defaultLocale"] != "zh-CN" || sess["defaultTheme"] != "dark" {
+			t.Fatalf("CompanionGuard /session missing defaultLocale/defaultTheme: %+v", sess)
+		}
+	}
+}

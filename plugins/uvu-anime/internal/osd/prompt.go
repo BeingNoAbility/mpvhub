@@ -4,25 +4,28 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
 )
 
 // PromptCustomKeyword launches a lightweight native OS entry dialog ONLY when the user
-// explicitly hits 'K' in the IME-free selector HUD. Supports UVU_PROMPT_CMD override for tests.
+// explicitly hits 'K' in the IME-free selector HUD. Supports UVU_PROMPT_CMD env override for tests.
 func PromptCustomKeyword(ctx context.Context, initial string, customCmd string) (string, error) {
 	return PromptCustomKeywordLocalized(ctx, initial, customCmd, true)
 }
 
 // PromptCustomKeywordLocalized launches a localized native OS entry dialog for keyword search.
-func PromptCustomKeywordLocalized(ctx context.Context, initial string, customCmd string, zh bool) (string, error) {
-	if strings.TrimSpace(customCmd) != "" {
+// Custom command execution is strictly restricted to the UVU_PROMPT_CMD environment variable;
+// the customCmd argument is intentionally ignored so disk config cannot execute arbitrary commands.
+func PromptCustomKeywordLocalized(ctx context.Context, initial string, _ string, zh bool) (string, error) {
+	if envCmd := strings.TrimSpace(os.Getenv("UVU_PROMPT_CMD")); envCmd != "" {
 		var cmd *exec.Cmd
 		if runtime.GOOS == "windows" {
-			cmd = exec.CommandContext(ctx, "cmd", "/C", customCmd)
+			cmd = exec.CommandContext(ctx, "cmd", "/C", envCmd)
 		} else {
-			cmd = exec.CommandContext(ctx, "sh", "-c", customCmd)
+			cmd = exec.CommandContext(ctx, "sh", "-c", envCmd)
 		}
 		cmd.Env = append(cmd.Environ(), "UVU_PROMPT_INITIAL="+initial)
 		var out bytes.Buffer

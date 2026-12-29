@@ -621,15 +621,20 @@ func TestClearCacheDiskAndMemoryAndTestConnectionValidation(t *testing.T) {
 	}
 
 	// Direct unconfigured Dandanplay + healthy Bangumi OFFICIAL -> non-blocking OK with .xml note
-	directNoCreds := eng.ExecuteAdminAction(ctx, app.AdminActionRequest{
+	cfgDirect := config.DefaultConfig()
+	cfgDirect.DandanplayUseProxy = false
+	cfgDirect.DandanplayBaseURL = config.DefaultDandanplayBaseURL
+	cfgDirect.BangumiSourcePreset = "OFFICIAL"
+	cfgDirect.BangumiOfficialBaseURL = srv.URL
+	cfgDirect.DanmakuAllowInsecureHTTP = true
+	engDirect := app.NewOfflineEngine(cfgDirect)
+	directNoCreds := engDirect.ExecuteAdminAction(ctx, app.AdminActionRequest{
 		ActionID: "test_connection",
 		Locale:   "en",
 		DraftValues: map[string]any{
 			"dandanplayUseProxy":               false,
-			"dandanplayBaseUrl":                config.DefaultDandanplayBaseURL,
 			"dandanplayAppId":                  "",
 			"bangumiSourcePreset":              "OFFICIAL",
-			"bangumiOfficialBaseUrl":           srv.URL,
 			"danmakuAllowInsecureHttpFallback": true,
 		},
 	})
