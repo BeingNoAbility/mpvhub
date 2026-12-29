@@ -619,3 +619,171 @@ test('LanguagePresetCard wraps at commas, bridge copy is honest, admin-en has 0 
     globalThis.fetch = origFetch;
   }
 });
+
+test('ConflictSummaryDisclosure separates normal mpv-default overrides from real conflicts with zero nested parens', async () => {
+  const { h, render, ConflictSummaryDisclosure, isDefaultOnlyOverride, setLocale } = mod;
+  const root = document.createElement('div');
+  const mkConflict = (normKey, winner, others) => ({ normKey, winner, sources: [winner, ...others] });
+  const uvuSubNext = mkConflict(
+    'j',
+    {
+      source: 'plugin-script-opt',
+      owner: 'uvu/uvu-anime',
+      key: 'j',
+      command: 'script-binding uvu/sub-next',
+      priority: 10,
+      wins: true,
+    },
+    [{ source: 'mpv-default', owner: 'mpv', key: 'j', command: 'cycle sub', priority: 0, wins: false }],
+  );
+  const uvuSubPrev = mkConflict(
+    'shift+j',
+    {
+      source: 'plugin-script-opt',
+      owner: 'uvu/uvu-anime',
+      key: 'J',
+      command: 'script-binding uvu/sub-prev',
+      priority: 10,
+      wins: true,
+    },
+    [{ source: 'mpv-default', owner: 'mpv', key: 'J', command: 'cycle sub down', priority: 0, wins: false }],
+  );
+  const realConflict = mkConflict(
+    'alt+h',
+    {
+      source: 'user-input-conf',
+      owner: 'input.conf',
+      key: 'Alt+h',
+      command: 'show-text "user overrides plugin"',
+      priority: 13,
+      lineNo: 7,
+      wins: true,
+    },
+    [
+      {
+        source: 'plugin-managed',
+        owner: 'demo/hdr-sharpen',
+        key: 'Alt+h',
+        command: 'script-binding hdr_sharpen/toggle',
+        priority: 13,
+        lineNo: 5,
+        wins: false,
+      },
+    ],
+  );
+
+  assert.equal(isDefaultOnlyOverride(uvuSubNext), true);
+  assert.equal(isDefaultOnlyOverride(uvuSubPrev), true);
+  assert.equal(isDefaultOnlyOverride(realConflict), false);
+
+  try {
+    await setLocale('zh-CN', { silent: true, persistLocalStorage: false });
+    render(h(ConflictSummaryDisclosure, { conflicts: [uvuSubNext, uvuSubPrev] }), root);
+    await flushEffects();
+    const zhSummary = findElements(root, (el) => el.localName === 'summary')[0].textContent;
+    assert.equal(zhSummary, '2 处键位覆盖了 mpv 默认设置（正常生效）');
+    assert.equal(zhSummary.includes('键位冲突'), false);
+    assert.ok(root.textContent.includes('实际生效：uvu/uvu-anime（插件脚本选项）'));
+    assert.equal(root.textContent.includes('（插件（'), false);
+    assert.ok(root.textContent.includes('覆盖了：mpv 默认（cycle sub）'));
+    assert.ok(root.textContent.includes('覆盖了：mpv 默认（cycle sub down）'));
+
+    await setLocale('en', { silent: true, persistLocalStorage: false });
+    render(h(ConflictSummaryDisclosure, { conflicts: [uvuSubNext, uvuSubPrev] }), root);
+    await flushEffects();
+    assert.equal(
+      findElements(root, (el) => el.localName === 'summary')[0].textContent,
+      '2 active override(s) of mpv built-in defaults (normal)',
+    );
+    assert.ok(root.textContent.includes('Winner: uvu/uvu-anime (Plugin Script Option)'));
+    assert.ok(root.textContent.includes('Overrides: mpv Default (cycle sub)'));
+
+    render(h(ConflictSummaryDisclosure, { conflicts: [uvuSubNext, realConflict] }), root);
+    await flushEffects();
+    assert.equal(
+      findElements(root, (el) => el.localName === 'summary')[0].textContent,
+      '1 key conflict(s) detected · 1 mpv default override(s)',
+    );
+    assert.ok(root.textContent.includes('Key Conflicts (1)'));
+    assert.ok(root.textContent.includes('mpv Default Overrides (1)'));
+    assert.ok(root.textContent.includes('Winner: input.conf L7 (User input.conf)'));
+    assert.ok(root.textContent.includes('Overrides: demo/hdr-sharpen (Managed Plugin)'));
+    assert.ok(root.textContent.includes('Overrides: mpv Default (cycle sub)'));
+    assert.ok(
+      root.textContent.indexOf('demo/hdr-sharpen (Managed Plugin)') <
+        root.textContent.indexOf('mpv Default (cycle sub)'),
+    );
+  } finally {
+    await setLocale('en', { silent: true, persistLocalStorage: false });
+    render(null, root);
+  }
+});
+
+test('StoreInstalledTab shows per-package Upgrade with SemVer, minMpvVersion gating, and tap isolation', async () => {
+  const { h, render, StoreInstalledTab } = mod;
+  const root = document.createElement('div');
+  const art = [{ os: 'any', arch: 'any', url: 'https://example.test/p.tar.gz', sha256: 'a'.repeat(64) }];
+  const mkPkg = (id, name, version, extra = {}) => ({
+    id,
+    name,
+    summary: name,
+    category: 'script',
+    version,
+    artifacts: art,
+    ...extra,
+  });
+  const mkLocked = (id, version, sourceId = 'official') => ({
+    id,
+    version,
+    sourceId,
+    status: 'enabled',
+    installReason: 'explicit',
+    files: [],
+  });
+  const pkgById = {
+    'demo/up': mkPkg('demo/up', 'Up Plugin', '1.2.0'),
+    'demo/old-mpv': mkPkg('demo/old-mpv', 'Modern Plugin', '2.0.0', { minMpvVersion: '0.40.0' }),
+    'demo/current': mkPkg('demo/current', 'Current Plugin', '1.0.0'),
+    'demo/other-tap': mkPkg('demo/other-tap', 'Other Tap', '3.0.0'),
+  };
+  const installedList = [
+    mkLocked('demo/up', '1.0.0', 'official'),
+    mkLocked('demo/old-mpv', '1.0.0', 'official'),
+    mkLocked('demo/current', '1.0.0', 'official'),
+    mkLocked('demo/other-tap', '1.0.0', 'thirdparty'),
+  ];
+  const plans = [];
+
+  render(
+    h(StoreInstalledTab, {
+      installedList,
+      pkgById,
+      env: { activeTapId: 'official', os: 'windows', arch: 'amd64', mpvVersion: '0.38.0' },
+      shaderActiveMap: {},
+      busy: false,
+      onBusyChange: noop,
+      onSetMessages: noop,
+      onShaderActiveMapChange: noop,
+      onConfigure: noop,
+      onTogglePackage: noop,
+      onRequestPlan: (req, title) => plans.push({ req, title }),
+    }),
+    root,
+  );
+  await flushEffects();
+
+  const upgradeBtns = findElements(root, (el) => el.localName === 'button' && el.textContent === 'Upgrade');
+  assert.equal(upgradeBtns.length, 2, 'Only same-tap newer packages render Upgrade button');
+  assert.equal(upgradeBtns[0].className.includes('primary'), true);
+  assert.equal(upgradeBtns[0].getAttribute('disabled'), null);
+  assert.notEqual(upgradeBtns[1].getAttribute('disabled'), null);
+  assert.equal(upgradeBtns[1].getAttribute('title'), 'Requires mpv >= 0.40.0');
+  assert.ok(root.textContent.includes('→ v1.2.0'));
+  assert.ok(root.textContent.includes('→ v2.0.0'));
+  assert.ok(root.textContent.includes('Requires mpv >= 0.40.0'));
+  assert.equal(root.textContent.includes('→ v3.0.0'), false);
+
+  upgradeBtns[0].click();
+  assert.deepEqual(plans, [{ req: { packages: ['demo/up'] }, title: 'Up Plugin' }]);
+  render(null, root);
+});

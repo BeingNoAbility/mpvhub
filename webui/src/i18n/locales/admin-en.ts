@@ -733,14 +733,22 @@ const adminEn = {
   'inputconf.tabBindings': 'Custom & Plugins',
   'inputconf.tabPresets': 'Everyday Actions',
   'inputconf.tabLive': 'Live Inspector',
-  'inputconf.conflictSummary':
-    '{count} key conflict(s) detected across input.conf, plugins, and mpv defaults',
+  'inputconf.conflictSummary': '{count} key conflict(s) detected across input.conf and plugins',
+  'inputconf.conflictSummaryMixed':
+    '{conflicts} key conflict(s) detected · {overrides} mpv default override(s)',
+  'inputconf.conflictSummaryDefaultOnly': '{count} active override(s) of mpv built-in defaults (normal)',
+  'inputconf.conflictGroupReal': 'Key Conflicts ({count})',
+  'inputconf.conflictGroupDefault': 'mpv Default Overrides ({count})',
+  'inputconf.conflictDefaultNote':
+    'Plugins and custom shortcuts intentionally take over mpv built-in defaults for these keys.',
   'inputconf.conflictWinner': 'Winner: {owner} ({source})',
+  'inputconf.conflictOverrides': 'Overrides: {targets}',
+  'inputconf.conflictItemDetail': '{label} ({detail})',
   'inputconf.conflictShadowed': 'Shadowed by {owner}',
   'inputconf.conflictShadowedLine': 'Shadowed by L{line}',
   'inputconf.srcUser': 'User input.conf',
-  'inputconf.srcPluginManaged': 'Plugin (Managed)',
-  'inputconf.srcPluginScriptOpt': 'Plugin (Script-Opt)',
+  'inputconf.srcPluginManaged': 'Managed Plugin',
+  'inputconf.srcPluginScriptOpt': 'Plugin Script Option',
   'inputconf.srcHostBridge': 'mpvhub Bridge',
   'inputconf.srcDefault': 'mpv Default',
   'inputconf.errAnchorProtected':

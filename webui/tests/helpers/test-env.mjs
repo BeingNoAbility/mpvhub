@@ -306,8 +306,9 @@ const HARNESS_ENTRY = `
   } from './src/admin/inputconf/UserAndPluginBindings.tsx';
   export { HighRiskConfirmModal } from './src/admin/inputconf/HighRiskConfirmModal.tsx';
   export { LiveBindingsInspector } from './src/admin/inputconf/LiveBindingsInspector.tsx';
+  export { ConflictSummaryDisclosure } from './src/admin/inputconf/ConflictSummaryDisclosure.tsx';
   export { InputConfModals } from './src/admin/inputconf/InputConfModals.tsx';
-  export { resolvePresetState } from './src/admin/inputconf/inputConfHelpers.ts';
+  export { isDefaultOnlyOverride, resolvePresetState } from './src/admin/inputconf/inputConfHelpers.ts';
   export {
     LanguagePresetCard,
     FALLBACK_LANGUAGE_PRESETS,
@@ -320,6 +321,7 @@ const HARNESS_ENTRY = `
   export { hasConfigurableOptions } from './src/admin/StorePanel.tsx';
   export { OptionCardGrid } from './src/admin/mpvconf/OptionCardGrid.tsx';
   export { StoreCatalogTab } from './src/admin/store/StoreCatalogTab.tsx';
+  export { StoreInstalledTab } from './src/admin/store/StoreInstalledTab.tsx';
   export {
     compareSemVer,
     isMpvTooOldForPackage,

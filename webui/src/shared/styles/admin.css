@@ -156,15 +156,22 @@
 .disclosure summary::-webkit-details-marker {
   display: none;
 }
-.recipe-details > summary::before {
+.recipe-details > summary::before,
+.ic-conflict-disclosure > summary::before {
   content: "▸ ";
 }
-.recipe-details[open] > summary::before {
+.recipe-details[open] > summary::before,
+.ic-conflict-disclosure[open] > summary::before {
   content: "▾ ";
 }
 .disclosure summary:hover,
-.recipe-details[open] > summary {
+.recipe-details[open] > summary,
+.ic-conflict-disclosure[open] > summary,
+.ic-conflict-disclosure.has-real > summary {
   color: var(--text);
+}
+.ic-conflict-disclosure.has-real > summary {
+  font-weight: 500;
 }
 
 /* Admin Shell: warm sidebar + centered airy main canvas */
@@ -322,6 +329,19 @@
 
 .ic-row {
   padding: 12px 14px;
+}
+
+.ic-conflict-row {
+  padding: 8px 11px;
+  gap: 5px;
+}
+.ic-conflict-key {
+  font-weight: 600;
+  color: var(--text);
+}
+.ic-conflict-cmd {
+  color: var(--text);
+  overflow-wrap: anywhere;
 }
 
 .ic-row-deleted {

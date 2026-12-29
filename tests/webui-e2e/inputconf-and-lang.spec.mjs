@@ -72,9 +72,15 @@ test.describe('v1.4.0 Language Presets & Unified input.conf Keybindings E2E (100
       await page.locator('aside nav button', { hasText: 'Shortcuts' }).click();
       await expect(page.getByRole('heading', { name: 'Keyboard & Mouse Shortcuts' })).toBeVisible();
       const conflictDetails = page.locator('details.disclosure');
-      await expect(conflictDetails.locator('summary')).toContainText('key conflict(s) detected');
+      await expect(conflictDetails.locator('summary')).toContainText(
+        '1 key conflict(s) detected · 1 mpv default override(s)',
+      );
       await conflictDetails.locator('summary').click();
+      await expect(conflictDetails.locator('.badge.warn', { hasText: 'Key Conflicts (1)' })).toBeVisible();
+      await expect(conflictDetails.locator('.badge', { hasText: 'mpv Default Overrides (1)' })).toBeVisible();
       await expect(conflictDetails.locator('.badge', { hasText: /Winner:/ }).first()).toBeVisible();
+      await expect(conflictDetails.getByText('Overrides: demo/hdr-sharpen (Managed Plugin)')).toBeVisible();
+      await expect(conflictDetails.getByText('Overrides: mpv Default (cycle pause)')).toBeVisible();
       await expect(page.locator('.card.ic-row .badge', { hasText: /Winner:/ }).first()).toBeVisible();
 
       // Key Recorder WCAG SC 2.1.2: Record -> aria-live polite -> Escape -> stops & restores focus

@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'preact/hooks';
 import { useI18n } from '../i18n';
 import { handleTabListKeyDown, type PublicInstance } from '../shared/types';
+import { ConflictSummaryDisclosure } from './inputconf/ConflictSummaryDisclosure';
 import { InputConfModals } from './inputconf/InputConfModals';
-import { buildConflictMap, buildWorkingUserRows, sourceLabelKey } from './inputconf/inputConfHelpers';
+import { buildConflictMap, buildWorkingUserRows, isDefaultOnlyOverride } from './inputconf/inputConfHelpers';
 import { LiveBindingsInspector } from './inputconf/LiveBindingsInspector';
 import { PresetBindingsList } from './inputconf/PresetBindingsList';
 import { UserAndPluginBindings } from './inputconf/UserAndPluginBindings';
@@ -41,6 +42,10 @@ export default function InputConfPanel({
     [workingUserRows],
   );
   const conflictsByKey = useMemo(() => buildConflictMap(ctrl.data?.conflicts), [ctrl.data?.conflicts]);
+  const realConflictCount = useMemo(
+    () => (ctrl.data?.conflicts || []).filter((c) => !isDefaultOnlyOverride(c)).length,
+    [ctrl.data?.conflicts],
+  );
 
   if (ctrl.loading) {
     return (
@@ -72,7 +77,7 @@ export default function InputConfPanel({
                     dir: ctrl.data.env.configDir,
                     user: activeUserRows.length,
                     managed: ctrl.data.managedBindings.length,
-                    conflicts: ctrl.data.conflicts.length,
+                    conflicts: realConflictCount,
                   })
                 : t('inputconf.simpleSubtitle')}
             </div>
@@ -156,28 +161,7 @@ export default function InputConfPanel({
         </div>
       )}
 
-      {ctrl.data.conflicts.length > 0 && (
-        <details class="card disclosure">
-          <summary>{t('inputconf.conflictSummary', { count: ctrl.data.conflicts.length })}</summary>
-          <div class="stack small" style={{ gap: '6px', marginTop: '10px' }}>
-            {ctrl.data.conflicts.map((c) => (
-              <div
-                key={`${c.section || ''}-${c.normKey}`}
-                class="row between card inset"
-                style={{ padding: '7px 10px' }}
-              >
-                <code>{c.section ? `{${c.section}} ${c.normKey}` : c.normKey}</code>
-                <span class="badge ok">
-                  {t('inputconf.conflictWinner', {
-                    owner: c.winner.owner,
-                    source: t(sourceLabelKey(c.winner.source)),
-                  })}
-                </span>
-              </div>
-            ))}
-          </div>
-        </details>
-      )}
+      <ConflictSummaryDisclosure conflicts={ctrl.data.conflicts} />
 
       <InputConfModals
         snapshots={ctrl.data.snapshots}

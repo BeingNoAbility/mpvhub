@@ -149,6 +149,7 @@ const pkgHasShaderWhen = (lp: S.LockedPackage): boolean =>
 export interface StoreInstalledTabProps {
   installedList: S.LockedPackage[];
   pkgById: Record<string, S.PackageManifest>;
+  env: S.StoreEnv;
   shaderActiveMap: Record<string, string>;
   busy: boolean;
   onBusyChange: (busy: boolean) => void;
@@ -303,22 +304,44 @@ function InstalledShaderPresetRow({
   );
 }
 
+function resolveInstalledUpgrade(
+  lp: S.LockedPackage,
+  pkgMeta: S.PackageManifest | undefined,
+  env: S.StoreEnv,
+  t: (key: 'store.requiresMpv', vars?: { ver: string }) => string,
+) {
+  const sameTap = !lp.sourceId || !env.activeTapId || lp.sourceId === env.activeTapId;
+  if (!pkgMeta || !sameTap || !S.isNewerSemVer(pkgMeta.version, lp.version)) return null;
+  const mpvTooOld = S.isMpvTooOldForPackage(pkgMeta, env.mpvVersion);
+  const platformOk = !env.previewOnly && S.hasInstallableArtifact(pkgMeta, env.os, env.arch);
+  const requiresMpvLabel =
+    mpvTooOld && pkgMeta.minMpvVersion ? t('store.requiresMpv', { ver: pkgMeta.minMpvVersion }) : '';
+  return {
+    targetVersion: pkgMeta.version,
+    disabled: Boolean(env.expired) || mpvTooOld || !platformOk,
+    requiresMpvLabel,
+  };
+}
+
 function InstalledPackageCard(p: {
   lp: S.LockedPackage;
   pkgMeta?: S.PackageManifest;
   pkgById: Record<string, S.PackageManifest>;
+  env: S.StoreEnv;
   activePreset: string;
   busy: boolean;
   onConfigure: (pkgId: string) => void;
   onTogglePackage: (pkgId: string, enabled: boolean, displayLabel?: string) => void;
+  onUpgrade: (pkgId: string, displayLabel: string) => void;
   onRemove: (pkgId: string, displayLabel: string) => void;
   onSwitchShaderPreset: (pkgId: string, presetId: string) => void;
 }) {
   const { locale, t } = useI18n();
   const { isPro } = useUiMode();
-  const { lp, pkgMeta, pkgById } = p;
+  const { lp, pkgMeta, pkgById, env } = p;
   const displayLabel = S.pickLockedName(lp, pkgMeta, lp.id, locale);
   const canConfig = S.hasConfigurableOptions(lp, pkgMeta);
+  const upgrade = resolveInstalledUpgrade(lp, pkgMeta, env, t);
 
   const metaParts: string[] = [];
   if (isPro) metaParts.push(t('store.ownedFiles', { count: lp.files?.length || 0 }));
@@ -340,6 +363,8 @@ function InstalledPackageCard(p: {
             <strong>{displayLabel}</strong>
             {isPro && displayLabel !== lp.id && <code class="small muted">{lp.id}</code>}
             <span class="small muted">v{lp.version}</span>
+            {upgrade && <span class="badge accent">→ v{upgrade.targetVersion}</span>}
+            {upgrade?.requiresMpvLabel && <span class="badge warn">{upgrade.requiresMpvLabel}</span>}
             <span class={lp.status === 'enabled' ? 'badge ok' : 'badge warn'}>
               {lp.status === 'enabled' ? t('common.enabled') : t('common.disabled')}
             </span>
@@ -356,6 +381,17 @@ function InstalledPackageCard(p: {
           {metaParts.length > 0 && <div class="small muted">{metaParts.join(' · ')}</div>}
         </div>
         <div class="row" style={{ gap: '6px', flexShrink: 0 }}>
+          {upgrade && (
+            <button
+              type="button"
+              class="primary"
+              disabled={p.busy || upgrade.disabled}
+              title={upgrade.requiresMpvLabel || undefined}
+              onClick={() => p.onUpgrade(lp.id, displayLabel)}
+            >
+              {t('store.btnUpgrade')}
+            </button>
+          )}
           {canConfig && (
             <button type="button" disabled={p.busy} onClick={() => p.onConfigure(lp.id)}>
               {isPro
@@ -470,10 +506,12 @@ export function StoreInstalledTab(p: StoreInstalledTabProps) {
             lp={lp}
             pkgMeta={p.pkgById[lp.id]}
             pkgById={p.pkgById}
+            env={p.env}
             activePreset={p.shaderActiveMap[lp.id] || defaultPresetForLocked(lp)}
             busy={p.busy}
             onConfigure={(pkgId) => p.onConfigure(pkgId)}
             onTogglePackage={p.onTogglePackage}
+            onUpgrade={(pkgId, label) => p.onRequestPlan({ packages: [pkgId] }, label)}
             onRemove={(pkgId, label) => p.onRequestPlan({ removePackageId: pkgId }, label)}
             onSwitchShaderPreset={(pkgId, presetId) => void switchShaderPreset(pkgId, presetId)}
           />

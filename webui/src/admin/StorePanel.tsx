@@ -105,6 +105,7 @@ function StoreTabContent(p: {
           <StoreInstalledTab
             installedList={p.installedList}
             pkgById={p.pkgById}
+            env={p.env}
             shaderActiveMap={p.shaderActiveMap}
             busy={p.busy}
             onBusyChange={p.onBusyChange}

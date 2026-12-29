@@ -57,6 +57,10 @@ export function buildConflictMap(conflicts?: ConflictItem[]): Record<string, Con
   return out;
 }
 
+export function isDefaultOnlyOverride(c: ConflictItem): boolean {
+  return (c.sources || []).filter((s) => s.source !== 'mpv-default').length <= 1;
+}
+
 export const formatMpvBindingLine = (key: string, section: string | undefined, command: string): string =>
   section?.trim() ? `${key} {${section.trim()}} ${command}` : `${key} ${command}`;
 
