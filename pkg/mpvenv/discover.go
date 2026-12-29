@@ -56,7 +56,7 @@ func DiscoverBinaryForConfig(explicitMpvBin, explicitConfigDir string) (string, 
 		if !IsAllowedMpvBinaryName(s) {
 			return "", "", false
 		}
-		if st, err := os.Stat(s); err == nil && !st.IsDir() {
+		if st, err := os.Stat(s); err == nil && !st.IsDir() { //nolint:gosec // G703: s is validated by IsAllowedMpvBinaryName before stat check
 			return filepath.Clean(s), "native", true
 		}
 		return "", "", false
@@ -131,6 +131,101 @@ func SuggestPortableConfigDir(mpvBin string) string {
 	return ""
 }
 
+type configDirCandidate struct {
+	dir      string
+	source   string
+	portable bool
+}
+
+func detectMacIINAWarning(info *EnvInfo) {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return
+	}
+	iinaDir := filepath.Join(home, "Library", "Application Support", "com.colliderli.iina")
+	if st, serr := os.Stat(iinaDir); serr == nil && st.IsDir() {
+		info.IINADetected = true
+		info.IINAWarning = "检测到 macOS IINA 配置目录；mpvhub 仅管理原版 mpv 配置目录（~/.config/mpv），不会改动 IINA 内部配置。"
+		info.IINAWarningEN = "Detected macOS IINA config directory; mpvhub manages upstream mpv (~/.config/mpv) and will not modify IINA's internal settings."
+	}
+}
+
+func collectPlatformConfigCandidates(bin, kind string) []configDirCandidate {
+	var cands []configDirCandidate
+	switch runtime.GOOS {
+	case "windows":
+		if pDir := SuggestPortableConfigDir(bin); pDir != "" {
+			cands = append(cands, configDirCandidate{dir: pDir, source: "portable", portable: true})
+		}
+		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+			cands = append(cands, configDirCandidate{dir: filepath.Join(appData, "mpv"), source: "standard"})
+		} else if cfg, err := os.UserConfigDir(); err == nil && cfg != "" {
+			cands = append(cands, configDirCandidate{dir: filepath.Join(cfg, "mpv"), source: "standard"})
+		}
+	case "darwin":
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			cands = append(cands,
+				configDirCandidate{dir: filepath.Join(home, ".config", "mpv"), source: "standard"},
+				configDirCandidate{dir: filepath.Join(home, ".mpv"), source: "standard"},
+			)
+		}
+	default:
+		home, homeErr := os.UserHomeDir()
+		if kind == "flatpak" && homeErr == nil && home != "" {
+			cands = append(cands, configDirCandidate{dir: filepath.Join(home, ".var", "app", "io.mpv.Mpv", "config", "mpv"), source: "flatpak"})
+		}
+		if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+			cands = append(cands, configDirCandidate{dir: filepath.Join(xdg, "mpv"), source: "standard"})
+		}
+		if homeErr == nil && home != "" {
+			cands = append(cands,
+				configDirCandidate{dir: filepath.Join(home, ".config", "mpv"), source: "standard"},
+				configDirCandidate{dir: filepath.Join(home, ".mpv"), source: "standard"},
+				configDirCandidate{dir: filepath.Join(home, ".var", "app", "io.mpv.Mpv", "config", "mpv"), source: "flatpak"},
+			)
+		}
+	}
+	return cands
+}
+
+func dedupeCandidateDirs(cands []configDirCandidate) []string {
+	seen := make(map[string]bool, len(cands))
+	out := make([]string, 0, len(cands))
+	for _, c := range cands {
+		if !seen[c.dir] {
+			seen[c.dir] = true
+			out = append(out, c.dir)
+		}
+	}
+	return out
+}
+
+func selectConfigCandidate(cands []configDirCandidate) (dir, source string, portable bool) {
+	for _, c := range cands {
+		if st, err := os.Stat(c.dir); err == nil && st.IsDir() {
+			return c.dir, c.source, c.portable
+		}
+	}
+	if len(cands) == 0 {
+		return "", "", false
+	}
+	fallback := cands[0]
+	for _, c := range cands {
+		if !c.portable {
+			fallback = c
+			break
+		}
+	}
+	src := "fallback"
+	if runtime.GOOS == "windows" && !fallback.portable && fallback.source != "" {
+		src = fallback.source
+	}
+	return fallback.dir, src, fallback.portable
+}
+
 // Discover resolves both mpv executable and mpv configuration directory using online-first
 // (explicitConfigDir from Lua expand-path ~~/) with cross-platform offline fallback matrix.
 func Discover(explicitConfigDir, explicitMpvBin string) EnvInfo {
@@ -145,17 +240,7 @@ func Discover(explicitConfigDir, explicitMpvBin string) EnvInfo {
 		InstallHint:     detectPlatformInstallHint(),
 	}
 
-	// macOS IINA read-only bilingual warning hint
-	if runtime.GOOS == "darwin" {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			iinaDir := filepath.Join(home, "Library", "Application Support", "com.colliderli.iina")
-			if st, serr := os.Stat(iinaDir); serr == nil && st.IsDir() {
-				info.IINADetected = true
-				info.IINAWarning = "检测到 macOS IINA 配置目录；mpvhub 仅管理原版 mpv 配置目录（~/.config/mpv），不会改动 IINA 内部配置。"
-				info.IINAWarningEN = "Detected macOS IINA config directory; mpvhub manages upstream mpv (~/.config/mpv) and will not modify IINA's internal settings."
-			}
-		}
-	}
+	detectMacIINAWarning(&info)
 
 	if dir := strings.TrimSpace(explicitConfigDir); dir != "" {
 		info.ConfigDir = filepath.Clean(dir)
@@ -170,83 +255,8 @@ func Discover(explicitConfigDir, explicitMpvBin string) EnvInfo {
 		return info
 	}
 
-	type cand struct {
-		dir      string
-		source   string
-		portable bool
-	}
-	var cands []cand
-
-	if runtime.GOOS == "windows" {
-		if bin != "" && !IsFlatpakBinary(bin) {
-			binDir := filepath.Dir(filepath.Clean(bin))
-			if !isWindowsShimDir(binDir) {
-				pDir := filepath.Join(binDir, "portable_config")
-				if st, err := os.Stat(pDir); err == nil && st.IsDir() {
-					cands = append(cands, cand{dir: pDir, source: "portable", portable: true})
-				}
-			}
-		}
-		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
-			cands = append(cands, cand{dir: filepath.Join(appData, "mpv"), source: "standard"})
-		} else if cfg, err := os.UserConfigDir(); err == nil && cfg != "" {
-			cands = append(cands, cand{dir: filepath.Join(cfg, "mpv"), source: "standard"})
-		}
-	} else if runtime.GOOS == "darwin" {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			cands = append(cands,
-				cand{dir: filepath.Join(home, ".config", "mpv"), source: "standard"},
-				cand{dir: filepath.Join(home, ".mpv"), source: "standard"},
-			)
-		}
-	} else {
-		if kind == "flatpak" {
-			if home, err := os.UserHomeDir(); err == nil && home != "" {
-				cands = append(cands, cand{dir: filepath.Join(home, ".var", "app", "io.mpv.Mpv", "config", "mpv"), source: "flatpak"})
-			}
-		}
-		if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
-			cands = append(cands, cand{dir: filepath.Join(xdg, "mpv"), source: "standard"})
-		}
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			cands = append(cands,
-				cand{dir: filepath.Join(home, ".config", "mpv"), source: "standard"},
-				cand{dir: filepath.Join(home, ".mpv"), source: "standard"},
-				cand{dir: filepath.Join(home, ".var", "app", "io.mpv.Mpv", "config", "mpv"), source: "flatpak"},
-			)
-		}
-	}
-
-	seenCand := make(map[string]bool, len(cands))
-	for _, c := range cands {
-		if !seenCand[c.dir] {
-			seenCand[c.dir] = true
-			info.CandidateDirs = append(info.CandidateDirs, c.dir)
-		}
-	}
-	for _, c := range cands {
-		if st, err := os.Stat(c.dir); err == nil && st.IsDir() {
-			info.ConfigDir = c.dir
-			info.ConfigSource = c.source
-			info.IsPortable = c.portable
-			return info
-		}
-	}
-	if len(cands) > 0 {
-		fallback := cands[0]
-		for _, c := range cands {
-			if !c.portable {
-				fallback = c
-				break
-			}
-		}
-		info.ConfigDir = fallback.dir
-		if runtime.GOOS == "windows" && !fallback.portable && fallback.source != "" {
-			info.ConfigSource = fallback.source
-		} else {
-			info.ConfigSource = "fallback"
-		}
-		info.IsPortable = fallback.portable
-	}
+	cands := collectPlatformConfigCandidates(bin, kind)
+	info.CandidateDirs = dedupeCandidateDirs(cands)
+	info.ConfigDir, info.ConfigSource, info.IsPortable = selectConfigCandidate(cands)
 	return info
 }

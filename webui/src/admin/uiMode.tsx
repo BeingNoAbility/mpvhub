@@ -10,7 +10,9 @@ function readStoredMode(): UiMode {
   try {
     const v = window.localStorage.getItem(MODE_KEY);
     if (v === 'simple' || v === 'pro') return v;
-  } catch { /* ignore */ }
+  } catch {
+    /* ignore */
+  }
   return 'simple';
 }
 
@@ -28,7 +30,7 @@ const listeners = new Set<() => void>();
 let persistHandler: ((patch: { uiMode?: UiMode; onboardingDone?: boolean }) => void) | null = null;
 
 function notify() {
-  listeners.forEach((fn) => fn());
+  for (const fn of listeners) fn();
 }
 
 export function setUiPrefsPersistHandler(
@@ -41,7 +43,9 @@ export function setUiMode(mode: UiMode, opts?: { silent?: boolean }): void {
   currentMode = mode;
   try {
     window.localStorage.setItem(MODE_KEY, mode);
-  } catch { /* ignore */ }
+  } catch {
+    /* ignore */
+  }
   notify();
   if (!opts?.silent && persistHandler) {
     persistHandler({ uiMode: mode });
@@ -53,7 +57,9 @@ export function setOnboardingDone(done: boolean, opts?: { silent?: boolean }): v
   try {
     if (done) window.localStorage.setItem(ONBOARD_KEY, '1');
     else window.localStorage.removeItem(ONBOARD_KEY);
-  } catch { /* ignore */ }
+  } catch {
+    /* ignore */
+  }
   notify();
   if (!opts?.silent && persistHandler) {
     persistHandler({ onboardingDone: done });
@@ -83,7 +89,7 @@ export function UiModeSwitcher() {
   const { mode, setUiMode: change } = useUiMode();
   const { t } = useI18n();
   return (
-    <div class="seg-group full" role="group" aria-label={t('mode.label')}>
+    <fieldset class="seg-group full" aria-label={t('mode.label')}>
       <button
         type="button"
         aria-pressed={mode === 'simple' ? 'true' : 'false'}
@@ -100,6 +106,6 @@ export function UiModeSwitcher() {
       >
         {t('mode.pro')}
       </button>
-    </div>
+    </fieldset>
   );
 }

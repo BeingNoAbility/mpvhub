@@ -32,7 +32,7 @@ Cross-platform Danmaku (Dandanplay & local Bilibili XML) + Bangumi episode comme
 
 - Stock **`mpv >= 0.37.0`** (`mpv >= 0.39` recommended for `secondary-sid` rendering alongside primary subtitles).
 - **`mpvhub >= 0.2.0`** for Plugin Store installation, Studio visual settings, and Phone Companion.
-- **Go 1.22+** only if building the zero-dependency `uvu-anime` daemon binary from source.
+- **Go 1.26+** only if building the zero-dependency `uvu-anime` daemon binary from source.
 
 ## Installation
 

@@ -18,7 +18,7 @@
 
 - 原版 **`mpv >= 0.37.0`**
 - **`mpvhub >= 0.2.0`**（提供控制中心管理设置、手机副屏遥控器以及预编译 `mpvhub-bookmarks` 二进制文件安装）
-- **Go 1.22+**（仅在需要从源码自行编译 `mpvhub-bookmarks` 二进制文件时需要；零外部 Go 依赖）
+- **Go 1.26+**（仅在需要从源码自行编译 `mpvhub-bookmarks` 二进制文件时需要；零外部 Go 依赖）
 
 ## 安装方式
 
@@ -89,7 +89,7 @@
 
 ### 从源码编译与手动安装
 
-需要 **Go 1.22+**（零外部依赖），在仓库根目录执行：
+需要 **Go 1.26+**（零外部依赖），在仓库根目录执行：
 
 ```bash
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o mpvhub-bookmarks ./plugins/bookmarks/cmd/mpvhub-bookmarks

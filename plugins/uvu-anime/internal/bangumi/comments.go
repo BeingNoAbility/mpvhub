@@ -18,14 +18,14 @@ import (
 )
 
 const (
-	maxEpisodePages          = 32
-	commentCacheTTL          = 5 * time.Minute
-	episodeCacheMaxEntries   = 24
-	commentsCacheMaxEntries  = 48
-	detachedLeaderTimeout    = 25 * time.Second
-	episodesPrimaryCap       = 5 * time.Second
+	maxEpisodePages           = 32
+	commentCacheTTL           = 5 * time.Minute
+	episodeCacheMaxEntries    = 24
+	commentsCacheMaxEntries   = 48
+	detachedLeaderTimeout     = 25 * time.Second
+	episodesPrimaryCap        = 5 * time.Second
 	gatewayFallbackAttemptCap = 6 * time.Second
-	episodesNextCooldownDur  = 5 * time.Minute
+	episodesNextCooldownDur   = 5 * time.Minute
 )
 
 type cacheItem[V any] struct {
@@ -118,7 +118,7 @@ func (c *CommentMemoryCache[K, V]) GetOrLoad(ctx context.Context, key K, loader 
 		call = &inFlightCall[V]{done: make(chan struct{}), generation: gen}
 		c.inFlight[key] = call
 		timeout := c.leaderTimeout
-		go func() {
+		go func() { //nolint:gosec // G118: intentional detached singleflight leader context so one cancelled caller does not abort shared load
 			leaderCtx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
 			val, err := loader(leaderCtx)
@@ -230,16 +230,16 @@ type reviewPageResult struct {
 }
 
 type HTTPCommentClient struct {
-	officialBase         string
-	nextBase             string
-	imageBase            string
-	fallbackOfficialBase string
-	fallbackNextBase     string
-	fallbackImageBase    string
-	gatewayMode          bool
-	useBuiltInGateway    bool
-	gatewayAPIKey        string
-	allowInsecure        bool
+	officialBase              string
+	nextBase                  string
+	imageBase                 string
+	fallbackOfficialBase      string
+	fallbackNextBase          string
+	fallbackImageBase         string
+	gatewayMode               bool
+	useBuiltInGateway         bool
+	gatewayAPIKey             string
+	allowInsecure             bool
 	httpClient                *http.Client
 	episodesPrimaryTimeout    time.Duration
 	episodeCache              *CommentMemoryCache[int64, []EpisodeRef]
@@ -402,7 +402,7 @@ func (c *HTTPCommentClient) getJSON(ctx context.Context, useGatewayAuth bool, fu
 		}
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusTooManyRequests {
 		var sec int64
 		if useGatewayAuth {
@@ -539,6 +539,79 @@ func (c *HTTPCommentClient) fetchEpisodesPage(loadCtx context.Context, subjectID
 	return nil, false, err
 }
 
+type episodeItemDTO struct {
+	ID          int64    `json:"id"`
+	SubjectID   int64    `json:"subject_id"`
+	SubjectIDCC int64    `json:"subjectID"`
+	Type        int      `json:"type"`
+	Ep          *float64 `json:"ep"`
+	Sort        float64  `json:"sort"`
+	Name        string   `json:"name"`
+	NameCN      string   `json:"name_cn"`
+	NameCNCC    string   `json:"nameCN"`
+	Comment     int      `json:"comment"`
+}
+
+func decodeEpisodeItem(ep episodeItemDTO, subjectID int64, usedNext bool, regularSeq *int) (EpisodeRef, bool, error) {
+	epSubjID := ep.SubjectID
+	if epSubjID == 0 {
+		epSubjID = ep.SubjectIDCC
+	}
+	if epSubjID != 0 && epSubjID != subjectID {
+		return EpisodeRef{}, false, fmt.Errorf("episode subject mismatch: %d != %d", epSubjID, subjectID)
+	}
+	nameCN := ep.NameCN
+	if nameCN == "" {
+		nameCN = ep.NameCNCC
+	}
+	epVal := ep.Ep
+	isRegularInt := ep.Type == 0 && ep.Sort >= 1 && ep.Sort == math.Floor(ep.Sort)
+	if isRegularInt {
+		*regularSeq++
+		if epVal != nil && int(math.Floor(*epVal)) > *regularSeq {
+			*regularSeq = int(math.Floor(*epVal))
+		}
+	}
+	if usedNext && epVal == nil && isRegularInt {
+		v := float64(*regularSeq)
+		epVal = &v
+	}
+	if ep.ID <= 0 {
+		return EpisodeRef{}, false, nil
+	}
+	return EpisodeRef{
+		ID:           ep.ID,
+		SubjectID:    subjectID,
+		Type:         ep.Type,
+		Ep:           epVal,
+		Sort:         ep.Sort,
+		Name:         ep.Name,
+		NameCN:       nameCN,
+		CommentCount: ep.Comment,
+	}, true, nil
+}
+
+func parseEpisodesPage(raw []byte, subjectID int64, usedNext bool, regularSeq *int) ([]EpisodeRef, int, int, error) {
+	var dto struct {
+		Data  []episodeItemDTO `json:"data"`
+		Total int              `json:"total"`
+	}
+	if err := json.Unmarshal(raw, &dto); err != nil {
+		return nil, 0, 0, err
+	}
+	refs := make([]EpisodeRef, 0, len(dto.Data))
+	for _, ep := range dto.Data {
+		ref, ok, err := decodeEpisodeItem(ep, subjectID, usedNext, regularSeq)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		if ok {
+			refs = append(refs, ref)
+		}
+	}
+	return refs, len(dto.Data), dto.Total, nil
+}
+
 func (c *HTTPCommentClient) ResolveEpisodes(ctx context.Context, subjectID int64) ([]EpisodeRef, error) {
 	if subjectID <= 0 {
 		return nil, nil
@@ -556,65 +629,15 @@ func (c *HTTPCommentClient) ResolveEpisodes(ctx context.Context, subjectID int64
 			if usedNext {
 				preferNext = true
 			}
-			var dto struct {
-				Data []struct {
-					ID          int64    `json:"id"`
-					SubjectID   int64    `json:"subject_id"`
-					SubjectIDCC int64    `json:"subjectID"`
-					Type        int      `json:"type"`
-					Ep          *float64 `json:"ep"`
-					Sort        float64  `json:"sort"`
-					Name        string   `json:"name"`
-					NameCN      string   `json:"name_cn"`
-					NameCNCC    string   `json:"nameCN"`
-					Comment     int      `json:"comment"`
-				} `json:"data"`
-				Total int `json:"total"`
-			}
-			if err := json.Unmarshal(raw, &dto); err != nil {
+			refs, rawCount, total, err := parseEpisodesPage(raw, subjectID, usedNext, &regularSeq)
+			if err != nil {
 				return nil, err
 			}
-			for _, ep := range dto.Data {
-				epSubjID := ep.SubjectID
-				if epSubjID == 0 {
-					epSubjID = ep.SubjectIDCC
-				}
-				if epSubjID != 0 && epSubjID != subjectID {
-					return nil, fmt.Errorf("episode subject mismatch: %d != %d", epSubjID, subjectID)
-				}
-				nameCN := ep.NameCN
-				if nameCN == "" {
-					nameCN = ep.NameCNCC
-				}
-				epVal := ep.Ep
-				isRegularInt := ep.Type == 0 && ep.Sort >= 1 && ep.Sort == math.Floor(ep.Sort)
-				if isRegularInt {
-					regularSeq++
-					if epVal != nil && int(math.Floor(*epVal)) > regularSeq {
-						regularSeq = int(math.Floor(*epVal))
-					}
-				}
-				if usedNext && epVal == nil && isRegularInt {
-					v := float64(regularSeq)
-					epVal = &v
-				}
-				if ep.ID > 0 {
-					out = append(out, EpisodeRef{
-						ID:           ep.ID,
-						SubjectID:    subjectID,
-						Type:         ep.Type,
-						Ep:           epVal,
-						Sort:         ep.Sort,
-						Name:         ep.Name,
-						NameCN:       nameCN,
-						CommentCount: ep.Comment,
-					})
-				}
-			}
-			if len(dto.Data) == 0 || offset+len(dto.Data) >= dto.Total {
+			out = append(out, refs...)
+			if rawCount == 0 || offset+rawCount >= total {
 				break
 			}
-			offset += len(dto.Data)
+			offset += rawCount
 		}
 		return out, nil
 	})

@@ -23,9 +23,9 @@ func PromptCustomKeywordLocalized(ctx context.Context, initial string, _ string,
 	if envCmd := strings.TrimSpace(os.Getenv("UVU_PROMPT_CMD")); envCmd != "" {
 		var cmd *exec.Cmd
 		if runtime.GOOS == "windows" {
-			cmd = exec.CommandContext(ctx, "cmd", "/C", envCmd)
+			cmd = exec.CommandContext(ctx, "cmd", "/C", envCmd) //nolint:gosec // G204: UVU_PROMPT_CMD is an explicit user/test env override
 		} else {
-			cmd = exec.CommandContext(ctx, "sh", "-c", envCmd)
+			cmd = exec.CommandContext(ctx, "sh", "-c", envCmd) //nolint:gosec // G204: UVU_PROMPT_CMD is an explicit user/test env override
 		}
 		configurePromptCmd(cmd)
 		cmd.Env = append(cmd.Environ(), "UVU_PROMPT_INITIAL="+initial)
@@ -43,7 +43,7 @@ func PromptCustomKeywordLocalized(ctx context.Context, initial string, _ string,
 	switch runtime.GOOS {
 	case "linux":
 		if path, err := exec.LookPath("zenity"); err == nil {
-			cmd := exec.CommandContext(ctx, path,
+			cmd := exec.CommandContext(ctx, path, //nolint:gosec // G204: launches native zenity input dialog resolved via LookPath
 				"--entry",
 				"--title="+title,
 				"--text="+promptMsg,
@@ -57,7 +57,7 @@ func PromptCustomKeywordLocalized(ctx context.Context, initial string, _ string,
 			return strings.TrimSpace(out.String()), nil
 		}
 		if path, err := exec.LookPath("kdialog"); err == nil {
-			cmd := exec.CommandContext(ctx, path,
+			cmd := exec.CommandContext(ctx, path, //nolint:gosec // G204: launches native kdialog input dialog resolved via LookPath
 				"--title", title,
 				"--inputbox", promptMsg, initial,
 			)
@@ -76,7 +76,7 @@ func PromptCustomKeywordLocalized(ctx context.Context, initial string, _ string,
 			"if (count of argv) > 0 then set defVal to item 1 of argv\n" +
 			"text returned of (display dialog \"" + promptMsg + "\" default answer defVal with title \"" + title + "\")\n" +
 			"end run"
-		cmd := exec.CommandContext(ctx, "osascript", "-e", script, "--", initial)
+		cmd := exec.CommandContext(ctx, "osascript", "-e", script, "--", initial) //nolint:gosec // G204: launches native macOS input dialog via osascript with static script and arg initial
 		var out bytes.Buffer
 		cmd.Stdout = &out
 		if err := cmd.Run(); err != nil {
@@ -86,7 +86,7 @@ func PromptCustomKeywordLocalized(ctx context.Context, initial string, _ string,
 
 	case "windows":
 		psScript := `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.Interaction]::InputBox('` + promptMsg + `', '` + title + `', $env:UVU_PROMPT_INITIAL)`
-		cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript)
+		cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript) //nolint:gosec // G204: launches native Windows InputBox with static localized strings and env-passed initial value
 		configurePromptCmd(cmd)
 		cmd.Env = append(cmd.Environ(), "UVU_PROMPT_INITIAL="+initial)
 		var out bytes.Buffer

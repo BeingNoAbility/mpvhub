@@ -9,10 +9,10 @@ import (
 )
 
 // TestMPVHubPurityGate enforces mpvhub's strict compile-time and source neutrality boundaries:
-// 1) Root go.mod must contain ZERO external require or replace directives;
-// 2) cmd/mpvhub, cmd/mpvhub-regtool, internal/studio, and pkg/... must NEVER transitively import any package under plugins/;
-// 3) Neutral mpvhub core sources (cmd/mpvhub, cmd/mpvhub-regtool, internal/studio, lua, webui/src, pkg except registry catalog)
-//    must NEVER hardcode plugin-specific brand identifiers.
+//  1. Root go.mod must contain ZERO external require or replace directives;
+//  2. cmd/mpvhub, cmd/mpvhub-regtool, internal/studio, and pkg/... must NEVER transitively import any package under plugins/;
+//  3. Neutral mpvhub core sources (cmd/mpvhub, cmd/mpvhub-regtool, internal/studio, lua, webui/src, pkg except registry catalog)
+//     must NEVER hardcode plugin-specific brand identifiers.
 func TestMPVHubPurityGate(t *testing.T) {
 	rootDir := filepath.Join("..", "..")
 	goModPath := filepath.Join(rootDir, "go.mod")
@@ -55,8 +55,11 @@ func TestMPVHubPurityGate(t *testing.T) {
 	}
 	forbiddenTokens := []string{"uvu", "bangumi", "dandanplay"}
 	for _, dir := range neutralDirs {
-		_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, werr error) error {
-			if werr != nil || d.IsDir() {
+		if walkErr := filepath.WalkDir(dir, func(path string, d os.DirEntry, werr error) error {
+			if werr != nil {
+				return werr
+			}
+			if d.IsDir() {
 				return nil
 			}
 			rel, _ := filepath.Rel(rootDir, path)
@@ -69,9 +72,10 @@ func TestMPVHubPurityGate(t *testing.T) {
 				!strings.HasSuffix(relSlash, ".tsx") && !strings.HasSuffix(relSlash, ".lua") {
 				return nil
 			}
+			//nolint:gosec // G122: purity test walks trusted repository source tree
 			raw, rerr := os.ReadFile(path)
 			if rerr != nil {
-				return nil
+				return rerr
 			}
 			low := strings.ToLower(string(raw))
 			for _, tok := range forbiddenTokens {
@@ -87,6 +91,8 @@ func TestMPVHubPurityGate(t *testing.T) {
 				}
 			}
 			return nil
-		})
+		}); walkErr != nil {
+			t.Fatalf("walk %s failed: %v", dir, walkErr)
+		}
 	}
 }

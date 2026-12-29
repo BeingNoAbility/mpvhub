@@ -159,7 +159,7 @@ func TestP1SecurityValidateAndRenderConfigWhitelist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET /ext/v1/admin/schema failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var schemaBody struct {
 		Fields []struct {
 			Key string `json:"key"`
@@ -486,10 +486,10 @@ func TestP1SecurityTestConnectionNoKeyExfiltrationNoRedirectAndWhitelist(t *test
 		ActionID: "test_connection",
 		Locale:   "en",
 		DraftValues: map[string]any{
-			"dandanplayUseProxy":   true,
-			"dandanplayProxyUrl":   "",
-			"bangumiSourcePreset":  "GATEWAY",
-			"bangumiGatewayUrl":    "",
+			"dandanplayUseProxy":  true,
+			"dandanplayProxyUrl":  "",
+			"bangumiSourcePreset": "GATEWAY",
+			"bangumiGatewayUrl":   "",
 		},
 	})
 	if !fallbackBuiltInRes.OK {
@@ -505,8 +505,8 @@ func TestP1SecurityTestConnectionNoKeyExfiltrationNoRedirectAndWhitelist(t *test
 	security.OfficialGatewayAPIKey = origKey
 
 	// 3) 3xx redirects MUST be rejected (status >= 200 && status < 300 only; never follow).
-	for _, code := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
-		redirectStatus.Store(int32(code))
+	for _, code := range []int32{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		redirectStatus.Store(code)
 		beforeSavedHits := savedHits.Load()
 		redirRes := eng.ExecuteAdminAction(ctx, app.AdminActionRequest{
 			ActionID: "test_connection",

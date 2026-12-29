@@ -533,7 +533,7 @@ func ListRawRecords(runtimeDir string) ([]InstanceRecord, error) {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
-		raw, rerr := os.ReadFile(filepath.Join(dir, entry.Name()))
+		raw, rerr := os.ReadFile(filepath.Join(dir, entry.Name())) //nolint:gosec // G304: entry.Name() is a regular file from os.ReadDir(instances)
 		if rerr != nil {
 			continue
 		}
@@ -571,6 +571,47 @@ type liveEntry struct {
 	extensions []ExtensionDecl
 }
 
+func mergeWindowMetadata(wg *WindowGroup, rec InstanceRecord) {
+	if wg.MpvSocket == "" && normalizeSocketForOS(rec.MpvSocket) != "" {
+		wg.MpvSocket = normalizeSocketForOS(rec.MpvSocket)
+	}
+	if wg.MpvConfigDir == "" && strings.TrimSpace(rec.MpvConfigDir) != "" {
+		wg.MpvConfigDir = strings.TrimSpace(rec.MpvConfigDir)
+	}
+	if wg.MediaTitle == "" && strings.TrimSpace(rec.MediaTitle) != "" {
+		wg.MediaTitle = strings.TrimSpace(rec.MediaTitle)
+	}
+	if wg.SanitizedPath == "" && strings.TrimSpace(rec.SanitizedPath) != "" {
+		wg.SanitizedPath = strings.TrimSpace(rec.SanitizedPath)
+	}
+	if rec.StartedAt > 0 && (wg.StartedAt == 0 || rec.StartedAt < wg.StartedAt) {
+		wg.StartedAt = rec.StartedAt
+	}
+}
+
+func mergeWindowExtensions(wg *WindowGroup, rec InstanceRecord, exts []ExtensionDecl) {
+	for _, ext := range exts {
+		replaced := false
+		for i := range wg.Extensions {
+			if wg.Extensions[i].Decl.PluginID != ext.PluginID {
+				continue
+			}
+			if rec.StartedAt > wg.Extensions[i].Service.StartedAt {
+				wg.Extensions[i] = BoundExtension{ServiceID: rec.InstanceID, Decl: ext, Service: rec}
+			}
+			replaced = true
+			break
+		}
+		if !replaced {
+			wg.Extensions = append(wg.Extensions, BoundExtension{
+				ServiceID: rec.InstanceID,
+				Decl:      ext,
+				Service:   rec,
+			})
+		}
+	}
+}
+
 // aggregateWindows groups validated live records into sorted WindowGroups.
 func aggregateWindows(items []liveEntry) []WindowGroup {
 	byKey := make(map[string]*WindowGroup)
@@ -595,42 +636,10 @@ func aggregateWindows(items []liveEntry) []WindowGroup {
 			byKey[winID] = wg
 			order = append(order, winID)
 		} else {
-			if wg.MpvSocket == "" && normalizeSocketForOS(rec.MpvSocket) != "" {
-				wg.MpvSocket = normalizeSocketForOS(rec.MpvSocket)
-			}
-			if wg.MpvConfigDir == "" && strings.TrimSpace(rec.MpvConfigDir) != "" {
-				wg.MpvConfigDir = strings.TrimSpace(rec.MpvConfigDir)
-			}
-			if wg.MediaTitle == "" && strings.TrimSpace(rec.MediaTitle) != "" {
-				wg.MediaTitle = strings.TrimSpace(rec.MediaTitle)
-			}
-			if wg.SanitizedPath == "" && strings.TrimSpace(rec.SanitizedPath) != "" {
-				wg.SanitizedPath = strings.TrimSpace(rec.SanitizedPath)
-			}
-			if rec.StartedAt > 0 && (wg.StartedAt == 0 || rec.StartedAt < wg.StartedAt) {
-				wg.StartedAt = rec.StartedAt
-			}
+			mergeWindowMetadata(wg, rec)
 		}
 		if rec.Role == "extension" {
-			for _, ext := range item.extensions {
-				replaced := false
-				for i := range wg.Extensions {
-					if wg.Extensions[i].Decl.PluginID == ext.PluginID {
-						if rec.StartedAt > wg.Extensions[i].Service.StartedAt {
-							wg.Extensions[i] = BoundExtension{ServiceID: rec.InstanceID, Decl: ext, Service: rec}
-						}
-						replaced = true
-						break
-					}
-				}
-				if !replaced {
-					wg.Extensions = append(wg.Extensions, BoundExtension{
-						ServiceID: rec.InstanceID,
-						Decl:      ext,
-						Service:   rec,
-					})
-				}
-			}
+			mergeWindowExtensions(wg, rec, item.extensions)
 		}
 	}
 
@@ -651,19 +660,14 @@ func aggregateWindows(items []liveEntry) []WindowGroup {
 	return out
 }
 
-// ListWindows performs a fresh one-shot scan + concurrent /ext/v1/health probe (for CLI / tests).
-// Long-lived Studio servers should use RuntimeIndex for O(1) memory hits and pooled Keep-Alive connections!
-func ListWindows(ctx context.Context, runtimeDir string) ([]WindowGroup, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
+func loadInstanceCandidates(runtimeDir string) ([]InstanceRecord, bool, error) {
 	dir := filepath.Join(runtimeDir, "instances")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, true, nil
 		}
-		return nil, err
+		return nil, false, err
 	}
 	var candidates []InstanceRecord
 	for _, entry := range entries {
@@ -671,7 +675,7 @@ func ListWindows(ctx context.Context, runtimeDir string) ([]WindowGroup, error) 
 			continue
 		}
 		full := filepath.Join(dir, entry.Name())
-		raw, rerr := os.ReadFile(full)
+		raw, rerr := os.ReadFile(full) //nolint:gosec // G304: full is a regular file from os.ReadDir(instances)
 		if rerr != nil {
 			continue
 		}
@@ -689,7 +693,40 @@ func ListWindows(ctx context.Context, runtimeDir string) ([]WindowGroup, error) 
 		}
 		candidates = append(candidates, rec)
 	}
-	if len(candidates) == 0 {
+	return candidates, false, nil
+}
+
+func probeCandidateOneShot(ctx context.Context, runtimeDir string, r InstanceRecord) *liveEntry {
+	if ctx.Err() != nil {
+		return nil
+	}
+	if r.Role == "mpv" {
+		if r.MpvPID > 0 && strings.TrimSpace(r.MpvSocket) != "" && watchdog.IsParentAlive(r.MpvPID) && ProbeMpvSocket(r.MpvSocket) {
+			return &liveEntry{rec: r}
+		}
+		return nil
+	}
+	if r.Role != "extension" || r.PID <= 0 || !watchdog.IsParentAlive(r.PID) {
+		return nil
+	}
+	health, herr := ProbeHealth(ctx, nil, runtimeDir, r)
+	if herr != nil {
+		return nil
+	}
+	return &liveEntry{rec: r, extensions: health.Extensions}
+}
+
+// ListWindows performs a fresh one-shot scan + concurrent /ext/v1/health probe (for CLI / tests).
+// Long-lived Studio servers should use RuntimeIndex for O(1) memory hits and pooled Keep-Alive connections!
+func ListWindows(ctx context.Context, runtimeDir string) ([]WindowGroup, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	candidates, notExist, err := loadInstanceCandidates(runtimeDir)
+	if err != nil {
+		return nil, err
+	}
+	if notExist || len(candidates) == 0 {
 		return nil, nil
 	}
 
@@ -699,22 +736,7 @@ func ListWindows(ctx context.Context, runtimeDir string) ([]WindowGroup, error) 
 		wg.Add(1)
 		go func(idx int, r InstanceRecord) {
 			defer wg.Done()
-			if ctx.Err() != nil {
-				return
-			}
-			if r.Role == "mpv" {
-				if r.MpvPID > 0 && strings.TrimSpace(r.MpvSocket) != "" && watchdog.IsParentAlive(r.MpvPID) && ProbeMpvSocket(r.MpvSocket) {
-					results[idx] = &liveEntry{rec: r}
-				}
-				return
-			}
-			if r.Role != "extension" || r.PID <= 0 || !watchdog.IsParentAlive(r.PID) {
-				return
-			}
-			health, herr := ProbeHealth(ctx, nil, runtimeDir, r)
-			if herr == nil {
-				results[idx] = &liveEntry{rec: r, extensions: health.Extensions}
-			}
+			results[idx] = probeCandidateOneShot(ctx, runtimeDir, r)
 		}(i, rec)
 	}
 	wg.Wait()

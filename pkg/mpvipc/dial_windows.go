@@ -26,13 +26,13 @@ const (
 )
 
 var (
-	kernel32                 = syscall.NewLazyDLL("kernel32.dll")
-	procCreateEventW         = kernel32.NewProc("CreateEventW")
-	procWaitForMultipleObjs  = kernel32.NewProc("WaitForMultipleObjects")
-	procGetOverlappedResult  = kernel32.NewProc("GetOverlappedResult")
-	procSetEvent             = kernel32.NewProc("SetEvent")
-	procCancelIoEx           = kernel32.NewProc("CancelIoEx")
-	procWaitNamedPipeW       = kernel32.NewProc("WaitNamedPipeW")
+	kernel32                = syscall.NewLazyDLL("kernel32.dll")
+	procCreateEventW        = kernel32.NewProc("CreateEventW")
+	procWaitForMultipleObjs = kernel32.NewProc("WaitForMultipleObjects")
+	procGetOverlappedResult = kernel32.NewProc("GetOverlappedResult")
+	procSetEvent            = kernel32.NewProc("SetEvent")
+	procCancelIoEx          = kernel32.NewProc("CancelIoEx")
+	procWaitNamedPipeW      = kernel32.NewProc("WaitNamedPipeW")
 )
 
 // overlappedPipe wraps a Windows Named Pipe opened with FILE_FLAG_OVERLAPPED so
@@ -77,8 +77,8 @@ func waitForIO(h syscall.Handle, ov *syscall.Overlapped, closeEvt syscall.Handle
 	handles := [2]syscall.Handle{ov.HEvent, closeEvt}
 	r1, _, err := procWaitForMultipleObjs.Call(
 		2,
-		uintptr(unsafe.Pointer(&handles[0])),
-		0, // bWaitAll = FALSE
+		uintptr(unsafe.Pointer(&handles[0])), //nolint:gosec // G103: Win32 WaitForMultipleObjects requires handle array pointer
+		0,                                    // bWaitAll = FALSE
 		waitInfinite,
 	)
 	switch r1 {
@@ -86,8 +86,8 @@ func waitForIO(h syscall.Handle, ov *syscall.Overlapped, closeEvt syscall.Handle
 		var transferred uint32
 		ok, _, gerr := procGetOverlappedResult.Call(
 			uintptr(h),
-			uintptr(unsafe.Pointer(ov)),
-			uintptr(unsafe.Pointer(&transferred)),
+			uintptr(unsafe.Pointer(ov)),           //nolint:gosec // G103: Win32 GetOverlappedResult requires OVERLAPPED pointer
+			uintptr(unsafe.Pointer(&transferred)), //nolint:gosec // G103: Win32 GetOverlappedResult writes byte count pointer
 			1,
 		)
 		if ok == 0 {
@@ -95,12 +95,12 @@ func waitForIO(h syscall.Handle, ov *syscall.Overlapped, closeEvt syscall.Handle
 		}
 		return transferred, nil
 	case waitObject0 + 1:
-		_, _, _ = procCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(ov)))
+		_, _, _ = procCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(ov))) //nolint:gosec // G103: Win32 CancelIoEx requires OVERLAPPED pointer
 		var transferred uint32
 		_, _, _ = procGetOverlappedResult.Call(
 			uintptr(h),
-			uintptr(unsafe.Pointer(ov)),
-			uintptr(unsafe.Pointer(&transferred)),
+			uintptr(unsafe.Pointer(ov)),           //nolint:gosec // G103: Win32 GetOverlappedResult requires OVERLAPPED pointer
+			uintptr(unsafe.Pointer(&transferred)), //nolint:gosec // G103: Win32 GetOverlappedResult writes byte count pointer
 			1,
 		)
 		return 0, io.EOF
@@ -127,7 +127,7 @@ func (p *overlappedPipe) Read(b []byte) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer syscall.CloseHandle(ev)
+	defer func() { _ = syscall.CloseHandle(ev) }()
 
 	ov := &syscall.Overlapped{HEvent: ev}
 	var done uint32
@@ -175,7 +175,7 @@ func (p *overlappedPipe) Write(b []byte) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer syscall.CloseHandle(ev)
+	defer func() { _ = syscall.CloseHandle(ev) }()
 
 	total := 0
 	for total < len(b) {
@@ -261,7 +261,7 @@ func dialSocket(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
 			return nil, cerr
 		}
 		if errors.Is(cerr, errorPipeBusy) {
-			_, _, _ = procWaitNamedPipeW.Call(uintptr(unsafe.Pointer(pathPtr)), 80)
+			_, _, _ = procWaitNamedPipeW.Call(uintptr(unsafe.Pointer(pathPtr)), 80) //nolint:gosec // G103: Win32 WaitNamedPipeW requires UTF-16 pipe path pointer
 			continue
 		}
 		select {

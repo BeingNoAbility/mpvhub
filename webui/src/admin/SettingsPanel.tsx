@@ -1,10 +1,17 @@
-import { useEffect, useState } from 'preact/hooks';
-import { adminGet, adminPost } from './api';
+import { useCallback, useEffect, useState } from 'preact/hooks';
 import { useI18n } from '../i18n';
-import { useUiMode } from './uiMode';
-import { IconCheck, IconPower, IconShield } from '../shared/Icons';
 import { ToggleSwitch } from '../shared/Controls';
+import { IconCheck, IconPower } from '../shared/Icons';
 import { ThemeSwitcher } from '../shared/theme';
+import { adminGet, adminPost } from './api';
+import {
+  resolveConfigSourceKey,
+  resolveIdleSec,
+  SettingsMirrorsSection,
+  type SettingsResp,
+  toSettingsDraft,
+} from './SettingsMirrorsSection';
+import { useUiMode } from './uiMode';
 
 export interface InstallHint {
   platform: string;
@@ -40,26 +47,235 @@ export interface AppSettings {
   idleExitSec: number;
 }
 
-interface SettingsResp {
-  settings: AppSettings;
-  proxyHasAuth?: boolean;
-  settingsPath?: string;
-  env: EnvInfo;
-  capabilities?: { version?: string; optionCount?: number } | null;
-  bridge?: unknown;
-  systemProxyDetected?: string;
-  idleExitCliDisabled?: boolean;
-  cache?: { entries: number; totalBytes: number; newestFetchedAt: number };
+function SettingsEnvCard({
+  env,
+  mpvVersion,
+  draft,
+  isPro,
+  busy,
+  loadFailed,
+  installingMpv,
+  cmdCopied,
+  onDraftChange,
+  onPickPath,
+  onAutoReset,
+  onInstallMpvWinget,
+  onCopyCommand,
+}: {
+  env?: EnvInfo;
+  mpvVersion?: string;
+  draft: AppSettings;
+  isPro: boolean;
+  busy: boolean;
+  loadFailed: boolean;
+  installingMpv: boolean;
+  cmdCopied: boolean;
+  onDraftChange: (next: AppSettings) => void;
+  onPickPath: (kind: 'mpv-bin' | 'config-dir') => void;
+  onAutoReset: () => void;
+  onInstallMpvWinget: () => void;
+  onCopyCommand: (cmd: string) => void;
+}) {
+  const { t } = useI18n();
+  const cfgSrcKey = resolveConfigSourceKey(env?.configSource);
+  const cfgSrcText = cfgSrcKey ? t(cfgSrcKey) : env?.configSource || '';
+  const installCmd = env?.installHint?.command;
+
+  return (
+    <div class="card stack">
+      <div class="row between">
+        <strong>{t('settings.envTitle')}</strong>
+        {env?.mpvFound ? (
+          <span class="badge ok">
+            <IconCheck size={12} />
+            {t('settings.mpvFound', { ver: mpvVersion || env.mpvKind || 'OK' })}
+          </span>
+        ) : (
+          <span class="badge warn">{t('settings.mpvMissing')}</span>
+        )}
+      </div>
+
+      <div class="stack" style={{ gap: '6px' }}>
+        <label class="small muted" htmlFor="settings-mpv-bin">
+          {t('settings.mpvBinLabel')}
+        </label>
+        <div class="row" style={{ flexWrap: 'nowrap' }}>
+          <input
+            id="settings-mpv-bin"
+            type="text"
+            placeholder={t('settings.mpvBinPlaceholder')}
+            value={draft.mpvBin || ''}
+            onInput={(e) => onDraftChange({ ...draft, mpvBin: (e.target as HTMLInputElement).value })}
+          />
+          {env?.pickerSupported && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onPickPath('mpv-bin')}
+              style={{ whiteSpace: 'nowrap' }}
+            >
+              {t('settings.browseBtn')}
+            </button>
+          )}
+        </div>
+        {env?.mpvFound && env.mpvBin && (
+          <div class="small muted">
+            {t('settings.activePath', { path: env.mpvBin })}
+            {env.mpvKind === 'flatpak' ? ' (Flatpak)' : ''}
+          </div>
+        )}
+      </div>
+
+      <div class="stack" style={{ gap: '6px' }}>
+        <label class="small muted" htmlFor="settings-config-dir">
+          {t('settings.configDirLabel')}
+        </label>
+        <div class="row" style={{ flexWrap: 'nowrap' }}>
+          <input
+            id="settings-config-dir"
+            type="text"
+            placeholder={t('settings.configDirPlaceholder')}
+            value={draft.mpvConfigDir || ''}
+            onInput={(e) => onDraftChange({ ...draft, mpvConfigDir: (e.target as HTMLInputElement).value })}
+          />
+          {env?.pickerSupported && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onPickPath('config-dir')}
+              style={{ whiteSpace: 'nowrap' }}
+            >
+              {t('settings.browseBtn')}
+            </button>
+          )}
+        </div>
+        {env?.configDir && (
+          <div class="row small muted" style={{ gap: '6px' }}>
+            <span>{t('settings.activePath', { path: env.configDir })}</span>
+            {isPro && env.configSource && <span class="badge">{cfgSrcText}</span>}
+          </div>
+        )}
+      </div>
+
+      <div class="row between">
+        <button type="button" class="ghost small" disabled={busy || loadFailed} onClick={onAutoReset}>
+          {t('settings.autoResetBtn')}
+        </button>
+        {!env?.mpvFound && env?.installHint && (
+          <div class="row">
+            {env.installHint.hasWinget && (
+              <button
+                type="button"
+                class="primary small"
+                disabled={installingMpv}
+                onClick={onInstallMpvWinget}
+              >
+                {installingMpv ? t('wizard.s0.installing') : t('wizard.s0.wingetBtn')}
+              </button>
+            )}
+            {installCmd && (
+              <button type="button" class="small" onClick={() => onCopyCommand(installCmd)}>
+                <code>{installCmd}</code> · {cmdCopied ? t('common.copied') : t('common.copy')}
+              </button>
+            )}
+            {env.installHint.downloadUrl && (
+              <a
+                href={env.installHint.downloadUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="small"
+                style={{ color: 'var(--accent-soft)' }}
+              >
+                {t('wizard.s0.downloadLink')}
+              </a>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
-function resolveIdleSec(raw: string, fallback = 30): number {
-  const trimmed = raw.trim();
-  if (trimmed === '') return fallback;
-  const n = Number.parseInt(trimmed, 10);
-  if (!Number.isFinite(n)) return fallback;
-  if (n < 10) return 10;
-  if (n > 3600) return 3600;
-  return n;
+function SettingsLifecycleCard({
+  data,
+  draft,
+  idleSecInput,
+  isPro,
+  busy,
+  loadFailed,
+  onDraftChange,
+  onIdleSecInputChange,
+  onSave,
+  onQuitStudio,
+}: {
+  data: SettingsResp | null;
+  draft: AppSettings;
+  idleSecInput: string;
+  isPro: boolean;
+  busy: boolean;
+  loadFailed: boolean;
+  onDraftChange: (updater: AppSettings | ((prev: AppSettings) => AppSettings)) => void;
+  onIdleSecInputChange: (v: string) => void;
+  onSave: () => void;
+  onQuitStudio: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div class="card stack">
+      <div class="row between">
+        <strong>{t('settings.lifeTitle')}</strong>
+        {data?.idleExitCliDisabled && <span class="badge warn">{t('settings.idleCliOverrideBadge')}</span>}
+      </div>
+      <div class="row between">
+        <span class="small">{t('settings.autoExitLabel')}</span>
+        <ToggleSwitch
+          checked={draft.autoExitOnIdle !== false}
+          ariaLabel={t('settings.autoExitLabel')}
+          onChange={(next) => onDraftChange({ ...draft, autoExitOnIdle: next })}
+        />
+      </div>
+      {data?.idleExitCliDisabled && (
+        <div class="banner small" role="status" aria-live="polite">
+          {t('settings.idleCliOverrideHint')}
+        </div>
+      )}
+      {draft.autoExitOnIdle !== false && isPro && (
+        <div class="row" style={{ maxWidth: '300px' }}>
+          <label class="small muted" htmlFor="settings-idle-sec">
+            {t('settings.idleSecLabel')}
+          </label>
+          <input
+            id="settings-idle-sec"
+            type="number"
+            min={10}
+            max={3600}
+            value={idleSecInput}
+            onInput={(e) => {
+              const raw = (e.target as HTMLInputElement).value;
+              onIdleSecInputChange(raw);
+              const parsed = Number.parseInt(raw.trim(), 10);
+              if (Number.isFinite(parsed)) onDraftChange((prev) => ({ ...prev, idleExitSec: parsed }));
+            }}
+            onBlur={() => {
+              const clamped = resolveIdleSec(idleSecInput, data?.settings.idleExitSec || 30);
+              onIdleSecInputChange(String(clamped));
+              onDraftChange((prev) => ({ ...prev, idleExitSec: clamped }));
+            }}
+            style={{ width: '110px' }}
+          />
+        </div>
+      )}
+      <div class="row between" style={{ paddingTop: '8px', borderTop: '1px solid var(--border)' }}>
+        <button type="button" class="primary" disabled={busy || loadFailed} onClick={onSave}>
+          {busy ? t('common.saving') : t('settings.saveBtn')}
+        </button>
+        <button type="button" class="danger" onClick={onQuitStudio}>
+          <IconPower size={14} />
+          <span>{isPro ? t('settings.quitNowBtn') : t('settings.simpleQuitNowBtn')}</span>
+        </button>
+      </div>
+    </div>
+  );
 }
 
 export default function SettingsPanel({
@@ -81,41 +297,34 @@ export default function SettingsPanel({
   const [idleSecInput, setIdleSecInput] = useState('30');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [testing, setTesting] = useState(false);
   const [installingMpv, setInstallingMpv] = useState(false);
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err' | 'info'; text: string } | null>(null);
-  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [cmdCopied, setCmdCopied] = useState(false);
 
-  const load = async () => {
+  const hydrateResp = useCallback((resp: SettingsResp) => {
+    const sec = resp.settings.idleExitSec || 30;
+    setData(resp);
+    setIdleSecInput(String(sec));
+    setDraft(toSettingsDraft(resp.settings, sec));
+  }, []);
+
+  const load = useCallback(async () => {
     setLoading(true);
     setLoadErr('');
     setMsg(null);
     try {
-      const resp = await adminGet<SettingsResp>('/api/admin/settings');
-      const sec = resp.settings.idleExitSec || 30;
-      setData(resp);
-      setIdleSecInput(String(sec));
-      setDraft({
-        mpvBin: resp.settings.mpvBin || '',
-        mpvConfigDir: resp.settings.mpvConfigDir || '',
-        proxyMode: resp.settings.proxyMode || 'system',
-        proxyUrl: resp.settings.proxyUrl || '',
-        githubMirror: resp.settings.githubMirror || '',
-        autoExitOnIdle: resp.settings.autoExitOnIdle !== false,
-        idleExitSec: sec,
-      });
+      hydrateResp(await adminGet<SettingsResp>('/api/admin/settings'));
     } catch (e) {
       setData(null);
       setLoadErr((e as Error).message || '');
     } finally {
       setLoading(false);
     }
-  };
+  }, [hydrateResp]);
 
   useEffect(() => {
     void load();
-  }, []);
+  }, [load]);
 
   const save = async (override?: AppSettings) => {
     if (!data) return;
@@ -127,18 +336,7 @@ export default function SettingsPanel({
     setMsg(null);
     try {
       const resp = await adminPost<SettingsResp>('/api/admin/settings', target);
-      const sec = resp.settings.idleExitSec || 30;
-      setData(resp);
-      setIdleSecInput(String(sec));
-      setDraft({
-        mpvBin: resp.settings.mpvBin || '',
-        mpvConfigDir: resp.settings.mpvConfigDir || '',
-        proxyMode: resp.settings.proxyMode || 'system',
-        proxyUrl: resp.settings.proxyUrl || '',
-        githubMirror: resp.settings.githubMirror || '',
-        autoExitOnIdle: resp.settings.autoExitOnIdle !== false,
-        idleExitSec: sec,
-      });
+      hydrateResp(resp);
       setMsg({ kind: 'ok', text: t('settings.savedOk', { path: resp.settingsPath || 'settings.json' }) });
       onSettingsSaved?.(resp.env, resp.capabilities?.version, resp.bridge, resp.capabilities?.optionCount);
     } catch (e) {
@@ -165,9 +363,7 @@ export default function SettingsPanel({
         if (res.suggestedConfigDir && !draft.mpvConfigDir) {
           next.mpvConfigDir = res.suggestedConfigDir;
           setMsg({ kind: 'info', text: t('settings.portableSuggested') });
-        } else {
-          setMsg(null);
-        }
+        } else setMsg(null);
         setDraft(next);
       } else {
         setDraft((prev) => ({ ...prev, mpvConfigDir: res.path }));
@@ -180,56 +376,19 @@ export default function SettingsPanel({
     }
   };
 
-  const testNetwork = async () => {
-    setTesting(true);
-    setTestResult(null);
-    try {
-      const res = await adminPost<{ ok: boolean; latencyMs: number; proxyUsed: string; error?: string }>(
-        '/api/admin/settings/test-network',
-        {
-          proxyMode: draft.proxyMode,
-          proxyUrl: draft.proxyUrl || '',
-          githubMirror: draft.githubMirror || '',
-        },
-      );
-      if (res.ok) {
-        setTestResult({ ok: true, text: t('settings.testNetOk', { ms: res.latencyMs, proxy: res.proxyUsed }) });
-      } else {
-        setTestResult({ ok: false, text: t('settings.testNetFail', { proxy: res.proxyUsed || draft.proxyMode, err: res.error || 'error' }) });
-      }
-    } catch (e) {
-      setTestResult({ ok: false, text: (e as Error).message });
-    } finally {
-      setTesting(false);
-    }
-  };
-
-  const clearCache = async () => {
-    setBusy(true);
-    setMsg(null);
-    try {
-      const res = await adminPost<{ cache: { entries: number; totalBytes: number; newestFetchedAt: number } }>(
-        '/api/admin/settings/clear-cache',
-        {},
-      );
-      setData((prev) => (prev ? { ...prev, cache: res.cache } : prev));
-      setMsg({ kind: 'ok', text: t('settings.cacheCleared') });
-    } catch (e) {
-      setMsg({ kind: 'err', text: (e as Error).message });
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const installMpvWinget = async () => {
     setInstallingMpv(true);
     setMsg(null);
     try {
-      const res = await adminPost<{ ok: boolean; env: EnvInfo; capabilities?: { version?: string; optionCount?: number }; bridge?: unknown }>(
-        '/api/admin/env/install-mpv',
-        {},
+      const res = await adminPost<{
+        ok: boolean;
+        env: EnvInfo;
+        capabilities?: { version?: string; optionCount?: number };
+        bridge?: unknown;
+      }>('/api/admin/env/install-mpv', {});
+      setData((prev) =>
+        prev ? { ...prev, env: res.env, capabilities: res.capabilities, bridge: res.bridge } : prev,
       );
-      setData((prev) => (prev ? { ...prev, env: res.env, capabilities: res.capabilities, bridge: res.bridge } : prev));
       onSettingsSaved?.(res.env, res.capabilities?.version, res.bridge, res.capabilities?.optionCount);
       setMsg({
         kind: 'ok',
@@ -243,41 +402,15 @@ export default function SettingsPanel({
   };
 
   const copyCommand = (cmd: string) => {
-    if (!cmd) return;
-    if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(cmd).then(() => {
-        setCmdCopied(true);
-        window.setTimeout(() => setCmdCopied(false), 1600);
-      });
-    }
+    if (!cmd || !navigator.clipboard?.writeText) return;
+    void navigator.clipboard.writeText(cmd).then(() => {
+      setCmdCopied(true);
+      window.setTimeout(() => setCmdCopied(false), 1600);
+    });
   };
 
   if (loading) return <div class="card muted">{t('admin.loadingSettings')}</div>;
-
   const loadFailed = data === null;
-  const env = data?.env;
-  const cacheKb = Math.round(((data?.cache?.totalBytes || 0) / 1024) * 10) / 10;
-
-  const formatConfigSource = (src?: string): string => {
-    switch (src) {
-      case 'online':
-        return t('settings.cfgSrcOnline');
-      case 'settings':
-        return t('settings.cfgSrcSettings');
-      case 'portable':
-        return t('settings.cfgSrcPortable');
-      case 'env':
-        return t('settings.cfgSrcEnv');
-      case 'standard':
-        return t('settings.cfgSrcStandard');
-      case 'flatpak':
-        return t('settings.cfgSrcFlatpak');
-      case 'fallback':
-        return t('settings.cfgSrcFallback');
-      default:
-        return src || '';
-    }
-  };
 
   return (
     <div class="stack">
@@ -294,7 +427,9 @@ export default function SettingsPanel({
       {loadFailed && (
         <div class="banner err row between" role="alert" style={{ flexWrap: 'wrap', gap: '8px' }}>
           <span>{t('settings.loadFailedBanner', { msg: loadErr || t('settings.loadErrFallback') })}</span>
-          <button type="button" onClick={() => void load()}>{t('common.retry')}</button>
+          <button type="button" onClick={() => void load()}>
+            {t('common.retry')}
+          </button>
         </div>
       )}
 
@@ -308,7 +443,6 @@ export default function SettingsPanel({
         </div>
       )}
 
-      {/* Card 0: Appearance Theme */}
       <div class="card row between" style={{ gap: '14px' }}>
         <div class="stack" style={{ gap: '2px' }}>
           <strong>{t('settings.appearanceTitle')}</strong>
@@ -319,252 +453,48 @@ export default function SettingsPanel({
         </div>
       </div>
 
-      {/* Card 1: mpv Paths */}
-      <div class="card stack">
-        <div class="row between">
-          <strong>{t('settings.envTitle')}</strong>
-          {env?.mpvFound ? (
-            <span class="badge ok">
-              <IconCheck size={12} />
-              {t('settings.mpvFound', { ver: data?.capabilities?.version || env.mpvKind || 'OK' })}
-            </span>
-          ) : (
-            <span class="badge warn">{t('settings.mpvMissing')}</span>
-          )}
-        </div>
+      <SettingsEnvCard
+        env={data?.env}
+        mpvVersion={data?.capabilities?.version}
+        draft={draft}
+        isPro={isPro}
+        busy={busy}
+        loadFailed={loadFailed}
+        installingMpv={installingMpv}
+        cmdCopied={cmdCopied}
+        onDraftChange={setDraft}
+        onPickPath={(k) => void pickPath(k)}
+        onAutoReset={() => void save({ ...draft, mpvBin: '', mpvConfigDir: '' })}
+        onInstallMpvWinget={() => void installMpvWinget()}
+        onCopyCommand={copyCommand}
+      />
 
-        <div class="stack" style={{ gap: '6px' }}>
-          <label class="small muted" htmlFor="settings-mpv-bin">{t('settings.mpvBinLabel')}</label>
-          <div class="row" style={{ flexWrap: 'nowrap' }}>
-            <input
-              id="settings-mpv-bin"
-              type="text"
-              placeholder={t('settings.mpvBinPlaceholder')}
-              value={draft.mpvBin || ''}
-              onInput={(e) => setDraft({ ...draft, mpvBin: (e.target as HTMLInputElement).value })}
-            />
-            {env?.pickerSupported && (
-              <button type="button" disabled={busy} onClick={() => void pickPath('mpv-bin')} style={{ whiteSpace: 'nowrap' }}>
-                {t('settings.browseBtn')}
-              </button>
-            )}
-          </div>
-          {env?.mpvFound && env.mpvBin && (
-            <div class="small muted">
-              {t('settings.activePath', { path: env.mpvBin })}{env.mpvKind === 'flatpak' ? ' (Flatpak)' : ''}
-            </div>
-          )}
-        </div>
+      <SettingsMirrorsSection
+        draft={draft}
+        isPro={isPro}
+        busy={busy}
+        loadFailed={loadFailed}
+        systemProxyDetected={data?.systemProxyDetected}
+        proxyHasAuth={data?.proxyHasAuth}
+        cache={data?.cache}
+        onDraftChange={setDraft}
+        onBusyChange={setBusy}
+        onCacheUpdated={(cache) => setData((prev) => (prev ? { ...prev, cache } : prev))}
+        onMsg={setMsg}
+      />
 
-        <div class="stack" style={{ gap: '6px' }}>
-          <label class="small muted" htmlFor="settings-config-dir">{t('settings.configDirLabel')}</label>
-          <div class="row" style={{ flexWrap: 'nowrap' }}>
-            <input
-              id="settings-config-dir"
-              type="text"
-              placeholder={t('settings.configDirPlaceholder')}
-              value={draft.mpvConfigDir || ''}
-              onInput={(e) => setDraft({ ...draft, mpvConfigDir: (e.target as HTMLInputElement).value })}
-            />
-            {env?.pickerSupported && (
-              <button type="button" disabled={busy} onClick={() => void pickPath('config-dir')} style={{ whiteSpace: 'nowrap' }}>
-                {t('settings.browseBtn')}
-              </button>
-            )}
-          </div>
-          {env?.configDir && (
-            <div class="row small muted" style={{ gap: '6px' }}>
-              <span>{t('settings.activePath', { path: env.configDir })}</span>
-              {isPro && env.configSource && (
-                <span class="badge">{formatConfigSource(env.configSource)}</span>
-              )}
-            </div>
-          )}
-        </div>
-
-        <div class="row between">
-          <button
-            type="button"
-            class="ghost small"
-            disabled={busy || loadFailed}
-            onClick={() => void save({ ...draft, mpvBin: '', mpvConfigDir: '' })}
-          >
-            {t('settings.autoResetBtn')}
-          </button>
-          {!env?.mpvFound && env?.installHint && (
-            <div class="row">
-              {env.installHint.hasWinget && (
-                <button type="button" class="primary small" disabled={installingMpv} onClick={() => void installMpvWinget()}>
-                  {installingMpv ? t('wizard.s0.installing') : t('wizard.s0.wingetBtn')}
-                </button>
-              )}
-              {env.installHint.command && (
-                <button type="button" class="small" onClick={() => copyCommand(env.installHint!.command!)}>
-                  <code>{env.installHint.command}</code> · {cmdCopied ? t('common.copied') : t('common.copy')}
-                </button>
-              )}
-              {env.installHint.downloadUrl && (
-                <a href={env.installHint.downloadUrl} target="_blank" rel="noopener noreferrer" class="small" style={{ color: 'var(--accent-soft)' }}>
-                  {t('wizard.s0.downloadLink')}
-                </a>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Card 2: Network, Proxy & GitHub Mirror */}
-      <div class="card stack">
-        <strong>{t('settings.netTitle')}</strong>
-
-        <div class="stack" style={{ gap: '8px' }}>
-          <span class="small muted">{t('settings.proxyModeLabel')}</span>
-          <div class="seg-group" role="group" aria-label={t('settings.proxyModeLabel')} style={{ width: 'fit-content' }}>
-            {([
-              ['system', t('settings.proxySystem')],
-              ['custom', t('settings.proxyCustom')],
-              ['direct', t('settings.proxyDirect')],
-            ] as const).map(([mode, label]) => (
-              <button
-                key={mode}
-                type="button"
-                aria-pressed={draft.proxyMode === mode ? 'true' : 'false'}
-                class={`seg-btn ${draft.proxyMode === mode ? 'active' : ''}`}
-                onClick={() => setDraft({ ...draft, proxyMode: mode })}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          {draft.proxyMode === 'system' && (
-            <div class="small muted">
-              {data?.systemProxyDetected
-                ? t('settings.systemProxyDetected', { val: data.systemProxyDetected })
-                : t('settings.systemProxyNone')}
-            </div>
-          )}
-          {draft.proxyMode === 'custom' && (
-            <div class="stack" style={{ gap: '4px' }}>
-              <div class="row between">
-                <label class="small muted" htmlFor="settings-proxy-url">{t('settings.proxyUrlLabel')}</label>
-                {data?.proxyHasAuth && <span class="badge ok">{t('settings.proxyAuthStored')}</span>}
-              </div>
-              <input
-                id="settings-proxy-url"
-                type="text"
-                placeholder={t('settings.proxyUrlPlaceholder')}
-                value={draft.proxyUrl || ''}
-                onInput={(e) => setDraft({ ...draft, proxyUrl: (e.target as HTMLInputElement).value })}
-              />
-            </div>
-          )}
-        </div>
-
-        <div class="stack" style={{ gap: '6px' }}>
-          <label class="small muted" htmlFor="settings-github-mirror">{t('settings.mirrorLabel')}</label>
-          <div class="row" style={{ flexWrap: 'nowrap' }}>
-            <input
-              id="settings-github-mirror"
-              type="text"
-              placeholder={t('settings.mirrorPlaceholder')}
-              value={draft.githubMirror || ''}
-              onInput={(e) => setDraft({ ...draft, githubMirror: (e.target as HTMLInputElement).value })}
-            />
-            {draft.githubMirror && (
-              <button type="button" class="ghost small" style={{ whiteSpace: 'nowrap' }} onClick={() => setDraft({ ...draft, githubMirror: '' })}>
-                {t('settings.mirrorDirect')}
-              </button>
-            )}
-          </div>
-          <div class="row small muted" style={{ gap: '6px' }}>
-            <IconShield size={14} />
-            <span>{isPro ? t('settings.mirrorTrustNote') : t('settings.simpleMirrorTrustNote')}</span>
-          </div>
-        </div>
-
-        <div class="row between" style={{ paddingTop: '8px', borderTop: '1px solid var(--border)' }}>
-          <div class="row">
-            <button type="button" disabled={testing} onClick={() => void testNetwork()}>
-              {testing ? t('common.working') : t('settings.testNetBtn')}
-            </button>
-            {testResult && (
-              <span
-                class={testResult.ok ? 'badge ok' : 'badge err'}
-                role={testResult.ok ? 'status' : 'alert'}
-                aria-live={testResult.ok ? 'polite' : undefined}
-              >
-                {testResult.text}
-              </span>
-            )}
-          </div>
-          <div class="row">
-            <span class="small muted">
-              {t('settings.cacheSummary', { entries: data?.cache?.entries || 0, kb: cacheKb })}
-            </span>
-            <button type="button" class="small" disabled={busy || loadFailed} onClick={() => void clearCache()}>
-              {t('settings.clearCacheBtn')}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Card 3: Lifecycle & Quit */}
-      <div class="card stack">
-        <div class="row between">
-          <strong>{t('settings.lifeTitle')}</strong>
-          {data?.idleExitCliDisabled && (
-            <span class="badge warn">{t('settings.idleCliOverrideBadge')}</span>
-          )}
-        </div>
-        <div class="row between">
-          <span class="small">{t('settings.autoExitLabel')}</span>
-          <ToggleSwitch
-            checked={draft.autoExitOnIdle !== false}
-            ariaLabel={t('settings.autoExitLabel')}
-            onChange={(next) => setDraft({ ...draft, autoExitOnIdle: next })}
-          />
-        </div>
-        {data?.idleExitCliDisabled && (
-          <div class="banner small" role="status" aria-live="polite">
-            {t('settings.idleCliOverrideHint')}
-          </div>
-        )}
-        {draft.autoExitOnIdle !== false && isPro && (
-          <div class="row" style={{ maxWidth: '300px' }}>
-            <label class="small muted" htmlFor="settings-idle-sec">{t('settings.idleSecLabel')}</label>
-            <input
-              id="settings-idle-sec"
-              type="number"
-              min={10}
-              max={3600}
-              value={idleSecInput}
-              onInput={(e) => {
-                const raw = (e.target as HTMLInputElement).value;
-                setIdleSecInput(raw);
-                const parsed = Number.parseInt(raw.trim(), 10);
-                if (Number.isFinite(parsed)) {
-                  setDraft((prev) => ({ ...prev, idleExitSec: parsed }));
-                }
-              }}
-              onBlur={() => {
-                const clamped = resolveIdleSec(idleSecInput, data?.settings.idleExitSec || 30);
-                setIdleSecInput(String(clamped));
-                setDraft((prev) => ({ ...prev, idleExitSec: clamped }));
-              }}
-              style={{ width: '110px' }}
-            />
-          </div>
-        )}
-        <div class="row between" style={{ paddingTop: '8px', borderTop: '1px solid var(--border)' }}>
-          <button type="button" class="primary" disabled={busy || loadFailed} onClick={() => void save()}>
-            {busy ? t('common.saving') : t('settings.saveBtn')}
-          </button>
-          <button type="button" class="danger" onClick={onQuitStudio}>
-            <IconPower size={14} />
-            <span>{isPro ? t('settings.quitNowBtn') : t('settings.simpleQuitNowBtn')}</span>
-          </button>
-        </div>
-      </div>
+      <SettingsLifecycleCard
+        data={data}
+        draft={draft}
+        idleSecInput={idleSecInput}
+        isPro={isPro}
+        busy={busy}
+        loadFailed={loadFailed}
+        onDraftChange={setDraft}
+        onIdleSecInputChange={setIdleSecInput}
+        onSave={() => void save()}
+        onQuitStudio={onQuitStudio}
+      />
     </div>
   );
 }

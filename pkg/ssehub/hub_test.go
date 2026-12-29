@@ -2,6 +2,7 @@ package ssehub_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -28,7 +29,7 @@ func TestSSEInitialSnapshotAndBroadcast(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect sse: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	buf := make([]byte, 4096)
 	n, err := resp.Body.Read(buf)
@@ -42,12 +43,12 @@ func TestSSEInitialSnapshotAndBroadcast(t *testing.T) {
 }
 
 func TestHubDisconnectAllTerminatesActiveStreamAndRemainsReusable(t *testing.T) {
-	var lastCount atomic.Int32
+	var lastCount atomic.Int64
 	lastCount.Store(-1)
 	hub := ssehub.NewHub(func() any {
 		return map[string]string{"state": "ok"}
 	}, func(n int) {
-		lastCount.Store(int32(n))
+		lastCount.Store(int64(n))
 	})
 
 	srv := httptest.NewServer(hub)
@@ -61,7 +62,7 @@ func TestHubDisconnectAllTerminatesActiveStreamAndRemainsReusable(t *testing.T) 
 	if err != nil {
 		t.Fatalf("connect sse: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	buf := make([]byte, 4096)
 	n, err := resp.Body.Read(buf)
@@ -74,16 +75,16 @@ func TestHubDisconnectAllTerminatesActiveStreamAndRemainsReusable(t *testing.T) 
 
 	// 2. DisconnectAll MUST terminate the live HTTP SSE stream immediately (EOF)
 	eofCh := make(chan error, 1)
-	go func() {
+	go func(r io.Reader) {
 		b := make([]byte, 256)
 		for {
-			_, rerr := resp.Body.Read(b)
+			_, rerr := r.Read(b)
 			if rerr != nil {
 				eofCh <- rerr
 				return
 			}
 		}
-	}()
+	}(resp.Body)
 
 	disconnected := hub.DisconnectAll()
 	if disconnected != 1 {
@@ -94,7 +95,7 @@ func TestHubDisconnectAllTerminatesActiveStreamAndRemainsReusable(t *testing.T) 
 	}
 	select {
 	case rerr := <-eofCh:
-		if rerr != io.EOF {
+		if !errors.Is(rerr, io.EOF) {
 			t.Fatalf("expected io.EOF after DisconnectAll, got %v", rerr)
 		}
 	case <-time.After(1 * time.Second):
@@ -109,7 +110,7 @@ func TestHubDisconnectAllTerminatesActiveStreamAndRemainsReusable(t *testing.T) 
 	if err != nil {
 		t.Fatalf("reconnect sse after DisconnectAll failed: %v", err)
 	}
-	defer resp2.Body.Close()
+	defer func() { _ = resp2.Body.Close() }()
 	n2, err := resp2.Body.Read(buf)
 	if err != nil || !strings.Contains(string(buf[:n2]), "event: snapshot") {
 		t.Fatalf("reconnected client did not receive snapshot: n=%d err=%v", n2, err)

@@ -236,8 +236,8 @@ func TestEndgameSchemaSingleSourceParity(t *testing.T) {
 		t.Fatalf("read mpv-pkg.schema.json: %v", err)
 	}
 	var pkgSchema map[string]any
-	if err := json.Unmarshal(pkgSchemaRaw, &pkgSchema); err != nil {
-		t.Fatalf("parse mpv-pkg.schema.json: %v", err)
+	if uerr := json.Unmarshal(pkgSchemaRaw, &pkgSchema); uerr != nil {
+		t.Fatalf("parse mpv-pkg.schema.json: %v", uerr)
 	}
 	props := pkgSchema["properties"].(map[string]any)
 	for _, forbidden := range []string{"namespace", "slug", "riskBadges", "capabilities"} {
@@ -246,15 +246,15 @@ func TestEndgameSchemaSingleSourceParity(t *testing.T) {
 		}
 	}
 	// Verify BuiltinPreviewIndex passes ValidateIndex cleanly
-	if err := ValidateIndex(BuiltinPreviewIndex()); err != nil {
-		t.Fatalf("BuiltinPreviewIndex failed ValidateIndex: %v", err)
+	if verr := ValidateIndex(BuiltinPreviewIndex()); verr != nil {
+		t.Fatalf("BuiltinPreviewIndex failed ValidateIndex: %v", verr)
 	}
 	// Verify ValidateManifestStrict rejects source manifest carrying capabilities
 	srcWithCap := PackageManifest{
 		SchemaVersion: 1, ID: "acme/x", Name: "X", Summary: "X", Category: "script", Version: "1.0.0",
 		Capabilities: []string{"network"},
 	}
-	if err := ValidateManifestStrict(srcWithCap, true); err == nil {
+	if serr := ValidateManifestStrict(srcWithCap, true); serr == nil {
 		t.Fatal("ValidateManifestStrict MUST reject source manifests declaring capabilities")
 	}
 	// Verify dangling option group rejected
@@ -262,7 +262,7 @@ func TestEndgameSchemaSingleSourceParity(t *testing.T) {
 		SchemaVersion: 1, ID: "acme/x", Name: "X", Summary: "X", Category: "script", Version: "1.0.0",
 		OptionsSchema: []OptionSchemaField{{Key: "k", Group: "ghost", Label: "K", Type: "bool"}},
 	}
-	if err := ValidatePackageManifest(dangling); err == nil {
+	if verr := ValidatePackageManifest(dangling); verr == nil {
 		t.Fatal("expected dangling optionsSchema[].group to be rejected")
 	}
 	// Verify slot:* requires + pairwise conflicts in PlanInstall
@@ -278,7 +278,7 @@ func TestEndgameSchemaSingleSourceParity(t *testing.T) {
 	if err != nil || len(plan.Actions) != 2 {
 		t.Fatalf("expected slot:osc auto-resolved with unambiguous single provider, got plan=%+v err=%v", plan, err)
 	}
-	if _, err := PlanInstall(slotIdx, LoadLockfile(t.TempDir()), []string{"acme/addon", "acme/bad"}, nil, "linux", "amd64"); err == nil {
+	if _, perr := PlanInstall(slotIdx, LoadLockfile(t.TempDir()), []string{"acme/addon", "acme/bad"}, nil, "linux", "amd64"); perr == nil {
 		t.Fatal("expected pairwise conflicts error between acme/addon and acme/bad")
 	}
 	_ = context.Background()

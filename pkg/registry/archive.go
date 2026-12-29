@@ -49,7 +49,7 @@ func PackDeterministicTarGzWithPrefix(srcDir, dstPath, prefix string) (string, i
 // LoadIgnoreFile reads optional `.mpvhubignore` from srcDir (newline-separated glob patterns;
 // blank lines and `#` comments ignored; trailing slashes stripped for directory matching).
 func LoadIgnoreFile(srcDir string) []string {
-	raw, err := os.ReadFile(filepath.Join(srcDir, ".mpvhubignore"))
+	raw, err := os.ReadFile(filepath.Join(srcDir, ".mpvhubignore")) //nolint:gosec // G304: reads fixed .mpvhubignore inside caller-provided package source dir
 	if err != nil {
 		return nil
 	}
@@ -90,12 +90,7 @@ func MatchesExcludePattern(rel string, patterns []string) bool {
 	return false
 }
 
-// PackDeterministicTarGzWithOptions packs srcDir with optional prefix, exclude globs, and layout allowlist validation.
-func PackDeterministicTarGzWithOptions(srcDir, dstPath string, opts PackOptions) (string, int64, error) {
-	cleanPrefix := strings.Trim(filepath.ToSlash(strings.TrimSpace(opts.Prefix)), "/")
-	if strings.Contains(cleanPrefix, "..") {
-		return "", 0, fmt.Errorf("invalid archive prefix %q", opts.Prefix)
-	}
+func collectPackRelPaths(srcDir, cleanPrefix string, opts PackOptions) ([]string, error) {
 	var rels []string
 	err := filepath.WalkDir(srcDir, func(p string, d fs.DirEntry, werr error) error {
 		if werr != nil {
@@ -132,14 +127,64 @@ func PackDeterministicTarGzWithOptions(srcDir, dstPath string, opts PackOptions)
 		return nil
 	})
 	if err != nil {
-		return "", 0, err
+		return nil, err
 	}
 	sort.Strings(rels)
+	return rels, nil
+}
 
-	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+func writeDeterministicTarEntry(tw *tar.Writer, srcDir, rel, cleanPrefix string) error {
+	full := filepath.Join(srcDir, filepath.FromSlash(rel))
+	raw, err := os.ReadFile(full) //nolint:gosec // G304: file path collected via WalkDir under srcDir
+	if err != nil {
+		return err
+	}
+	st, err := os.Stat(full)
+	if err != nil {
+		return err
+	}
+	mode := int64(0o644)
+	if st.Mode()&0o111 != 0 {
+		mode = 0o755
+	}
+	entryName := rel
+	if cleanPrefix != "" {
+		entryName = cleanPrefix + "/" + rel
+	}
+	hdr := &tar.Header{
+		Name:     entryName,
+		Mode:     mode,
+		Size:     int64(len(raw)),
+		ModTime:  time.Unix(0, 0).UTC(),
+		Typeflag: tar.TypeReg,
+		Uid:      0,
+		Gid:      0,
+		Uname:    "",
+		Gname:    "",
+		Format:   tar.FormatPAX,
+	}
+	if err = tw.WriteHeader(hdr); err != nil {
+		return err
+	}
+	_, err = tw.Write(raw)
+	return err
+}
+
+// PackDeterministicTarGzWithOptions packs srcDir with optional prefix, exclude globs, and layout allowlist validation.
+func PackDeterministicTarGzWithOptions(srcDir, dstPath string, opts PackOptions) (string, int64, error) {
+	cleanPrefix := strings.Trim(filepath.ToSlash(strings.TrimSpace(opts.Prefix)), "/")
+	if strings.Contains(cleanPrefix, "..") {
+		return "", 0, fmt.Errorf("invalid archive prefix %q", opts.Prefix)
+	}
+	rels, err := collectPackRelPaths(srcDir, cleanPrefix, opts)
+	if err != nil {
 		return "", 0, err
 	}
-	outFile, err := os.Create(dstPath)
+
+	if err = os.MkdirAll(filepath.Dir(dstPath), 0o750); err != nil {
+		return "", 0, err
+	}
+	outFile, err := os.Create(dstPath) //nolint:gosec // G304: caller-specified output archive path
 	if err != nil {
 		return "", 0, err
 	}
@@ -151,65 +196,24 @@ func PackDeterministicTarGzWithOptions(srcDir, dstPath string, opts PackOptions)
 		_ = outFile.Close()
 		return "", 0, err
 	}
-	gzw.Header.ModTime = time.Unix(0, 0).UTC()
-	gzw.Header.OS = 255
+	gzw.ModTime = time.Unix(0, 0).UTC()
+	gzw.OS = 255
 	tw := tar.NewWriter(gzw)
 
 	for _, rel := range rels {
-		full := filepath.Join(srcDir, filepath.FromSlash(rel))
-		raw, rerr := os.ReadFile(full)
-		if rerr != nil {
+		if werr := writeDeterministicTarEntry(tw, srcDir, rel, cleanPrefix); werr != nil {
 			_ = tw.Close()
 			_ = gzw.Close()
 			_ = outFile.Close()
-			return "", 0, rerr
-		}
-		st, serr := os.Stat(full)
-		if serr != nil {
-			_ = tw.Close()
-			_ = gzw.Close()
-			_ = outFile.Close()
-			return "", 0, serr
-		}
-		mode := int64(0o644)
-		if st.Mode()&0o111 != 0 {
-			mode = 0o755
-		}
-		entryName := rel
-		if cleanPrefix != "" {
-			entryName = cleanPrefix + "/" + rel
-		}
-		hdr := &tar.Header{
-			Name:     entryName,
-			Mode:     mode,
-			Size:     int64(len(raw)),
-			ModTime:  time.Unix(0, 0).UTC(),
-			Typeflag: tar.TypeReg,
-			Uid:      0,
-			Gid:      0,
-			Uname:    "",
-			Gname:    "",
-			Format:   tar.FormatPAX,
-		}
-		if err := tw.WriteHeader(hdr); err != nil {
-			_ = tw.Close()
-			_ = gzw.Close()
-			_ = outFile.Close()
-			return "", 0, err
-		}
-		if _, err := tw.Write(raw); err != nil {
-			_ = tw.Close()
-			_ = gzw.Close()
-			_ = outFile.Close()
-			return "", 0, err
+			return "", 0, werr
 		}
 	}
-	if err := tw.Close(); err != nil {
+	if err = tw.Close(); err != nil {
 		_ = gzw.Close()
 		_ = outFile.Close()
 		return "", 0, err
 	}
-	if err := gzw.Close(); err != nil {
+	if err = gzw.Close(); err != nil {
 		_ = outFile.Close()
 		return "", 0, err
 	}
@@ -218,7 +222,7 @@ func PackDeterministicTarGzWithOptions(srcDir, dstPath string, opts PackOptions)
 		_ = outFile.Close()
 		return "", 0, err
 	}
-	if err := outFile.Close(); err != nil {
+	if err = outFile.Close(); err != nil {
 		return "", 0, err
 	}
 	return hex.EncodeToString(hasher.Sum(nil)), st.Size(), nil
@@ -226,11 +230,11 @@ func PackDeterministicTarGzWithOptions(srcDir, dstPath string, opts PackOptions)
 
 // HashFileSHA256 returns the lowercase hex SHA-256 digest of a file.
 func HashFileSHA256(p string) (string, error) {
-	f, err := os.Open(p)
+	f, err := os.Open(p) //nolint:gosec // G304: hashes caller-specified archive or installed file path
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		return "", err
@@ -330,16 +334,16 @@ func VerifyAndExtract(archivePath, expectedSHA256, format, destDir string, expli
 }
 
 func extractTarGz(archivePath, destDir string, execSet map[string]bool) ([]ExtractedFile, error) {
-	f, err := os.Open(archivePath)
+	f, err := os.Open(archivePath) //nolint:gosec // G304: opens SHA-256 verified archive path
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	gzr, err := gzip.NewReader(f)
 	if err != nil {
 		return nil, err
 	}
-	defer gzr.Close()
+	defer func() { _ = gzr.Close() }()
 	tr := tar.NewReader(gzr)
 
 	var out []ExtractedFile
@@ -363,13 +367,13 @@ func extractTarGz(archivePath, destDir string, execSet map[string]bool) ([]Extra
 			if hdr.Name == "." || hdr.Name == "./" || hdr.Name == ".\\" {
 				continue
 			}
-			if _, err := sanitizeArchiveRelPath(hdr.Name); err != nil {
-				return nil, err
+			if _, serr := sanitizeArchiveRelPath(hdr.Name); serr != nil {
+				return nil, serr
 			}
 			continue
 		case tar.TypeSymlink, tar.TypeLink, tar.TypeChar, tar.TypeBlock, tar.TypeFifo:
 			return nil, fmt.Errorf("archive entry %q rejected (disallowed link/device type %d)", hdr.Name, hdr.Typeflag)
-		case tar.TypeReg, tar.TypeRegA:
+		case tar.TypeReg:
 		default:
 			continue
 		}
@@ -404,7 +408,7 @@ func extractZip(archivePath, destDir string, execSet map[string]bool) ([]Extract
 	if err != nil {
 		return nil, err
 	}
-	defer zr.Close()
+	defer func() { _ = zr.Close() }()
 	if len(zr.File) > MaxArchiveEntries {
 		return nil, fmt.Errorf("zip archive exceeds max entry limit (%d)", MaxArchiveEntries)
 	}
@@ -459,7 +463,7 @@ func writeSafeExtractedFile(destDir, rel string, r io.Reader, isExec bool) (Extr
 	if err != nil || strings.HasPrefix(relCheck, "..") || filepath.IsAbs(relCheck) {
 		return ExtractedFile{}, fmt.Errorf("zip-slip destination escape blocked: %s", rel)
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	if err = os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
 		return ExtractedFile{}, err
 	}
 	mode := os.FileMode(0o644)
@@ -476,11 +480,11 @@ func writeSafeExtractedFile(destDir, rel string, r io.Reader, isExec bool) (Extr
 		_ = outFile.Close()
 		return ExtractedFile{}, cerr
 	}
-	if err := outFile.Close(); err != nil {
+	if err = outFile.Close(); err != nil {
 		return ExtractedFile{}, err
 	}
 	if isExec && runtime.GOOS != "windows" {
-		_ = os.Chmod(dst, 0o755)
+		_ = os.Chmod(dst, 0o755) //nolint:gosec // G302: executable permission required for explicitly declared package binaries
 	}
 	return ExtractedFile{
 		RelPath:    rel,

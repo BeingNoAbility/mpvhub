@@ -55,9 +55,9 @@ func TestParseStudioFlagsAndNoBrowserDelegationGuard(t *testing.T) {
 	// 2. --help and -h return flag.ErrHelp and print usage before any GUI delegation
 	for _, helpArg := range []string{"--help", "-h"} {
 		buf.Reset()
-		_, err := parseStudioFlags([]string{helpArg}, flag.ContinueOnError, &buf)
-		if !errors.Is(err, flag.ErrHelp) {
-			t.Fatalf("parseStudioFlags(%q): expected flag.ErrHelp, got %v", helpArg, err)
+		_, helpErr := parseStudioFlags([]string{helpArg}, flag.ContinueOnError, &buf)
+		if !errors.Is(helpErr, flag.ErrHelp) {
+			t.Fatalf("parseStudioFlags(%q): expected flag.ErrHelp, got %v", helpArg, helpErr)
 		}
 		if !strings.Contains(buf.String(), "-no-browser") {
 			t.Fatalf("parseStudioFlags(%q) usage missing -no-browser:\n%s", helpArg, buf.String())

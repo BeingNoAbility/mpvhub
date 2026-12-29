@@ -9,13 +9,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvguard"
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvipc"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/bangumi"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/config"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/dandan"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/danmaku"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/osd"
-	"github.com/BeingNoAbility/mpvhub/pkg/mpvguard"
-	"github.com/BeingNoAbility/mpvhub/pkg/mpvipc"
 )
 
 type RenderMode string
@@ -85,10 +85,10 @@ type DebugSnapshot struct {
 }
 
 // DecideRenderMode implements 3-tier non-destructive desktop mpv routing:
-// 1) RenderModeSubAdd: NO primary subtitle (sid == no) AND sub-visibility == true;
-// 2) RenderModeSecondarySub: primary subtitle active, mpv >= 0.39 (secondary-sub-ass-override supported),
-//    sub-visibility && secondary-sub-visibility == true, and user has NOT selected a secondary subtitle;
-// 3) RenderModeOSDPos: mpv 0.37, user occupies secondary-sid, or subtitle visibility hides sub tracks.
+//  1. RenderModeSubAdd: NO primary subtitle (sid == no) AND sub-visibility == true;
+//  2. RenderModeSecondarySub: primary subtitle active, mpv >= 0.39 (secondary-sub-ass-override supported),
+//     sub-visibility && secondary-sub-visibility == true, and user has NOT selected a secondary subtitle;
+//  3. RenderModeOSDPos: mpv 0.37, user occupies secondary-sid, or subtitle visibility hides sub tracks.
 func DecideRenderMode(
 	danmakuEnabled bool,
 	hasActivePrimarySub bool,
@@ -185,9 +185,9 @@ type Engine struct {
 	explicitUvuLocale bool
 	cfg               config.Config
 	ipc               *mpvipc.Client
-	propGuard   *mpvguard.PropertyGuard
-	services    atomic.Pointer[serviceBundle]
-	servicesCfg config.Config
+	propGuard         *mpvguard.PropertyGuard
+	services          atomic.Pointer[serviceBundle]
+	servicesCfg       config.Config
 
 	asyncCh            chan asyncMsg
 	runCtx             context.Context

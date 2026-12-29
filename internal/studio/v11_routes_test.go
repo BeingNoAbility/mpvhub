@@ -47,14 +47,14 @@ mp.observe_property("user-data/mpvhub-locale", "native", function(_, v)
     mp.set_property_native("user-data/demo-seen-locale", tostring(v or ""))
 end)
 `
-	if err := os.WriteFile(filepath.Join(cfgDir, "scripts", "demo_live.lua"), []byte(demoLua), 0o644); err != nil {
-		t.Fatal(err)
+	if werr := os.WriteFile(filepath.Join(cfgDir, "scripts", "demo_live.lua"), []byte(demoLua), 0o644); werr != nil {
+		t.Fatal(werr)
 	}
-	if err := os.WriteFile(filepath.Join(cfgDir, "script-opts", "demo_live.conf"), []byte("speed_mult=2.0\ntags=a,b\n"), 0o600); err != nil {
-		t.Fatal(err)
+	if werr := os.WriteFile(filepath.Join(cfgDir, "script-opts", "demo_live.conf"), []byte("speed_mult=2.0\ntags=a,b\n"), 0o600); werr != nil {
+		t.Fatal(werr)
 	}
-	if err := os.WriteFile(filepath.Join(cfgDir, "input.conf"), []byte("SPACE cycle pause\n"), 0o644); err != nil {
-		t.Fatal(err)
+	if werr := os.WriteFile(filepath.Join(cfgDir, "input.conf"), []byte("SPACE cycle pause\n"), 0o644); werr != nil {
+		t.Fatal(werr)
 	}
 
 	lf := registry.Lockfile{
@@ -87,8 +87,8 @@ end)
 			},
 		},
 	}
-	if err := registry.SaveLockfile(cfgDir, lf); err != nil {
-		t.Fatal(err)
+	if serr := registry.SaveLockfile(cfgDir, lf); serr != nil {
+		t.Fatal(serr)
 	}
 
 	sockPath := filepath.Join(td, "m.sock")
@@ -100,8 +100,8 @@ end)
 		"--input-ipc-server="+sockPath,
 		"--script="+filepath.Join(cfgDir, "scripts", "demo_live.lua"),
 	)
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start mpv: %v", err)
+	if startErr := cmd.Start(); startErr != nil {
+		t.Fatalf("start mpv: %v", startErr)
 	}
 	defer func() {
 		cancel()
@@ -148,7 +148,7 @@ end)
 	baseURL := "http://" + srv.AdminAddr()
 	client, csrf := exchangeTestSession(t, baseURL, tok)
 
-	doPost := func(path string, body any) (*http.Response, []byte) {
+	doPost := func(path string, body any) (int, []byte) {
 		b, _ := json.Marshal(body)
 		req, _ := http.NewRequest(http.MethodPost, baseURL+path, bytes.NewReader(b))
 		req.Header.Set("Content-Type", "application/json")
@@ -157,16 +157,16 @@ end)
 		if rerr != nil {
 			t.Fatalf("POST %s: %v", path, rerr)
 		}
-		defer r.Body.Close()
+		defer func() { _ = r.Body.Close() }()
 		var buf bytes.Buffer
 		_, _ = buf.ReadFrom(r.Body)
-		return r, buf.Bytes()
+		return r.StatusCode, buf.Bytes()
 	}
 
 	// 1) POST /api/admin/locale -> persists & broadcasts user-data/mpvhub-locale live to running mpv!
-	r, raw := doPost("/api/admin/locale", map[string]string{"locale": "zh-CN"})
-	if r.StatusCode != 200 {
-		t.Fatalf("POST /api/admin/locale status=%d body=%s", r.StatusCode, raw)
+	statusCode, raw := doPost("/api/admin/locale", map[string]string{"locale": "zh-CN"})
+	if statusCode != 200 {
+		t.Fatalf("POST /api/admin/locale status=%d body=%s", statusCode, raw)
 	}
 	var locResp struct {
 		OK                 bool   `json:"ok"`
@@ -184,7 +184,7 @@ end)
 	}
 
 	// 2) POST /api/admin/store/script-opts -> live pushes non-secret values & NEVER leaks secret over mpv IPC!
-	r, raw = doPost("/api/admin/store/script-opts", map[string]any{
+	statusCode, raw = doPost("/api/admin/store/script-opts", map[string]any{
 		"packageId":      "mpvhub/demo-live",
 		"scriptOptsName": "demo_live",
 		"updates": map[string]string{
@@ -193,8 +193,8 @@ end)
 			"api_token":  "TOP_SECRET_NEVER_OVER_IPC",
 		},
 	})
-	if r.StatusCode != 200 {
-		t.Fatalf("POST /api/admin/store/script-opts status=%d body=%s", r.StatusCode, raw)
+	if statusCode != 200 {
+		t.Fatalf("POST /api/admin/store/script-opts status=%d body=%s", statusCode, raw)
 	}
 	var soResp registry.ScriptOptsForm
 	_ = json.Unmarshal(raw, &soResp)
@@ -216,34 +216,34 @@ end)
 	}
 
 	// 3) POST /api/admin/store/keybindings -> rejects arbitrary command, saves key override, resets cleanly
-	r, raw = doPost("/api/admin/store/keybindings", map[string]any{
+	statusCode, raw = doPost("/api/admin/store/keybindings", map[string]any{
 		"packageId": "mpvhub/demo-live",
 		"overrides": map[string]any{
 			"run /bin/sh": map[string]any{"key": "Alt+z"},
 		},
 	})
-	if r.StatusCode != 400 {
-		t.Fatalf("expected 400 rejecting unknown command override, got %d: %s", r.StatusCode, raw)
+	if statusCode != 400 {
+		t.Fatalf("expected 400 rejecting unknown command override, got %d: %s", statusCode, raw)
 	}
-	r, raw = doPost("/api/admin/store/keybindings", map[string]any{
+	statusCode, raw = doPost("/api/admin/store/keybindings", map[string]any{
 		"packageId": "mpvhub/demo-live",
 		"overrides": map[string]any{
 			"script-binding demo_live/hold": map[string]any{"key": "Ctrl+RIGHT"},
 		},
 	})
-	if r.StatusCode != 200 {
-		t.Fatalf("keybindings save failed: %d %s", r.StatusCode, raw)
+	if statusCode != 200 {
+		t.Fatalf("keybindings save failed: %d %s", statusCode, raw)
 	}
 	inpRaw, _ := os.ReadFile(filepath.Join(cfgDir, "input.conf"))
 	if !strings.Contains(string(inpRaw), "Ctrl+RIGHT script-binding demo_live/hold") {
 		t.Fatalf("expected Ctrl+RIGHT in input.conf, got:\n%s", inpRaw)
 	}
-	r, raw = doPost("/api/admin/store/keybindings", map[string]any{
+	statusCode, raw = doPost("/api/admin/store/keybindings", map[string]any{
 		"packageId": "mpvhub/demo-live",
 		"resetAll":  true,
 	})
-	if r.StatusCode != 200 {
-		t.Fatalf("keybindings resetAll failed: %d %s", r.StatusCode, raw)
+	if statusCode != 200 {
+		t.Fatalf("keybindings resetAll failed: %d %s", statusCode, raw)
 	}
 	inpRaw2, _ := os.ReadFile(filepath.Join(cfgDir, "input.conf"))
 	if !strings.Contains(string(inpRaw2), "Alt+RIGHT script-binding demo_live/hold") {

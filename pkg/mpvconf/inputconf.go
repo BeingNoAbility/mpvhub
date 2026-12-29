@@ -116,18 +116,13 @@ func ParseUserInputKeys(existingRaw []byte) map[string]string {
 	return out
 }
 
-// UpdateInputConf updates ONLY the anchored mpvhub-managed block inside input.conf,
-// grouping bindings cleanly under `# --- Plugin: <id> ---` when PluginID is set, while
-// leaving all user bindings and special comments (including uosc #menu: / #! metadata)
-// outside the anchors 100% untouched byte-for-byte (with BOM and CRLF preservation).
-func UpdateInputConf(existingRaw []byte, bindings []InputBinding) ([]byte, error) {
-	norm, fmtInfo := DetectFormat(existingRaw)
+type cleanInputBinding struct {
+	pluginID string
+	line     string
+}
 
-	type cleanBinding struct {
-		pluginID string
-		line     string
-	}
-	var cleaned []cleanBinding
+func normalizeInputBindings(bindings []InputBinding) ([]cleanInputBinding, error) {
+	var cleaned []cleanInputBinding
 	for _, b := range bindings {
 		if hasControlChar(b.PluginID) || hasControlChar(b.Key) || hasControlChar(b.Command) || hasControlChar(b.Comment) {
 			return nil, fmt.Errorf("input binding for key %q contains disallowed control characters", b.Key)
@@ -148,14 +143,16 @@ func UpdateInputConf(existingRaw []byte, bindings []InputBinding) ([]byte, error
 				line += " # " + c
 			}
 		}
-		cleaned = append(cleaned, cleanBinding{pluginID: strings.TrimSpace(b.PluginID), line: line})
+		cleaned = append(cleaned, cleanInputBinding{pluginID: strings.TrimSpace(b.PluginID), line: line})
 	}
-
 	sort.SliceStable(cleaned, func(i, j int) bool {
 		return cleaned[i].pluginID < cleaned[j].pluginID
 	})
+	return cleaned, nil
+}
 
-	var blockLines []string
+func buildManagedInputBlock(cleaned []cleanInputBinding) []string {
+	blockLines := make([]string, 0, len(cleaned)+2)
 	blockLines = append(blockLines, ManagedAnchorBegin)
 	lastPlugin := ""
 	for _, item := range cleaned {
@@ -166,38 +163,54 @@ func UpdateInputConf(existingRaw []byte, bindings []InputBinding) ([]byte, error
 		blockLines = append(blockLines, item.line)
 	}
 	blockLines = append(blockLines, ManagedAnchorEnd)
-	block := strings.Join(blockLines, "\n")
+	return blockLines
+}
 
+func spliceInputAnchorBlock(norm string, blockLines []string, hasBindings bool) (string, bool) {
 	lines := strings.Split(norm, "\n")
-	var updated string
 	if beginIdx, endIdx, found := findAnchorLineRange(lines); found {
-		if len(cleaned) == 0 {
+		if !hasBindings {
 			before := strings.TrimRight(strings.Join(lines[:beginIdx], "\n"), "\n")
 			after := strings.TrimLeft(strings.Join(lines[endIdx+1:], "\n"), "\n")
 			if before == "" {
-				updated = after
-			} else if after == "" {
-				updated = before + "\n"
-			} else {
-				updated = before + "\n\n" + after
+				return after, true
 			}
-		} else {
-			outLines := make([]string, 0, len(lines)-(endIdx-beginIdx+1)+len(blockLines))
-			outLines = append(outLines, lines[:beginIdx]...)
-			outLines = append(outLines, blockLines...)
-			outLines = append(outLines, lines[endIdx+1:]...)
-			updated = strings.Join(outLines, "\n")
+			if after == "" {
+				return before + "\n", true
+			}
+			return before + "\n\n" + after, true
 		}
-	} else {
-		if len(cleaned) == 0 {
-			return existingRaw, nil
-		}
-		trimmed := strings.TrimRight(norm, "\n")
-		if trimmed == "" {
-			updated = block + "\n"
-		} else {
-			updated = trimmed + "\n\n" + block + "\n"
-		}
+		outLines := make([]string, 0, len(lines)-(endIdx-beginIdx+1)+len(blockLines))
+		outLines = append(outLines, lines[:beginIdx]...)
+		outLines = append(outLines, blockLines...)
+		outLines = append(outLines, lines[endIdx+1:]...)
+		return strings.Join(outLines, "\n"), true
+	}
+	if !hasBindings {
+		return "", false
+	}
+	block := strings.Join(blockLines, "\n")
+	trimmed := strings.TrimRight(norm, "\n")
+	if trimmed == "" {
+		return block + "\n", true
+	}
+	return trimmed + "\n\n" + block + "\n", true
+}
+
+// UpdateInputConf updates ONLY the anchored mpvhub-managed block inside input.conf,
+// grouping bindings cleanly under `# --- Plugin: <id> ---` when PluginID is set, while
+// leaving all user bindings and special comments (including uosc #menu: / #! metadata)
+// outside the anchors 100% untouched byte-for-byte (with BOM and CRLF preservation).
+func UpdateInputConf(existingRaw []byte, bindings []InputBinding) ([]byte, error) {
+	norm, fmtInfo := DetectFormat(existingRaw)
+	cleaned, err := normalizeInputBindings(bindings)
+	if err != nil {
+		return nil, err
+	}
+	blockLines := buildManagedInputBlock(cleaned)
+	updated, changed := spliceInputAnchorBlock(norm, blockLines, len(cleaned) > 0)
+	if !changed {
+		return existingRaw, nil
 	}
 	if updated != "" && !strings.HasSuffix(updated, "\n") {
 		updated += "\n"

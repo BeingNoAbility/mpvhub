@@ -24,9 +24,19 @@ function Svg({ size = 15, children }: IconProps & { children: JSX.Element | JSX.
 }
 
 export const BrandMark = ({ size = 26 }: IconProps) => (
-  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" aria-hidden="true" style={{ flexShrink: 0 }}>
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 28 28"
+    fill="none"
+    aria-hidden="true"
+    style={{ flexShrink: 0 }}
+  >
     <rect x="2" y="2" width="24" height="24" rx="8" fill="var(--accent)" />
-    <path d="M11.5 9.6c0-.8.88-1.28 1.55-.85l6.8 4.4c.62.4.62 1.3 0 1.7l-6.8 4.4c-.67.43-1.55-.05-1.55-.85V9.6Z" fill="var(--accent-text)" />
+    <path
+      d="M11.5 9.6c0-.8.88-1.28 1.55-.85l6.8 4.4c.62.4.62 1.3 0 1.7l-6.8 4.4c-.67.43-1.55-.05-1.55-.85V9.6Z"
+      fill="var(--accent-text)"
+    />
   </svg>
 );
 
@@ -39,7 +49,10 @@ export const IconHome = (p: IconProps) => (
 
 export const IconDoctor = (p: IconProps) => (
   <Svg {...p}>
-    <path d="M12 21s-7-4.4-7-10.2C5 7.4 7.7 5 10.7 5c1.5 0 2.8.8 3.3 2 .5-1.2 1.8-2 3.3-2C20.3 5 23 7.4 23 10.8 23 16.6 16 21 12 21Z" transform="scale(0.86) translate(1.8 1.4)" />
+    <path
+      d="M12 21s-7-4.4-7-10.2C5 7.4 7.7 5 10.7 5c1.5 0 2.8.8 3.3 2 .5-1.2 1.8-2 3.3-2C20.3 5 23 7.4 23 10.8 23 16.6 16 21 12 21Z"
+      transform="scale(0.86) translate(1.8 1.4)"
+    />
     <path d="M9.5 12.2h5M12 9.7v5" />
   </Svg>
 );
@@ -180,24 +193,65 @@ export const IconFont = (p: IconProps) => (
 export function CategoryIcon({ category, size = 16 }: { category: string; size?: number }) {
   switch (category) {
     case 'ui':
-      return <span class="cat-icon cat-ui"><IconLayout size={size} /></span>;
+      return (
+        <span class="cat-icon cat-ui">
+          <IconLayout size={size} />
+        </span>
+      );
     case 'extension':
-      return <span class="cat-icon cat-extension"><IconPuzzle size={size} /></span>;
+      return (
+        <span class="cat-icon cat-extension">
+          <IconPuzzle size={size} />
+        </span>
+      );
     case 'script':
-      return <span class="cat-icon cat-script"><IconWand size={size} /></span>;
+      return (
+        <span class="cat-icon cat-script">
+          <IconWand size={size} />
+        </span>
+      );
     case 'shader':
-      return <span class="cat-icon cat-shader"><IconPrism size={size} /></span>;
+      return (
+        <span class="cat-icon cat-shader">
+          <IconPrism size={size} />
+        </span>
+      );
     default:
-      return <span class="cat-icon cat-font"><IconFont size={size} /></span>;
+      return (
+        <span class="cat-icon cat-font">
+          <IconFont size={size} />
+        </span>
+      );
   }
 }
 
 export const IllustCinemaHome = () => (
   <svg width="112" height="84" viewBox="0 0 112 84" fill="none" aria-hidden="true" style={{ flexShrink: 0 }}>
-    <rect x="8" y="10" width="96" height="58" rx="12" fill="var(--accent-bg)" stroke="var(--accent-border)" stroke-width="1.5" />
-    <rect x="16" y="18" width="80" height="42" rx="7" fill="var(--panel)" stroke="var(--border-strong)" stroke-width="1.2" />
+    <rect
+      x="8"
+      y="10"
+      width="96"
+      height="58"
+      rx="12"
+      fill="var(--accent-bg)"
+      stroke="var(--accent-border)"
+      stroke-width="1.5"
+    />
+    <rect
+      x="16"
+      y="18"
+      width="80"
+      height="42"
+      rx="7"
+      fill="var(--panel)"
+      stroke="var(--border-strong)"
+      stroke-width="1.2"
+    />
     <circle cx="56" cy="39" r="12" fill="var(--accent)" opacity="0.16" />
-    <path d="M52.5 33.8c0-.7.76-1.12 1.35-.75l7.2 4.6c.55.35.55 1.15 0 1.5l-7.2 4.6c-.59.37-1.35-.05-1.35-.75v-9.2Z" fill="var(--accent)" />
+    <path
+      d="M52.5 33.8c0-.7.76-1.12 1.35-.75l7.2 4.6c.55.35.55 1.15 0 1.5l-7.2 4.6c-.59.37-1.35-.05-1.35-.75v-9.2Z"
+      fill="var(--accent)"
+    />
     <rect x="28" y="72" width="56" height="4" rx="2" fill="var(--border-strong)" />
     <circle cx="92" cy="14" r="3" fill="var(--accent)" opacity="0.65" />
     <circle cx="20" cy="70" r="2.2" fill="var(--warn)" opacity="0.7" />
@@ -205,15 +259,61 @@ export const IllustCinemaHome = () => (
 );
 
 export const IllustPhoneRemote = () => (
-  <svg width="150" height="220" viewBox="0 0 150 220" fill="none" aria-hidden="true" style={{ flexShrink: 0 }}>
-    <rect x="18" y="8" width="114" height="204" rx="22" fill="var(--panel)" stroke="var(--border-strong)" stroke-width="2" />
+  <svg
+    width="150"
+    height="220"
+    viewBox="0 0 150 220"
+    fill="none"
+    aria-hidden="true"
+    style={{ flexShrink: 0 }}
+  >
+    <rect
+      x="18"
+      y="8"
+      width="114"
+      height="204"
+      rx="22"
+      fill="var(--panel)"
+      stroke="var(--border-strong)"
+      stroke-width="2"
+    />
     <rect x="58" y="17" width="34" height="5" rx="2.5" fill="var(--border-strong)" />
-    <rect x="30" y="34" width="90" height="50" rx="10" fill="var(--accent-bg)" stroke="var(--accent-border)" stroke-width="1.2" />
-    <path d="M70 51.5c0-.65.72-1.05 1.28-.7l6.9 4.35c.52.33.52 1.08 0 1.4l-6.9 4.35c-.56.35-1.28-.05-1.28-.7v-8.7Z" fill="var(--accent)" />
-    <rect x="30" y="96" width="90" height="22" rx="7" fill="var(--panel-inset)" stroke="var(--border)" stroke-width="1" />
+    <rect
+      x="30"
+      y="34"
+      width="90"
+      height="50"
+      rx="10"
+      fill="var(--accent-bg)"
+      stroke="var(--accent-border)"
+      stroke-width="1.2"
+    />
+    <path
+      d="M70 51.5c0-.65.72-1.05 1.28-.7l6.9 4.35c.52.33.52 1.08 0 1.4l-6.9 4.35c-.56.35-1.28-.05-1.28-.7v-8.7Z"
+      fill="var(--accent)"
+    />
+    <rect
+      x="30"
+      y="96"
+      width="90"
+      height="22"
+      rx="7"
+      fill="var(--panel-inset)"
+      stroke="var(--border)"
+      stroke-width="1"
+    />
     <rect x="38" y="104" width="44" height="6" rx="3" fill="var(--border-strong)" />
     <circle cx="108" cy="107" r="4" fill="var(--ok)" opacity="0.8" />
-    <rect x="30" y="126" width="90" height="22" rx="7" fill="var(--panel-inset)" stroke="var(--border)" stroke-width="1" />
+    <rect
+      x="30"
+      y="126"
+      width="90"
+      height="22"
+      rx="7"
+      fill="var(--panel-inset)"
+      stroke="var(--border)"
+      stroke-width="1"
+    />
     <rect x="38" y="134" width="56" height="6" rx="3" fill="var(--border-strong)" />
     <rect x="30" y="162" width="90" height="4" rx="2" fill="var(--border)" />
     <rect x="30" y="162" width="52" height="4" rx="2" fill="var(--accent)" />

@@ -44,11 +44,141 @@ type evaluatedScriptOptFile struct {
 	preserved  int
 }
 
+func resolveScriptOptsName(pkgPtr *PackageManifest, lockedPtr *LockedPackage) string {
+	if pkgPtr != nil && strings.TrimSpace(pkgPtr.ScriptOptsName) != "" {
+		return strings.TrimSpace(pkgPtr.ScriptOptsName)
+	}
+	if lockedPtr != nil && strings.TrimSpace(lockedPtr.ScriptOptsName) != "" {
+		return strings.TrimSpace(lockedPtr.ScriptOptsName)
+	}
+	return ""
+}
+
+func loadTemplateScriptOptsDefaults(mpvConfigDir, pid, optName string, lockedPtr *LockedPackage) map[string]string {
+	tmplDefaults := make(map[string]string)
+	tmplDir := safeTemplateSubdir(pid)
+	if lockedPtr != nil && lockedPtr.TemplateDir != "" {
+		tmplDir = lockedPtr.TemplateDir
+	}
+	tmplPath := filepath.Join(mpvConfigDir, filepath.FromSlash(tmplDir), "script-opts", optName+".conf")
+	tmplRaw, err := os.ReadFile(tmplPath) //nolint:gosec // G304: reads packaged default template under validated safeTemplateSubdir and optName
+	if err != nil || len(tmplRaw) == 0 {
+		return tmplDefaults
+	}
+	parsed, _ := mpvconf.ParseScriptOpts(tmplRaw)
+	for tk, tv := range parsed {
+		tmplDefaults[tk] = strings.TrimSpace(tv)
+	}
+	return tmplDefaults
+}
+
+func evaluateSingleScriptOptDefault(pid, optName, relPath, k, desired string, diskKV, tmplDefaults, schemaDefaults map[string]string, secretKeys, schemaExists map[string]bool) (ScriptOptsDefaultChange, bool, error) {
+	if !reValidOptKey.MatchString(k) || hasControlChar(k) || hasControlChar(desired) {
+		return ScriptOptsDefaultChange{}, false, fmt.Errorf("recipe scriptOptsDefaults: invalid key/value %s.%s", pid, k)
+	}
+	if secretKeys[k] || IsSensitiveScriptOptKeyName(k) {
+		return ScriptOptsDefaultChange{}, false, fmt.Errorf("security block: recipe scriptOptsDefaults refuses secret key %s.%s", pid, k)
+	}
+	if len(schemaExists) > 0 && !schemaExists[k] {
+		return ScriptOptsDefaultChange{}, false, fmt.Errorf("recipe scriptOptsDefaults: unknown option %q for %s", k, pid)
+	}
+
+	diskVal, existsOnDisk := diskKV[k]
+	diskTrim := strings.TrimSpace(diskVal)
+	pkgDefault, hasTmplDef := tmplDefaults[k]
+	if !hasTmplDef {
+		pkgDefault = schemaDefaults[k]
+	}
+
+	change := ScriptOptsDefaultChange{
+		PackageID:      pid,
+		ScriptOptsName: optName,
+		File:           relPath,
+		Key:            k,
+		Value:          desired,
+		ExistingValue:  diskTrim,
+	}
+	if existsOnDisk && diskTrim == desired {
+		change.Status = "already-set"
+		return change, false, nil
+	}
+	if !existsOnDisk || diskTrim == "" || diskTrim == pkgDefault {
+		change.Status = "apply"
+		return change, true, nil
+	}
+	change.Status = "preserved-user"
+	return change, false, nil
+}
+
+func evaluatePackageScriptOptsDefaults(mpvConfigDir, pid string, kv map[string]string, pkgPtr *PackageManifest, lockedPtr *LockedPackage) (evaluatedScriptOptFile, error) {
+	optName := resolveScriptOptsName(pkgPtr, lockedPtr)
+	if optName == "" || !reSafeScriptOptName.MatchString(optName) || strings.Contains(optName, "..") {
+		return evaluatedScriptOptFile{}, fmt.Errorf("recipe scriptOptsDefaults: package %s has missing or invalid scriptOptsName %q", pid, optName)
+	}
+
+	secretKeys := SecretOptionKeys(pkgPtr, lockedPtr)
+	schemaDefaults := make(map[string]string)
+	schemaExists := make(map[string]bool)
+	for _, f := range EffectiveOptionsSchema(pkgPtr, lockedPtr) {
+		schemaExists[f.Key] = true
+		schemaDefaults[f.Key] = strings.TrimSpace(f.Default)
+	}
+
+	tmplDefaults := loadTemplateScriptOptsDefaults(mpvConfigDir, pid, optName, lockedPtr)
+	relPath := "script-opts/" + optName + ".conf"
+	absPath := filepath.Join(mpvConfigDir, filepath.FromSlash(relPath))
+	curRaw, _, _ := mpvconf.ReadFileWithRevision(absPath)
+	diskKV := make(map[string]string)
+	if len(curRaw) > 0 {
+		diskKV, _ = mpvconf.ParseScriptOpts(curRaw)
+	}
+
+	optKeys := make([]string, 0, len(kv))
+	for k := range kv {
+		optKeys = append(optKeys, k)
+	}
+	sort.Strings(optKeys)
+
+	applyMap := make(map[string]string)
+	changes := make([]ScriptOptsDefaultChange, 0, len(optKeys))
+	preserved := 0
+	for _, k := range optKeys {
+		desired := strings.TrimSpace(kv[k])
+		ch, shouldApply, err := evaluateSingleScriptOptDefault(pid, optName, relPath, k, desired, diskKV, tmplDefaults, schemaDefaults, secretKeys, schemaExists)
+		if err != nil {
+			return evaluatedScriptOptFile{}, err
+		}
+		if shouldApply {
+			applyMap[k] = desired
+		} else if ch.Status == "preserved-user" {
+			preserved++
+		}
+		changes = append(changes, ch)
+	}
+
+	nextRaw := curRaw
+	if len(applyMap) > 0 {
+		nextRaw = mpvconf.UpdateScriptOpts(curRaw, applyMap)
+	}
+	return evaluatedScriptOptFile{
+		pkgID:      pid,
+		optName:    optName,
+		relPath:    relPath,
+		absPath:    absPath,
+		hasSecrets: len(secretKeys) > 0,
+		curRaw:     curRaw,
+		nextRaw:    nextRaw,
+		applyMap:   applyMap,
+		changes:    changes,
+		preserved:  preserved,
+	}, nil
+}
+
 func evaluateScriptOptsDefaults(mpvConfigDir string, lf Lockfile, byID map[string]PackageManifest, defaults map[string]map[string]string) ([]evaluatedScriptOptFile, error) {
 	if len(defaults) == 0 || strings.TrimSpace(mpvConfigDir) == "" {
 		return nil, nil
 	}
-	var pkgIDs []string
+	pkgIDs := make([]string, 0, len(defaults))
 	for pid := range defaults {
 		pkgIDs = append(pkgIDs, pid)
 	}
@@ -70,131 +200,11 @@ func evaluateScriptOptsDefaults(mpvConfigDir string, lf Lockfile, byID map[strin
 			lpCopy := lp
 			lockedPtr = &lpCopy
 		}
-		optName := ""
-		if pkgPtr != nil && strings.TrimSpace(pkgPtr.ScriptOptsName) != "" {
-			optName = strings.TrimSpace(pkgPtr.ScriptOptsName)
-		} else if lockedPtr != nil && strings.TrimSpace(lockedPtr.ScriptOptsName) != "" {
-			optName = strings.TrimSpace(lockedPtr.ScriptOptsName)
+		ev, err := evaluatePackageScriptOptsDefaults(mpvConfigDir, pid, kv, pkgPtr, lockedPtr)
+		if err != nil {
+			return nil, err
 		}
-		if optName == "" || !reSafeScriptOptName.MatchString(optName) || strings.Contains(optName, "..") {
-			return nil, fmt.Errorf("recipe scriptOptsDefaults: package %s has missing or invalid scriptOptsName %q", pid, optName)
-		}
-
-		secretKeys := SecretOptionKeys(pkgPtr, lockedPtr)
-		schemaDefaults := make(map[string]string)
-		schemaExists := make(map[string]bool)
-		for _, f := range EffectiveOptionsSchema(pkgPtr, lockedPtr) {
-			schemaExists[f.Key] = true
-			schemaDefaults[f.Key] = strings.TrimSpace(f.Default)
-		}
-
-		// Load archived packaged default template (if already installed) to distinguish untouched defaults vs user edits.
-		tmplDefaults := make(map[string]string)
-		tmplDir := safeTemplateSubdir(pid)
-		if lockedPtr != nil && lockedPtr.TemplateDir != "" {
-			tmplDir = lockedPtr.TemplateDir
-		}
-		tmplPath := filepath.Join(mpvConfigDir, filepath.FromSlash(tmplDir), "script-opts", optName+".conf")
-		if tmplRaw, err := os.ReadFile(tmplPath); err == nil && len(tmplRaw) > 0 {
-			parsed, _ := mpvconf.ParseScriptOpts(tmplRaw)
-			for tk, tv := range parsed {
-				tmplDefaults[tk] = strings.TrimSpace(tv)
-			}
-		}
-
-		relPath := "script-opts/" + optName + ".conf"
-		absPath := filepath.Join(mpvConfigDir, filepath.FromSlash(relPath))
-		curRaw, _, _ := mpvconf.ReadFileWithRevision(absPath)
-		diskKV := make(map[string]string)
-		if len(curRaw) > 0 {
-			diskKV, _ = mpvconf.ParseScriptOpts(curRaw)
-		}
-
-		var optKeys []string
-		for k := range kv {
-			optKeys = append(optKeys, k)
-		}
-		sort.Strings(optKeys)
-
-		applyMap := make(map[string]string)
-		var changes []ScriptOptsDefaultChange
-		preserved := 0
-
-		for _, k := range optKeys {
-			desired := strings.TrimSpace(kv[k])
-			if !reValidOptKey.MatchString(k) || hasControlChar(k) || hasControlChar(desired) {
-				return nil, fmt.Errorf("recipe scriptOptsDefaults: invalid key/value %s.%s", pid, k)
-			}
-			if secretKeys[k] || IsSensitiveScriptOptKeyName(k) {
-				return nil, fmt.Errorf("security block: recipe scriptOptsDefaults refuses secret key %s.%s", pid, k)
-			}
-			if len(schemaExists) > 0 && !schemaExists[k] {
-				return nil, fmt.Errorf("recipe scriptOptsDefaults: unknown option %q for %s", k, pid)
-			}
-
-			diskVal, existsOnDisk := diskKV[k]
-			diskTrim := strings.TrimSpace(diskVal)
-
-			pkgDefault, hasTmplDef := tmplDefaults[k]
-			if !hasTmplDef {
-				pkgDefault = schemaDefaults[k]
-			}
-
-			if existsOnDisk && diskTrim == desired {
-				changes = append(changes, ScriptOptsDefaultChange{
-					PackageID:      pid,
-					ScriptOptsName: optName,
-					File:           relPath,
-					Key:            k,
-					Value:          desired,
-					Status:         "already-set",
-					ExistingValue:  diskTrim,
-				})
-				continue
-			}
-
-			unmodified := !existsOnDisk || diskTrim == "" || diskTrim == pkgDefault
-			if unmodified {
-				applyMap[k] = desired
-				changes = append(changes, ScriptOptsDefaultChange{
-					PackageID:      pid,
-					ScriptOptsName: optName,
-					File:           relPath,
-					Key:            k,
-					Value:          desired,
-					Status:         "apply",
-					ExistingValue:  diskTrim,
-				})
-			} else {
-				preserved++
-				changes = append(changes, ScriptOptsDefaultChange{
-					PackageID:      pid,
-					ScriptOptsName: optName,
-					File:           relPath,
-					Key:            k,
-					Value:          desired,
-					Status:         "preserved-user",
-					ExistingValue:  diskTrim,
-				})
-			}
-		}
-
-		nextRaw := curRaw
-		if len(applyMap) > 0 {
-			nextRaw = mpvconf.UpdateScriptOpts(curRaw, applyMap)
-		}
-		results = append(results, evaluatedScriptOptFile{
-			pkgID:      pid,
-			optName:    optName,
-			relPath:    relPath,
-			absPath:    absPath,
-			hasSecrets: len(secretKeys) > 0,
-			curRaw:     curRaw,
-			nextRaw:    nextRaw,
-			applyMap:   applyMap,
-			changes:    changes,
-			preserved:  preserved,
-		})
+		results = append(results, ev)
 	}
 	return results, nil
 }

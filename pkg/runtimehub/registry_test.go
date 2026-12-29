@@ -274,9 +274,9 @@ func TestValidateRPCTransportAndUnixSecurityGuards(t *testing.T) {
 	}{
 		{"tcp", "0.0.0.0:43210", validSec},
 		{"tcp", "192.168.1.5:43210", validSec},
-		{"tcp", "localhost:43210", validSec}, // must be IP literal, not hostname
-		{"tcp", "127.0.0.1:43210", ""},       // missing secret
-		{"tcp", "127.0.0.1:43210", "short"},  // < 64 hex chars
+		{"tcp", "localhost:43210", validSec},                // must be IP literal, not hostname
+		{"tcp", "127.0.0.1:43210", ""},                      // missing secret
+		{"tcp", "127.0.0.1:43210", "short"},                 // < 64 hex chars
 		{"tcp", "127.0.0.1:43210", strings.Repeat("z", 64)}, // non-hex
 		{"unix", filepath.Join(rtDir, "..", "escape.sock"), ""},
 		{"unix", strings.Repeat("/a", 55) + ".sock", ""},
@@ -293,7 +293,7 @@ func TestValidateRPCTransportAndUnixSecurityGuards(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer ln.Close()
+		defer func() { _ = ln.Close() }()
 		_ = os.Chmod(okSock, 0o600)
 		if err := runtimehub.ValidateRPCTransport(rtDir, "unix", okSock, ""); err != nil {
 			t.Fatalf("valid 0600 unix socket inside 0700 rtDir rejected: %v", err)
@@ -308,7 +308,7 @@ func TestValidateRPCTransportAndUnixSecurityGuards(t *testing.T) {
 		// Sibling directory sharing string prefix (rtDir + "-evil") MUST NOT be treated as inside rtDir!
 		siblingDir := rtDir + "-evil"
 		_ = os.MkdirAll(siblingDir, 0o700)
-		defer os.RemoveAll(siblingDir)
+		defer func() { _ = os.RemoveAll(siblingDir) }()
 		siblingSock := filepath.Join(siblingDir, "s.sock")
 		if err := os.WriteFile(siblingSock, []byte("keep"), 0o600); err != nil {
 			t.Fatal(err)
@@ -378,7 +378,7 @@ func TestNewRPCClientDoesNotFollowRedirects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusFound || redirected {
 		t.Fatalf("NewRPCClient MUST NOT follow redirects (got status=%d redirected=%v)", resp.StatusCode, redirected)
 	}
@@ -429,11 +429,11 @@ func TestListWindowsNeverDeletesAliveExtensionOnContextCancelOrTransientHealthFa
 	// 1. Canceled context must NOT delete registration file
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := runtimehub.ListWindows(canceledCtx, rtDir); err == nil {
+	if _, lerr := runtimehub.ListWindows(canceledCtx, rtDir); lerr == nil {
 		t.Fatal("expected context.Canceled error")
 	}
-	if _, err := os.Stat(regPath); err != nil {
-		t.Fatalf("ListWindows deleted alive extension registration on canceled context: %v", err)
+	if _, serr := os.Stat(regPath); serr != nil {
+		t.Fatalf("ListWindows deleted alive extension registration on canceled context: %v", serr)
 	}
 
 	// 2. Transient 503 health failure on an ALIVE process must NOT delete registration file!
@@ -441,8 +441,8 @@ func TestListWindowsNeverDeletesAliveExtensionOnContextCancelOrTransientHealthFa
 	if err != nil || len(live1) != 0 {
 		t.Fatalf("expected 0 live during 503, got %+v err=%v", live1, err)
 	}
-	if _, err := os.Stat(regPath); err != nil {
-		t.Fatalf("ListWindows deleted alive extension registration on transient health failure: %v", err)
+	if _, serr := os.Stat(regPath); serr != nil {
+		t.Fatalf("ListWindows deleted alive extension registration on transient health failure: %v", serr)
 	}
 
 	// 3. Subsequent ListWindows recovers cleanly without re-registering!
@@ -483,8 +483,8 @@ func TestWindowsShorthandPipeNormalizationInRegisterAndProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	var persisted runtimehub.InstanceRecord
-	if err := json.Unmarshal(raw, &persisted); err != nil {
-		t.Fatal(err)
+	if uerr := json.Unmarshal(raw, &persisted); uerr != nil {
+		t.Fatal(uerr)
 	}
 	if persisted.MpvSocket != fullPipe {
 		t.Fatalf("Register did not normalize shorthand MpvSocket: got %q want %q", persisted.MpvSocket, fullPipe)
@@ -595,9 +595,9 @@ func TestRuntimeIndexConcurrentRefreshAndStaleScanNeverOverwritesFresher(t *test
 	// Release slow scan #1 and verify it does NOT overwrite Fresh-V2 with Stale-V1!
 	close(releaseSlow)
 	select {
-	case err := <-slowDone:
-		if err != nil {
-			t.Fatalf("slow scan returned error: %v", err)
+	case serr := <-slowDone:
+		if serr != nil {
+			t.Fatalf("slow scan returned error: %v", serr)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("slow scan did not finish")
@@ -722,8 +722,8 @@ func TestInstanceScanIgnoresMismatchedSpoofedFilenames(t *testing.T) {
 		RPCSecret:  sec,
 		StartedAt:  started,
 	})
-	if err := os.WriteFile(filepath.Join(rtDir, "instances", "forged-dead.json"), forgedDead, 0o600); err != nil {
-		t.Fatal(err)
+	if werr := os.WriteFile(filepath.Join(rtDir, "instances", "forged-dead.json"), forgedDead, 0o600); werr != nil {
+		t.Fatal(werr)
 	}
 
 	// 2. Spoofed file whose stem does not match instanceId even with a live server must be ignored!
@@ -743,8 +743,8 @@ func TestInstanceScanIgnoresMismatchedSpoofedFilenames(t *testing.T) {
 		RPCSecret:  sec,
 		StartedAt:  started + 1,
 	})
-	if err := os.WriteFile(filepath.Join(rtDir, "instances", "wrong-name.json"), forgedLive, 0o600); err != nil {
-		t.Fatal(err)
+	if werr := os.WriteFile(filepath.Join(rtDir, "instances", "wrong-name.json"), forgedLive, 0o600); werr != nil {
+		t.Fatal(werr)
 	}
 
 	// ListRawRecords ignores both forged files.
@@ -764,8 +764,8 @@ func TestInstanceScanIgnoresMismatchedSpoofedFilenames(t *testing.T) {
 	if len(wins) != 1 || len(wins[0].Extensions) != 1 || wins[0].Extensions[0].Decl.PluginID != "dev/legit" {
 		t.Fatalf("expected only dev/legit from ListWindows, got %+v", wins)
 	}
-	if _, err := os.Stat(realPath); err != nil {
-		t.Fatalf("forged-dead.json caused deletion of real-ext.json: %v", err)
+	if _, serr := os.Stat(realPath); serr != nil {
+		t.Fatalf("forged-dead.json caused deletion of real-ext.json: %v", serr)
 	}
 
 	// RuntimeIndex.ListWindows also ignores both forged files AND preserves real-ext.json.
@@ -778,7 +778,7 @@ func TestInstanceScanIgnoresMismatchedSpoofedFilenames(t *testing.T) {
 	if len(idxWins) != 1 || len(idxWins[0].Extensions) != 1 || idxWins[0].Extensions[0].Decl.PluginID != "dev/legit" {
 		t.Fatalf("expected only dev/legit from RuntimeIndex, got %+v", idxWins)
 	}
-	if _, err := os.Stat(realPath); err != nil {
-		t.Fatalf("RuntimeIndex deleted real-ext.json due to forged file: %v", err)
+	if _, serr := os.Stat(realPath); serr != nil {
+		t.Fatalf("RuntimeIndex deleted real-ext.json due to forged file: %v", serr)
 	}
 }

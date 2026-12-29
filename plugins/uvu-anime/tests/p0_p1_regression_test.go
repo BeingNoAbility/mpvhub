@@ -237,16 +237,16 @@ func TestReloadConfigFromFileUpdatesDandanClientAfterLiveTuneAndRaceFree(t *test
 
 	// Simulate 2nd-order masking trap: Live Tune changes e.cfg.DanmakuChConvert to 2 BEFORE Save+Reload!
 	c2 := 2
-	if _, err := eng.ApplyLiveDanmakuTune(ctx, app.DanmakuTunePatch{DanmakuChConvert: &c2}); err != nil {
-		t.Fatal(err)
+	if _, tuneErr := eng.ApplyLiveDanmakuTune(ctx, app.DanmakuTunePatch{DanmakuChConvert: &c2}); tuneErr != nil {
+		t.Fatal(tuneErr)
 	}
 	cfg.DanmakuChConvert = 2
 	rawCfg, _ := json.Marshal(cfg)
-	if err := os.WriteFile(cfgPath, rawCfg, 0o600); err != nil {
-		t.Fatal(err)
+	if writeErr := os.WriteFile(cfgPath, rawCfg, 0o600); writeErr != nil {
+		t.Fatal(writeErr)
 	}
-	if _, err := eng.ReloadConfigFromFile(ctx, cfgPath); err != nil {
-		t.Fatal(err)
+	if _, reloadErr := eng.ReloadConfigFromFile(ctx, cfgPath); reloadErr != nil {
+		t.Fatal(reloadErr)
 	}
 	// Trigger a Dandanplay Comments fetch via SelectMatch:
 	// upstream MUST always receive chConvert=0 (3x cfdanban edge cache sharing), while ReloadConfigFromFile
@@ -299,12 +299,12 @@ func TestGatewayAPIKeyZeroLeakToCustomThirdPartyURL(t *testing.T) {
 		gotUA = append(gotUA, r.Header.Get("User-Agent"))
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.URL.Path == "/api/v2/search/anime":
+		switch r.URL.Path {
+		case "/api/v2/search/anime":
 			_, _ = w.Write([]byte(`{"animes":[]}`))
-		case r.URL.Path == "/v0/subjects/100":
+		case "/v0/subjects/100":
 			_, _ = w.Write([]byte(`{"id":100,"type":2,"name":"A","name_cn":"A"}`))
-		case r.URL.Path == "/v0/episodes":
+		case "/v0/episodes":
 			_, _ = w.Write([]byte(`{"data":[],"total":0}`))
 		default:
 			_, _ = w.Write([]byte(`{}`))
@@ -379,16 +379,16 @@ func TestClearCacheDiskAndMemoryAndTestConnectionValidation(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.URL.Path == "/api/v2/comment/42":
+		switch r.URL.Path {
+		case "/api/v2/comment/42":
 			_, _ = w.Write([]byte(`{"count":1,"comments":[{"cid":1,"p":"1.0,1,16777215","m":"cached"}]}`))
-		case r.URL.Path == "/p1/subjects/777/reviews":
+		case "/p1/subjects/777/reviews":
 			revHits.Add(1)
 			_, _ = w.Write([]byte(`{"data":[{"id":1,"entry":{"id":5001,"uid":1,"title":"R1","summary":"S1","replies":0,"updatedAt":1}}],"total":1}`))
-		case r.URL.Path == "/p1/blogs/5001":
+		case "/p1/blogs/5001":
 			revHits.Add(1)
 			_, _ = w.Write([]byte(`{"id":5001,"uid":1,"title":"R1","content":"Body"}`))
-		case r.URL.Path == "/p1/blogs/5001/comments":
+		case "/p1/blogs/5001/comments":
 			_, _ = w.Write([]byte(`[]`))
 		default:
 			_, _ = w.Write([]byte(`{}`))
@@ -489,8 +489,8 @@ func TestClearCacheDiskAndMemoryAndTestConnectionValidation(t *testing.T) {
 	errStatusRes := eng.ExecuteAdminAction(ctx, app.AdminActionRequest{
 		ActionID: "test_connection",
 		DraftValues: map[string]any{
-			"bangumiSourcePreset":             "GATEWAY",
-			"bangumiGatewayUrl":               srv.URL,
+			"bangumiSourcePreset":              "GATEWAY",
+			"bangumiGatewayUrl":                srv.URL,
 			"danmakuAllowInsecureHttpFallback": true,
 		},
 	})
@@ -506,8 +506,8 @@ func TestClearCacheDiskAndMemoryAndTestConnectionValidation(t *testing.T) {
 	okRes := eng.ExecuteAdminAction(ctx, app.AdminActionRequest{
 		ActionID: "test_connection",
 		DraftValues: map[string]any{
-			"bangumiSourcePreset":             "GATEWAY",
-			"bangumiGatewayUrl":               srv.URL,
+			"bangumiSourcePreset":              "GATEWAY",
+			"bangumiGatewayUrl":                srv.URL,
 			"danmakuAllowInsecureHttpFallback": true,
 		},
 	})
@@ -728,22 +728,22 @@ func TestModeDropURLFallbackOfficialShiftIsolationAndRPCMethods(t *testing.T) {
 	// 6) officialShiftSec must NOT pollute Config.DanmakuOffsetSec + Live Tune clear font + Companion SelectMatch parity + RPC 405
 	td := t.TempDir()
 	videoPath := filepath.Join(td, "Anime", "Frieren", "Frieren S01E01.mkv")
-	if err := os.MkdirAll(filepath.Dir(videoPath), 0o755); err != nil {
-		t.Fatal(err)
+	if mkErr := os.MkdirAll(filepath.Dir(videoPath), 0o755); mkErr != nil {
+		t.Fatal(mkErr)
 	}
-	if err := os.WriteFile(videoPath, []byte("shift-test-video"), 0o644); err != nil {
-		t.Fatal(err)
+	if wErr := os.WriteFile(videoPath, []byte("shift-test-video"), 0o644); wErr != nil {
+		t.Fatal(wErr)
 	}
 	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.URL.Path == "/api/v2/match":
+		switch r.URL.Path {
+		case "/api/v2/match":
 			_, _ = w.Write([]byte(`{"isMatched":true,"matches":[{"episodeId":9001,"animeId":100,"animeTitle":"葬送的芙莉莲","episodeTitle":"第1话","shift":3}]}`))
-		case r.URL.Path == "/api/v2/comment/9001":
+		case "/api/v2/comment/9001":
 			_, _ = w.Write([]byte(`{"count":2,"comments":[{"cid":1,"p":"1.0,1,16777215","m":"normal"},{"cid":2,"p":"2.0,7,16777215","m":"[advanced]"}]}`))
-		case r.URL.Path == "/api/v2/bangumi/100":
+		case "/api/v2/bangumi/100":
 			_, _ = w.Write([]byte(`{"bangumi":{"animeId":100,"animeTitle":"葬送的芙莉莲","bangumiUrl":"https://bgm.tv/subject/400602","episodes":[{"episodeId":9001,"episodeNumber":"1","episodeTitle":"第1话"}]}}`))
-		case r.URL.Path == "/api/v2/search/anime":
+		case "/api/v2/search/anime":
 			_, _ = w.Write([]byte(`{"animes":[{"animeId":100,"animeTitle":"葬送的芙莉莲","type":"tvseries","bangumiId":"400602"}]}`))
 		default:
 			_, _ = w.Write([]byte(`{}`))
@@ -798,8 +798,8 @@ func TestModeDropURLFallbackOfficialShiftIsolationAndRPCMethods(t *testing.T) {
 	// Clearing font name via Live Tune must restore OS default instead of being ignored
 	customFont := "CustomFontTest"
 	emptyFont := ""
-	if _, err := eng.ApplyLiveDanmakuTune(ctx, app.DanmakuTunePatch{DanmakuFontName: &customFont, HUDFontName: &customFont}); err != nil {
-		t.Fatal(err)
+	if _, tuneErr := eng.ApplyLiveDanmakuTune(ctx, app.DanmakuTunePatch{DanmakuFontName: &customFont, HUDFontName: &customFont}); tuneErr != nil {
+		t.Fatal(tuneErr)
 	}
 	snapAfterClear, err := eng.ApplyLiveDanmakuTune(ctx, app.DanmakuTunePatch{DanmakuFontName: &emptyFont, HUDFontName: &emptyFont})
 	if err != nil {
@@ -813,15 +813,15 @@ func TestModeDropURLFallbackOfficialShiftIsolationAndRPCMethods(t *testing.T) {
 	}
 
 	// Companion SelectMatch("danmaku") with explicit EpisodeID>0 must write FolderDanmakuBinding
-	if _, err := eng.SelectMatch(ctx, app.MatchSelectRequest{
+	if _, selErr := eng.SelectMatch(ctx, app.MatchSelectRequest{
 		Target:       "danmaku",
 		AnimeID:      100,
 		AnimeTitle:   "葬送的芙莉莲",
 		EpisodeID:    9001,
 		EpisodeNum:   "#1",
 		EpisodeTitle: "第1话",
-	}); err != nil {
-		t.Fatalf("Companion SelectMatch danmaku failed: %v", err)
+	}); selErr != nil {
+		t.Fatalf("Companion SelectMatch danmaku failed: %v", selErr)
 	}
 	folderCacheFile := filepath.Join(cfgShift.CacheDir, "folder_danmaku.json")
 	if _, statErr := os.Stat(folderCacheFile); statErr != nil {

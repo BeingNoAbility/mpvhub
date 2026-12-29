@@ -5,6 +5,7 @@ package singleinst
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -46,12 +47,12 @@ func TryAcquire(runtimeDir string) (*Lock, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	r1, _, callErr := procCreateMutexW.Call(0, 0, uintptr(unsafe.Pointer(namePtr)))
+	r1, _, callErr := procCreateMutexW.Call(0, 0, uintptr(unsafe.Pointer(namePtr))) //nolint:gosec // G103: Win32 CreateMutexW requires UTF-16 mutex name pointer
 	if r1 == 0 {
 		return nil, false, callErr
 	}
 	h := syscall.Handle(r1)
-	if callErr == errorAlreadyExists {
+	if errors.Is(callErr, errorAlreadyExists) {
 		_ = syscall.CloseHandle(h)
 		return nil, false, nil
 	}

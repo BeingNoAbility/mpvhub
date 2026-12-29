@@ -215,7 +215,8 @@ func (g *AdminGuard) HandleExchange(w http.ResponseWriter, r *http.Request) {
 	g.sessions[sid] = adminSession{csrfToken: csrf, expiresAt: exp}
 	g.mu.Unlock()
 
-	http.SetCookie(w, &http.Cookie{
+	// Loopback Admin runs over plain HTTP; explicitly omit Secure while enforcing HttpOnly + SameSite=Strict.
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: loopback HTTP admin session intentionally omits Secure while enforcing HttpOnly and SameSite=Strict
 		Name:     AdminCookieName,
 		Value:    sid,
 		Path:     "/",

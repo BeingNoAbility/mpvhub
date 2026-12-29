@@ -14,7 +14,7 @@ import (
 func gsettingsGet(schema, key string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "gsettings", "get", schema, key).Output()
+	out, err := exec.CommandContext(ctx, "gsettings", "get", schema, key).Output() //nolint:gosec // G204: invokes fixed gsettings binary with internal GNOME proxy schema/key names
 	if err != nil {
 		return ""
 	}

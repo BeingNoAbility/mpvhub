@@ -218,6 +218,66 @@ func wrapRunes(s string, maxUnits int) []string {
 	return out
 }
 
+type assInlineStyle struct {
+	bold   bool
+	italic bool
+	under  bool
+	strike bool
+	color  string
+}
+
+func (st assInlineStyle) prefix() string {
+	var p strings.Builder
+	if st.bold {
+		p.WriteString(`\b1`)
+	}
+	if st.italic {
+		p.WriteString(`\i1`)
+	}
+	if st.under {
+		p.WriteString(`\u1`)
+	}
+	if st.strike {
+		p.WriteString(`\s1`)
+	}
+	if st.color != "" {
+		p.WriteString(`\1c&H` + st.color + `&`)
+	}
+	if p.Len() == 0 {
+		return ""
+	}
+	return "{" + p.String() + "}"
+}
+
+func (st *assInlineStyle) applyTagBody(tagBody string) {
+	if strings.Contains(tagBody, `\b1`) {
+		st.bold = true
+	} else if strings.Contains(tagBody, `\b0`) {
+		st.bold = false
+	}
+	if strings.Contains(tagBody, `\i1`) {
+		st.italic = true
+	} else if strings.Contains(tagBody, `\i0`) {
+		st.italic = false
+	}
+	if strings.Contains(tagBody, `\u1`) {
+		st.under = true
+	} else if strings.Contains(tagBody, `\u0`) {
+		st.under = false
+	}
+	if strings.Contains(tagBody, `\s1`) {
+		st.strike = true
+	} else if strings.Contains(tagBody, `\s0`) {
+		st.strike = false
+	}
+	if idx := strings.LastIndex(tagBody, `\1c&H`); idx >= 0 {
+		rest := tagBody[idx+5:]
+		if end := strings.IndexByte(rest, '&'); end > 0 {
+			st.color = rest[:end]
+		}
+	}
+}
+
 // wrapASSText wraps ASS-formatted rich text (containing {\b1}, {\1c&H...&}, etc.)
 // without splitting inside {...} override blocks, carrying active inline styles across line breaks.
 func wrapASSText(s string, maxUnits int) []string {
@@ -226,86 +286,31 @@ func wrapASSText(s string, maxUnits int) []string {
 	}
 	var out []string
 	var cur strings.Builder
+	var style assInlineStyle
 	units := 0
-	var activeBold, activeItalic, activeUnder, activeStrike bool
-	var activeColor string
 
-	buildPrefix := func() string {
-		var p strings.Builder
-		if activeBold {
-			p.WriteString(`\b1`)
-		}
-		if activeItalic {
-			p.WriteString(`\i1`)
-		}
-		if activeUnder {
-			p.WriteString(`\u1`)
-		}
-		if activeStrike {
-			p.WriteString(`\s1`)
-		}
-		if activeColor != "" {
-			p.WriteString(`\1c&H` + activeColor + `&`)
-		}
-		if p.Len() == 0 {
-			return ""
-		}
-		return "{" + p.String() + "}"
-	}
-
-	updateStyleState := func(tagBody string) {
-		if strings.Contains(tagBody, `\b1`) {
-			activeBold = true
-		} else if strings.Contains(tagBody, `\b0`) {
-			activeBold = false
-		}
-		if strings.Contains(tagBody, `\i1`) {
-			activeItalic = true
-		} else if strings.Contains(tagBody, `\i0`) {
-			activeItalic = false
-		}
-		if strings.Contains(tagBody, `\u1`) {
-			activeUnder = true
-		} else if strings.Contains(tagBody, `\u0`) {
-			activeUnder = false
-		}
-		if strings.Contains(tagBody, `\s1`) {
-			activeStrike = true
-		} else if strings.Contains(tagBody, `\s0`) {
-			activeStrike = false
-		}
-		if idx := strings.LastIndex(tagBody, `\1c&H`); idx >= 0 {
-			rest := tagBody[idx+5:]
-			if end := strings.IndexByte(rest, '&'); end > 0 {
-				activeColor = rest[:end]
-			}
-		}
-	}
-
-	flush := func() {
+	flushLine := func() {
 		if cur.Len() > 0 {
 			out = append(out, cur.String())
 			cur.Reset()
 			units = 0
 		}
+		cur.WriteString(style.prefix())
 	}
 
 	for i := 0; i < len(s); {
 		if s[i] == '{' {
 			// Escaped brace \{ is handled when i points to '\'; bare '{' starts an ASS override block.
-			closeIdx := strings.IndexByte(s[i+1:], '}')
-			if closeIdx >= 0 {
-				block := s[i : i+2+closeIdx]
-				cur.WriteString(block)
-				updateStyleState(s[i+1 : i+1+closeIdx])
+			if closeIdx := strings.IndexByte(s[i+1:], '}'); closeIdx >= 0 {
+				cur.WriteString(s[i : i+2+closeIdx])
+				style.applyTagBody(s[i+1 : i+1+closeIdx])
 				i += 2 + closeIdx
 				continue
 			}
 		}
 		if s[i] == '\\' && i+1 < len(s) && (s[i+1] == '{' || s[i+1] == '}') {
 			if units+1 > maxUnits && units > 0 {
-				flush()
-				cur.WriteString(buildPrefix())
+				flushLine()
 			}
 			cur.WriteString(s[i : i+2])
 			units++
@@ -318,8 +323,7 @@ func wrapASSText(s string, maxUnits int) []string {
 			continue
 		}
 		if r == '\n' {
-			flush()
-			cur.WriteString(buildPrefix())
+			flushLine()
 			continue
 		}
 		w := 1
@@ -327,8 +331,7 @@ func wrapASSText(s string, maxUnits int) []string {
 			w = 2
 		}
 		if units+w > maxUnits && units > 0 {
-			flush()
-			cur.WriteString(buildPrefix())
+			flushLine()
 		}
 		cur.WriteRune(r)
 		units += w

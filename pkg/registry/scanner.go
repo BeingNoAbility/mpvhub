@@ -144,438 +144,6 @@ func shebangInterpreterExt(firstLine string) string {
 	}
 }
 
-func matchLuaLongBracket(src string, pos int) (eqs int, openLen int, ok bool) {
-	n := len(src)
-	if pos >= n || src[pos] != '[' {
-		return 0, 0, false
-	}
-	j := pos + 1
-	for j < n && src[j] == '=' {
-		j++
-	}
-	if j < n && src[j] == '[' {
-		return j - (pos + 1), j - pos + 1, true
-	}
-	return 0, 0, false
-}
-
-func stripLuaComments(src string) string {
-	var out strings.Builder
-	out.Grow(len(src))
-	n := len(src)
-	i := 0
-	for i < n {
-		c := src[i]
-		// Short quoted strings: '...' or "..." with backslash escapes
-		if c == '\'' || c == '"' {
-			quote := c
-			out.WriteByte(c)
-			i++
-			for i < n {
-				ch := src[i]
-				out.WriteByte(ch)
-				i++
-				if ch == '\\' && i < n {
-					out.WriteByte(src[i])
-					i++
-					continue
-				}
-				if ch == quote || ch == '\n' {
-					break
-				}
-			}
-			continue
-		}
-		// Lua long strings: [=[...]=] (NOT comments — preserve verbatim so "--[[" inside never starts a comment!)
-		if c == '[' {
-			if eqs, openLen, ok := matchLuaLongBracket(src, i); ok {
-				closeTok := "]" + strings.Repeat("=", eqs) + "]"
-				end := strings.Index(src[i+openLen:], closeTok)
-				if end >= 0 {
-					endIdx := i + openLen + end + len(closeTok)
-					out.WriteString(src[i:endIdx])
-					i = endIdx
-					continue
-				}
-				out.WriteString(src[i:])
-				return out.String()
-			}
-		}
-		// Lua comments: --[[...]] / --[=[...]=] or single-line --...
-		if c == '-' && i+1 < n && src[i+1] == '-' {
-			if eqs, openLen, ok := matchLuaLongBracket(src, i+2); ok {
-				closeTok := "]" + strings.Repeat("=", eqs) + "]"
-				end := strings.Index(src[i+2+openLen:], closeTok)
-				if end >= 0 {
-					endIdx := i + 2 + openLen + end + len(closeTok)
-					for k := i; k < endIdx; k++ {
-						if src[k] == '\n' {
-							out.WriteByte('\n')
-						}
-					}
-					i = endIdx
-					continue
-				}
-				// Unclosed block comment: fail-closed (do not erase remainder of file).
-				out.WriteByte(c)
-				i++
-				continue
-			}
-			// Single-line comment: strip until newline (preserving '\n')
-			i += 2
-			for i < n && src[i] != '\n' {
-				i++
-			}
-			continue
-		}
-		out.WriteByte(c)
-		i++
-	}
-	return out.String()
-}
-
-func isJSIdentChar(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$'
-}
-
-func canPrecedeJSRegex(prevNonSpace byte, prevIdent string) bool {
-	if prevNonSpace == 0 {
-		return true
-	}
-	switch prevNonSpace {
-	case '(', ',', '=', ':', ';', '!', '&', '|', '?', '{', '}', '[', '+', '-', '*', '~', '%', '^', '<', '>':
-		return true
-	}
-	switch prevIdent {
-	case "return", "case", "typeof", "void", "delete", "in", "of", "throw", "new", "else", "do", "yield", "await":
-		return true
-	}
-	return false
-}
-
-func stripJSComments(src string) string {
-	var out strings.Builder
-	out.Grow(len(src))
-	n := len(src)
-	i := 0
-	var tmplBraceDepth []int
-	var prevNonSpace byte
-	var prevIdent string
-
-	scanTemplateChunk := func() {
-		for i < n {
-			ch := src[i]
-			if ch == '\\' && i+1 < n {
-				out.WriteByte(ch)
-				out.WriteByte(src[i+1])
-				i += 2
-				continue
-			}
-			if ch == '`' {
-				out.WriteByte(ch)
-				i++
-				prevNonSpace = '`'
-				prevIdent = ""
-				return
-			}
-			if ch == '$' && i+1 < n && src[i+1] == '{' {
-				out.WriteString("${")
-				i += 2
-				tmplBraceDepth = append(tmplBraceDepth, 0)
-				prevNonSpace = '{'
-				prevIdent = ""
-				return
-			}
-			out.WriteByte(ch)
-			i++
-		}
-	}
-
-	for i < n {
-		c := src[i]
-		// Quoted strings: '...' or "..."
-		if c == '\'' || c == '"' {
-			quote := c
-			out.WriteByte(c)
-			i++
-			for i < n {
-				ch := src[i]
-				out.WriteByte(ch)
-				i++
-				if ch == '\\' && i < n {
-					out.WriteByte(src[i])
-					i++
-					continue
-				}
-				if ch == quote || ch == '\n' {
-					break
-				}
-			}
-			prevNonSpace = quote
-			prevIdent = ""
-			continue
-		}
-		// Template literals: `...${expr}...`
-		if c == '`' {
-			out.WriteByte(c)
-			i++
-			scanTemplateChunk()
-			continue
-		}
-		// Nested brace tracking inside ${...} of template literals
-		if len(tmplBraceDepth) > 0 {
-			if c == '{' {
-				tmplBraceDepth[len(tmplBraceDepth)-1]++
-				out.WriteByte(c)
-				i++
-				prevNonSpace = '{'
-				prevIdent = ""
-				continue
-			}
-			if c == '}' {
-				out.WriteByte(c)
-				i++
-				top := len(tmplBraceDepth) - 1
-				if tmplBraceDepth[top] == 0 {
-					tmplBraceDepth = tmplBraceDepth[:top]
-					scanTemplateChunk()
-				} else {
-					tmplBraceDepth[top]--
-					prevNonSpace = '}'
-					prevIdent = ""
-				}
-				continue
-			}
-		}
-		// Comments or regex literals starting with '/'
-		if c == '/' && i+1 < n {
-			next := src[i+1]
-			if next == '/' {
-				i += 2
-				for i < n && src[i] != '\n' {
-					i++
-				}
-				continue
-			}
-			if next == '*' {
-				end := strings.Index(src[i+2:], "*/")
-				if end >= 0 {
-					endIdx := i + 2 + end + 2
-					for k := i; k < endIdx; k++ {
-						if src[k] == '\n' {
-							out.WriteByte('\n')
-						}
-					}
-					i = endIdx
-					continue
-				}
-				// Unclosed block comment: fail-closed (do not erase remainder of file).
-				out.WriteByte(c)
-				i++
-				continue
-			}
-			if canPrecedeJSRegex(prevNonSpace, prevIdent) {
-				// Scan single-line JS regex literal /.../ so quotes inside regexes don't open strings.
-				j := i + 1
-				inClass := false
-				closed := false
-				for j < n && src[j] != '\n' {
-					ch := src[j]
-					if ch == '\\' && j+1 < n && src[j+1] != '\n' {
-						j += 2
-						continue
-					}
-					if ch == '[' {
-						inClass = true
-					} else if ch == ']' {
-						inClass = false
-					} else if ch == '/' && !inClass {
-						j++
-						closed = true
-						break
-					}
-					j++
-				}
-				if closed {
-					out.WriteString(src[i:j])
-					i = j
-					prevNonSpace = '/'
-					prevIdent = ""
-					continue
-				}
-			}
-		}
-		// Track identifiers for regex-context disambiguation
-		if isJSIdentChar(c) {
-			start := i
-			for i < n && isJSIdentChar(src[i]) {
-				out.WriteByte(src[i])
-				i++
-			}
-			prevIdent = src[start:i]
-			prevNonSpace = src[i-1]
-			continue
-		}
-		out.WriteByte(c)
-		if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
-			prevNonSpace = c
-			prevIdent = ""
-		}
-		i++
-	}
-	return out.String()
-}
-
-func stripPythonComments(src string) string {
-	var out strings.Builder
-	out.Grow(len(src))
-	n := len(src)
-	i := 0
-	for i < n {
-		c := src[i]
-		if c == '\'' || c == '"' {
-			quote := c
-			// Triple-quoted strings: '''...''' or """..."""
-			if i+2 < n && src[i+1] == quote && src[i+2] == quote {
-				out.WriteString(src[i : i+3])
-				i += 3
-				for i < n {
-					ch := src[i]
-					if ch == '\\' && i+1 < n {
-						out.WriteByte(ch)
-						out.WriteByte(src[i+1])
-						i += 2
-						continue
-					}
-					if ch == quote && i+2 < n && src[i+1] == quote && src[i+2] == quote {
-						out.WriteString(src[i : i+3])
-						i += 3
-						break
-					}
-					out.WriteByte(ch)
-					i++
-				}
-				continue
-			}
-			// Single-quoted or double-quoted short string
-			out.WriteByte(c)
-			i++
-			for i < n {
-				ch := src[i]
-				out.WriteByte(ch)
-				i++
-				if ch == '\\' && i < n {
-					out.WriteByte(src[i])
-					i++
-					continue
-				}
-				if ch == quote || ch == '\n' {
-					break
-				}
-			}
-			continue
-		}
-		if c == '#' {
-			for i < n && src[i] != '\n' {
-				i++
-			}
-			continue
-		}
-		out.WriteByte(c)
-		i++
-	}
-	return out.String()
-}
-
-func isShellCommentBoundary(prev byte) bool {
-	return prev == ' ' || prev == '\t' || prev == '\n' || prev == '\r' || prev == ';' || prev == '(' || prev == '|' || prev == '&'
-}
-
-func stripShellComments(src, ext string) string {
-	var out strings.Builder
-	out.Grow(len(src))
-	n := len(src)
-	i := 0
-	for i < n {
-		c := src[i]
-		if c == '\'' {
-			out.WriteByte(c)
-			i++
-			for i < n {
-				ch := src[i]
-				out.WriteByte(ch)
-				i++
-				if ch == '\'' {
-					break
-				}
-			}
-			continue
-		}
-		if c == '"' {
-			esc := byte('\\')
-			if ext == ".ps1" {
-				esc = '`'
-			}
-			out.WriteByte(c)
-			i++
-			for i < n {
-				ch := src[i]
-				out.WriteByte(ch)
-				i++
-				if ch == esc && i < n {
-					out.WriteByte(src[i])
-					i++
-					continue
-				}
-				if ch == '"' {
-					break
-				}
-			}
-			continue
-		}
-		// PowerShell <# ... #> block comments
-		if ext == ".ps1" && c == '<' && i+1 < n && src[i+1] == '#' {
-			end := strings.Index(src[i+2:], "#>")
-			if end >= 0 {
-				endIdx := i + 2 + end + 2
-				for k := i; k < endIdx; k++ {
-					if src[k] == '\n' {
-						out.WriteByte('\n')
-					}
-				}
-				i = endIdx
-				continue
-			}
-		}
-		if c == '#' && (ext == ".ps1" || i == 0 || isShellCommentBoundary(src[i-1])) {
-			for i < n && src[i] != '\n' {
-				i++
-			}
-			continue
-		}
-		out.WriteByte(c)
-		i++
-	}
-	return out.String()
-}
-
-// stripBlockComments removes comments (block and single-line) using a string-literal and
-// escape-aware lexer while preserving exact newline counts so line numbers remain 100% accurate.
-func stripBlockComments(src, ext string) string {
-	switch ext {
-	case ".lua":
-		return stripLuaComments(src)
-	case ".js", ".mjs":
-		return stripJSComments(src)
-	case ".py":
-		return stripPythonComments(src)
-	case ".sh", ".ps1":
-		return stripShellComments(src, ext)
-	default:
-		return src
-	}
-}
-
 func computeLineStarts(s string) []int {
 	starts := []int{0}
 	for i := 0; i < len(s); i++ {
@@ -636,6 +204,137 @@ func ScanDirectory(dir string) (RiskReport, error) {
 	return ScanDirectoryWithExcludes(dir, nil)
 }
 
+type lineRuleKey struct {
+	line int
+	rule string
+}
+
+func classifyAndRecordScriptHeader(rel string, raw []byte, rep *RiskReport, capSet map[string]bool) string {
+	ext := strings.ToLower(filepath.Ext(rel))
+	if isShellScriptExt(ext) {
+		rep.HasSubprocess = true
+		capSet["subprocess"] = true
+		rep.Findings = append(rep.Findings, RiskFinding{
+			File:       rel,
+			Rule:       "shell-script",
+			Capability: "subprocess",
+			Snippet:    "bundled shell/batch script (" + ext + ")",
+		})
+		return ext
+	}
+	if ext == "" && bytes.HasPrefix(raw, []byte("#!")) {
+		firstLine := string(raw)
+		if nl := strings.IndexByte(firstLine, '\n'); nl >= 0 {
+			firstLine = firstLine[:nl]
+		}
+		firstLine = strings.TrimRight(firstLine, "\r")
+		rep.HasSubprocess = true
+		capSet["subprocess"] = true
+		rep.Findings = append(rep.Findings, RiskFinding{
+			File:       rel,
+			Line:       1,
+			Rule:       "shebang-script",
+			Capability: "subprocess",
+			Snippet:    truncateSnippet(firstLine),
+		})
+		return shebangInterpreterExt(firstLine)
+	}
+	return ext
+}
+
+func isScannableScriptExt(ext string) bool {
+	return ext == ".lua" || ext == ".js" || ext == ".mjs" || ext == ".py" || isShellScriptExt(ext)
+}
+
+func scanScriptCapabilities(rel, cleaned, scanExt string, lineStarts []int, rep *RiskReport, capSet map[string]bool) {
+	seenFinding := make(map[lineRuleKey]bool)
+	for _, pat := range scriptCapabilityPatterns {
+		if pat.exts != nil && !pat.exts[scanExt] {
+			continue
+		}
+		for _, loc := range pat.re.FindAllStringIndex(cleaned, -1) {
+			lineNum := lineNumberAt(lineStarts, loc[0])
+			key := lineRuleKey{line: lineNum, rule: pat.rule}
+			if seenFinding[key] {
+				continue
+			}
+			seenFinding[key] = true
+			capSet[pat.capability] = true
+			if pat.capability == "subprocess" {
+				rep.HasSubprocess = true
+			}
+			if pat.capability == "native-binary" {
+				rep.HasNativeBinary = true
+			}
+			rep.Findings = append(rep.Findings, RiskFinding{
+				File:       rel,
+				Line:       lineNum,
+				Rule:       pat.rule,
+				Capability: pat.capability,
+				Snippet:    snippetForMatch(cleaned, lineStarts, lineNum, loc[0], loc[1]),
+			})
+		}
+	}
+}
+
+func scanScriptWarnings(rel, cleaned string, lineStarts []int, rep *RiskReport) {
+	seenWarn := make(map[lineRuleKey]bool)
+	for _, wp := range scriptWarningPatterns {
+		for _, loc := range wp.re.FindAllStringIndex(cleaned, -1) {
+			lineNum := lineNumberAt(lineStarts, loc[0])
+			key := lineRuleKey{line: lineNum, rule: wp.rule}
+			if seenWarn[key] {
+				continue
+			}
+			seenWarn[key] = true
+			rep.Warnings = append(rep.Warnings, RiskFinding{
+				File:       rel,
+				Line:       lineNum,
+				Rule:       wp.rule,
+				Capability: "warning",
+				Snippet:    snippetForMatch(cleaned, lineStarts, lineNum, loc[0], loc[1]) + " (prefer named @<ns>_<slug> vf/af add/remove filters)",
+			})
+		}
+	}
+}
+
+func scanSingleFile(p, rel string, rep *RiskReport, capSet map[string]bool) error {
+	raw, err := os.ReadFile(p) //nolint:gosec // G304: file path walked directly under scan root directory
+	if err != nil {
+		return err
+	}
+	if isCompiledBinaryMagic(raw) || isNativeLibExt(rel) {
+		rep.HasNativeBinary = true
+		capSet["native-binary"] = true
+		rule := "compiled-binary"
+		snip := "bundled native executable"
+		if isNativeLibExt(rel) {
+			rule = "native-lib"
+			snip = "bundled native shared library"
+		}
+		rep.Findings = append(rep.Findings, RiskFinding{
+			File:       rel,
+			Rule:       rule,
+			Capability: "native-binary",
+			Snippet:    snip,
+		})
+		return nil
+	}
+
+	scanExt := classifyAndRecordScriptHeader(rel, raw, rep, capSet)
+	if !isScannableScriptExt(scanExt) {
+		return nil
+	}
+
+	cleaned := stripBlockComments(strings.ReplaceAll(string(raw), "\r\n", "\n"), scanExt)
+	lineStarts := computeLineStarts(cleaned)
+	scanScriptCapabilities(rel, cleaned, scanExt, lineStarts, rep, capSet)
+	if scanExt == ".lua" || scanExt == ".js" || scanExt == ".mjs" {
+		scanScriptWarnings(rel, cleaned, lineStarts, rep)
+	}
+	return nil
+}
+
 // ScanDirectoryWithExcludes performs deterministic static capability analysis while skipping excluded globs
 // so `mpvhub-regtool pack --exclude` and `lint --exclude` match the exact archived file set.
 func ScanDirectoryWithExcludes(dir string, excludes []string) (RiskReport, error) {
@@ -645,11 +344,8 @@ func ScanDirectoryWithExcludes(dir string, excludes []string) (RiskReport, error
 	capSet := make(map[string]bool)
 
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, werr error) error {
-		if werr != nil {
+		if werr != nil || p == dir {
 			return werr
-		}
-		if p == dir {
-			return nil
 		}
 		rel, rerr := filepath.Rel(dir, p)
 		if rerr != nil {
@@ -665,117 +361,7 @@ func ScanDirectoryWithExcludes(dir string, excludes []string) (RiskReport, error
 		if d.IsDir() {
 			return nil
 		}
-
-		raw, rerr := os.ReadFile(p)
-		if rerr != nil {
-			return rerr
-		}
-		if isCompiledBinaryMagic(raw) || isNativeLibExt(rel) {
-			rep.HasNativeBinary = true
-			capSet["native-binary"] = true
-			rule := "compiled-binary"
-			snip := "bundled native executable"
-			if isNativeLibExt(rel) {
-				rule = "native-lib"
-				snip = "bundled native shared library"
-			}
-			rep.Findings = append(rep.Findings, RiskFinding{
-				File:       rel,
-				Rule:       rule,
-				Capability: "native-binary",
-				Snippet:    snip,
-			})
-			return nil
-		}
-
-		ext := strings.ToLower(filepath.Ext(rel))
-		scanExt := ext
-		if isShellScriptExt(ext) {
-			rep.HasSubprocess = true
-			capSet["subprocess"] = true
-			rep.Findings = append(rep.Findings, RiskFinding{
-				File:       rel,
-				Rule:       "shell-script",
-				Capability: "subprocess",
-				Snippet:    "bundled shell/batch script (" + ext + ")",
-			})
-		} else if ext == "" && bytes.HasPrefix(raw, []byte("#!")) {
-			firstLine := string(raw)
-			if nl := strings.IndexByte(firstLine, '\n'); nl >= 0 {
-				firstLine = firstLine[:nl]
-			}
-			firstLine = strings.TrimRight(firstLine, "\r")
-			scanExt = shebangInterpreterExt(firstLine)
-			rep.HasSubprocess = true
-			capSet["subprocess"] = true
-			rep.Findings = append(rep.Findings, RiskFinding{
-				File:       rel,
-				Line:       1,
-				Rule:       "shebang-script",
-				Capability: "subprocess",
-				Snippet:    truncateSnippet(firstLine),
-			})
-		}
-		if scanExt != ".lua" && scanExt != ".js" && scanExt != ".mjs" && scanExt != ".py" && !isShellScriptExt(scanExt) {
-			return nil
-		}
-
-		cleaned := stripBlockComments(strings.ReplaceAll(string(raw), "\r\n", "\n"), scanExt)
-		lineStarts := computeLineStarts(cleaned)
-
-		type lineRuleKey struct {
-			line int
-			rule string
-		}
-		seenFinding := make(map[lineRuleKey]bool)
-		for _, pat := range scriptCapabilityPatterns {
-			if pat.exts != nil && !pat.exts[scanExt] {
-				continue
-			}
-			for _, loc := range pat.re.FindAllStringIndex(cleaned, -1) {
-				lineNum := lineNumberAt(lineStarts, loc[0])
-				key := lineRuleKey{line: lineNum, rule: pat.rule}
-				if seenFinding[key] {
-					continue
-				}
-				seenFinding[key] = true
-				capSet[pat.capability] = true
-				if pat.capability == "subprocess" {
-					rep.HasSubprocess = true
-				}
-				if pat.capability == "native-binary" {
-					rep.HasNativeBinary = true
-				}
-				rep.Findings = append(rep.Findings, RiskFinding{
-					File:       rel,
-					Line:       lineNum,
-					Rule:       pat.rule,
-					Capability: pat.capability,
-					Snippet:    snippetForMatch(cleaned, lineStarts, lineNum, loc[0], loc[1]),
-				})
-			}
-		}
-		if scanExt == ".lua" || scanExt == ".js" || scanExt == ".mjs" {
-			seenWarn := make(map[lineRuleKey]bool)
-			for _, wp := range scriptWarningPatterns {
-				for _, loc := range wp.re.FindAllStringIndex(cleaned, -1) {
-					lineNum := lineNumberAt(lineStarts, loc[0])
-					key := lineRuleKey{line: lineNum, rule: wp.rule}
-					if seenWarn[key] {
-						continue
-					}
-					seenWarn[key] = true
-					rep.Warnings = append(rep.Warnings, RiskFinding{
-						File:       rel,
-						Line:       lineNum,
-						Rule:       wp.rule,
-						Capability: "warning",
-						Snippet:    snippetForMatch(cleaned, lineStarts, lineNum, loc[0], loc[1]) + " (prefer named @<ns>_<slug> vf/af add/remove filters)",
-					})
-				}
-			}
-		}
-		return nil
+		return scanSingleFile(p, rel, &rep, capSet)
 	})
 	if err != nil {
 		return rep, err
@@ -795,7 +381,7 @@ func ScanArchive(archivePath string) (RiskReport, error) {
 	if err != nil {
 		return RiskReport{}, err
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	sha, err := HashFileSHA256(archivePath)
 	if err != nil {

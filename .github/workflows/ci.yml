@@ -6,13 +6,16 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   verify-and-build:
-    name: Purity Gate, Race Tests, WebUI Budget & Vanilla mpv Integration
+    name: Purity Gate, Linters, Coverage, WebUI Budget & Vanilla mpv Integration
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -21,7 +24,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: 'stable'
           cache: false
 
       - name: Set up Node.js
@@ -31,10 +34,10 @@ jobs:
           cache: "npm"
           cache-dependency-path: webui/package-lock.json
 
-      - name: Install mpv, ffmpeg, python3-yaml, and python3-jsonschema
+      - name: Install mpv, ffmpeg, zip, python3-yaml, python3-jsonschema, and luacheck
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mpv ffmpeg python3-yaml python3-jsonschema
+          sudo apt-get install -y --no-install-recommends mpv ffmpeg zip python3-yaml python3-jsonschema luacheck
 
       - name: Verify zero compiled binaries tracked in Git & zero external Go dependencies
         run: |
@@ -57,6 +60,56 @@ jobs:
           assert "require " not in gomod and "require(" not in gomod and "replace " not in gomod, "go.mod must have ZERO external dependencies!"
           print(f"OK: {len(tracked)} tracked files verified clean (0 binaries, 0 external Go deps)")
           PY
+
+      - name: Lint GitHub Actions workflows with actionlint
+        run: |
+          set -euo pipefail
+          go install github.com/rhysd/actionlint/cmd/actionlint@latest
+          "$(go env GOPATH)/bin/actionlint" .github/workflows/*.yml
+
+      - name: Lint Python scripts with Ruff
+        uses: astral-sh/ruff-action@v3
+        with:
+          args: "check"
+
+      - name: Check Python formatting with Ruff
+        uses: astral-sh/ruff-action@v3
+        with:
+          args: "format --check"
+
+      - name: Lint Lua scripts with luacheck
+        run: luacheck lua plugins
+
+      - name: Verify MuJS ES5 compatibility and real mpv runtime load
+        run: |
+          set -euo pipefail
+          npx --yes es-check@9 es5 "plugins/**/*.js"
+          shopt -s globstar nullglob
+          js_files=(plugins/*/scripts/**/*.js)
+          if (( ${#js_files[@]} == 0 )); then
+            echo "ERROR: no MuJS plugin scripts found under plugins/*/scripts/**/*.js" >&2
+            exit 1
+          fi
+          for js_file in "${js_files[@]}"; do
+            [[ -f "$js_file" ]] || continue
+            script_name="$(basename "$js_file" .js)"
+            if [[ "$script_name" == "main" ]]; then
+              script_name="$(basename "$(dirname "$js_file")")"
+            fi
+            js_out="$(mpv --no-config --vo=null --ao=null --idle=no --no-osc --load-scripts=no \
+              --script="$js_file" \
+              --msg-level="all=no,${script_name}=error" \
+              "av://lavfi:color=c=black:s=64x64:d=0.1" 2>&1)"
+            if [[ -n "$js_out" ]]; then
+              echo "ERROR: mpv MuJS runtime error while loading $js_file:" >&2
+              echo "$js_out" >&2
+              exit 1
+            fi
+          done
+          echo "OK: es-check es5 and real mpv MuJS load passed (${#js_files[@]} script(s))"
+
+      - name: Lint GLSL user shaders
+        run: python3 scripts/check_glsl_shaders.py
 
       - name: Validate uvu-anime canonical settings schema & zero orphan fixtures
         run: |
@@ -96,10 +149,11 @@ jobs:
           go build -o /dev/null ./plugins/uvu-anime/cmd/uvu-anime
           go test -count=1 -v -race ./...
 
-      - name: Test & build Preact WebUI & enforce XSS + gzip size budgets (<= 150 KiB total, <= 40 KiB companion)
+      - name: Lint, test & build Preact WebUI & enforce XSS, Companion isolation & gzip budgets (<= 150 KiB total, <= 40 KiB companion)
         run: |
           cd webui
           npm ci
+          npm run lint
           npm run typecheck
           npm run test
           npm run build
@@ -172,6 +226,9 @@ jobs:
           assert len(comp_assets) >= 2 and any(a.endswith(".js") for a in comp_assets), (
               f"Unexpected companion.html asset graph: {comp_assets}"
           )
+          for a in comp_assets:
+              txt = open(os.path.join(dist, a), encoding="utf-8", errors="ignore").read()
+              assert "/api/admin/" not in txt, f"Companion asset {a} must NOT reference /api/admin/"
           total_gz = sum(gz_by_rel.values())
           comp_gz = sum(gz_by_rel[a] for a in comp_assets)
           graph_desc = ", ".join(f"{a}={gz_by_rel[a]/1024:.2f} KiB" for a in comp_assets)
@@ -179,6 +236,71 @@ jobs:
           assert total_gz <= 150 * 1024, f"Total WebUI gzip {total_gz} exceeds 150 KiB"
           assert comp_gz <= 40 * 1024, f"Companion WebUI gzip {comp_gz} exceeds 40 KiB"
           PY
+
+      - name: Install golangci-lint v2
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16
+          install-only: true
+
+      - name: Run golangci-lint v2 (fmt diff, Linux default, embed_webui, and Windows cui_shim+embed_webui)
+        run: |
+          set -euo pipefail
+          golangci-lint fmt --diff
+          golangci-lint run ./...
+          golangci-lint run --build-tags "embed_webui" ./...
+          GOOS=windows golangci-lint run --build-tags "cui_shim embed_webui" ./...
+
+      - name: Enforce zero-ratchet LOC policy
+        run: python3 scripts/check_loc.py
+
+      - name: Run Go vulnerability check (govulncheck)
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+      - name: Enforce Go cross-package statement coverage floors
+        run: python3 scripts/check_go_coverage.py
+
+      - name: Run file-remote Python unit tests
+        run: python3 -m unittest discover -s plugins/file-remote/tests -v
+
+      - name: Verify examples/minimal-ext-py (py_compile, manifest lint, live ext-serve + ext-check)
+        run: |
+          set -euo pipefail
+          python3 -m py_compile examples/minimal-ext-py/ext_demo.py
+          TMP_DIR="$(mktemp -d /tmp/mpvhub-ext-demo-XXXXXX)"
+          SERVE_PID=""
+          cleanup() {
+            if [[ -n "$SERVE_PID" ]]; then
+              kill "$SERVE_PID" 2>/dev/null || true
+              wait "$SERVE_PID" 2>/dev/null || true
+            fi
+            rm -rf "$TMP_DIR"
+          }
+          trap cleanup EXIT
+          mkdir -p "$TMP_DIR/rt" "$TMP_DIR/cfg"
+          chmod 700 "$TMP_DIR/rt"
+          CGO_ENABLED=0 go build -o "$TMP_DIR/mpvhub-regtool" ./cmd/mpvhub-regtool
+          CGO_ENABLED=0 go build -tags embed_webui -o "$TMP_DIR/mpvhub" ./cmd/mpvhub
+          "$TMP_DIR/mpvhub-regtool" lint --draft examples/minimal-ext-py/manifest.yaml
+          "$TMP_DIR/mpvhub" ext-serve \
+            --runtime-dir "$TMP_DIR/rt" \
+            --mpv-pid "$$" \
+            --mpv-config-dir "$TMP_DIR/cfg" \
+            -- python3 examples/minimal-ext-py/ext_demo.py &
+          SERVE_PID=$!
+          ready=0
+          for ((i = 0; i < 40; i++)); do
+            if compgen -G "$TMP_DIR/rt/instances/*.json" >/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 0.25
+          done
+          if [[ "$ready" -ne 1 ]]; then
+            echo "ERROR: examples/minimal-ext-py did not register with mpvhub ext-serve in time" >&2
+            exit 1
+          fi
+          "$TMP_DIR/mpvhub" ext-check --runtime-dir "$TMP_DIR/rt" example/lyrics-demo
 
       - name: Run cross-platform Go vet & test compile checks (windows/amd64, windows/arm64, darwin/arm64, windows cui_shim)
         run: |
@@ -227,13 +349,63 @@ jobs:
             build_bin ./plugins/uvu-anime/cmd/uvu-anime "" "$goos" "$goarch" "uvu-anime-${goos}-${goarch}${ext}"
           done
           cp lua/mpvhub.lua plugins/uvu-anime/uvu_plugin.lua README.md LICENSE THIRD-PARTY-LICENSES.txt dist/binaries/
-          (cd dist/binaries && sha256sum * > SHA256SUMS.txt)
+          (cd dist/binaries && sha256sum -- * > SHA256SUMS.txt)
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: mpvhub-and-plugins-binaries
           path: dist/binaries/
+
+  webui-e2e:
+    name: WebUI Playwright E2E & WCAG 2.1 AA Accessibility
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: |
+            webui/package-lock.json
+            tests/webui-e2e/package-lock.json
+
+      - name: Build Preact WebUI and embedded mpvhub + mpvhub-regtool binaries
+        run: |
+          set -euo pipefail
+          (cd webui && npm ci && npm run build)
+          CGO_ENABLED=0 go build -tags embed_webui -o /tmp/mpvhub-e2e ./cmd/mpvhub
+          CGO_ENABLED=0 go build -o /tmp/mpvhub-regtool ./cmd/mpvhub-regtool
+
+      - name: Install isolated Playwright Chromium runtime
+        working-directory: tests/webui-e2e
+        run: |
+          set -euo pipefail
+          npm ci
+          npx playwright install chromium --with-deps --only-shell
+
+      - name: Run Playwright WebUI E2E & WCAG 2.1 AA suite
+        env:
+          MPVHUB_BIN: /tmp/mpvhub-e2e
+          MPVHUB_REGTOOL_BIN: /tmp/mpvhub-regtool
+        run: npm --prefix tests/webui-e2e run test
+
+      - name: Upload Playwright HTML report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: webui-e2e-playwright-report
+          path: tests/webui-e2e/playwright-report/
+          if-no-files-found: ignore
 
   windows-verify:
     name: Windows Native Tests, WebUI, cui_shim & Smoke Suite
@@ -245,7 +417,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: 'stable'
           cache: false
 
       - name: Set up Node.js
@@ -255,16 +427,31 @@ jobs:
           cache: "npm"
           cache-dependency-path: webui/package-lock.json
 
-      - name: Test & build Preact WebUI on Windows
+      - name: Lint, test & build Preact WebUI on Windows
         shell: pwsh
         working-directory: webui
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
           npm ci
+          npm run lint
           npm run typecheck
           npm run test
           npm run build
+
+      - name: Enforce zero-ratchet LOC policy on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts/check_loc.py
+
+      - name: Run file-remote Python unit tests on Windows (C:\ hidden/system + -I -B subprocess)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m unittest discover -s plugins/file-remote/tests -v
 
       - name: Run native Windows Go vet, full unit tests & cui_shim build
         shell: pwsh
@@ -335,14 +522,22 @@ jobs:
             Add-Content -Path $env:GITHUB_PATH -Value $mpvDir
             Write-Host "Added mpv directory to GITHUB_PATH: $mpvDir"
           } else {
-            Write-Warning "mpv.exe not found after best-effort install"
+            Write-Host "::warning::mpv.exe not found after best-effort Chocolatey/WinGet install; real-mpv smoke checks [3/5..5/5] will skip on push/PR (strict on schedule/workflow_dispatch)"
           }
 
       - name: Run Windows smoke suite (discovery, cui_shim, and real mpv.exe if installed)
         shell: pwsh
+        env:
+          REQUIRE_MPV: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '0' }}
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
-          python scripts/test-windows-smoke.py `
-            --mpvhub-exe "$env:RUNNER_TEMP\mpvhub.exe" `
-            --mpvhub-com "$env:RUNNER_TEMP\mpvhub.com"
+          $smokeArgs = @(
+            "scripts/test-windows-smoke.py",
+            "--mpvhub-exe", "$env:RUNNER_TEMP\mpvhub.exe",
+            "--mpvhub-com", "$env:RUNNER_TEMP\mpvhub.com"
+          )
+          if ($env:REQUIRE_MPV -eq "1") {
+            $smokeArgs += "--require-mpv"
+          }
+          python @smokeArgs

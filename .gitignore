@@ -9,6 +9,9 @@
 # Frontend dependencies & build outputs
 webui/node_modules/
 webui/dist/
+tests/webui-e2e/node_modules/
+tests/webui-e2e/playwright-report/
+tests/webui-e2e/test-results/
 
 # Packaging / test / editor outputs
 dist/

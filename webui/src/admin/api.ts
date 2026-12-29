@@ -43,11 +43,15 @@ export interface AdminUiPrefs {
   onboardingDone?: boolean;
 }
 
-export async function bootstrapAdminSession(): Promise<{ ok: boolean; error?: string; uiPrefs?: AdminUiPrefs }> {
+export async function bootstrapAdminSession(): Promise<{
+  ok: boolean;
+  error?: string;
+  uiPrefs?: AdminUiPrefs;
+}> {
   try {
     const hash = window.location.hash || '';
     const m = hash.match(/token=([0-9a-fA-F]+)/);
-    if (m && m[1]) {
+    if (m?.[1]) {
       const token = m[1];
       // Immediately scrub #token from URL bar and browser history.
       window.history.replaceState(null, '', window.location.pathname + window.location.search);

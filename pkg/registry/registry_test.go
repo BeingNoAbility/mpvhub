@@ -76,17 +76,17 @@ func TestVerifyIndexSignatureRotationRollbackFreezeAndGzipBomb(t *testing.T) {
 		{KeyID: "k1", PublicKeyHex: hex.EncodeToString(pub1), NotAfter: now.Add(-time.Hour).Unix()},
 		{KeyID: "k2", PublicKeyHex: hex.EncodeToString(pub2), NotAfter: now.Add(-time.Hour).Unix()},
 	}
-	if _, err := registry.VerifyIndexBytes(gz, env, keysExpired, 0, now, false); !errors.Is(err, registry.ErrIndexSignature) {
-		t.Fatalf("expected ErrIndexSignature for expired keys, got %v", err)
+	if _, verr := registry.VerifyIndexBytes(gz, env, keysExpired, 0, now, false); !errors.Is(verr, registry.ErrIndexSignature) {
+		t.Fatalf("expected ErrIndexSignature for expired keys, got %v", verr)
 	}
 
 	tampered := gzipBytes(t, append(rawJSON, ' '))
-	if _, err := registry.VerifyIndexBytes(tampered, env, keys, 0, now, false); !errors.Is(err, registry.ErrIndexDigestInvalid) {
-		t.Fatalf("expected ErrIndexDigestInvalid on tampered index, got %v", err)
+	if _, verr := registry.VerifyIndexBytes(tampered, env, keys, 0, now, false); !errors.Is(verr, registry.ErrIndexDigestInvalid) {
+		t.Fatalf("expected ErrIndexDigestInvalid on tampered index, got %v", verr)
 	}
 
-	if _, err := registry.VerifyIndexBytes(gz, env, keys, 11, now, false); !errors.Is(err, registry.ErrIndexRollback) {
-		t.Fatalf("expected ErrIndexRollback, got %v", err)
+	if _, verr := registry.VerifyIndexBytes(gz, env, keys, 11, now, false); !errors.Is(verr, registry.ErrIndexRollback) {
+		t.Fatalf("expected ErrIndexRollback, got %v", verr)
 	}
 
 	resFreeze, err := registry.VerifyIndexBytes(gz, env, keys, 10, now.Add(15*24*time.Hour), false)
@@ -97,8 +97,8 @@ func TestVerifyIndexSignatureRotationRollbackFreezeAndGzipBomb(t *testing.T) {
 	bombRaw := bytes.Repeat([]byte("A"), registry.MaxIndexUncompressedBytes+1024)
 	bombEnv, _ := registry.SignIndex(bombRaw, 12, now, now.Add(time.Hour), []registry.SignerKey{{KeyID: "k1", PrivateKey: priv1}})
 	bombGz := gzipBytes(t, bombRaw)
-	if _, err := registry.VerifyIndexBytes(bombGz, bombEnv, keys, 0, now, false); !errors.Is(err, registry.ErrIndexGzipBomb) {
-		t.Fatalf("expected ErrIndexGzipBomb, got %v", err)
+	if _, verr := registry.VerifyIndexBytes(bombGz, bombEnv, keys, 0, now, false); !errors.Is(verr, registry.ErrIndexGzipBomb) {
+		t.Fatalf("expected ErrIndexGzipBomb, got %v", verr)
 	}
 }
 
@@ -148,7 +148,7 @@ func writeRawTarGz(t *testing.T, dst string, fn func(*tar.Writer)) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	gz := gzip.NewWriter(f)
 	tw := tar.NewWriter(gz)
 	fn(tw)
@@ -239,8 +239,8 @@ func TestSemVerSolverGuardrailsCrossTapAndLocalInstallLifecycle(t *testing.T) {
 	if err != nil || cmp >= 0 {
 		t.Fatalf("expected 1.2.0 < 1.10.0, got cmp=%d err=%v", cmp, err)
 	}
-	if _, err := registry.ParseSemVer("0.0.0+20261222.abc1234"); err != nil {
-		t.Fatalf("untagged snapshot SemVer should be accepted: %v", err)
+	if _, perr := registry.ParseSemVer("0.0.0+20261222.abc1234"); perr != nil {
+		t.Fatalf("untagged snapshot SemVer should be accepted: %v", perr)
 	}
 
 	t.Setenv("MPVHUB_REGISTRY_ALLOW_LOOPBACK", "1")
@@ -257,9 +257,9 @@ func TestSemVerSolverGuardrailsCrossTapAndLocalInstallLifecycle(t *testing.T) {
 			_ = os.WriteFile(full, []byte(content), 0o644)
 		}
 		out := filepath.Join(blobDir, name+".tar.gz")
-		sha, _, err := registry.PackDeterministicTarGz(src, out)
-		if err != nil {
-			t.Fatal(err)
+		sha, _, perr := registry.PackDeterministicTarGz(src, out)
+		if perr != nil {
+			t.Fatal(perr)
 		}
 		return blobSrv.URL + "/" + name + ".tar.gz", sha, out
 	}
@@ -269,11 +269,11 @@ func TestSemVerSolverGuardrailsCrossTapAndLocalInstallLifecycle(t *testing.T) {
 		"LICENSE":               "MIT License\n",
 	})
 	oscAURL, oscASHA, _ := makePkgTar("oscA", map[string]string{
-		"scripts/osc_a.lua":           "local mp = require 'mp'\n",
+		"scripts/osc_a.lua":             "local mp = require 'mp'\n",
 		"script-modules/osc_helper.lua": "return {}\n",
-		"fonts/osc_icon.ttf":          "TTF",
-		"script-opts/osc_a.conf":      "color=#112233\n",
-		"LICENSE":                     "MIT\n",
+		"fonts/osc_icon.ttf":            "TTF",
+		"script-opts/osc_a.conf":        "color=#112233\n",
+		"LICENSE":                       "MIT\n",
 	})
 	oscBURL, oscBSHA, _ := makePkgTar("oscB", map[string]string{
 		"scripts/osc_b.lua": "local mp = require 'mp'\n",
@@ -325,11 +325,11 @@ func TestSemVerSolverGuardrailsCrossTapAndLocalInstallLifecycle(t *testing.T) {
 	if raw, _ := os.ReadFile(optPath); string(raw) != "color=#USER99\n" {
 		t.Fatalf("first install must preserve pre-existing user script-opts/osc_a.conf, got %q", string(raw))
 	}
-	if _, err := os.Stat(filepath.Join(cfgDir, ".mpvhub", "docs", "dev__osc-a", "LICENSE")); err != nil {
-		t.Fatalf("expected LICENSE routed to .mpvhub/docs/: %v", err)
+	if _, serr := os.Stat(filepath.Join(cfgDir, ".mpvhub", "docs", "dev__osc-a", "LICENSE")); serr != nil {
+		t.Fatalf("expected LICENSE routed to .mpvhub/docs/: %v", serr)
 	}
-	if _, err := os.Stat(filepath.Join(cfgDir, ".mpvhub", "templates", "dev__osc-a", "script-opts", "osc_a.conf")); err != nil {
-		t.Fatalf("expected template archived in .mpvhub/templates/: %v", err)
+	if _, serr := os.Stat(filepath.Join(cfgDir, ".mpvhub", "templates", "dev__osc-a", "script-opts", "osc_a.conf")); serr != nil {
+		t.Fatalf("expected template archived in .mpvhub/templates/: %v", serr)
 	}
 
 	// 1b. Upgrading osc-a to v2.1.0 MUST preserve pre-existing user script-opts/osc_a.conf (never overwrite!),
@@ -373,7 +373,7 @@ func TestSemVerSolverGuardrailsCrossTapAndLocalInstallLifecycle(t *testing.T) {
 	// 1c. Strict LoadPackageManifestFile rejects unknown/deprecated fields (e.g. shaderFiles, choices)
 	badYaml := filepath.Join(t.TempDir(), "bad.yaml")
 	_ = os.WriteFile(badYaml, []byte("schemaVersion: 1\nid: dev/bad\nnamespace: dev\nslug: bad\nname: Bad\nsummary: Bad\ncategory: script\nversion: 1.0.0\nshaderFiles:\n  - ~~/shaders/x.glsl\n"), 0o644)
-	if _, err := registry.LoadPackageManifestFile(badYaml); err == nil {
+	if _, lerr := registry.LoadPackageManifestFile(badYaml); lerr == nil {
 		t.Fatal("LoadPackageManifestFile MUST reject unknown/deprecated field shaderFiles via DisallowUnknownFields")
 	}
 
@@ -397,7 +397,7 @@ func TestSemVerSolverGuardrailsCrossTapAndLocalInstallLifecycle(t *testing.T) {
 	idxHijack := idx
 	idxHijack.Packages = append([]registry.PackageManifest(nil), idx.Packages...)
 	idxHijack.Packages[1].Version = "9.9.9"
-	if _, err := registry.PlanInstall(idxHijack, lf, []string{"dev/osc-a"}, nil, runtime.GOOS, runtime.GOARCH, registry.PlanContext{SourceID: "evil-tap"}); err == nil {
+	if _, perr := registry.PlanInstall(idxHijack, lf, []string{"dev/osc-a"}, nil, runtime.GOOS, runtime.GOARCH, registry.PlanContext{SourceID: "evil-tap"}); perr == nil {
 		t.Fatal("expected cross-Tap SourceID hijack to be blocked!")
 	}
 
@@ -405,7 +405,7 @@ func TestSemVerSolverGuardrailsCrossTapAndLocalInstallLifecycle(t *testing.T) {
 	idxDown := idx
 	idxDown.Packages = append([]registry.PackageManifest(nil), idx.Packages...)
 	idxDown.Packages[1].Version = "1.5.0"
-	if _, err := registry.PlanInstall(idxDown, lf, []string{"dev/osc-a"}, nil, runtime.GOOS, runtime.GOARCH, registry.PlanContext{SourceID: "official"}); err == nil {
+	if _, perr := registry.PlanInstall(idxDown, lf, []string{"dev/osc-a"}, nil, runtime.GOOS, runtime.GOARCH, registry.PlanContext{SourceID: "official"}); perr == nil {
 		t.Fatal("expected SemVer downgrade 2.0.0 -> 1.5.0 to be blocked!")
 	}
 
@@ -422,18 +422,18 @@ func TestSemVerSolverGuardrailsCrossTapAndLocalInstallLifecycle(t *testing.T) {
 		t.Fatalf("unexpected lockfile after slot switch: %+v", lf2.Packages)
 	}
 	for _, isolated := range []string{"scripts/osc_a.lua", "script-modules/osc_helper.lua", "fonts/osc_icon.ttf"} {
-		if _, err := os.Stat(filepath.Join(cfgDir, filepath.FromSlash(isolated))); !os.IsNotExist(err) {
+		if _, serr := os.Stat(filepath.Join(cfgDir, filepath.FromSlash(isolated))); !os.IsNotExist(serr) {
 			t.Fatalf("disabled package file %s should have been isolated", isolated)
 		}
 	}
 
 	// 5. PlanToggle MUST guard RequiredBy on slot competitor when enabling a competing package!
 	lfCompDep := registry.Lockfile{Version: 1, Packages: map[string]registry.LockedPackage{
-		"dev/osc-a": {ID: "dev/osc-a", Version: "1.0.0", Status: "disabled", Provides: []string{"slot:osc"}},
-		"dev/osc-b": {ID: "dev/osc-b", Version: "1.0.0", Status: "enabled", Provides: []string{"slot:osc"}, RequiredBy: []string{"dev/downstream"}},
+		"dev/osc-a":      {ID: "dev/osc-a", Version: "1.0.0", Status: "disabled", Provides: []string{"slot:osc"}},
+		"dev/osc-b":      {ID: "dev/osc-b", Version: "1.0.0", Status: "enabled", Provides: []string{"slot:osc"}, RequiredBy: []string{"dev/downstream"}},
 		"dev/downstream": {ID: "dev/downstream", Version: "1.0.0", Status: "enabled"},
 	}}
-	if _, err := registry.PlanToggle(lfCompDep, "dev/osc-a", true); err == nil {
+	if _, terr := registry.PlanToggle(lfCompDep, "dev/osc-a", true); terr == nil {
 		t.Fatal("PlanToggle MUST refuse enabling dev/osc-a when slot competitor dev/osc-b is required by enabled dev/downstream!")
 	}
 
@@ -454,11 +454,11 @@ func TestSemVerSolverGuardrailsCrossTapAndLocalInstallLifecycle(t *testing.T) {
 	if localLF.Packages["local/demo"].SourceID != "local-dev" {
 		t.Fatalf("expected local-dev sourceId, got %+v", localLF.Packages["local/demo"])
 	}
-	if _, err := os.Stat(filepath.Join(localCfg, "scripts", "local_demo.lua")); err != nil {
-		t.Fatalf("local script not installed: %v", err)
+	if _, serr := os.Stat(filepath.Join(localCfg, "scripts", "local_demo.lua")); serr != nil {
+		t.Fatalf("local script not installed: %v", serr)
 	}
-	if _, err := os.Stat(filepath.Join(localCfg, ".mpvhub", "docs", "local__demo", "README.md")); err != nil {
-		t.Fatalf("local README not routed to docs/: %v", err)
+	if _, serr := os.Stat(filepath.Join(localCfg, ".mpvhub", "docs", "local__demo", "README.md")); serr != nil {
+		t.Fatalf("local README not routed to docs/: %v", serr)
 	}
 }
 
@@ -540,26 +540,44 @@ options.read_options(opts, "demo")
 		return registry.RegistryIndex{Packages: []registry.PackageManifest{p}}
 	}
 	badIndices := []registry.RegistryIndex{
-		mkBad(func(p *registry.PackageManifest) { p.MpvConfPatches = map[string]string{"scripts-append": "~~/shaders/x.lua"} }),
+		mkBad(func(p *registry.PackageManifest) {
+			p.MpvConfPatches = map[string]string{"scripts-append": "~~/shaders/x.lua"}
+		}),
 		mkBad(func(p *registry.PackageManifest) { p.MpvConfPatches = map[string]string{"include": "/tmp/evil.conf"} }),
-		mkBad(func(p *registry.PackageManifest) { p.MpvConfPatches = map[string]string{"osc": "no\n[default]\ninclude=/tmp/x"} }),
-		mkBad(func(p *registry.PackageManifest) { p.Shaders = []mpvconf.ShaderEntry{{Path: "~~/shaders/../scripts/evil.lua", Stage: "luma-upscale"}} }),
-		mkBad(func(p *registry.PackageManifest) { p.Shaders = []mpvconf.ShaderEntry{{Path: "~~/shaders/ok.glsl", Stage: "bogus-stage"}} }),
-		mkBad(func(p *registry.PackageManifest) { p.InputBindings = []mpvconf.InputBinding{{Key: "x", Command: "show-text hi\nrun /bin/sh"}} }),
-		mkBad(func(p *registry.PackageManifest) { p.Artifacts = []registry.ArtifactSpec{{OS: "any", Arch: "any", Format: "/../../../../tmp/pwn.lua"}} }),
+		mkBad(func(p *registry.PackageManifest) {
+			p.MpvConfPatches = map[string]string{"osc": "no\n[default]\ninclude=/tmp/x"}
+		}),
+		mkBad(func(p *registry.PackageManifest) {
+			p.Shaders = []mpvconf.ShaderEntry{{Path: "~~/shaders/../scripts/evil.lua", Stage: "luma-upscale"}}
+		}),
+		mkBad(func(p *registry.PackageManifest) {
+			p.Shaders = []mpvconf.ShaderEntry{{Path: "~~/shaders/ok.glsl", Stage: "bogus-stage"}}
+		}),
+		mkBad(func(p *registry.PackageManifest) {
+			p.InputBindings = []mpvconf.InputBinding{{Key: "x", Command: "show-text hi\nrun /bin/sh"}}
+		}),
+		mkBad(func(p *registry.PackageManifest) {
+			p.Artifacts = []registry.ArtifactSpec{{OS: "any", Arch: "any", Format: "/../../../../tmp/pwn.lua"}}
+		}),
 		mkBad(func(p *registry.PackageManifest) { p.MpvConfPatches = map[string]string{"ytdl-raw-options": "exec=id"} }),
-		mkBad(func(p *registry.PackageManifest) { p.MpvConfPatches = map[string]string{"watch-later-directory": "/tmp/wl"} }),
-		mkBad(func(p *registry.PackageManifest) { p.InputBindings = []mpvconf.InputBinding{{Key: "x", Command: "show-text ok ; no-osd run /bin/sh -c id"}} }),
-		mkBad(func(p *registry.PackageManifest) { p.InputBindings = []mpvconf.InputBinding{{Key: "x", Command: "no-osd set ytdl-raw-options exec=id"}} }),
+		mkBad(func(p *registry.PackageManifest) {
+			p.MpvConfPatches = map[string]string{"watch-later-directory": "/tmp/wl"}
+		}),
+		mkBad(func(p *registry.PackageManifest) {
+			p.InputBindings = []mpvconf.InputBinding{{Key: "x", Command: "show-text ok ; no-osd run /bin/sh -c id"}}
+		}),
+		mkBad(func(p *registry.PackageManifest) {
+			p.InputBindings = []mpvconf.InputBinding{{Key: "x", Command: "no-osd set ytdl-raw-options exec=id"}}
+		}),
 		mkBad(func(p *registry.PackageManifest) { p.ID = "evil/bad.dot" }),
 		mkBad(func(p *registry.PackageManifest) { p.Extension = &registry.ExtensionSpec{Protocol: "ext-v99"} }),
 		{Recipes: []registry.RecipeSpec{{ID: "evil-rec", Options: map[string]string{"input-commands": "run /bin/sh"}}}},
 		{Recipes: []registry.RecipeSpec{{ID: "evil-rec2", OSOptions: map[string]map[string]string{"linux": {"log-file": "/tmp/pwn"}}}}},
 	}
 	for i, bi := range badIndices {
-		err := registry.ValidateIndex(bi)
-		if err == nil || !registry.IsSecurityError(err) {
-			t.Fatalf("bad index #%d MUST fail ValidateIndex as SecurityError, got err=%v", i, err)
+		verr := registry.ValidateIndex(bi)
+		if verr == nil || !registry.IsSecurityError(verr) {
+			t.Fatalf("bad index #%d MUST fail ValidateIndex as SecurityError, got err=%v", i, verr)
 		}
 	}
 
@@ -573,7 +591,7 @@ options.read_options(opts, "demo")
 		_, _ = tw.Write(b2)
 	})
 	dupSHA, _ := registry.HashFileSHA256(dupTar)
-	if _, err := registry.VerifyAndExtract(dupTar, dupSHA, "tar.gz", t.TempDir(), nil); err == nil {
+	if _, verr := registry.VerifyAndExtract(dupTar, dupSHA, "tar.gz", t.TempDir(), nil); verr == nil {
 		t.Fatal("case-insensitive duplicate archive entries MUST be blocked")
 	}
 
@@ -602,10 +620,10 @@ options.read_options(opts, "demo")
 		t.Fatal(err)
 	}
 	emptyCfg := t.TempDir()
-	if _, err := registry.ApplyChangePlan(context.Background(), registry.ApplyOptions{MpvConfigDir: emptyCfg}, evilIdx, registry.TapConfig{ID: "t"}, planEvil); err == nil {
+	if _, aerr := registry.ApplyChangePlan(context.Background(), registry.ApplyOptions{MpvConfigDir: emptyCfg}, evilIdx, registry.TapConfig{ID: "t"}, planEvil); aerr == nil {
 		t.Fatal("archive writing root mpv.conf MUST be blocked by top-level package directory allowlist!")
 	}
-	if _, err := os.Stat(filepath.Join(emptyCfg, "mpv.conf")); !os.IsNotExist(err) {
+	if _, serr := os.Stat(filepath.Join(emptyCfg, "mpv.conf")); !os.IsNotExist(serr) {
 		t.Fatal("blocked archive must NOT leave mpv.conf on disk!")
 	}
 
@@ -618,8 +636,8 @@ options.read_options(opts, "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.BumpMaxSerial(stateCfgDir, "official", 42); err != nil {
-		t.Fatal(err)
+	if berr := registry.BumpMaxSerial(stateCfgDir, "official", 42); berr != nil {
+		t.Fatal(berr)
 	}
 	stAfter := registry.LoadRegistryState(stateCfgDir)
 	if stAfter.MaxSerialBySource["official"] != 42 || len(stAfter.Taps) != 1 || stAfter.Taps[0].ID != "my-tap" {
@@ -627,18 +645,18 @@ options.read_options(opts, "demo")
 	}
 
 	// systemDeps: valid missing CLI produces non-blocking warning; invalid name rejected; invalid capability rejected
-	if err := registry.ValidatePackageManifest(registry.PackageManifest{
+	if verr := registry.ValidatePackageManifest(registry.PackageManifest{
 		SchemaVersion: 1, ID: "dev/bad-cap",
 		Name: "Bad", Summary: "Bad", Category: "script", Version: "1.0.0",
 		Capabilities: []string{"native-lib"},
-	}); err == nil {
+	}); verr == nil {
 		t.Fatal("expected invalid capability native-lib to be rejected")
 	}
-	if err := registry.ValidatePackageManifest(registry.PackageManifest{
+	if verr := registry.ValidatePackageManifest(registry.PackageManifest{
 		SchemaVersion: 1, ID: "dev/bad-sysdep",
 		Name: "Bad", Summary: "Bad", Category: "script", Version: "1.0.0",
 		SystemDeps: []string{"../evil"},
-	}); err == nil {
+	}); verr == nil {
 		t.Fatal("expected traversal systemDeps to be rejected")
 	}
 	sysDepIdx := registry.RegistryIndex{
@@ -676,11 +694,11 @@ options.read_options(opts, "demo")
 		t.Fatalf("unexpected LoadIgnoreFile patterns: %v", pats)
 	}
 	ignTar := filepath.Join(t.TempDir(), "ign.tar.gz")
-	if _, _, err := registry.PackDeterministicTarGzWithOptions(ignDir, ignTar, registry.PackOptions{
+	if _, _, perr := registry.PackDeterministicTarGzWithOptions(ignDir, ignTar, registry.PackOptions{
 		Excludes:       append([]string{".mpvhubignore"}, pats...),
 		ValidateLayout: true,
-	}); err != nil {
-		t.Fatalf("pack with .mpvhubignore failed: %v", err)
+	}); perr != nil {
+		t.Fatalf("pack with .mpvhubignore failed: %v", perr)
 	}
 }
 
@@ -720,13 +738,13 @@ func TestShareCodeAndPlanUpgradeAll(t *testing.T) {
 		{"external-files": "/etc/passwd"},
 	}
 	for _, opts := range badShareOpts {
-		if _, err := registry.EncodeShareCode(registry.ShareBundle{V: 1, Options: opts}); err == nil {
+		if _, eerr := registry.EncodeShareCode(registry.ShareBundle{V: 1, Options: opts}); eerr == nil {
 			t.Fatalf("EncodeShareCode MUST reject unsafe option map %+v", opts)
 		}
 	}
-	if _, err := registry.EncodeShareCode(registry.ShareBundle{
+	if _, eerr := registry.EncodeShareCode(registry.ShareBundle{
 		V: 1, Packages: []string{"../evil"},
-	}); err == nil {
+	}); eerr == nil {
 		t.Fatal("EncodeShareCode MUST reject invalid package ID")
 	}
 	// IsDisallowedPatchKey also blocks no-* bypass & network/path/shader keys on manifests/recipes

@@ -290,15 +290,15 @@ func BuildASSFileWithCanvas(entries []dandan.CommentEntry, cfg config.Config, pl
 	b.WriteString("[Script Info]\n")
 	b.WriteString("Title: UvU Danmaku\n")
 	b.WriteString("ScriptType: v4.00+\n")
-	b.WriteString(fmt.Sprintf("PlayResX: %d\n", playResX))
-	b.WriteString(fmt.Sprintf("PlayResY: %d\n", playResY))
+	_, _ = fmt.Fprintf(&b, "PlayResX: %d\n", playResX)
+	_, _ = fmt.Fprintf(&b, "PlayResY: %d\n", playResY)
 	b.WriteString("ScaledBorderAndShadow: yes\n\n")
 	b.WriteString("[V4+ Styles]\n")
 	b.WriteString("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n")
-	b.WriteString(fmt.Sprintf(
+	_, _ = fmt.Fprintf(&b,
 		"Style: UvUDanmaku,%s,%.0f,&H%sFFFFFF,&H%sFFFFFF,&H%s000000,&H00000000,%d,0,0,0,100,100,0,0,1,%.1f,0.8,7,0,0,0,1\n\n",
 		fontName, styleFontSize, alphaHex, alphaHex, alphaHex, boldFlag, outline,
-	))
+	)
 	b.WriteString("[Events]\n")
 	b.WriteString("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
 
@@ -315,17 +315,17 @@ func BuildASSFileWithCanvas(entries []dandan.CommentEntry, cfg config.Config, pl
 		colorTag := fmt.Sprintf(`\1c&H%s&`, dm.ASSColorBGR)
 		switch dm.Entry.Mode {
 		case dandan.ModeTop:
-			b.WriteString(fmt.Sprintf(
+			_, _ = fmt.Fprintf(&b,
 				"Dialogue: 1,%s,%s,UvUDanmaku,,0,0,0,,{\\an8\\pos(%.1f,%.1f)%s}%s\n",
 				formatASSTime(startSec), formatASSTime(endSec),
 				float64(playResX)/2.0, dm.Y, colorTag, dm.EscapedText,
-			))
+			)
 		case dandan.ModeBottom:
-			b.WriteString(fmt.Sprintf(
+			_, _ = fmt.Fprintf(&b,
 				"Dialogue: 1,%s,%s,UvUDanmaku,,0,0,0,,{\\an8\\pos(%.1f,%.1f)%s}%s\n",
 				formatASSTime(startSec), formatASSTime(endSec),
 				float64(playResX)/2.0, dm.Y, colorTag, dm.EscapedText,
-			))
+			)
 		default:
 			startX := float64(playResX)
 			endX := -dm.EstWidth
@@ -333,11 +333,11 @@ func BuildASSFileWithCanvas(entries []dandan.CommentEntry, cfg config.Config, pl
 				progress0 := (-rawStart) / dm.DurationSec
 				startX = float64(playResX) - progress0*(float64(playResX)+dm.EstWidth)
 			}
-			b.WriteString(fmt.Sprintf(
+			_, _ = fmt.Fprintf(&b,
 				"Dialogue: 0,%s,%s,UvUDanmaku,,0,0,0,,{\\an7\\move(%.1f,%.1f,%.1f,%.1f)%s}%s\n",
 				formatASSTime(startSec), formatASSTime(endSec),
 				startX, dm.Y, endX, dm.Y, colorTag, dm.EscapedText,
-			))
+			)
 		}
 	}
 	return b.String()

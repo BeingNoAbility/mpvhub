@@ -3,6 +3,8 @@
 package procguard
 
 import (
+	"fmt"
+	"math"
 	"os/exec"
 	"syscall"
 	"time"
@@ -84,19 +86,24 @@ func Attach(cmd *exec.Cmd) (*Guard, error) {
 	r1, _, setErr := procSetInformationJobObject.Call(
 		jobHandle,
 		uintptr(jobObjectExtendedLimitInformationClass),
-		uintptr(unsafe.Pointer(&info)),
+		uintptr(unsafe.Pointer(&info)), //nolint:gosec // G103: Win32 SetInformationJobObject requires struct pointer
 		unsafe.Sizeof(info),
 	)
 	if r1 == 0 {
 		_ = syscall.CloseHandle(syscall.Handle(jobHandle))
 		return g, setErr
 	}
-	procHandle, oerr := syscall.OpenProcess(processSetQuota|processTerminate, false, uint32(cmd.Process.Pid))
+	pid := cmd.Process.Pid
+	if pid <= 0 || pid > math.MaxInt32 {
+		_ = syscall.CloseHandle(syscall.Handle(jobHandle))
+		return g, fmt.Errorf("invalid child process id: %d", pid)
+	}
+	procHandle, oerr := syscall.OpenProcess(processSetQuota|processTerminate, false, uint32(pid))
 	if oerr != nil {
 		_ = syscall.CloseHandle(syscall.Handle(jobHandle))
 		return g, oerr
 	}
-	defer syscall.CloseHandle(procHandle)
+	defer func() { _ = syscall.CloseHandle(procHandle) }()
 	a1, _, aerr := procAssignProcessToJobObj.Call(jobHandle, uintptr(procHandle))
 	if a1 == 0 {
 		_ = syscall.CloseHandle(syscall.Handle(jobHandle))

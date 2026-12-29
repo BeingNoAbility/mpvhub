@@ -210,7 +210,7 @@ func (idx *RuntimeIndex) listWindows(ctx context.Context, force bool) ([]WindowG
 	idx.inflight = call
 	idx.mu.Unlock()
 
-	go idx.runScan(call, myGen, force, prev)
+	go idx.runScan(call, myGen, force, prev) //nolint:gosec // G118: singleflight scan intentionally uses detached timeout so one caller cancel does not abort coalesced waiters
 
 	select {
 	case <-call.done:
@@ -223,188 +223,115 @@ func (idx *RuntimeIndex) listWindows(ctx context.Context, force bool) ([]WindowG
 	}
 }
 
-func (idx *RuntimeIndex) runScan(call *indexRefreshCall, myGen uint64, force bool, prev map[string]cachedService) {
-	defer close(call.done)
+type indexProbeResult struct {
+	entry     *liveEntry
+	cached    *cachedService
+	newClient *http.Client
+}
 
-	scanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+func (idx *RuntimeIndex) clearInflight(call *indexRefreshCall) {
+	idx.mu.Lock()
+	if idx.inflight == call {
+		idx.inflight = nil
+	}
+	idx.mu.Unlock()
+}
 
-	now := time.Now()
-	dirMod := idx.dirModTime()
-	dir := filepath.Join(idx.runtimeDir, "instances")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			var toClose []*http.Client
-			idx.mu.Lock()
-			if idx.inflight == call {
-				idx.inflight = nil
+func (idx *RuntimeIndex) commitEmptySnapshot(call *indexRefreshCall, myGen uint64, now, dirMod time.Time) {
+	var toClose []*http.Client
+	idx.mu.Lock()
+	if idx.inflight == call {
+		idx.inflight = nil
+	}
+	if myGen >= idx.invalGen && myGen >= idx.appliedGen {
+		for _, cs := range idx.services {
+			if cs != nil && cs.client != nil {
+				toClose = append(toClose, cs.client)
 			}
-			if myGen >= idx.invalGen && myGen >= idx.appliedGen {
-				for _, cs := range idx.services {
-					if cs != nil && cs.client != nil {
-						toClose = append(toClose, cs.client)
-					}
-				}
-				idx.services = make(map[string]*cachedService)
-				idx.windows = nil
-				idx.lastScan = now
-				idx.lastDirMod = dirMod
-				idx.hasSnapshot = true
-				idx.appliedGen = myGen
-				call.windows = nil
-			} else if idx.hasSnapshot {
-				call.windows = cloneWindowGroups(idx.windows)
-			}
-			idx.mu.Unlock()
-			for _, cl := range toClose {
-				cl.CloseIdleConnections()
-			}
-			return
 		}
-		idx.mu.Lock()
-		if idx.inflight == call {
-			idx.inflight = nil
+		idx.services = make(map[string]*cachedService)
+		idx.windows = nil
+		idx.lastScan = now
+		idx.lastDirMod = dirMod
+		idx.hasSnapshot = true
+		idx.appliedGen = myGen
+		call.windows = nil
+	} else if idx.hasSnapshot {
+		call.windows = cloneWindowGroups(idx.windows)
+	}
+	idx.mu.Unlock()
+	for _, cl := range toClose {
+		cl.CloseIdleConnections()
+	}
+}
+
+func isSameCachedInstance(existing cachedService, r InstanceRecord) bool {
+	return existing.rec.StartedAt == r.StartedAt &&
+		existing.rec.RPCAddr == r.RPCAddr &&
+		existing.rec.RPCNetwork == r.RPCNetwork &&
+		existing.rec.RPCSecret == r.RPCSecret
+}
+
+func (idx *RuntimeIndex) probeCandidate(
+	scanCtx context.Context,
+	r InstanceRecord,
+	prev map[string]cachedService,
+	now time.Time,
+	force bool,
+) indexProbeResult {
+	if scanCtx.Err() != nil {
+		return indexProbeResult{}
+	}
+	if r.Role == "mpv" {
+		if r.MpvPID > 0 && strings.TrimSpace(r.MpvSocket) != "" && watchdog.IsParentAlive(r.MpvPID) && ProbeMpvSocket(r.MpvSocket) {
+			return indexProbeResult{entry: &liveEntry{rec: r}}
 		}
-		idx.mu.Unlock()
-		call.err = err
-		return
+		return indexProbeResult{}
+	}
+	if r.Role != "extension" || r.PID <= 0 || !watchdog.IsParentAlive(r.PID) {
+		return indexProbeResult{}
 	}
 
-	var candidates []InstanceRecord
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-			continue
-		}
-		full := filepath.Join(dir, entry.Name())
-		raw, rerr := os.ReadFile(full)
-		if rerr != nil {
-			continue
-		}
-		var rec InstanceRecord
-		if jerr := json.Unmarshal(raw, &rec); jerr != nil || rec.InstanceID == "" {
-			_ = os.Remove(full)
-			continue
-		}
-		if !isMatchingInstanceFilename(entry.Name(), rec.InstanceID) {
-			continue
-		}
-		if isProcessConfirmedDead(rec) {
-			Unregister(idx.runtimeDir, rec.InstanceID, rec.RPCNetwork, rec.RPCAddr)
-			continue
-		}
-		candidates = append(candidates, rec)
+	existing, hasExisting := prev[r.InstanceID]
+	sameInstance := hasExisting && isSameCachedInstance(existing, r)
+
+	var client, newlyCreated *http.Client
+	if sameInstance && existing.client != nil {
+		client = existing.client
+	} else {
+		client = NewRPCClient(r, 12*time.Second)
+		newlyCreated = client
 	}
 
-	type probeResult struct {
-		entry      *liveEntry
-		cached     *cachedService
-		newClient  *http.Client
-	}
-	results := make([]probeResult, len(candidates))
-	var wg sync.WaitGroup
-	for i, rec := range candidates {
-		wg.Add(1)
-		go func(pos int, r InstanceRecord) {
-			defer wg.Done()
-			if scanCtx.Err() != nil {
-				return
-			}
-			if r.Role == "mpv" {
-				if r.MpvPID > 0 && strings.TrimSpace(r.MpvSocket) != "" && watchdog.IsParentAlive(r.MpvPID) && ProbeMpvSocket(r.MpvSocket) {
-					results[pos] = probeResult{entry: &liveEntry{rec: r}}
-				}
-				return
-			}
-			if r.Role != "extension" || r.PID <= 0 || !watchdog.IsParentAlive(r.PID) {
-				return
-			}
-			existing, hasExisting := prev[r.InstanceID]
-			sameInstance := hasExisting && existing.rec.StartedAt == r.StartedAt && existing.rec.RPCAddr == r.RPCAddr && existing.rec.RPCNetwork == r.RPCNetwork && existing.rec.RPCSecret == r.RPCSecret
-
-			var client *http.Client
-			var newlyCreated *http.Client
-			if sameInstance && existing.client != nil {
-				client = existing.client
-			} else {
-				client = NewRPCClient(r, 12*time.Second)
-				newlyCreated = client
-			}
-
-			// If we already fetched & cached extensions[] for this exact (instanceId, startedAt),
-			// run lightweight HTTP 200 status-only liveness probe when due; otherwise fetch full /ext/v1/health once!
-			if sameInstance && len(existing.extensions) > 0 {
-				if !force && now.Sub(existing.lastProbe) < idx.ttl {
-					cs := &cachedService{
-						rec:        r,
-						extensions: existing.extensions,
-						client:     client,
-						lastProbe:  existing.lastProbe,
-					}
-					results[pos] = probeResult{
-						entry:     &liveEntry{rec: r, extensions: existing.extensions},
-						cached:    cs,
-						newClient: newlyCreated,
-					}
-					return
-				}
-				if lightLivenessOK(scanCtx, client, idx.runtimeDir, r) {
-					cs := &cachedService{
-						rec:        r,
-						extensions: existing.extensions,
-						client:     client,
-						lastProbe:  now,
-					}
-					results[pos] = probeResult{
-						entry:     &liveEntry{rec: r, extensions: existing.extensions},
-						cached:    cs,
-						newClient: newlyCreated,
-					}
-					return
-				}
-				if newlyCreated != nil {
-					newlyCreated.CloseIdleConnections()
-				}
-				return
-			}
-
-			health, herr := ProbeHealth(scanCtx, client, idx.runtimeDir, r)
-			if herr != nil {
-				if newlyCreated != nil {
-					newlyCreated.CloseIdleConnections()
-				}
-				return
-			}
-			cs := &cachedService{
-				rec:        r,
-				extensions: health.Extensions,
-				client:     client,
-				lastProbe:  now,
-			}
-			results[pos] = probeResult{
-				entry:     &liveEntry{rec: r, extensions: health.Extensions},
-				cached:    cs,
-				newClient: newlyCreated,
-			}
-		}(i, rec)
-	}
-	wg.Wait()
-
-	if err := scanCtx.Err(); err != nil {
-		idx.mu.Lock()
-		if idx.inflight == call {
-			idx.inflight = nil
+	// If we already fetched & cached extensions[] for this exact (instanceId, startedAt),
+	// run lightweight HTTP 200 status-only liveness probe when due; otherwise fetch full /ext/v1/health once!
+	if sameInstance && len(existing.extensions) > 0 {
+		if !force && now.Sub(existing.lastProbe) < idx.ttl {
+			cs := &cachedService{rec: r, extensions: existing.extensions, client: client, lastProbe: existing.lastProbe}
+			return indexProbeResult{entry: &liveEntry{rec: r, extensions: existing.extensions}, cached: cs, newClient: newlyCreated}
 		}
-		idx.mu.Unlock()
-		for _, res := range results {
-			if res.newClient != nil {
-				res.newClient.CloseIdleConnections()
-			}
+		if lightLivenessOK(scanCtx, client, idx.runtimeDir, r) {
+			cs := &cachedService{rec: r, extensions: existing.extensions, client: client, lastProbe: now}
+			return indexProbeResult{entry: &liveEntry{rec: r, extensions: existing.extensions}, cached: cs, newClient: newlyCreated}
 		}
-		call.err = err
-		return
+		if newlyCreated != nil {
+			newlyCreated.CloseIdleConnections()
+		}
+		return indexProbeResult{}
 	}
 
+	health, herr := ProbeHealth(scanCtx, client, idx.runtimeDir, r)
+	if herr != nil {
+		if newlyCreated != nil {
+			newlyCreated.CloseIdleConnections()
+		}
+		return indexProbeResult{}
+	}
+	cs := &cachedService{rec: r, extensions: health.Extensions, client: client, lastProbe: now}
+	return indexProbeResult{entry: &liveEntry{rec: r, extensions: health.Extensions}, cached: cs, newClient: newlyCreated}
+}
+
+func (idx *RuntimeIndex) commitScanSnapshot(call *indexRefreshCall, myGen uint64, now, dirMod time.Time, results []indexProbeResult) {
 	nextServices := make(map[string]*cachedService)
 	var live []liveEntry
 	var newlyCreatedClients []*http.Client
@@ -458,6 +385,50 @@ func (idx *RuntimeIndex) runScan(call *indexRefreshCall, myGen uint64, force boo
 	}
 }
 
+func (idx *RuntimeIndex) runScan(call *indexRefreshCall, myGen uint64, force bool, prev map[string]cachedService) {
+	defer close(call.done)
+
+	scanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	now := time.Now()
+	dirMod := idx.dirModTime()
+	candidates, notExist, err := loadInstanceCandidates(idx.runtimeDir)
+	if notExist {
+		idx.commitEmptySnapshot(call, myGen, now, dirMod)
+		return
+	}
+	if err != nil {
+		idx.clearInflight(call)
+		call.err = err
+		return
+	}
+
+	results := make([]indexProbeResult, len(candidates))
+	var wg sync.WaitGroup
+	for i, rec := range candidates {
+		wg.Add(1)
+		go func(pos int, r InstanceRecord) {
+			defer wg.Done()
+			results[pos] = idx.probeCandidate(scanCtx, r, prev, now, force)
+		}(i, rec)
+	}
+	wg.Wait()
+
+	if err := scanCtx.Err(); err != nil {
+		idx.clearInflight(call)
+		for _, res := range results {
+			if res.newClient != nil {
+				res.newClient.CloseIdleConnections()
+			}
+		}
+		call.err = err
+		return
+	}
+
+	idx.commitScanSnapshot(call, myGen, now, dirMod, results)
+}
+
 func lightLivenessOK(ctx context.Context, client *http.Client, runtimeDir string, rec InstanceRecord) bool {
 	if err := ValidateRPCTransport(runtimeDir, rec.RPCNetwork, rec.RPCAddr, rec.RPCSecret); err != nil {
 		return false
@@ -508,7 +479,7 @@ func (idx *RuntimeIndex) FindWindow(ctx context.Context, windowID string) (*Wind
 	if err != nil {
 		return nil, err
 	}
-	if wg, err := matchWindow(wins, windowID); err == nil {
+	if wg, merr := matchWindow(wins, windowID); merr == nil {
 		return wg, nil
 	}
 	wins, err = idx.Refresh(ctx)
@@ -527,7 +498,7 @@ func (idx *RuntimeIndex) FindWindowExtension(ctx context.Context, windowID, plug
 	if err != nil {
 		return nil, nil, err
 	}
-	if wg, err := matchWindow(wins, windowID); err == nil {
+	if wg, merr := matchWindow(wins, windowID); merr == nil {
 		for i := range wg.Extensions {
 			if wg.Extensions[i].Decl.PluginID == pluginID {
 				b := wg.Extensions[i]

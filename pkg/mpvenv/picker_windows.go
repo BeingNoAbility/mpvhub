@@ -18,6 +18,7 @@ const (
 	ofnNoChangeDir   = 0x00000008
 	bifReturnOnlyFS  = 0x00000001
 	bifNewDialog     = 0x00000040
+	winPickerBufLen  = 4096
 )
 
 type openFileNameW struct {
@@ -88,25 +89,25 @@ func PickPath(ctx context.Context, kind string) (selected string, cancelled bool
 
 		hr, _, _ := procCoInitPicker.Call(0, 0x2) // COINIT_APARTMENTTHREADED
 		if hr == 0 || hr == 1 {
-			defer procCoUninitPicker.Call()
+			defer func() { _, _, _ = procCoUninitPicker.Call() }()
 		}
 
 		if kind == "config-dir" {
 			title, _ := syscall.UTF16PtrFromString("Select mpv configuration directory")
-			disp := make([]uint16, 4096)
+			disp := make([]uint16, winPickerBufLen)
 			bi := browseInfoW{
 				pszDisplayName: &disp[0],
 				lpszTitle:      title,
 				ulFlags:        bifReturnOnlyFS | bifNewDialog,
 			}
-			pidl, _, _ := procSHBrowseForFolderW.Call(uintptr(unsafe.Pointer(&bi)))
+			pidl, _, _ := procSHBrowseForFolderW.Call(uintptr(unsafe.Pointer(&bi))) //nolint:gosec // G103: Win32 SHBrowseForFolderW requires BROWSEINFOW struct pointer
 			if pidl == 0 {
 				ch <- res{cancelled: true}
 				return
 			}
-			defer procCoTaskMemFree.Call(pidl)
-			outBuf := make([]uint16, 4096)
-			ok, _, _ := procSHGetPathFromIDList.Call(pidl, uintptr(unsafe.Pointer(&outBuf[0])))
+			defer func() { _, _, _ = procCoTaskMemFree.Call(pidl) }()
+			outBuf := make([]uint16, winPickerBufLen)
+			ok, _, _ := procSHGetPathFromIDList.Call(pidl, uintptr(unsafe.Pointer(&outBuf[0]))) //nolint:gosec // G103: Win32 SHGetPathFromIDListW writes into UTF-16 buffer pointer
 			if ok == 0 {
 				ch <- res{err: errors.New("failed to resolve selected directory path")}
 				return
@@ -128,17 +129,17 @@ func PickPath(ctx context.Context, kind string) (selected string, cancelled bool
 		}
 		filter = append(filter, 0)
 
-		buf := make([]uint16, 4096)
+		buf := make([]uint16, winPickerBufLen)
 		title, _ := syscall.UTF16PtrFromString("Select mpv.exe")
 		ofn := openFileNameW{
 			lStructSize: uint32(unsafe.Sizeof(openFileNameW{})),
 			lpstrFilter: &filter[0],
 			lpstrFile:   &buf[0],
-			nMaxFile:    uint32(len(buf)),
+			nMaxFile:    winPickerBufLen,
 			lpstrTitle:  title,
 			flags:       ofnFileMustExist | ofnPathMustExist | ofnNoChangeDir,
 		}
-		ok, _, _ := procGetOpenFileNameW.Call(uintptr(unsafe.Pointer(&ofn)))
+		ok, _, _ := procGetOpenFileNameW.Call(uintptr(unsafe.Pointer(&ofn))) //nolint:gosec // G103: Win32 GetOpenFileNameW requires OPENFILENAMEW struct pointer
 		if ok == 0 {
 			ch <- res{cancelled: true}
 			return

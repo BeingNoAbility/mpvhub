@@ -196,9 +196,9 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // IdleController implements dual-threshold graceful auto-exit:
-// 1) InitialTimeout (default 2m) if no Admin SSE client ever connects;
-// 2) IdleTimeout (default 30s) once activeAdminSSE == 0 && !companionRunning &&
-//    activeInFlightJobs == 0 && !sandboxPreviewActive.
+//  1. InitialTimeout (default 2m) if no Admin SSE client ever connects;
+//  2. IdleTimeout (default 30s) once activeAdminSSE == 0 && !companionRunning &&
+//     activeInFlightJobs == 0 && !sandboxPreviewActive.
 type IdleController struct {
 	mu                   sync.Mutex
 	disabled             bool

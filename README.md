@@ -191,7 +191,7 @@ mpvhub print-runtime-dir
 
 ### Build from Source
 
-Prerequisites: **Go 1.22+** (zero external Go deps), **Node.js 20+** (optional; only needed for full embedded WebUI), and **stock `mpv >= 0.37`**. The official registry Ed25519 public key is embedded by default.
+Prerequisites: **Go 1.26+** (zero external Go deps), **Node.js 20+** (optional; only needed for full embedded WebUI), and **stock `mpv >= 0.37`**. The official registry Ed25519 public key is embedded by default.
 
 ```bash
 # 1. Build embedded Preact WebUI (outputs to webui/dist/)

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -106,13 +107,13 @@ func TestAdminExtSaveHeaders0600NonDowngradeAndAllSiblingReload(t *testing.T) {
 		if serr != nil {
 			t.Fatal(serr)
 		}
-		defer os.RemoveAll(sockDir)
+		defer func() { _ = os.RemoveAll(sockDir) }()
 		mpvSock = filepath.Join(sockDir, "m.sock")
 		mpvLn, err := net.Listen("unix", mpvSock)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer mpvLn.Close()
+		defer func() { _ = mpvLn.Close() }()
 		go func() {
 			for {
 				c, aerr := mpvLn.Accept()
@@ -248,7 +249,7 @@ func TestAdminExtSaveHeaders0600NonDowngradeAndAllSiblingReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 save, got %d", resp.StatusCode)
 	}
@@ -310,7 +311,7 @@ func TestExtEventsMultiplexerOnDemandAndRouting(t *testing.T) {
 			if !ok {
 				return
 			}
-			fmt.Fprintf(w, "event: state.changed\ndata: {\"revision\":7,\"patch\":{\"enabled\":true}}\n\n")
+			_, _ = fmt.Fprintf(w, "event: state.changed\ndata: {\"revision\":7,\"patch\":{\"enabled\":true}}\n\n")
 			fl.Flush()
 			<-r.Context().Done()
 		default:
@@ -362,7 +363,7 @@ func TestExtEventsMultiplexerOnDemandAndRouting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open /api/events: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	scanner := bufio.NewScanner(resp.Body)
 	gotExtState := false
@@ -459,7 +460,7 @@ func TestStoreShaderPresetsAndGlobalDualTrackKeybindingsAPI(t *testing.T) {
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("POST shader-presets failed: err=%v resp=%+v", err, resp)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 
 	managed, _ := os.ReadFile(filepath.Join(cfgDir, filepath.FromSlash(mpvconf.ManagedRelPath)))
 	if !strings.Contains(string(managed), "~~/shaders/b.glsl") || strings.Contains(string(managed), "~~/shaders/a.glsl") {
@@ -475,7 +476,7 @@ func TestStoreShaderPresetsAndGlobalDualTrackKeybindingsAPI(t *testing.T) {
 	if err != nil || resp2.StatusCode != 200 {
 		t.Fatalf("POST shader-presets off failed: err=%v resp=%+v", err, resp2)
 	}
-	resp2.Body.Close()
+	_ = resp2.Body.Close()
 	managedOff, _ := os.ReadFile(filepath.Join(cfgDir, filepath.FromSlash(mpvconf.ManagedRelPath)))
 	if strings.Contains(string(managedOff), "glsl-shaders-append") {
 		t.Fatalf("expected zero shaders when preset=off, got:\n%s", managedOff)
@@ -486,7 +487,7 @@ func TestStoreShaderPresetsAndGlobalDualTrackKeybindingsAPI(t *testing.T) {
 	if err != nil || kbResp.StatusCode != 200 {
 		t.Fatalf("GET global keybindings failed: err=%v resp=%+v", err, kbResp)
 	}
-	defer kbResp.Body.Close()
+	defer func() { _ = kbResp.Body.Close() }()
 	var kbPayload struct {
 		Bindings []registry.ResolvedPluginBinding `json:"bindings"`
 	}
@@ -516,7 +517,7 @@ func TestAdminOnlyExtensionSSEEventsNeverLeakToCompanionPlane(t *testing.T) {
 			sseHits.Add(1)
 			w.Header().Set("Content-Type", "text/event-stream")
 			fl, _ := w.(http.Flusher)
-			fmt.Fprint(w, "event: state.changed\ndata: {\"revision\":1,\"patch\":{\"secretAdminMetric\":42}}\n\n")
+			_, _ = fmt.Fprint(w, "event: state.changed\ndata: {\"revision\":1,\"patch\":{\"secretAdminMetric\":42}}\n\n")
 			if fl != nil {
 				fl.Flush()
 			}
@@ -585,10 +586,10 @@ func TestAdminOnlyExtensionSSEEventsNeverLeakToCompanionPlane(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer cresp.Body.Close()
+	defer func() { _ = cresp.Body.Close() }()
 	compLeaked := make(chan string, 1)
-	go func() {
-		sc := bufio.NewScanner(cresp.Body)
+	go func(body io.Reader) {
+		sc := bufio.NewScanner(body)
 		for sc.Scan() {
 			ln := sc.Text()
 			if strings.Contains(ln, "secretAdminMetric") || strings.Contains(ln, "acme/admin-only") {
@@ -596,7 +597,7 @@ func TestAdminOnlyExtensionSSEEventsNeverLeakToCompanionPlane(t *testing.T) {
 				return
 			}
 		}
-	}()
+	}(cresp.Body)
 
 	client, _ := exchangeTestSession(t, "http://"+srv.AdminAddr(), tok)
 	actx, acancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -606,7 +607,7 @@ func TestAdminOnlyExtensionSSEEventsNeverLeakToCompanionPlane(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer aresp.Body.Close()
+	defer func() { _ = aresp.Body.Close() }()
 
 	srv.extEvents.Reconcile(wins, true, true)
 	gotAdmin := false

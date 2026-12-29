@@ -14,17 +14,17 @@ type SpecialEpisodeInfo struct {
 }
 
 var (
-	reS00Exx               = regexp.MustCompile(`(?i)\bS00\s*E0*(\d{1,3})(?:v\d+)?`)
-	reSpecialTagNum        = regexp.MustCompile(`(?i)(?:^|[\s.\-_\[【(（])(SP|OVA|OAD)\s*0*(\d{1,3})(?:v\d+)?`)
-	reCjkSpecialNum        = regexp.MustCompile(`(?:特别篇|特別篇|番外篇?)\s*0*(\d{1,2})`)
+	reS00Exx        = regexp.MustCompile(`(?i)\bS00\s*E0*(\d{1,3})(?:v\d+)?`)
+	reSpecialTagNum = regexp.MustCompile(`(?i)(?:^|[\s.\-_\[【(（])(SP|OVA|OAD)\s*0*(\d{1,3})(?:v\d+)?`)
+	reCjkSpecialNum = regexp.MustCompile(`(?:特别篇|特別篇|番外篇?)\s*0*(\d{1,2})`)
 
-	reFracSxxExx           = regexp.MustCompile(`(?i)S0*([1-9]\d?)\s*E(\d{1,3}\.5)(?:v\d+)?`)
-	reFracCjkDi            = regexp.MustCompile(`第\s*(\d{1,3}\.5)\s*[话話集]`)
-	reFracEpMarker         = regexp.MustCompile(`(?i)\bEP?\s*(\d{1,3}\.5)(?:v\d+)?`)
-	reFracBracket          = regexp.MustCompile(`[\[【]\s*(\d{1,3}\.5)(?:v\d+)?\s*[\]】]`)
-	reFracDelim            = regexp.MustCompile(`[\-_]\s*(\d{1,3}\.5)(?:v\d+)?\s*`)
-	reFracBare             = regexp.MustCompile(`^\s*(\d{1,3}\.5)(?:v\d+)?\s*$`)
-	reFracSpaceBracket     = regexp.MustCompile(`\s(\d{1,3}\.5)(?:v\d+)?\s*[\[【(（]`)
+	reFracSxxExx       = regexp.MustCompile(`(?i)S0*([1-9]\d?)\s*E(\d{1,3}\.5)(?:v\d+)?`)
+	reFracCjkDi        = regexp.MustCompile(`第\s*(\d{1,3}\.5)\s*[话話集]`)
+	reFracEpMarker     = regexp.MustCompile(`(?i)\bEP?\s*(\d{1,3}\.5)(?:v\d+)?`)
+	reFracBracket      = regexp.MustCompile(`[\[【]\s*(\d{1,3}\.5)(?:v\d+)?\s*[\]】]`)
+	reFracDelim        = regexp.MustCompile(`[\-_]\s*(\d{1,3}\.5)(?:v\d+)?\s*`)
+	reFracBare         = regexp.MustCompile(`^\s*(\d{1,3}\.5)(?:v\d+)?\s*$`)
+	reFracSpaceBracket = regexp.MustCompile(`\s(\d{1,3}\.5)(?:v\d+)?\s*[\[【(（]`)
 
 	reSxxExx               = regexp.MustCompile(`(?i)S(\d{1,2})\s*E(\d{1,3})`)
 	reSeasonSpaceEp        = regexp.MustCompile(`(?i)\bS(\d{1,2})[\s._-]+(\d{1,3})(?:v\d+)?`)
@@ -153,40 +153,26 @@ func ExtractSpecialInfo(name string) *SpecialEpisodeInfo {
 	return nil
 }
 
-// ExtractFractionalEpisode mirrors Kotlin EpisodeNumberExtractor.extractFractionalEpisode (.5 half episodes).
-func ExtractFractionalEpisode(name string) *float64 {
-	parseFrac := func(raw string) *float64 {
-		if d, err := strconv.ParseFloat(raw, 64); err == nil && d >= 0.5 && d < 1900.0 {
-			return &d
-		}
-		return nil
+func parseFractionalValue(raw string) *float64 {
+	if d, err := strconv.ParseFloat(raw, 64); err == nil && d >= 0.5 && d < 1900.0 {
+		return &d
 	}
-	for _, loc := range reFracSxxExx.FindAllStringSubmatchIndex(name, -1) {
+	return nil
+}
+
+func extractFracWithAlphaBoundary(re *regexp.Regexp, name string, groupIdx int) *float64 {
+	for _, loc := range re.FindAllStringSubmatchIndex(name, -1) {
 		if loc[1] < len(name) && isAsciiAlphaNum(name[loc[1]]) {
 			continue
 		}
-		if d := parseFrac(name[loc[4]:loc[5]]); d != nil {
+		if d := parseFractionalValue(name[loc[groupIdx*2]:loc[groupIdx*2+1]]); d != nil {
 			return d
 		}
 	}
-	if m := reFracCjkDi.FindStringSubmatch(name); len(m) >= 2 {
-		if d := parseFrac(m[1]); d != nil {
-			return d
-		}
-	}
-	for _, loc := range reFracEpMarker.FindAllStringSubmatchIndex(name, -1) {
-		if loc[1] < len(name) && isAsciiAlphaNum(name[loc[1]]) {
-			continue
-		}
-		if d := parseFrac(name[loc[2]:loc[3]]); d != nil {
-			return d
-		}
-	}
-	if m := reFracBracket.FindStringSubmatch(name); len(m) >= 2 {
-		if d := parseFrac(m[1]); d != nil {
-			return d
-		}
-	}
+	return nil
+}
+
+func extractFracByDelim(name string) *float64 {
 	for _, loc := range reFracDelim.FindAllStringSubmatchIndex(name, -1) {
 		end := loc[1]
 		if end < len(name) {
@@ -195,13 +181,17 @@ func ExtractFractionalEpisode(name string) *float64 {
 				continue
 			}
 		}
-		if d := parseFrac(name[loc[2]:loc[3]]); d != nil {
+		if d := parseFractionalValue(name[loc[2]:loc[3]]); d != nil {
 			return d
 		}
 	}
+	return nil
+}
+
+func extractFracFromStem(name string) *float64 {
 	stem := strings.TrimSpace(stripKnownMediaExtension(name))
 	if m := reFracBare.FindStringSubmatch(stem); len(m) >= 2 {
-		if d := parseFrac(m[1]); d != nil {
+		if d := parseFractionalValue(m[1]); d != nil {
 			return d
 		}
 	}
@@ -209,21 +199,38 @@ func ExtractFractionalEpisode(name string) *float64 {
 		if hasNonEpisodePrefix(stem, loc[2]) {
 			continue
 		}
-		if d := parseFrac(stem[loc[2]:loc[3]]); d != nil {
+		if d := parseFractionalValue(stem[loc[2]:loc[3]]); d != nil {
 			return d
 		}
 	}
 	return nil
 }
 
-// ExtractEpisode mirrors Kotlin EpisodeNumberExtractor.extractEpisode without PCRE lookahead.
-func ExtractEpisode(name string) *int {
-	if ExtractSpecialInfo(name) != nil {
-		return nil
+// ExtractFractionalEpisode mirrors Kotlin EpisodeNumberExtractor.extractFractionalEpisode (.5 half episodes).
+func ExtractFractionalEpisode(name string) *float64 {
+	if d := extractFracWithAlphaBoundary(reFracSxxExx, name, 2); d != nil {
+		return d
 	}
-	if ExtractFractionalEpisode(name) != nil {
-		return nil
+	if m := reFracCjkDi.FindStringSubmatch(name); len(m) >= 2 {
+		if d := parseFractionalValue(m[1]); d != nil {
+			return d
+		}
 	}
+	if d := extractFracWithAlphaBoundary(reFracEpMarker, name, 1); d != nil {
+		return d
+	}
+	if m := reFracBracket.FindStringSubmatch(name); len(m) >= 2 {
+		if d := parseFractionalValue(m[1]); d != nil {
+			return d
+		}
+	}
+	if d := extractFracByDelim(name); d != nil {
+		return d
+	}
+	return extractFracFromStem(name)
+}
+
+func extractEpisodeSeasonOrExplicit(name string) *int {
 	for _, loc := range reSxxExx.FindAllStringSubmatchIndex(name, -1) {
 		if hasDecimalFollower(name, loc[1]) {
 			continue
@@ -257,6 +264,10 @@ func ExtractEpisode(name string) *int {
 			return &n
 		}
 	}
+	return nil
+}
+
+func extractEpisodeBracketOrDelim(name string) *int {
 	for _, loc := range reBracketRangeOrSingle.FindAllStringSubmatchIndex(name, -1) {
 		if n, err := strconv.Atoi(name[loc[2]:loc[3]]); err == nil && isValidEpisodeWithZero(n, true, true) {
 			return &n
@@ -271,33 +282,26 @@ func ExtractEpisode(name string) *int {
 			return &n
 		}
 	}
+	return nil
+}
 
-	stem := strings.TrimSpace(stripKnownMediaExtension(name))
-	if stem == "" {
-		return nil
-	}
-
+func extractEpisodeLeadingStem(stem string) *int {
 	if m := reBareNumeric.FindStringSubmatch(stem); len(m) >= 2 {
 		if n, err := strconv.Atoi(m[1]); err == nil && isValidEpisode(n, true) {
 			return &n
 		}
 	}
-
 	if gloc := reLeadingGroup.FindStringIndex(stem); gloc != nil {
 		afterGroup := stem[gloc[1]:]
-		if loc := reLeadingNumAfterGroup.FindStringSubmatchIndex(afterGroup); loc != nil {
-			rest := afterGroup[loc[1]:]
-			if len(rest) > 0 {
-				firstRune := []rune(rest)[0]
-				if unicode.IsSpace(firstRune) || firstRune == '-' || firstRune == '_' || isCjkRune(firstRune) {
-					if n, err := strconv.Atoi(afterGroup[loc[2]:loc[3]]); err == nil && isValidEpisode(n, true) {
-						return &n
-					}
+		if loc := reLeadingNumAfterGroup.FindStringSubmatchIndex(afterGroup); loc != nil && loc[1] < len(afterGroup) {
+			firstRune := []rune(afterGroup[loc[1]:])[0]
+			if unicode.IsSpace(firstRune) || firstRune == '-' || firstRune == '_' || isCjkRune(firstRune) {
+				if n, err := strconv.Atoi(afterGroup[loc[2]:loc[3]]); err == nil && isValidEpisode(n, true) {
+					return &n
 				}
 			}
 		}
 	}
-
 	if loc := reLeadingZeroPadded.FindStringSubmatchIndex(stem); loc != nil {
 		rest := stem[loc[1]:]
 		if len(rest) == 0 || (rest[0] != 'p' && rest[0] != 'P' && (rest[0] < '0' || rest[0] > '9')) {
@@ -306,36 +310,52 @@ func ExtractEpisode(name string) *int {
 			}
 		}
 	}
-
-	if loc := reLeadingNumSpace.FindStringSubmatchIndex(stem); loc != nil {
-		rest := stem[loc[1]:]
-		if len(rest) > 0 && isCjkRune([]rune(rest)[0]) {
+	if loc := reLeadingNumSpace.FindStringSubmatchIndex(stem); loc != nil && loc[1] < len(stem) {
+		if isCjkRune([]rune(stem[loc[1]:])[0]) {
 			if n, err := strconv.Atoi(stem[loc[2]:loc[3]]); err == nil && isValidEpisode(n, true) {
 				return &n
 			}
 		}
 	}
+	return nil
+}
 
+func extractEpisodeTrailingStem(stem string) *int {
 	for _, loc := range reSpaceNumBracket.FindAllStringSubmatchIndex(stem, -1) {
-		numStart := loc[2]
-		if hasNonEpisodePrefix(stem, numStart) {
+		if hasNonEpisodePrefix(stem, loc[2]) {
 			continue
 		}
 		if n, err := strconv.Atoi(stem[loc[2]:loc[3]]); err == nil && isValidEpisode(n, true) {
 			return &n
 		}
 	}
-
-	if loc := reTrailingPaddedNum.FindStringSubmatchIndex(stem); loc != nil {
-		numStart := loc[2]
-		if !hasNonEpisodePrefix(stem, numStart) {
-			if n, err := strconv.Atoi(stem[loc[2]:loc[3]]); err == nil && isValidEpisode(n, true) {
-				return &n
-			}
+	if loc := reTrailingPaddedNum.FindStringSubmatchIndex(stem); loc != nil && !hasNonEpisodePrefix(stem, loc[2]) {
+		if n, err := strconv.Atoi(stem[loc[2]:loc[3]]); err == nil && isValidEpisode(n, true) {
+			return &n
 		}
 	}
-
 	return nil
+}
+
+// ExtractEpisode mirrors Kotlin EpisodeNumberExtractor.extractEpisode without PCRE lookahead.
+func ExtractEpisode(name string) *int {
+	if ExtractSpecialInfo(name) != nil || ExtractFractionalEpisode(name) != nil {
+		return nil
+	}
+	if n := extractEpisodeSeasonOrExplicit(name); n != nil {
+		return n
+	}
+	if n := extractEpisodeBracketOrDelim(name); n != nil {
+		return n
+	}
+	stem := strings.TrimSpace(stripKnownMediaExtension(name))
+	if stem == "" {
+		return nil
+	}
+	if n := extractEpisodeLeadingStem(stem); n != nil {
+		return n
+	}
+	return extractEpisodeTrailingStem(stem)
 }
 
 // ExtractSeason mirrors Kotlin EpisodeNumberExtractor.extractSeason.

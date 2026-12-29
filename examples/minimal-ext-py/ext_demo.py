@@ -3,7 +3,17 @@
 Zero OS-specific watchdog/registration boilerplate: ext-serve handles 0600 registration,
 Windows Named Pipe / Unix IPC EOF monitoring, and process-tree teardown automatically.
 """
-import hmac, json, math, os, secrets, signal, sys, threading, time
+
+import contextlib
+import hmac
+import json
+import math
+import os
+import secrets
+import signal
+import sys
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -182,94 +192,166 @@ class Handler(BaseHTTPRequestHandler):
         with LOCK:
             st, rev = dict(STATE), META["rev"]
         if u.path == "/ext/v1/health":
-            self._send(200, {
-                "ok": True,
-                "protocolVersion": "ext-v1",
-                "instanceId": INSTANCE_ID,
-                "startedAt": STARTED_AT,
-                "extensions": [{
+            self._send(
+                200,
+                {
+                    "ok": True,
                     "protocolVersion": "ext-v1",
+                    "instanceId": INSTANCE_ID,
+                    "startedAt": STARTED_AT,
+                    "extensions": [
+                        {
+                            "protocolVersion": "ext-v1",
+                            "pluginId": PLUGIN_ID,
+                            "displayName": DISPLAY_NAME_EN,
+                            "displayNameL10n": {
+                                "en": DISPLAY_NAME_EN,
+                                "zh-CN": DISPLAY_NAME_ZH,
+                            },
+                            "configFile": CONFIG_FILE,
+                            "configMode": "0644",
+                            "capabilities": {
+                                "adminSchema": True,
+                                "adminTune": True,
+                                "adminSave": True,
+                                "adminAction": True,
+                                "companionManifest": True,
+                                "companionState": True,
+                                "companionTune": True,
+                                "companionAction": True,
+                            },
+                            "allowedCompanionRoutes": [
+                                "GET /ext/v1/companion/browse",
+                                "POST /ext/v1/companion/select",
+                            ],
+                        }
+                    ],
+                },
+            )
+        elif u.path == "/ext/v1/admin/schema":
+            self._send(
+                200,
+                {
+                    "protocolVersion": "ext-v1",
+                    "schemaVersion": 1,
                     "pluginId": PLUGIN_ID,
-                    "displayName": DISPLAY_NAME_EN,
-                    "displayNameL10n": {
-                        "en": DISPLAY_NAME_EN,
-                        "zh-CN": DISPLAY_NAME_ZH,
-                    },
+                    "displayName": display_name(loc),
                     "configFile": CONFIG_FILE,
                     "configMode": "0644",
-                    "capabilities": {
-                        "adminSchema": True,
-                        "adminTune": True,
-                        "adminSave": True,
-                        "adminAction": True,
-                        "companionManifest": True,
-                        "companionState": True,
-                        "companionTune": True,
-                        "companionAction": True,
-                    },
-                    "allowedCompanionRoutes": [
-                        "GET /ext/v1/companion/browse",
-                        "POST /ext/v1/companion/select",
+                    "statusItems": [{"label": "当前行" if zh else "Active", "value": st["activeLine"]}],
+                    "actions": [{"id": "reset_offset", "label": "重置偏移" if zh else "Reset Offset"}],
+                    "values": {k: st[k] for k in ("enabled", "fontSize", "offsetSec")},
+                    "groups": [
+                        {"id": "main", "label": "歌词外观与同步" if zh else "Lyrics Appearance & Sync"}
                     ],
-                }],
-            })
-        elif u.path == "/ext/v1/admin/schema":
-            self._send(200, {
-                "protocolVersion": "ext-v1",
-                "schemaVersion": 1,
-                "pluginId": PLUGIN_ID,
-                "displayName": display_name(loc),
-                "configFile": CONFIG_FILE,
-                "configMode": "0644",
-                "statusItems": [{"label": "当前行" if zh else "Active", "value": st["activeLine"]}],
-                "actions": [{"id": "reset_offset", "label": "重置偏移" if zh else "Reset Offset"}],
-                "values": {k: st[k] for k in ("enabled", "fontSize", "offsetSec")},
-                "groups": [{"id": "main", "label": "歌词外观与同步" if zh else "Lyrics Appearance & Sync"}],
-                "fields": [
-                    {"key": "enabled", "group": "main", "label": "启用歌词显示" if zh else "Enable Lyrics", "type": "bool", "default": True, "live": True},
-                    {"key": "fontSize", "group": "main", "label": "歌词字号" if zh else "Font Size", "type": "range", "default": 32, "min": 16, "max": 64, "step": 2, "unit": "px", "live": True},
-                    {"key": "offsetSec", "group": "main", "label": "时间同步偏移" if zh else "Sync Offset", "type": "number", "default": 0.0, "min": -30, "max": 30, "step": 0.5, "unit": "s", "live": True},
-                ],
-            })
+                    "fields": [
+                        {
+                            "key": "enabled",
+                            "group": "main",
+                            "label": "启用歌词显示" if zh else "Enable Lyrics",
+                            "type": "bool",
+                            "default": True,
+                            "live": True,
+                        },
+                        {
+                            "key": "fontSize",
+                            "group": "main",
+                            "label": "歌词字号" if zh else "Font Size",
+                            "type": "range",
+                            "default": 32,
+                            "min": 16,
+                            "max": 64,
+                            "step": 2,
+                            "unit": "px",
+                            "live": True,
+                        },
+                        {
+                            "key": "offsetSec",
+                            "group": "main",
+                            "label": "时间同步偏移" if zh else "Sync Offset",
+                            "type": "number",
+                            "default": 0.0,
+                            "min": -30,
+                            "max": 30,
+                            "step": 0.5,
+                            "unit": "s",
+                            "live": True,
+                        },
+                    ],
+                },
+            )
         elif u.path == "/ext/v1/companion/manifest":
-            self._send(200, {
-                "protocolVersion": "ext-v1",
-                "schemaVersion": 1,
-                "pluginId": PLUGIN_ID,
-                "displayName": display_name(loc),
-                "quickActions": [{"actionId": "toggle", "key": "enabled", "onLabel": "隐藏" if zh else "Hide", "offLabel": "显示" if zh else "Show"}],
-                "tabs": [
-                    {
-                        "id": "lines",
-                        "label": "歌词行" if zh else "Lyrics",
-                        "primitive": "browser",
-                        "searchable": True,
-                        "initialLoad": True,
-                        "browseEndpoint": "/ext/v1/companion/browse",
-                        "selectEndpoint": "/ext/v1/companion/select",
-                    },
-                    {
-                        "id": "ctrl",
-                        "label": "微调" if zh else "Tune",
-                        "primitive": "controls",
-                        "toggles": [{"key": "enabled", "onLabel": "开启" if zh else "On", "offLabel": "关闭" if zh else "Off"}],
-                        "sliders": [{"key": "fontSize", "label": "字号" if zh else "Size", "min": 16, "max": 64, "step": 2, "unit": "px"}],
-                        "steppers": [{"key": "offsetSec", "label": "偏移" if zh else "Offset", "actionId": "offset_delta", "step": 0.5, "unit": "s"}],
-                    },
-                ],
-            })
+            self._send(
+                200,
+                {
+                    "protocolVersion": "ext-v1",
+                    "schemaVersion": 1,
+                    "pluginId": PLUGIN_ID,
+                    "displayName": display_name(loc),
+                    "quickActions": [
+                        {
+                            "actionId": "toggle",
+                            "key": "enabled",
+                            "onLabel": "隐藏" if zh else "Hide",
+                            "offLabel": "显示" if zh else "Show",
+                        }
+                    ],
+                    "tabs": [
+                        {
+                            "id": "lines",
+                            "label": "歌词行" if zh else "Lyrics",
+                            "primitive": "browser",
+                            "searchable": True,
+                            "initialLoad": True,
+                            "browseEndpoint": "/ext/v1/companion/browse",
+                            "selectEndpoint": "/ext/v1/companion/select",
+                        },
+                        {
+                            "id": "ctrl",
+                            "label": "微调" if zh else "Tune",
+                            "primitive": "controls",
+                            "toggles": [
+                                {
+                                    "key": "enabled",
+                                    "onLabel": "开启" if zh else "On",
+                                    "offLabel": "关闭" if zh else "Off",
+                                }
+                            ],
+                            "sliders": [
+                                {
+                                    "key": "fontSize",
+                                    "label": "字号" if zh else "Size",
+                                    "min": 16,
+                                    "max": 64,
+                                    "step": 2,
+                                    "unit": "px",
+                                }
+                            ],
+                            "steppers": [
+                                {
+                                    "key": "offsetSec",
+                                    "label": "偏移" if zh else "Offset",
+                                    "actionId": "offset_delta",
+                                    "step": 0.5,
+                                    "unit": "s",
+                                }
+                            ],
+                        },
+                    ],
+                },
+            )
         elif u.path == "/ext/v1/companion/state":
             self._send(200, {"revision": rev, "state": st})
         elif u.path == "/ext/v1/companion/browse":
             q = (parse_qs(u.query).get("q") or [""])[0].lower()
-            items = [{**ln, "active": ln["id"] == st["activeLine"]} for ln in LINES if q in ln["title"].lower()]
+            items = [
+                {**ln, "active": ln["id"] == st["activeLine"]} for ln in LINES if q in ln["title"].lower()
+            ]
             self._send(200, {"status": "ready" if items else "empty", "items": items})
         else:
             self._send(404, {"code": "not_found", "error": "not_found"})
 
-    def do_POST(self):
-        if not self._ok():
-            return
+    def _read_json_body(self) -> dict | None:
         try:
             n = int(self.headers.get("Content-Length", "0"))
             if n < 0 or n > 1024 * 1024:
@@ -277,86 +359,150 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
             if not isinstance(body, dict):
                 raise ValueError()
+            return body
         except OverflowError:
             self._send(413, {"code": "body_too_large", "error": "body_too_large"})
-            return
+            return None
         except Exception:
             self._send(400, {"code": "invalid_json", "error": "invalid_json"})
-            return
+            return None
 
-        p = urlparse(self.path).path
-        zh = is_zh(self.headers.get("X-Mpvhub-Locale", "en"))
+    def _post_tune(self, body: dict) -> None:
+        seq = int(body.get("clientSeq") or 0)
+        with LOCK:
+            if seq > 0 and seq <= META["last_seq"]:
+                self._send(
+                    200,
+                    {
+                        "ok": True,
+                        "stale": True,
+                        "clientSeq": META["last_seq"],
+                        "revision": META["rev"],
+                        "state": dict(STATE),
+                    },
+                )
+                return
+            if seq > META["last_seq"]:
+                META["last_seq"] = seq
+            if "enabled" in body and body["enabled"] is not None:
+                STATE["enabled"] = bool(body["enabled"])
+            font_val = body.get("fontSize")
+            if font_val is not None and not isinstance(font_val, bool):
+                STATE["fontSize"] = max(16, min(64, int(float(font_val))))
+            off_val = body.get("offsetSec")
+            if off_val is not None and not isinstance(off_val, bool):
+                off = float(off_val)
+                if math.isfinite(off):
+                    STATE["offsetSec"] = round(max(-30.0, min(30.0, off)), 2)
+            META["rev"] += 1
+            self._send(
+                200,
+                {
+                    "ok": True,
+                    "stale": False,
+                    "clientSeq": META["last_seq"],
+                    "revision": META["rev"],
+                    "state": dict(STATE),
+                },
+            )
 
-        if p in ("/ext/v1/admin/tune", "/ext/v1/companion/tune"):
-            seq = int(body.get("clientSeq") or 0)
-            with LOCK:
-                if seq > 0 and seq <= META["last_seq"]:
-                    self._send(200, {"ok": True, "stale": True, "clientSeq": META["last_seq"], "revision": META["rev"], "state": dict(STATE)})
-                    return
-                if seq > META["last_seq"]:
-                    META["last_seq"] = seq
-                if "enabled" in body and body["enabled"] is not None:
-                    STATE["enabled"] = bool(body["enabled"])
-                if "fontSize" in body and body["fontSize"] is not None and not isinstance(body["fontSize"], bool):
-                    fs = int(float(body["fontSize"]))
-                    STATE["fontSize"] = max(16, min(64, fs))
-                if "offsetSec" in body and body["offsetSec"] is not None and not isinstance(body["offsetSec"], bool):
-                    off = float(body["offsetSec"])
-                    if math.isfinite(off):
-                        STATE["offsetSec"] = round(max(-30.0, min(30.0, off)), 2)
-                META["rev"] += 1
-                self._send(200, {"ok": True, "stale": False, "clientSeq": META["last_seq"], "revision": META["rev"], "state": dict(STATE)})
-        elif p == "/ext/v1/admin/action" and body.get("actionId") == "reset_offset":
-            with LOCK:
-                STATE["offsetSec"] = 0.0
-                META["rev"] += 1
-            self._send(200, {"ok": True, "message": "已重置时间偏移为 0s" if zh else "Offset reset to 0s", "refreshSchema": True})
-        elif p == "/ext/v1/admin/validate":
-            vals = body.get("values") or {}
-            field_errors = {}
-            fs = vals.get("fontSize", 32)
-            if isinstance(fs, bool) or not isinstance(fs, (int, float)) or not math.isfinite(float(fs)) or not (16 <= fs <= 64):
-                field_errors["fontSize"] = "字号必须在 16 到 64 之间" if zh else "Must be 16..64"
-            off = vals.get("offsetSec", 0.0)
-            if isinstance(off, bool) or not isinstance(off, (int, float)) or not math.isfinite(float(off)) or not (-30 <= off <= 30):
-                field_errors["offsetSec"] = "时间偏移必须在 -30 到 30 秒之间" if zh else "Must be -30..30"
-            if field_errors:
-                self._send(400, {
+    def _post_admin_validate(self, body: dict, zh: bool) -> None:
+        vals = body.get("values") or {}
+        field_errors = {}
+        fs = vals.get("fontSize", 32)
+        if (
+            isinstance(fs, bool)
+            or not isinstance(fs, (int, float))
+            or not math.isfinite(float(fs))
+            or not (16 <= fs <= 64)
+        ):
+            field_errors["fontSize"] = "字号必须在 16 到 64 之间" if zh else "Must be 16..64"
+        off = vals.get("offsetSec", 0.0)
+        if (
+            isinstance(off, bool)
+            or not isinstance(off, (int, float))
+            or not math.isfinite(float(off))
+            or not (-30 <= off <= 30)
+        ):
+            field_errors["offsetSec"] = "时间偏移必须在 -30 到 30 秒之间" if zh else "Must be -30..30"
+        if field_errors:
+            self._send(
+                400,
+                {
                     "valid": False,
                     "code": "validation_failed",
                     "error": "; ".join(field_errors.values()),
                     "fieldErrors": field_errors,
-                })
-                return
-            rendered = merge_conf(str(body.get("currentDiskText", "")), {
+                },
+            )
+            return
+        rendered = merge_conf(
+            str(body.get("currentDiskText", "")),
+            {
                 "enabled": "yes" if vals.get("enabled", True) else "no",
                 "font_size": int(fs),
                 "offset_sec": round(float(off), 2),
-            })
-            self._send(200, {"valid": True, "renderedText": rendered})
+            },
+        )
+        self._send(200, {"valid": True, "renderedText": rendered})
+
+    def _post_companion_action(self, body: dict) -> None:
+        with LOCK:
+            if body.get("actionId") == "toggle":
+                STATE["enabled"] = not STATE["enabled"]
+            elif body.get("actionId") == "offset_delta":
+                next_off = float(STATE["offsetSec"]) + float(body.get("value", 0))
+                STATE["offsetSec"] = round(max(-30.0, min(30.0, next_off)), 2)
+            META["rev"] += 1
+            self._send(
+                200,
+                {
+                    "ok": True,
+                    "message": f"Applied {body.get('actionId')}",
+                    "revision": META["rev"],
+                    "state": dict(STATE),
+                },
+            )
+
+    def do_POST(self):
+        if not self._ok():
+            return
+        body = self._read_json_body()
+        if body is None:
+            return
+        p = urlparse(self.path).path
+        zh = is_zh(self.headers.get("X-Mpvhub-Locale", "en"))
+
+        if p in ("/ext/v1/admin/tune", "/ext/v1/companion/tune"):
+            self._post_tune(body)
+        elif p == "/ext/v1/admin/action" and body.get("actionId") == "reset_offset":
+            with LOCK:
+                STATE["offsetSec"] = 0.0
+                META["rev"] += 1
+            msg = "已重置时间偏移为 0s" if zh else "Offset reset to 0s"
+            self._send(200, {"ok": True, "message": msg, "refreshSchema": True})
+        elif p == "/ext/v1/admin/validate":
+            self._post_admin_validate(body, zh)
         elif p == "/ext/v1/admin/reload":
             reload_config_from_disk(str(body.get("configPath") or ""))
             with LOCK:
                 self._send(200, {"ok": True, "revision": META["rev"], "state": dict(STATE)})
         elif p == "/ext/v1/companion/action":
-            with LOCK:
-                if body.get("actionId") == "toggle":
-                    STATE["enabled"] = not STATE["enabled"]
-                elif body.get("actionId") == "offset_delta":
-                    STATE["offsetSec"] = round(max(-30.0, min(30.0, float(STATE["offsetSec"]) + float(body.get("value", 0)))), 2)
-                META["rev"] += 1
-                self._send(200, {"ok": True, "message": f"Applied {body.get('actionId')}", "revision": META["rev"], "state": dict(STATE)})
+            self._post_companion_action(body)
         elif p == "/ext/v1/companion/select":
             with LOCK:
                 STATE["activeLine"] = str(body.get("id", ""))
                 META["rev"] += 1
-                self._send(200, {
-                    "ok": True,
-                    "message": f"Jumped to {body.get('title', STATE['activeLine'])}",
-                    "refreshView": True,
-                    "revision": META["rev"],
-                    "state": dict(STATE),
-                })
+                self._send(
+                    200,
+                    {
+                        "ok": True,
+                        "message": f"Jumped to {body.get('title', STATE['activeLine'])}",
+                        "refreshView": True,
+                        "revision": META["rev"],
+                        "state": dict(STATE),
+                    },
+                )
         else:
             self._send(404, {"code": "not_found", "error": "not_found"})
 
@@ -364,7 +510,9 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     ready_file = os.environ.get("MPVHUB_EXT_READY_FILE", "").strip()
     if not ready_file:
-        sys.stderr.write("lyrics-demo: MPVHUB_EXT_READY_FILE not set; running standalone/headless mode (exit).\n")
+        sys.stderr.write(
+            "lyrics-demo: MPVHUB_EXT_READY_FILE not set; running standalone/headless mode (exit).\n"
+        )
         return
     if not SECRET:
         sys.stderr.write("lyrics-demo: MPVHUB_EXT_SECRET must be set when running under mpvhub ext-serve.\n")
@@ -382,16 +530,17 @@ def main():
             threading.Thread(target=srv.shutdown, daemon=True).start()
 
     for sig in (signal.SIGINT, signal.SIGTERM):
-        try:
+        with contextlib.suppress(ValueError, OSError):
             signal.signal(sig, trigger_shutdown)
-        except (ValueError, OSError):
-            pass
 
-    atomic_write_json(ready_file, {
-        "rpcNetwork": "tcp",
-        "rpcAddr": f"127.0.0.1:{srv.server_address[1]}",
-        "startedAt": STARTED_AT,
-    })
+    atomic_write_json(
+        ready_file,
+        {
+            "rpcNetwork": "tcp",
+            "rpcAddr": f"127.0.0.1:{srv.server_address[1]}",
+            "startedAt": STARTED_AT,
+        },
+    )
 
     try:
         srv.serve_forever()

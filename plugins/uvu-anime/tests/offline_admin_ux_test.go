@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -130,8 +131,8 @@ func TestOfflineAdminOnlyEndToEndProtocolAndZeroPollution(t *testing.T) {
 		"UVU_CACHE_DIR="+cacheDir,
 		"UVU_BANGUMI_BASE_URL="+mockUpstream.URL+"/bgm",
 	)
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("failed to start uvu-anime --admin-only: %v", err)
+	if startErr := cmd.Start(); startErr != nil {
+		t.Fatalf("failed to start uvu-anime --admin-only: %v", startErr)
 	}
 	childDone := make(chan struct{})
 	var childWaitErr error
@@ -153,12 +154,12 @@ func TestOfflineAdminOnlyEndToEndProtocolAndZeroPollution(t *testing.T) {
 	if readyStartedAt != startedAt {
 		t.Fatalf("ready file startedAt mismatch: got=%d want=%d", readyStartedAt, startedAt)
 	}
-	if err := runtimehub.ValidateRPCTransport(rtDir, rpcNet, rpcAddr, rpcSecret); err != nil {
-		t.Fatalf("ValidateRPCTransport failed: %v", err)
+	if valErr := runtimehub.ValidateRPCTransport(rtDir, rpcNet, rpcAddr, rpcSecret); valErr != nil {
+		t.Fatalf("ValidateRPCTransport failed: %v", valErr)
 	}
 
 	// 1) MUST NEVER write <runtimeDir>/instances/*.json
-	if entries, err := os.ReadDir(filepath.Join(rtDir, "instances")); err == nil && len(entries) > 0 {
+	if entries, readErr := os.ReadDir(filepath.Join(rtDir, "instances")); readErr == nil && len(entries) > 0 {
 		t.Fatalf("offline --admin-only polluted runtimeDir/instances: %v", entries)
 	}
 
@@ -230,7 +231,7 @@ func TestOfflineAdminOnlyEndToEndProtocolAndZeroPollution(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s %s failed: %v", method, path, err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		var out map[string]any
 		_ = json.NewDecoder(resp.Body).Decode(&out)
 		return resp.StatusCode, out
@@ -334,11 +335,11 @@ func TestOfflineAdminOnlyEndToEndProtocolAndZeroPollution(t *testing.T) {
 
 	valSt, valBody := doAuthJSON(http.MethodPost, "/ext/v1/admin/validate", "zh-CN", map[string]any{
 		"values": map[string]any{
-			"danmakuFontSize":                 44,
-			"danmakuChConvert":                2,
-			"dandanplayUseProxy":              true,
-			"dandanplayProxyUrl":              mockUpstream.URL + "/dandan",
-			"dandanplayProxyApiKey":           "my-draft-key",
+			"danmakuFontSize":                  44,
+			"danmakuChConvert":                 2,
+			"dandanplayUseProxy":               true,
+			"dandanplayProxyUrl":               mockUpstream.URL + "/dandan",
+			"dandanplayProxyApiKey":            "my-draft-key",
 			"danmakuAllowInsecureHttpFallback": true,
 		},
 		"currentDiskText": `{"__custom_keep__": true}`,
@@ -585,10 +586,10 @@ func TestReloadCredentialsAutoRetriesUnmatchedActiveVideoAndBrowseEmptyStateSche
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.URL.Path == "/dandan/api/v2/match":
+		switch r.URL.Path {
+		case "/dandan/api/v2/match":
 			_, _ = w.Write([]byte(`{"isMatched":true,"matches":[{"episodeId":9001,"animeId":100,"animeTitle":"葬送的芙莉莲","episodeTitle":"第1话"}]}`))
-		case r.URL.Path == "/dandan/api/v2/comment/9001":
+		case "/dandan/api/v2/comment/9001":
 			_, _ = w.Write([]byte(`{"count":1,"comments":[{"cid":1,"p":"1.0,1,16777215","m":"配置完立刻出弹幕"}]}`))
 		default:
 			_, _ = w.Write([]byte(`{}`))
@@ -758,11 +759,16 @@ func TestManifestLuaConsistencyAndZeroDeprecatedGateway(t *testing.T) {
 
 	// Ensure zero deprecated legacy gateway remnants across plugins/uvu-anime
 	deprecatedNeedle := "unu" + "gateway"
-	err = filepath.Walk("..", func(p string, info os.FileInfo, werr error) error {
-		if werr != nil || info.IsDir() {
+	pluginRoot, err := os.OpenRoot("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pluginRoot.Close() }()
+	err = fs.WalkDir(pluginRoot.FS(), ".", func(p string, d fs.DirEntry, werr error) error {
+		if werr != nil || d.IsDir() {
 			return werr
 		}
-		b, rerr := os.ReadFile(p)
+		b, rerr := pluginRoot.ReadFile(p)
 		if rerr != nil {
 			return rerr
 		}

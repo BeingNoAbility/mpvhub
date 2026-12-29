@@ -43,7 +43,7 @@ func decodeStrictManifestJSON(raw []byte) (PackageManifest, error) {
 // LoadPackageManifestFile parses a PackageManifest from either a .json or simple indentation-based .yaml file
 // using strict DisallowUnknownFields() decoding (catching typos & deprecated pre-freeze fields) with zero external Go deps.
 func LoadPackageManifestFile(filePath string) (PackageManifest, error) {
-	raw, err := os.ReadFile(filePath)
+	raw, err := os.ReadFile(filePath) //nolint:gosec // G304: loads caller-specified package manifest file
 	if err != nil {
 		return PackageManifest{}, err
 	}
@@ -127,24 +127,60 @@ func stripYAMLComment(line string) string {
 	return strings.TrimRight(line, " \t")
 }
 
+func isYAMLSeqLine(text string) bool {
+	return strings.HasPrefix(text, "- ") || text == "-"
+}
+
 func parseYAMLNode(lines []yamlLine, idx, baseIndent int) (any, int, error) {
 	if idx >= len(lines) {
 		return nil, idx, nil
 	}
-	if strings.HasPrefix(lines[idx].text, "- ") || lines[idx].text == "-" {
+	if isYAMLSeqLine(lines[idx].text) {
 		return parseYAMLSeq(lines, idx, baseIndent)
 	}
 	return parseYAMLMap(lines, idx, baseIndent)
+}
+
+func parseYAMLSeqInlineMap(lines []yamlLine, idx, baseIndent, lineNo int, k, vStr string) (map[string]any, int, error) {
+	itemMap := make(map[string]any)
+	itemIndent := baseIndent + 2
+	if vStr == "" {
+		if idx < len(lines) && lines[idx].indent > itemIndent {
+			child, nextIdx, err := parseYAMLNode(lines, idx, lines[idx].indent)
+			if err != nil {
+				return nil, idx, err
+			}
+			itemMap[k] = child
+			idx = nextIdx
+		} else {
+			itemMap[k] = nil
+		}
+	} else {
+		val, err := parseYAMLScalarOrFlow(vStr)
+		if err != nil {
+			return nil, idx, fmt.Errorf("line %d: %w", lineNo, err)
+		}
+		itemMap[k] = val
+	}
+	// Absorb sibling keys belonging to this sequence item
+	if idx < len(lines) && lines[idx].indent >= itemIndent && !isYAMLSeqLine(lines[idx].text) {
+		extra, nextIdx, err := parseYAMLMap(lines, idx, lines[idx].indent)
+		if err != nil {
+			return nil, idx, err
+		}
+		for ek, ev := range extra {
+			itemMap[ek] = ev
+		}
+		idx = nextIdx
+	}
+	return itemMap, idx, nil
 }
 
 func parseYAMLSeq(lines []yamlLine, idx, baseIndent int) ([]any, int, error) {
 	var out []any
 	for idx < len(lines) {
 		ln := lines[idx]
-		if ln.indent < baseIndent {
-			break
-		}
-		if ln.indent > baseIndent || !(strings.HasPrefix(ln.text, "- ") || ln.text == "-") {
+		if ln.indent != baseIndent || !isYAMLSeqLine(ln.text) {
 			break
 		}
 		rest := ""
@@ -167,38 +203,12 @@ func parseYAMLSeq(lines []yamlLine, idx, baseIndent int) ([]any, int, error) {
 		}
 		// Inline mapping item starting on the same line as "- key: val"
 		if k, vStr, ok := splitYAMLKeyVal(rest); ok {
-			itemMap := make(map[string]any)
-			itemIndent := baseIndent + 2
-			if vStr == "" {
-				if idx < len(lines) && lines[idx].indent > itemIndent {
-					child, nextIdx, err := parseYAMLNode(lines, idx, lines[idx].indent)
-					if err != nil {
-						return nil, idx, err
-					}
-					itemMap[k] = child
-					idx = nextIdx
-				} else {
-					itemMap[k] = nil
-				}
-			} else {
-				val, err := parseYAMLScalarOrFlow(vStr)
-				if err != nil {
-					return nil, idx, fmt.Errorf("line %d: %w", ln.lineNo, err)
-				}
-				itemMap[k] = val
-			}
-			// Absorb sibling keys belonging to this sequence item
-			if idx < len(lines) && lines[idx].indent >= itemIndent && !(strings.HasPrefix(lines[idx].text, "- ") || lines[idx].text == "-") {
-				extra, nextIdx, err := parseYAMLMap(lines, idx, lines[idx].indent)
-				if err != nil {
-					return nil, idx, err
-				}
-				for ek, ev := range extra {
-					itemMap[ek] = ev
-				}
-				idx = nextIdx
+			itemMap, nextIdx, err := parseYAMLSeqInlineMap(lines, idx, baseIndent, ln.lineNo, k, vStr)
+			if err != nil {
+				return nil, idx, err
 			}
 			out = append(out, itemMap)
+			idx = nextIdx
 			continue
 		}
 		val, err := parseYAMLScalarOrFlow(rest)
@@ -279,6 +289,80 @@ func splitYAMLKeyVal(s string) (key, val string, ok bool) {
 	return "", "", false
 }
 
+func parseYAMLFlowSeq(t string) (any, error) {
+	var arr []any
+	if err := json.Unmarshal([]byte(t), &arr); err == nil {
+		return arr, nil
+	}
+	inner := strings.TrimSpace(t[1 : len(t)-1])
+	if inner == "" {
+		return []any{}, nil
+	}
+	parts := splitFlowCSV(inner)
+	out := make([]any, 0, len(parts))
+	for _, p := range parts {
+		v, err := parseYAMLScalarOrFlow(p)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func parseYAMLFlowMap(t string) (any, error) {
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(t), &obj); err == nil {
+		return obj, nil
+	}
+	inner := strings.TrimSpace(t[1 : len(t)-1])
+	out := make(map[string]any)
+	for _, p := range splitFlowCSV(inner) {
+		k, vStr, ok := splitYAMLKeyVal(strings.TrimSpace(p))
+		if !ok {
+			return nil, fmt.Errorf("invalid flow map entry %q", p)
+		}
+		v, err := parseYAMLScalarOrFlow(vStr)
+		if err != nil {
+			return nil, err
+		}
+		out[k] = v
+	}
+	return out, nil
+}
+
+func parseYAMLScalar(t string) any {
+	if len(t) >= 2 && t[0] == '"' && t[len(t)-1] == '"' {
+		var unq string
+		if err := json.Unmarshal([]byte(t), &unq); err == nil {
+			return unq
+		}
+		return t[1 : len(t)-1]
+	}
+	if len(t) >= 2 && t[0] == '\'' && t[len(t)-1] == '\'' {
+		return strings.ReplaceAll(t[1:len(t)-1], "''", "'")
+	}
+	switch strings.ToLower(t) {
+	case "true":
+		return true
+	case "false":
+		return false
+	case "null", "~":
+		return nil
+	}
+	if reYAMLInt.MatchString(t) {
+		if iv, err := strconv.ParseInt(t, 10, 64); err == nil {
+			return iv
+		}
+	}
+	if reYAMLFloat.MatchString(t) {
+		if fv, err := strconv.ParseFloat(t, 64); err == nil {
+			return fv
+		}
+	}
+	return t
+}
+
 func parseYAMLScalarOrFlow(s string) (any, error) {
 	t := strings.TrimSpace(s)
 	if t == "[]" {
@@ -288,74 +372,12 @@ func parseYAMLScalarOrFlow(s string) (any, error) {
 		return map[string]any{}, nil
 	}
 	if strings.HasPrefix(t, "[") && strings.HasSuffix(t, "]") {
-		var arr []any
-		if err := json.Unmarshal([]byte(t), &arr); err == nil {
-			return arr, nil
-		}
-		inner := strings.TrimSpace(t[1 : len(t)-1])
-		if inner == "" {
-			return []any{}, nil
-		}
-		parts := splitFlowCSV(inner)
-		out := make([]any, 0, len(parts))
-		for _, p := range parts {
-			v, err := parseYAMLScalarOrFlow(p)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, v)
-		}
-		return out, nil
+		return parseYAMLFlowSeq(t)
 	}
 	if strings.HasPrefix(t, "{") && strings.HasSuffix(t, "}") {
-		var obj map[string]any
-		if err := json.Unmarshal([]byte(t), &obj); err == nil {
-			return obj, nil
-		}
-		inner := strings.TrimSpace(t[1 : len(t)-1])
-		out := make(map[string]any)
-		for _, p := range splitFlowCSV(inner) {
-			k, vStr, ok := splitYAMLKeyVal(strings.TrimSpace(p))
-			if !ok {
-				return nil, fmt.Errorf("invalid flow map entry %q", p)
-			}
-			v, err := parseYAMLScalarOrFlow(vStr)
-			if err != nil {
-				return nil, err
-			}
-			out[k] = v
-		}
-		return out, nil
+		return parseYAMLFlowMap(t)
 	}
-	if len(t) >= 2 && t[0] == '"' && t[len(t)-1] == '"' {
-		var unq string
-		if err := json.Unmarshal([]byte(t), &unq); err == nil {
-			return unq, nil
-		}
-		return t[1 : len(t)-1], nil
-	}
-	if len(t) >= 2 && t[0] == '\'' && t[len(t)-1] == '\'' {
-		return strings.ReplaceAll(t[1:len(t)-1], "''", "'"), nil
-	}
-	switch strings.ToLower(t) {
-	case "true":
-		return true, nil
-	case "false":
-		return false, nil
-	case "null", "~":
-		return nil, nil
-	}
-	if reYAMLInt.MatchString(t) {
-		if iv, err := strconv.ParseInt(t, 10, 64); err == nil {
-			return iv, nil
-		}
-	}
-	if reYAMLFloat.MatchString(t) {
-		if fv, err := strconv.ParseFloat(t, 64); err == nil {
-			return fv, nil
-		}
-	}
-	return t, nil
+	return parseYAMLScalar(t), nil
 }
 
 func splitFlowCSV(s string) []string {

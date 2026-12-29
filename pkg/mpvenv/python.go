@@ -54,11 +54,44 @@ func findExecutableInDirWindows(dir, name string) string {
 		tries = append(tries, filepath.Join(dir, name+ext))
 	}
 	for _, cand := range tries {
-		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() { //nolint:gosec // G703: cand is built from PATH directory entries to locate executable
 			return cand
 		}
 	}
 	return ""
+}
+
+func scanPathCandidatesWindows(name string, allowWindowsApps bool, add func(string)) {
+	for _, rawDir := range filepath.SplitList(os.Getenv("PATH")) {
+		dir := strings.Trim(strings.TrimSpace(rawDir), `"`)
+		if dir == "" {
+			continue
+		}
+		if !allowWindowsApps && isWindowsAppsPath(dir) {
+			continue
+		}
+		if found := findExecutableInDirWindows(dir, name); found != "" {
+			add(found)
+		}
+	}
+	if p, err := exec.LookPath(name); err == nil {
+		add(p)
+	}
+}
+
+func scanPathCandidatesUnix(name string, add func(string)) {
+	for _, rawDir := range filepath.SplitList(os.Getenv("PATH")) {
+		if rawDir == "" {
+			continue
+		}
+		cand := filepath.Join(rawDir, name)
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() && st.Mode().Perm()&0o111 != 0 { //nolint:gosec // G703: cand is built from PATH directory entries to locate executable
+			add(cand)
+		}
+	}
+	if p, err := exec.LookPath(name); err == nil {
+		add(p)
+	}
 }
 
 // resolveCandidatesSkippingWindowsApps returns all candidate binary paths for name across PATH.
@@ -93,42 +126,16 @@ func resolveCandidatesSkippingWindowsApps(name string, allowWindowsApps bool) []
 	if strings.ContainsAny(name, `/\`) {
 		if p, err := exec.LookPath(name); err == nil {
 			add(p)
-		} else if st, serr := os.Stat(name); serr == nil && !st.IsDir() {
+		} else if st, serr := os.Stat(name); serr == nil && !st.IsDir() { //nolint:gosec // G703: checks existence of configured binary path
 			add(name)
 		}
 		return out
 	}
 
 	if runtime.GOOS == "windows" {
-		for _, rawDir := range filepath.SplitList(os.Getenv("PATH")) {
-			dir := strings.Trim(strings.TrimSpace(rawDir), `"`)
-			if dir == "" {
-				continue
-			}
-			if !allowWindowsApps && isWindowsAppsPath(dir) {
-				continue
-			}
-			if found := findExecutableInDirWindows(dir, name); found != "" {
-				add(found)
-			}
-		}
-		if p, err := exec.LookPath(name); err == nil {
-			add(p)
-		}
-		return out
-	}
-
-	for _, rawDir := range filepath.SplitList(os.Getenv("PATH")) {
-		if rawDir == "" {
-			continue
-		}
-		cand := filepath.Join(rawDir, name)
-		if st, err := os.Stat(cand); err == nil && !st.IsDir() && st.Mode().Perm()&0o111 != 0 {
-			add(cand)
-		}
-	}
-	if p, err := exec.LookPath(name); err == nil {
-		add(p)
+		scanPathCandidatesWindows(name, allowWindowsApps, add)
+	} else {
+		scanPathCandidatesUnix(name, add)
 	}
 	return out
 }
@@ -145,7 +152,7 @@ func probePython3(ctx context.Context, binPath string, prefixArgs []string) bool
 	args := make([]string, 0, len(prefixArgs)+1)
 	args = append(args, prefixArgs...)
 	args = append(args, "--version")
-	cmd := exec.CommandContext(pctx, binPath, args...)
+	cmd := exec.CommandContext(pctx, binPath, args...) //nolint:gosec // G204: probes discovered Python candidate with --version
 	applyHiddenWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

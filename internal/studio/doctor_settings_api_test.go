@@ -53,7 +53,7 @@ func TestAdminDoctorRedactQueryParam(t *testing.T) {
 		if err != nil || resp.StatusCode != http.StatusOK {
 			t.Fatalf("GET /api/admin/doctor%s failed: status=%v err=%v", query, resp, err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		var rep mpvconf.DoctorReport
 		if err := json.NewDecoder(resp.Body).Decode(&rep); err != nil {
 			t.Fatalf("decode doctor report: %v", err)
@@ -122,11 +122,11 @@ func TestAdminSettingsExposesIdleExitCliDisabled(t *testing.T) {
 				t.Fatalf("GET /api/admin/settings failed: status=%v err=%v", resp, err)
 			}
 			var getPayload map[string]any
-			if err := json.NewDecoder(resp.Body).Decode(&getPayload); err != nil {
-				resp.Body.Close()
-				t.Fatalf("decode GET settings: %v", err)
+			if decErr := json.NewDecoder(resp.Body).Decode(&getPayload); decErr != nil {
+				_ = resp.Body.Close()
+				t.Fatalf("decode GET settings: %v", decErr)
 			}
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			gotVal, ok := getPayload["idleExitCliDisabled"].(bool)
 			if !ok || gotVal != noIdle {
 				t.Fatalf("GET idleExitCliDisabled = (%v, ok=%v), want %v", getPayload["idleExitCliDisabled"], ok, noIdle)
@@ -146,11 +146,11 @@ func TestAdminSettingsExposesIdleExitCliDisabled(t *testing.T) {
 				t.Fatalf("POST /api/admin/settings failed: status=%v err=%v", postResp, err)
 			}
 			var postPayload map[string]any
-			if err := json.NewDecoder(postResp.Body).Decode(&postPayload); err != nil {
-				postResp.Body.Close()
-				t.Fatalf("decode POST settings: %v", err)
+			if decErr := json.NewDecoder(postResp.Body).Decode(&postPayload); decErr != nil {
+				_ = postResp.Body.Close()
+				t.Fatalf("decode POST settings: %v", decErr)
 			}
-			postResp.Body.Close()
+			_ = postResp.Body.Close()
 			postVal, ok := postPayload["idleExitCliDisabled"].(bool)
 			if !ok || postVal != noIdle {
 				t.Fatalf("POST idleExitCliDisabled = (%v, ok=%v), want %v", postPayload["idleExitCliDisabled"], ok, noIdle)

@@ -85,7 +85,7 @@ func ResolveEffectiveProxy(target *url.URL, cfg NetworkConfig) (*url.URL, string
 	default: // "system"
 		// 1. Standard environment variables (HTTP_PROXY / HTTPS_PROXY / NO_PROXY)
 		if target != nil {
-			if req, err := http.NewRequest(http.MethodGet, target.String(), nil); err == nil {
+			if req, err := http.NewRequest(http.MethodGet, target.String(), nil); err == nil { //nolint:gosec // G704: request is only used for http.ProxyFromEnvironment lookup, never executed
 				if u, perr := http.ProxyFromEnvironment(req); perr == nil && u != nil {
 					return u, "env", nil
 				}
@@ -178,7 +178,7 @@ func TestConnectivity(ctx context.Context, cfg NetworkConfig) (latencyMs int64, 
 	if err != nil {
 		return elapsed, proxyUsed, probeURL, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return elapsed, proxyUsed, probeURL, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}

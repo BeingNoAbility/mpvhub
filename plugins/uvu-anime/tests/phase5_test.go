@@ -3,6 +3,7 @@ package main_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,12 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvipc"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/app"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/bangumi"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/config"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/dandan"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/extract"
-	"github.com/BeingNoAbility/mpvhub/pkg/mpvipc"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/security"
 )
 
@@ -41,7 +42,7 @@ func TestPhase5GatewayConfigAndProxyValidation(t *testing.T) {
 	}
 	// Empty Dandanplay credentials against official endpoint must fail fast with friendly ErrDandanplayCredentialsRequired.
 	dCli := dandan.NewClient(def)
-	if _, err := dCli.SearchAnime(context.Background(), "Frieren"); err != dandan.ErrDandanplayCredentialsRequired {
+	if _, err := dCli.SearchAnime(context.Background(), "Frieren"); !errors.Is(err, dandan.ErrDandanplayCredentialsRequired) {
 		t.Fatalf("expected ErrDandanplayCredentialsRequired, got %v", err)
 	}
 	if msg := dandan.CredentialsRequiredMessage(true); !strings.Contains(msg, ".xml") {
@@ -492,16 +493,16 @@ func TestReloadCommentsHUDPreservesRealCategorySignals(t *testing.T) {
 	var seenSearchTypes [][]int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.URL.Path == "/api/v2/match":
+		switch r.URL.Path {
+		case "/api/v2/match":
 			_, _ = w.Write([]byte(`{"isMatched":true,"matches":[{"episodeId":101,"animeId":501,"animeTitle":"三体","episodeTitle":"第1话"}]}`))
-		case r.URL.Path == "/api/v2/comment/101":
+		case "/api/v2/comment/101":
 			_, _ = w.Write([]byte(`{"count":1,"comments":[{"cid":1,"p":"1.0,1,16777215","m":"test"}]}`))
-		case r.URL.Path == "/api/v2/bangumi/501":
+		case "/api/v2/bangumi/501":
 			_, _ = w.Write([]byte(`{"bangumi":{"animeId":501,"animeTitle":"三体","bangumiUrl":"https://bangumi.tv/subject/309311","episodes":[{"episodeId":101,"episodeNumber":"1","episodeTitle":"第1话"}]}}`))
-		case r.URL.Path == "/v0/subjects/309311":
+		case "/v0/subjects/309311":
 			_, _ = w.Write([]byte(`{"id":309311,"type":2,"name":"三体","name_cn":"三体","platform":"WEB"}`))
-		case r.URL.Path == "/v0/search/subjects":
+		case "/v0/search/subjects":
 			var body struct {
 				Filter struct {
 					Type []int `json:"type"`
@@ -802,11 +803,11 @@ func TestBuildTimeOfficialAPISlotsInjectAndNeverPersist(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotUA = r.Header.Get("User-Agent")
 		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.URL.Path == "/dandan/api/v2/search/anime":
+		switch r.URL.Path {
+		case "/dandan/api/v2/search/anime":
 			gotBearer = r.Header.Get("Authorization")
 			_, _ = w.Write([]byte(`{"animes":[{"animeId":1,"animeTitle":"Frieren","type":"tvseries"}]}`))
-		case r.URL.Path == "/bgm/v0/subjects/400602":
+		case "/bgm/v0/subjects/400602":
 			gotXAPIKey = r.Header.Get("X-API-Key")
 			_, _ = w.Write([]byte(`{"id":400602,"type":2,"name":"Frieren","name_cn":"葬送的芙莉莲"}`))
 		default:

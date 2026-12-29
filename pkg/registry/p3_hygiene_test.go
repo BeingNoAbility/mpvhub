@@ -54,15 +54,15 @@ func TestLockedPackageNameAndL10nDeepCloneAndTogglePreservation(t *testing.T) {
 	}
 
 	// Verify disable and re-enable preserve Name & L10n on disk.
-	if _, err := registry.SetPackageEnabled(context.Background(), cfgDir, "", "dev/demo-l10n", false); err != nil {
-		t.Fatalf("disable failed: %v", err)
+	if _, derr := registry.SetPackageEnabled(context.Background(), cfgDir, "", "dev/demo-l10n", false); derr != nil {
+		t.Fatalf("disable failed: %v", derr)
 	}
 	lfDis := registry.LoadLockfile(cfgDir)
 	if lp := lfDis.Packages["dev/demo-l10n"]; lp.Status != "disabled" || lp.Name != "Demo Shader" || lp.L10n["zh-CN"].Name != "测试着色器" {
 		t.Fatalf("disable lost Name/L10n: %+v", lp)
 	}
-	if _, err := registry.SetPackageEnabled(context.Background(), cfgDir, "", "dev/demo-l10n", true); err != nil {
-		t.Fatalf("re-enable failed: %v", err)
+	if _, eerr := registry.SetPackageEnabled(context.Background(), cfgDir, "", "dev/demo-l10n", true); eerr != nil {
+		t.Fatalf("re-enable failed: %v", eerr)
 	}
 	lfEn := registry.LoadLockfile(cfgDir)
 	if lp := lfEn.Packages["dev/demo-l10n"]; lp.Status != "enabled" || lp.Name != "Demo Shader" || lp.L10n["zh-CN"].Name != "测试着色器" {

@@ -1,7 +1,7 @@
 import { render } from 'preact';
 import '../shared/styles.css';
-import { hydrateCompanionCookiePrefs } from './api';
 import { App } from './App';
+import { hydrateCompanionCookiePrefs } from './api';
 
 hydrateCompanionCookiePrefs();
 

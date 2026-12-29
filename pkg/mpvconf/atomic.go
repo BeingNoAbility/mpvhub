@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	utf8BOM            = "\xEF\xBB\xBF"
-	maxRetainedSnaps   = 30
+	utf8BOM          = "\xEF\xBB\xBF"
+	maxRetainedSnaps = 30
 )
 
 // FileFormat remembers UTF-8 BOM and CRLF/LF line endings so writes preserve exact original encoding.
@@ -136,7 +136,7 @@ func ReadFileWithRevision(path string) ([]byte, FileRevision, error) {
 		}
 		return nil, FileRevision{Path: path}, err
 	}
-	raw, err := os.ReadFile(realPath)
+	raw, err := os.ReadFile(realPath) //nolint:gosec // G304: realPath is resolved from validated mpv config path
 	if err != nil {
 		return nil, FileRevision{Path: path}, err
 	}
@@ -162,7 +162,7 @@ func AtomicWriteFileMode(targetPath string, content []byte, forceMode os.FileMod
 		return FileRevision{}, err
 	}
 	parentDir := filepath.Dir(realTarget)
-	if err := os.MkdirAll(parentDir, 0o755); err != nil {
+	if err = os.MkdirAll(parentDir, 0o750); err != nil {
 		return FileRevision{}, err
 	}
 
@@ -190,19 +190,19 @@ func AtomicWriteFileMode(targetPath string, content []byte, forceMode os.FileMod
 	} else {
 		_ = tmpFile.Chmod(0o644)
 	}
-	if _, err := tmpFile.Write(content); err != nil {
+	if _, err = tmpFile.Write(content); err != nil {
 		cleanup()
 		return FileRevision{}, err
 	}
-	if err := tmpFile.Sync(); err != nil {
+	if err = tmpFile.Sync(); err != nil {
 		cleanup()
 		return FileRevision{}, err
 	}
-	if err := tmpFile.Close(); err != nil {
+	if err = tmpFile.Close(); err != nil {
 		_ = os.Remove(tmpPath)
 		return FileRevision{}, err
 	}
-	if err := atomicReplace(tmpPath, realTarget); err != nil {
+	if err = atomicReplace(tmpPath, realTarget); err != nil {
 		_ = os.Remove(tmpPath)
 		return FileRevision{}, err
 	}
@@ -368,7 +368,7 @@ func ListSnapshots(mpvConfigDir string) ([]SnapshotMeta, error) {
 		if !e.IsDir() {
 			continue
 		}
-		raw, rerr := os.ReadFile(filepath.Join(root, e.Name(), "meta.json"))
+		raw, rerr := os.ReadFile(filepath.Join(root, e.Name(), "meta.json")) //nolint:gosec // G304: e.Name() is a snapshot dir from os.ReadDir(SnapshotsDir)
 		if rerr != nil {
 			continue
 		}
@@ -392,7 +392,7 @@ func RollbackSnapshot(mpvConfigDir, snapshotID string) (SnapshotMeta, error) {
 		return SnapshotMeta{}, errors.New("invalid snapshot id")
 	}
 	snapDir := filepath.Join(SnapshotsDir(mpvConfigDir), snapshotID)
-	rawMeta, err := os.ReadFile(filepath.Join(snapDir, "meta.json"))
+	rawMeta, err := os.ReadFile(filepath.Join(snapDir, "meta.json")) //nolint:gosec // G304: snapshotID is validated against path separators and dots
 	if err != nil {
 		return SnapshotMeta{}, err
 	}
@@ -426,7 +426,7 @@ func RollbackSnapshot(mpvConfigDir, snapshotID string) (SnapshotMeta, error) {
 			if f.SnapFile == "" || strings.ContainsAny(f.SnapFile, `/\`) || f.SnapFile == "." || f.SnapFile == ".." || filepath.Base(f.SnapFile) != f.SnapFile {
 				return SnapshotMeta{}, fmt.Errorf("invalid snapshot file reference %q", f.SnapFile)
 			}
-			data, rerr := os.ReadFile(filepath.Join(snapDir, f.SnapFile))
+			data, rerr := os.ReadFile(filepath.Join(snapDir, f.SnapFile)) //nolint:gosec // G304: f.SnapFile is validated as a bare filename inside snapDir
 			if rerr != nil {
 				return SnapshotMeta{}, rerr
 			}

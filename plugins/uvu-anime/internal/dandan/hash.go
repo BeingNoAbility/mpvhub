@@ -2,8 +2,9 @@ package dandan
 
 import (
 	"context"
-	"crypto/md5"
+	"crypto/md5" //nolint:gosec // G501: Dandanplay API v2 /match requires 16MiB prefix MD5 hash
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 
@@ -32,12 +33,12 @@ func HashFilePrefixMD5Context(ctx context.Context, filePath string) (int64, stri
 	}
 	resCh := make(chan hashResult, 1)
 	go func() {
-		f, err := os.Open(filePath)
+		f, err := os.Open(filePath) //nolint:gosec // G304: hashes local media file selected in mpv for Dandanplay match
 		if err != nil {
 			resCh <- hashResult{err: err}
 			return
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 
 		st, err := f.Stat()
 		if err != nil {
@@ -45,7 +46,7 @@ func HashFilePrefixMD5Context(ctx context.Context, filePath string) (int64, stri
 			return
 		}
 
-		h := md5.New()
+		h := md5.New() //nolint:gosec // G401: Dandanplay API v2 /match protocol requires MD5
 		buf := make([]byte, 256*1024)
 		var remaining int64 = PrefixMD5MaxBytes
 		for remaining > 0 {
@@ -62,7 +63,7 @@ func HashFilePrefixMD5Context(ctx context.Context, filePath string) (int64, stri
 				_, _ = h.Write(chunk[:n])
 				remaining -= int64(n)
 			}
-			if rerr == io.EOF {
+			if errors.Is(rerr, io.EOF) {
 				break
 			}
 			if rerr != nil {
@@ -86,8 +87,8 @@ func HashReaderPrefixMD5(r io.Reader, maxBytes int64) (string, error) {
 	if maxBytes <= 0 {
 		maxBytes = PrefixMD5MaxBytes
 	}
-	h := md5.New()
-	if _, err := io.CopyN(h, r, maxBytes); err != nil && err != io.EOF {
+	h := md5.New() //nolint:gosec // G401: Dandanplay API v2 /match protocol requires MD5
+	if _, err := io.CopyN(h, r, maxBytes); err != nil && !errors.Is(err, io.EOF) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil

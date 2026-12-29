@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
+import { lookupLocaleMapValue, type OptionChoice } from '../shared/types';
 import en from './locales/en';
 import zhCN from './locales/zh-CN';
-import type { OptionChoice } from '../shared/types';
 import type {
   AdminMessageCatalog,
   AdminMessageKey,
@@ -39,7 +39,7 @@ export const LOCALES: LocaleMeta[] = [
   { code: 'en', nativeLabel: 'English', load: () => en },
 ];
 
-const loadedCatalogs: Record<string, PartialMessageCatalog> = {
+const loadedCatalogs: { en: PartialMessageCatalog; [code: string]: PartialMessageCatalog | undefined } = {
   en: { ...en },
   'zh-CN': { ...zhCN },
 };
@@ -67,11 +67,16 @@ function detectInitialLocale(): string {
   try {
     const saved = matchSupportedLocale(window.localStorage.getItem(STORAGE_KEY));
     if (saved) return saved;
-  } catch { /* ignore storage restrictions */ }
+  } catch {
+    /* ignore storage restrictions */
+  }
   if (typeof navigator !== 'undefined') {
-    const langs = Array.isArray(navigator.languages) && navigator.languages.length > 0
-      ? navigator.languages
-      : (navigator.language ? [navigator.language] : []);
+    const langs =
+      Array.isArray(navigator.languages) && navigator.languages.length > 0
+        ? navigator.languages
+        : navigator.language
+          ? [navigator.language]
+          : [];
     for (const lang of langs) {
       const matched = matchSupportedLocale(lang);
       if (matched) return matched;
@@ -101,7 +106,7 @@ export function onLocaleChange(cb: (code: string) => void): () => void {
 export function registerLocale(meta: LocaleMeta): void {
   if (!LOCALES.some((l) => l.code === meta.code)) {
     LOCALES.push(meta);
-    listeners.forEach((fn) => fn());
+    for (const fn of listeners) fn();
   }
 }
 
@@ -110,7 +115,7 @@ export function registerLocaleMessages(code: string, messages: PartialMessageCat
   if (loadedCatalogs[code]) {
     loadedCatalogs[code] = { ...loadedCatalogs[code], ...messages };
   }
-  listeners.forEach((fn) => fn());
+  for (const fn of listeners) fn();
 }
 
 export function hasStoredLocale(): boolean {
@@ -121,7 +126,10 @@ export function hasStoredLocale(): boolean {
   }
 }
 
-export async function setLocale(code: string, opts?: { silent?: boolean; persistLocalStorage?: boolean }): Promise<void> {
+export async function setLocale(
+  code: string,
+  opts?: { silent?: boolean; persistLocalStorage?: boolean },
+): Promise<void> {
   const matched = matchSupportedLocale(code) || 'en';
   if (!loadedCatalogs[matched]) {
     const meta = LOCALES.find((l) => l.code === matched);
@@ -135,11 +143,13 @@ export async function setLocale(code: string, opts?: { silent?: boolean; persist
   if (opts?.persistLocalStorage !== false) {
     try {
       window.localStorage.setItem(STORAGE_KEY, matched);
-    } catch { /* ignore */ }
+    } catch {
+      /* ignore */
+    }
   }
-  listeners.forEach((fn) => fn());
+  for (const fn of listeners) fn();
   if (!opts?.silent) {
-    localeChangeHooks.forEach((fn) => fn(matched));
+    for (const fn of localeChangeHooks) fn(matched);
   }
 }
 
@@ -153,9 +163,9 @@ export function getLocale(): string {
 }
 
 export function translate(key: MessageKey, vars?: TemplateVars, locale = currentLocale): string {
-  const matched = loadedCatalogs[locale] ? locale : (matchSupportedLocale(locale) || 'en');
-  const cat = loadedCatalogs[matched] || loadedCatalogs.en;
-  let tpl = cat?.[key] ?? loadedCatalogs.en?.[key] ?? key;
+  const matched = loadedCatalogs[locale] ? locale : matchSupportedLocale(locale) || 'en';
+  const cat = loadedCatalogs[matched] ?? loadedCatalogs.en;
+  let tpl = cat?.[key] ?? loadedCatalogs.en[key] ?? key;
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {
       tpl = tpl.replaceAll(`{${k}}`, String(v));
@@ -176,48 +186,17 @@ export function pickLocalizedField<T extends object, K extends keyof T>(
   field: K,
   locale = currentLocale,
 ): string {
-  if (!l10nMap) return enFallback;
-  const raw = (locale || '').trim();
-  const norm = raw.toLowerCase().replace(/_/g, '-');
-  if (!norm || norm === 'en' || norm.startsWith('en-')) return enFallback;
-  const exact = l10nMap[raw]?.[field];
-  if (typeof exact === 'string' && exact) return exact;
-  for (const [k, entry] of Object.entries(l10nMap)) {
-    if (k.trim().toLowerCase().replace(/_/g, '-') === norm) {
-      const val = entry?.[field];
-      if (typeof val === 'string' && val) return val;
-    }
-  }
-  const base = norm.split('-')[0];
-  if (base) {
-    const byBase = l10nMap[base]?.[field];
-    if (typeof byBase === 'string' && byBase) return byBase;
-    for (const [k, entry] of Object.entries(l10nMap)) {
-      if (k.trim().toLowerCase() === base) {
+  return (
+    lookupLocaleMapValue(
+      l10nMap,
+      locale,
+      (entry) => {
         const val = entry?.[field];
-        if (typeof val === 'string' && val) return val;
-      }
-    }
-  }
-  if (isZhLocale(norm)) {
-    const zhCNVal = l10nMap['zh-CN']?.[field];
-    if (typeof zhCNVal === 'string' && zhCNVal) return zhCNVal;
-    for (const [k, entry] of Object.entries(l10nMap)) {
-      if (isZhLocale(k)) {
-        const val = entry?.[field];
-        if (typeof val === 'string' && val) return val;
-      }
-    }
-  }
-  if (base) {
-    for (const [k, entry] of Object.entries(l10nMap)) {
-      if (k.trim().toLowerCase().replace(/_/g, '-').split('-')[0] === base) {
-        const val = entry?.[field];
-        if (typeof val === 'string' && val) return val;
-      }
-    }
-  }
-  return enFallback;
+        return typeof val === 'string' && val ? val : undefined;
+      },
+      true,
+    ) ?? enFallback
+  );
 }
 
 export function pickOptionChoiceLabel(opt: OptionChoice, locale = currentLocale): string {

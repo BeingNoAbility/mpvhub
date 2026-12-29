@@ -454,6 +454,47 @@ func (s *Server) handlePreviewAttach(w http.ResponseWriter, r *http.Request) {
 	writeJSONResp(w, http.StatusOK, st)
 }
 
+func (s *Server) resolveSandboxMediaTarget(ctx context.Context, instanceID, reqMediaPath string, reqTimePos float64) (string, float64) {
+	mediaPath := strings.TrimSpace(reqMediaPath)
+	timePos := reqTimePos
+	if mediaPath != "" {
+		return mediaPath, timePos
+	}
+	// When an explicit instanceId is requested, prioritize querying that window first
+	if instID := strings.TrimSpace(instanceID); instID != "" {
+		if win, err := s.rtIndex.FindWindow(ctx, instID); err == nil && win != nil && strings.TrimSpace(win.MpvSocket) != "" {
+			if curPath, curPos := QueryInstanceMediaInfo(ctx, win.MpvSocket); curPath != "" {
+				if timePos <= 0 {
+					timePos = curPos
+				}
+				return curPath, timePos
+			}
+		}
+	}
+	if curPath, curPos := s.previewMgr.ActiveMediaInfo(ctx); curPath != "" {
+		if timePos <= 0 {
+			timePos = curPos
+		}
+		return curPath, timePos
+	}
+	wins, err := s.rtIndex.ListWindows(ctx)
+	if err != nil {
+		return "", timePos
+	}
+	for _, win := range wins {
+		if strings.TrimSpace(win.MpvSocket) == "" {
+			continue
+		}
+		if curPath, curPos := QueryInstanceMediaInfo(ctx, win.MpvSocket); curPath != "" {
+			if timePos <= 0 {
+				timePos = curPos
+			}
+			return curPath, timePos
+		}
+	}
+	return "", timePos
+}
+
 func (s *Server) handlePreviewSandbox(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
@@ -482,43 +523,7 @@ func (s *Server) handlePreviewSandbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mediaPath := strings.TrimSpace(req.MediaPath)
-	timePos := req.TimePos
-	// When an explicit instanceId is requested, prioritize querying that window first
-	if mediaPath == "" && strings.TrimSpace(req.InstanceID) != "" {
-		if win, err := s.rtIndex.FindWindow(r.Context(), strings.TrimSpace(req.InstanceID)); err == nil && win != nil && strings.TrimSpace(win.MpvSocket) != "" {
-			if curPath, curPos := QueryInstanceMediaInfo(r.Context(), win.MpvSocket); curPath != "" {
-				mediaPath = curPath
-				if timePos <= 0 {
-					timePos = curPos
-				}
-			}
-		}
-	}
-	if mediaPath == "" {
-		if curPath, curPos := s.previewMgr.ActiveMediaInfo(r.Context()); curPath != "" {
-			mediaPath = curPath
-			if timePos <= 0 {
-				timePos = curPos
-			}
-		}
-	}
-	if mediaPath == "" {
-		if wins, err := s.rtIndex.ListWindows(r.Context()); err == nil {
-			for _, win := range wins {
-				if strings.TrimSpace(win.MpvSocket) != "" {
-					if curPath, curPos := QueryInstanceMediaInfo(r.Context(), win.MpvSocket); curPath != "" {
-						mediaPath = curPath
-						if timePos <= 0 {
-							timePos = curPos
-						}
-						break
-					}
-				}
-			}
-		}
-	}
-
+	mediaPath, timePos := s.resolveSandboxMediaTarget(r.Context(), req.InstanceID, req.MediaPath, req.TimePos)
 	st, err := s.previewMgr.StartSandbox(r.Context(), env.MpvBin, env.ConfigDir, string(nextMpvConf), string(nextManaged), mediaPath, timePos)
 	if err != nil {
 		writeJSONResp(w, http.StatusBadGateway, map[string]string{"error": err.Error()})

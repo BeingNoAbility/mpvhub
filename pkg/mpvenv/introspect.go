@@ -28,17 +28,17 @@ type OptionSpec struct {
 
 // Capabilities holds dynamically introspected capabilities of the local mpv binary.
 type Capabilities struct {
-	MpvBin        string                `json:"mpvBin"`
-	VersionLine   string                `json:"versionLine"`
-	Version       string                `json:"version"`
-	Libplacebo    string                `json:"libplacebo,omitempty"`
-	FFmpeg        string                `json:"ffmpeg,omitempty"`
-	VOs           []string              `json:"vos"`
-	Hwdecs        []string              `json:"hwdecs"`
-	AudioDevices  []string              `json:"audioDevices,omitempty"`
-	Options       map[string]OptionSpec `json:"-"`
-	OptionCount   int                   `json:"optionCount"`
-	ProbedAt      int64                 `json:"probedAt"`
+	MpvBin       string                `json:"mpvBin"`
+	VersionLine  string                `json:"versionLine"`
+	Version      string                `json:"version"`
+	Libplacebo   string                `json:"libplacebo,omitempty"`
+	FFmpeg       string                `json:"ffmpeg,omitempty"`
+	VOs          []string              `json:"vos"`
+	Hwdecs       []string              `json:"hwdecs"`
+	AudioDevices []string              `json:"audioDevices,omitempty"`
+	Options      map[string]OptionSpec `json:"-"`
+	OptionCount  int                   `json:"optionCount"`
+	ProbedAt     int64                 `json:"probedAt"`
 }
 
 // DryRunIssue describes one parsed error or warning from mpv's config dry-run log.
@@ -73,14 +73,86 @@ var (
 	reSubOptLine          = regexp.MustCompile(`^\s{2,}--([a-zA-Z0-9][a-zA-Z0-9_-]*)\s*$`)
 	reTrailingBracketTags = regexp.MustCompile(`(?:\s*\[[^\]]*\])+\s*$`)
 	reDefaultVal          = regexp.MustCompile(`\(default:\s*(.*?)\)\s*$`)
-	reAliasFor    = regexp.MustCompile(`alias(?:\s+\[deprecated\])?\s+for\s+([a-zA-Z0-9_-]+)`)
-	reSemver      = regexp.MustCompile(`mpv\s+v?([0-9]+\.[0-9]+(?:\.[0-9]+)?[^\s]*)`)
-	reLogError    = regexp.MustCompile(`(?i)(Error parsing option|setting option .* failed|Error in |missing closing|unparsable|Failed to open|Option .* was removed|File not found|Cannot open file|unknown profile)`)
-	reLogWarning  = regexp.MustCompile(`(?i)(Warning:.*deprecated|is deprecated|was deprecated)`)
-	reFileLineRef  = regexp.MustCompile(`([^/\\\s:]+\.conf):(\d+)`)
-	reDryRunTmp    = regexp.MustCompile(`mpvhub-dryrun-[^/\\\s:]+`)
-	reLogTimestamp = regexp.MustCompile(`^\[\s*\d+\.\d+\]`)
+	reAliasFor            = regexp.MustCompile(`alias(?:\s+\[deprecated\])?\s+for\s+([a-zA-Z0-9_-]+)`)
+	reSemver              = regexp.MustCompile(`mpv\s+v?([0-9]+\.[0-9]+(?:\.[0-9]+)?[^\s]*)`)
+	reLogError            = regexp.MustCompile(`(?i)(Error parsing option|setting option .* failed|Error in |missing closing|unparsable|Failed to open|Option .* was removed|File not found|Cannot open file|unknown profile)`)
+	reLogWarning          = regexp.MustCompile(`(?i)(Warning:.*deprecated|is deprecated|was deprecated)`)
+	reFileLineRef         = regexp.MustCompile(`([^/\\\s:]+\.conf):(\d+)`)
+	reDryRunTmp           = regexp.MustCompile(`mpvhub-dryrun-[^/\\\s:]+`)
+	reLogTimestamp        = regexp.MustCompile(`^\[\s*\d+\.\d+\]`)
 )
+
+func parseOptionChoices(rest string) []string {
+	// Strip parenthetical compound clauses like "(or an integer)" or "(0 to 100)"
+	var choices []string
+	inParen := 0
+	var token strings.Builder
+	flush := func() {
+		t := strings.TrimSpace(token.String())
+		token.Reset()
+		if t != "" {
+			choices = append(choices, t)
+		}
+	}
+	for i := 0; i < len(rest); i++ {
+		switch ch := rest[i]; ch {
+		case '(':
+			flush()
+			inParen++
+		case ')':
+			if inParen > 0 {
+				inParen--
+			}
+		case ' ', '\t':
+			if inParen == 0 {
+				flush()
+			}
+		default:
+			if inParen == 0 {
+				token.WriteByte(ch)
+			}
+		}
+	}
+	flush()
+	return choices
+}
+
+func parseOptionSpecLine(name, rawSpec string) OptionSpec {
+	spec := strings.TrimSpace(rawSpec)
+	opt := OptionSpec{
+		Name:       name,
+		RawSpec:    spec,
+		Deprecated: strings.Contains(strings.ToLower(spec), "[deprecated]"),
+	}
+	// Strip trailing metadata tags like [deprecated], [file], [not in config files] AFTER
+	// recording RawSpec/Deprecated so defaults like (default: [-+-]) stay intact while
+	// (default: ...) and Type (e.g. "removed [deprecated]" -> "removed") parse cleanly.
+	spec = strings.TrimSpace(reTrailingBracketTags.ReplaceAllString(spec, ""))
+	if dm := reDefaultVal.FindStringSubmatch(spec); dm != nil {
+		opt.Default = strings.TrimSpace(dm[1])
+		spec = strings.TrimSpace(spec[:len(spec)-len(dm[0])])
+	}
+	if am := reAliasFor.FindStringSubmatch(spec); am != nil {
+		opt.Type = "alias"
+		opt.AliasFor = am[1]
+		return opt
+	}
+	if strings.HasPrefix(spec, "Choices:") {
+		opt.Type = "choices"
+		opt.Choices = parseOptionChoices(strings.TrimSpace(strings.TrimPrefix(spec, "Choices:")))
+		return opt
+	}
+	// Take first descriptor phrase before '(' or '['
+	base := spec
+	if idx := strings.IndexByte(base, '('); idx > 0 {
+		base = strings.TrimSpace(base[:idx])
+	}
+	if idx := strings.IndexByte(base, '['); idx >= 0 {
+		base = strings.TrimSpace(base[:idx])
+	}
+	opt.Type = strings.ToLower(strings.TrimSpace(base))
+	return opt
+}
 
 // ParseListOptions parses the exact stdout of `mpv --list-options`, supporting indented
 // modifier sub-options (e.g. --ad-lavc-o-add) and compound Choices (e.g. "Choices: inf (or an integer)").
@@ -89,10 +161,9 @@ func ParseListOptions(raw string) map[string]OptionSpec {
 	var lastParent string
 	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
 		if m := reSubOptLine.FindStringSubmatch(line); m != nil {
-			sub := m[1]
 			if lastParent != "" {
 				p := opts[lastParent]
-				p.Modifiers = append(p.Modifiers, sub)
+				p.Modifiers = append(p.Modifiers, m[1])
 				opts[lastParent] = p
 			}
 			continue
@@ -102,76 +173,8 @@ func ParseListOptions(raw string) map[string]OptionSpec {
 			continue
 		}
 		name := m[1]
-		spec := strings.TrimSpace(m[2])
 		lastParent = name
-
-		opt := OptionSpec{
-			Name:       name,
-			RawSpec:    spec,
-			Deprecated: strings.Contains(strings.ToLower(spec), "[deprecated]"),
-		}
-		// Strip trailing metadata tags like [deprecated], [file], [not in config files] AFTER
-		// recording RawSpec/Deprecated so defaults like (default: [-+-]) stay intact while
-		// (default: ...) and Type (e.g. "removed [deprecated]" -> "removed") parse cleanly.
-		spec = strings.TrimSpace(reTrailingBracketTags.ReplaceAllString(spec, ""))
-		if dm := reDefaultVal.FindStringSubmatch(spec); dm != nil {
-			opt.Default = strings.TrimSpace(dm[1])
-			spec = strings.TrimSpace(spec[:len(spec)-len(dm[0])])
-		}
-		if am := reAliasFor.FindStringSubmatch(spec); am != nil {
-			opt.Type = "alias"
-			opt.AliasFor = am[1]
-			opts[name] = opt
-			continue
-		}
-		if strings.HasPrefix(spec, "Choices:") {
-			opt.Type = "choices"
-			rest := strings.TrimSpace(strings.TrimPrefix(spec, "Choices:"))
-			// Strip parenthetical compound clauses like "(or an integer)" or "(0 to 100)"
-			var choices []string
-			inParen := 0
-			var token strings.Builder
-			flush := func() {
-				t := strings.TrimSpace(token.String())
-				token.Reset()
-				if t != "" {
-					choices = append(choices, t)
-				}
-			}
-			for i := 0; i < len(rest); i++ {
-				ch := rest[i]
-				switch ch {
-				case '(':
-					flush()
-					inParen++
-				case ')':
-					if inParen > 0 {
-						inParen--
-					}
-				case ' ', '\t':
-					if inParen == 0 {
-						flush()
-					}
-				default:
-					if inParen == 0 {
-						token.WriteByte(ch)
-					}
-				}
-			}
-			flush()
-			opt.Choices = choices
-		} else {
-			// Take first descriptor phrase before '(' or '['
-			base := spec
-			if idx := strings.IndexByte(base, '('); idx > 0 {
-				base = strings.TrimSpace(base[:idx])
-			}
-			if idx := strings.IndexByte(base, '['); idx >= 0 {
-				base = strings.TrimSpace(base[:idx])
-			}
-			opt.Type = strings.ToLower(strings.TrimSpace(base))
-		}
-		opts[name] = opt
+		opts[name] = parseOptionSpecLine(name, m[2])
 	}
 	return opts
 }
@@ -375,6 +378,41 @@ func (c *Capabilities) SearchOptions(query string, limit int) []OptionSpec {
 	return all
 }
 
+func isSkippedStageEntry(name string) bool {
+	switch name {
+	case "mpv.conf", ".mpvhub", "scripts", "script-opts", "watch_later":
+		return true
+	}
+	return strings.EqualFold(name, ".git")
+}
+
+func stageSingleConfigEntry(realConfigDir, dstDir string, ent os.DirEntry) {
+	name := ent.Name()
+	if isSkippedStageEntry(name) {
+		return
+	}
+	src := filepath.Join(realConfigDir, name)
+	dst := filepath.Join(dstDir, name)
+	isDir := ent.IsDir()
+	if !isDir && ent.Type()&os.ModeSymlink != 0 {
+		if st, serr := os.Stat(src); serr == nil && st.IsDir() {
+			isDir = true
+		}
+	}
+	if isDir {
+		if err := os.Symlink(src, dst); err != nil {
+			_ = copyDirReadOnly(src, dst, 64)
+		}
+		return
+	}
+	low := strings.ToLower(name)
+	if strings.HasSuffix(low, ".conf") || strings.HasSuffix(low, ".glsl") {
+		if raw, rerr := os.ReadFile(src); rerr == nil && len(raw) <= 2*1024*1024 { //nolint:gosec // G304: src is a sibling .conf/.glsl entry from realConfigDir
+			_ = os.WriteFile(dst, raw, 0o600) //nolint:gosec // G703: dst is inside the isolated staging directory
+		}
+	}
+}
+
 // StageIsolatedConfigDir populates dstDir with staged mpv.conf + .mpvhub/managed.mpv.conf and
 // safely maps sibling user configs (e.g. profiles.conf) plus shaders/ and fonts/ from realConfigDir
 // so multi-file include="~~/..." setups validate and preview accurately without touching scripts/.
@@ -385,30 +423,7 @@ func StageIsolatedConfigDir(realConfigDir, dstDir, mpvConfContent, managedConfCo
 	if realConfigDir = strings.TrimSpace(realConfigDir); realConfigDir != "" {
 		if entries, err := os.ReadDir(realConfigDir); err == nil {
 			for _, ent := range entries {
-				name := ent.Name()
-				low := strings.ToLower(name)
-				if name == "mpv.conf" || name == ".mpvhub" || name == "scripts" || name == "script-opts" || name == "watch_later" || low == ".git" {
-					continue
-				}
-				src := filepath.Join(realConfigDir, name)
-				dst := filepath.Join(dstDir, name)
-				isDir := ent.IsDir()
-				if !isDir && ent.Type()&os.ModeSymlink != 0 {
-					if st, serr := os.Stat(src); serr == nil && st.IsDir() {
-						isDir = true
-					}
-				}
-				if isDir {
-					if err := os.Symlink(src, dst); err != nil {
-						_ = copyDirReadOnly(src, dst, 64)
-					}
-					continue
-				}
-				if strings.HasSuffix(low, ".conf") || strings.HasSuffix(low, ".glsl") {
-					if raw, rerr := os.ReadFile(src); rerr == nil && len(raw) <= 2*1024*1024 {
-						_ = os.WriteFile(dst, raw, 0o600)
-					}
-				}
+				stageSingleConfigEntry(realConfigDir, dstDir, ent)
 			}
 		}
 	}
@@ -427,11 +442,17 @@ func copyDirReadOnly(srcDir, dstDir string, maxFiles int) error {
 	}
 	count := 0
 	return filepath.WalkDir(srcDir, func(p string, d os.DirEntry, err error) error {
-		if err != nil || count >= maxFiles {
-			return nil
+		if err != nil {
+			return nil //nolint:nilerr // best-effort staging skips unreadable files
+		}
+		if count >= maxFiles {
+			return filepath.SkipAll
 		}
 		rel, rerr := filepath.Rel(srcDir, p)
-		if rerr != nil || rel == "." {
+		if rerr != nil {
+			return rerr
+		}
+		if rel == "." {
 			return nil
 		}
 		target := filepath.Join(dstDir, rel)
@@ -442,9 +463,9 @@ func copyDirReadOnly(srcDir, dstDir string, maxFiles int) error {
 			return nil
 		}
 		count++
-		if raw, rerr := os.ReadFile(p); rerr == nil && len(raw) <= 4*1024*1024 {
+		if raw, rerr := os.ReadFile(p); rerr == nil && len(raw) <= 4*1024*1024 { //nolint:gosec // G304: p is yielded by WalkDir inside realConfigDir
 			// Use owner-writable 0600 so os.RemoveAll teardown succeeds cleanly on Windows & Unix.
-			_ = os.WriteFile(target, raw, 0o600)
+			_ = os.WriteFile(target, raw, 0o600) //nolint:gosec // G703: target is derived from filepath.Rel inside isolated dstDir
 		}
 		return nil
 	})
@@ -465,7 +486,7 @@ func DryRunConfig(ctx context.Context, mpvBin, realConfigDir, mpvConfContent, ma
 	if err != nil {
 		return DryRunResult{}, err
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	if err := StageIsolatedConfigDir(realConfigDir, tmpDir, mpvConfContent, managedConfContent); err != nil {
 		return DryRunResult{}, err
@@ -494,14 +515,15 @@ func DryRunConfig(ctx context.Context, mpvBin, realConfigDir, mpvConfContent, ma
 	outBytes, runErr := cmd.CombinedOutput()
 	exitCode := 0
 	if runErr != nil {
-		if ee, ok := runErr.(*exec.ExitError); ok {
+		var ee *exec.ExitError
+		if errors.As(runErr, &ee) {
 			exitCode = ee.ExitCode()
 		} else {
 			return DryRunResult{OK: false, ExitCode: -1, Issues: []DryRunIssue{{Severity: "error", Message: runErr.Error()}}}, nil
 		}
 	}
 
-	logBytes, _ := os.ReadFile(logPath)
+	logBytes, _ := os.ReadFile(logPath) //nolint:gosec // G304: logPath is inside our isolated dry-run temp directory
 	combined := string(logBytes)
 	if len(outBytes) > 0 {
 		if combined != "" {
@@ -528,7 +550,7 @@ func DryRunConfigDiff(ctx context.Context, mpvBin, realConfigDir, curMpvConf, cu
 	}
 	baseDR, berr := DryRunConfig(ctx, mpvBin, realConfigDir, curMpvConf, curManagedConf)
 	if berr != nil || baseDR.OK {
-		return dr, nil
+		return dr, nil //nolint:nilerr // baseline probe failure falls back to reporting the staged dry-run result
 	}
 	baseErrs := make(map[string]bool)
 	for _, iss := range baseDR.Issues {

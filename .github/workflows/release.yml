@@ -41,7 +41,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: 'stable'
           cache: false
 
       - name: Set up Node.js
@@ -56,12 +56,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mpv ffmpeg zip python3-yaml python3-jsonschema
 
-      - name: Build Preact WebUI
+      - name: Lint, test & build Preact WebUI
         run: |
           cd webui
           npm ci
+          npm run lint
           npm run typecheck
+          npm run test
           npm run build
+
+      - name: Enforce zero-ratchet LOC policy
+        run: python3 scripts/check_loc.py
 
       - name: Validate sharded registry manifests & recipes
         run: |
@@ -80,7 +85,7 @@ jobs:
           trap 'rm -f "$TMP_HUB"' EXIT
           CGO_ENABLED=0 go build -tags embed_webui -o "$TMP_HUB" ./cmd/mpvhub
           MPVHUB_BIN="$TMP_HUB" python3 scripts/test-mpv-integration.py
-          python3 scripts/test-v1-plugins-e2e.py
+          MPVHUB_BIN="$TMP_HUB" python3 scripts/test-v1-plugins-e2e.py
 
       - name: Package cross-platform release archives (mpvhub + all 12 first-party plugins + signed registry index)
         env:
@@ -138,7 +143,14 @@ jobs:
           UVU_DD_PROXY="$(printf '%s' "${UVU_DANDANPLAY_PROXY_URL:-}" | tr -d '[:space:]')"
           UVU_BGM_GW="$(printf '%s' "${UVU_BANGUMI_GATEWAY_URL:-}" | tr -d '[:space:]')"
           UVU_GW_KEY="$(printf '%s' "${UVU_GATEWAY_API_KEY:-}" | tr -d '[:space:]')"
-          echo "uvu-anime gateway slots configured: base=$([[ -n "$UVU_GW_BASE" ]] && echo yes || echo no) dandan=$([[ -n "$UVU_DD_PROXY" ]] && echo yes || echo no) bgm=$([[ -n "$UVU_BGM_GW" ]] && echo yes || echo no) apiKey=$([[ -n "$UVU_GW_KEY" ]] && echo yes || echo no)"
+          slot_state() {
+            if [[ -n "$1" ]]; then
+              echo yes
+            else
+              echo no
+            fi
+          }
+          echo "uvu-anime gateway slots configured: base=$(slot_state "$UVU_GW_BASE") dandan=$(slot_state "$UVU_DD_PROXY") bgm=$(slot_state "$UVU_BGM_GW") apiKey=$(slot_state "$UVU_GW_KEY")"
           UVU_EXTRA_LDFLAGS=""
           [[ -n "${UVU_PLUGIN_VER:-}" ]] && UVU_EXTRA_LDFLAGS="${UVU_EXTRA_LDFLAGS} -X ${UVU_SEC_PKG}.OfficialPluginVersion=${UVU_PLUGIN_VER}"
           [[ -n "${UVU_GW_BASE:-}" ]] && UVU_EXTRA_LDFLAGS="${UVU_EXTRA_LDFLAGS} -X ${UVU_SEC_PKG}.OfficialGatewayBaseURL=${UVU_GW_BASE}"
@@ -262,7 +274,7 @@ jobs:
           open("dist/archives/mpvhub.rb", "w", encoding="utf-8").write(tmpl)
           print("OK: rendered dist/archives/mpvhub.rb")
           PY
-          (cd dist/archives && sha256sum * > SHA256SUMS.txt)
+          (cd dist/archives && sha256sum -- * > SHA256SUMS.txt)
 
       - name: Upload release archives as workflow artifact
         uses: actions/upload-artifact@v4

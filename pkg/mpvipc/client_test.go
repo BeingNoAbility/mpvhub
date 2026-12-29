@@ -146,7 +146,7 @@ for ($i = 0; $i -lt %d; $i++) {
 					return
 				}
 				go func(conn net.Conn) {
-					defer conn.Close()
+					defer func() { _ = conn.Close() }()
 					_, _ = io.Copy(io.Discard, conn)
 				}(c)
 			}

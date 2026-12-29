@@ -146,14 +146,14 @@ func TestCompanionShadersEndpointExposesLocalizedNamesAndBuiltinFallback(t *test
 	if err != nil || pResp.StatusCode != http.StatusOK {
 		t.Fatalf("companion pair failed: resp=%v err=%v", pResp, err)
 	}
-	pResp.Body.Close()
+	_ = pResp.Body.Close()
 
 	winID := fmt.Sprintf("mpv-%d", pid)
 	resp, err := compClient.Get(compBase + "/api/companion/instances/" + winID + "/shaders")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET companion shaders failed: resp=%v err=%v", resp, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var payload struct {
 		WindowID string                 `json:"windowId"`
 		Packages []shaderPackageSummary `json:"packages"`

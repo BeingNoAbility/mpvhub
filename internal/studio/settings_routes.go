@@ -58,132 +58,136 @@ func buildCachePayload() map[string]any {
 func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		env, caps := s.resolveEnvAndCaps(r.Context())
-		p, _ := settings.Path()
-		sanitized, hasAuth := settings.SanitizeForClient(s.getSettings())
-		writeJSONResp(w, http.StatusOK, map[string]any{
-			"settings":            sanitized,
-			"proxyHasAuth":        hasAuth,
-			"settingsPath":        p,
-			"env":                 env,
-			"capabilities":        caps,
-			"bridge":              mpvconf.InspectBridge(env.ConfigDir, luabridge.MpvhubLua),
-			"systemProxyDetected": registry.DetectSystemProxySummary(),
-			"cache":               buildCachePayload(),
-			"idleExitCliDisabled": s.noIdleExit,
-		})
-
+		s.handleAdminSettingsGet(w, r)
 	case http.MethodPost:
-		s.adminGuard.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
-			var req struct {
-				SchemaVersion  int     `json:"schemaVersion"`
-				Locale         string  `json:"locale,omitempty"`
-				UIMode         *string `json:"uiMode,omitempty"`
-				Theme          *string `json:"theme,omitempty"`
-				OnboardingDone *bool   `json:"onboardingDone,omitempty"`
-				MpvBin         string  `json:"mpvBin,omitempty"`
-				MpvConfigDir   string  `json:"mpvConfigDir,omitempty"`
-				ProxyMode      string  `json:"proxyMode"`
-				ProxyURL       string  `json:"proxyUrl,omitempty"`
-				GithubMirror   string  `json:"githubMirror,omitempty"`
-				AutoExitOnIdle *bool   `json:"autoExitOnIdle,omitempty"`
-				IdleExitSec    int     `json:"idleExitSec"`
-			}
-			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
-				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
-				return
-			}
-			// Preserve stored proxy credentials, locale, and UI preferences when client omits them.
-			curSettings := s.getSettings()
-			incoming := settings.Settings{
-				SchemaVersion:  req.SchemaVersion,
-				Locale:         req.Locale,
-				UIMode:         curSettings.UIMode,
-				Theme:          curSettings.Theme,
-				OnboardingDone: curSettings.OnboardingDone,
-				MpvBin:         req.MpvBin,
-				MpvConfigDir:   req.MpvConfigDir,
-				ProxyMode:      req.ProxyMode,
-				ProxyURL:       req.ProxyURL,
-				GithubMirror:   req.GithubMirror,
-				AutoExitOnIdle: req.AutoExitOnIdle,
-				IdleExitSec:    req.IdleExitSec,
-			}
-			if strings.TrimSpace(incoming.Locale) == "" {
-				incoming.Locale = curSettings.Locale
-			}
-			if req.UIMode != nil {
-				incoming.UIMode = *req.UIMode
-			}
-			if req.Theme != nil {
-				incoming.Theme = *req.Theme
-			}
-			if req.OnboardingDone != nil {
-				incoming.OnboardingDone = *req.OnboardingDone
-			}
-			merged := settings.MergePreservingProxySecret(incoming, curSettings)
-			mpvBinChanged := strings.TrimSpace(merged.MpvBin) != strings.TrimSpace(curSettings.MpvBin)
-			valOpts := settings.ValidateOptions{CheckMpvBinExists: mpvBinChanged}
-			validated, verr := settings.ValidateWithOptions(merged, valOpts)
-			if verr != nil {
-				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": verr.Error()})
-				return
-			}
-			// Before persisting a newly specified mpvBin, verify it is genuinely an mpv executable (--version).
-			if validated.MpvBin != "" && mpvBinChanged {
-				if _, perr := mpvenv.VerifyMpvExecutable(r.Context(), validated.MpvBin); perr != nil {
-					writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": perr.Error()})
-					return
-				}
-			}
-
-			s.writeMu.Lock()
-			saved, err := settings.SaveWithOptions(validated, valOpts)
-			s.writeMu.Unlock()
-			if err != nil {
-				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-				return
-			}
-			s.applySettings(saved)
-			if s.offlineExt != nil && strings.TrimSpace(saved.MpvConfigDir) != strings.TrimSpace(curSettings.MpvConfigDir) {
-				s.offlineExt.StopAll()
-			}
-			env, caps := s.resolveEnvAndCaps(r.Context())
-			if saved.Locale != "" && saved.Locale != curSettings.Locale {
-				s.writeMu.Lock()
-				_ = mpvconf.SetBridgeLocale(env.ConfigDir, saved.Locale)
-				s.writeMu.Unlock()
-				_ = s.broadcastLocaleToMpv(r.Context(), env.ConfigDir, saved.Locale)
-			}
-			bridge := mpvconf.InspectBridge(env.ConfigDir, luabridge.MpvhubLua)
-			p, _ := settings.Path()
-			sanitized, hasAuth := settings.SanitizeForClient(saved)
-			payload := map[string]any{
-				"ok":                  true,
-				"settings":            sanitized,
-				"proxyHasAuth":        hasAuth,
-				"settingsPath":        p,
-				"env":                 env,
-				"capabilities":        caps,
-				"bridge":              bridge,
-				"systemProxyDetected": registry.DetectSystemProxySummary(),
-				"cache":               buildCachePayload(),
-				"idleExitCliDisabled": s.noIdleExit,
-			}
-			s.adminSSE.Publish("settings.changed", map[string]any{
-				"env":          env,
-				"capabilities": caps,
-				"bridge":       bridge,
-				"mpvConfigDir": env.ConfigDir,
-				"locale":       saved.Locale,
-				"uiPrefs":      saved.UIPrefs(),
-			})
-			writeJSONResp(w, http.StatusOK, payload)
-		}, true)(w, r)
-
+		s.adminGuard.RequireAuth(s.handleAdminSettingsPost, true)(w, r)
 	default:
 		writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
 	}
+}
+
+func (s *Server) handleAdminSettingsGet(w http.ResponseWriter, r *http.Request) {
+	env, caps := s.resolveEnvAndCaps(r.Context())
+	p, _ := settings.Path()
+	sanitized, hasAuth := settings.SanitizeForClient(s.getSettings())
+	writeJSONResp(w, http.StatusOK, map[string]any{
+		"settings":            sanitized,
+		"proxyHasAuth":        hasAuth,
+		"settingsPath":        p,
+		"env":                 env,
+		"capabilities":        caps,
+		"bridge":              mpvconf.InspectBridge(env.ConfigDir, luabridge.MpvhubLua),
+		"systemProxyDetected": registry.DetectSystemProxySummary(),
+		"cache":               buildCachePayload(),
+		"idleExitCliDisabled": s.noIdleExit,
+	})
+}
+
+func (s *Server) handleAdminSettingsPost(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SchemaVersion  int     `json:"schemaVersion"`
+		Locale         string  `json:"locale,omitempty"`
+		UIMode         *string `json:"uiMode,omitempty"`
+		Theme          *string `json:"theme,omitempty"`
+		OnboardingDone *bool   `json:"onboardingDone,omitempty"`
+		MpvBin         string  `json:"mpvBin,omitempty"`
+		MpvConfigDir   string  `json:"mpvConfigDir,omitempty"`
+		ProxyMode      string  `json:"proxyMode"`
+		ProxyURL       string  `json:"proxyUrl,omitempty"`
+		GithubMirror   string  `json:"githubMirror,omitempty"`
+		AutoExitOnIdle *bool   `json:"autoExitOnIdle,omitempty"`
+		IdleExitSec    int     `json:"idleExitSec"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		return
+	}
+	// Preserve stored proxy credentials, locale, and UI preferences when client omits them.
+	curSettings := s.getSettings()
+	incoming := settings.Settings{
+		SchemaVersion:  req.SchemaVersion,
+		Locale:         req.Locale,
+		UIMode:         curSettings.UIMode,
+		Theme:          curSettings.Theme,
+		OnboardingDone: curSettings.OnboardingDone,
+		MpvBin:         req.MpvBin,
+		MpvConfigDir:   req.MpvConfigDir,
+		ProxyMode:      req.ProxyMode,
+		ProxyURL:       req.ProxyURL,
+		GithubMirror:   req.GithubMirror,
+		AutoExitOnIdle: req.AutoExitOnIdle,
+		IdleExitSec:    req.IdleExitSec,
+	}
+	if strings.TrimSpace(incoming.Locale) == "" {
+		incoming.Locale = curSettings.Locale
+	}
+	if req.UIMode != nil {
+		incoming.UIMode = *req.UIMode
+	}
+	if req.Theme != nil {
+		incoming.Theme = *req.Theme
+	}
+	if req.OnboardingDone != nil {
+		incoming.OnboardingDone = *req.OnboardingDone
+	}
+	merged := settings.MergePreservingProxySecret(incoming, curSettings)
+	mpvBinChanged := strings.TrimSpace(merged.MpvBin) != strings.TrimSpace(curSettings.MpvBin)
+	valOpts := settings.ValidateOptions{CheckMpvBinExists: mpvBinChanged}
+	validated, verr := settings.ValidateWithOptions(merged, valOpts)
+	if verr != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": verr.Error()})
+		return
+	}
+	// Before persisting a newly specified mpvBin, verify it is genuinely an mpv executable (--version).
+	if validated.MpvBin != "" && mpvBinChanged {
+		if _, perr := mpvenv.VerifyMpvExecutable(r.Context(), validated.MpvBin); perr != nil {
+			writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": perr.Error()})
+			return
+		}
+	}
+
+	s.writeMu.Lock()
+	saved, err := settings.SaveWithOptions(validated, valOpts)
+	s.writeMu.Unlock()
+	if err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.applySettings(saved)
+	if s.offlineExt != nil && strings.TrimSpace(saved.MpvConfigDir) != strings.TrimSpace(curSettings.MpvConfigDir) {
+		s.offlineExt.StopAll()
+	}
+	env, caps := s.resolveEnvAndCaps(r.Context())
+	if saved.Locale != "" && saved.Locale != curSettings.Locale {
+		s.writeMu.Lock()
+		_ = mpvconf.SetBridgeLocale(env.ConfigDir, saved.Locale)
+		s.writeMu.Unlock()
+		_ = s.broadcastLocaleToMpv(r.Context(), env.ConfigDir, saved.Locale)
+	}
+	bridge := mpvconf.InspectBridge(env.ConfigDir, luabridge.MpvhubLua)
+	p, _ := settings.Path()
+	sanitized, hasAuth := settings.SanitizeForClient(saved)
+	payload := map[string]any{
+		"ok":                  true,
+		"settings":            sanitized,
+		"proxyHasAuth":        hasAuth,
+		"settingsPath":        p,
+		"env":                 env,
+		"capabilities":        caps,
+		"bridge":              bridge,
+		"systemProxyDetected": registry.DetectSystemProxySummary(),
+		"cache":               buildCachePayload(),
+		"idleExitCliDisabled": s.noIdleExit,
+	}
+	s.adminSSE.Publish("settings.changed", map[string]any{
+		"env":          env,
+		"capabilities": caps,
+		"bridge":       bridge,
+		"mpvConfigDir": env.ConfigDir,
+		"locale":       saved.Locale,
+		"uiPrefs":      saved.UIPrefs(),
+	})
+	writeJSONResp(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleAdminLocale(w http.ResponseWriter, r *http.Request) {

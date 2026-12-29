@@ -1,0 +1,126 @@
+{
+  "version": 1,
+  "generatedMarker": "// Code generated .* DO NOT EDIT\\.",
+  "exemptions": [
+    "*_table.go",
+    "packaging/**",
+    "webui/dist/**",
+    "**/node_modules/**",
+    "tests/webui-e2e/playwright-report/**",
+    "tests/webui-e2e/test-results/**",
+    "**/package-lock.json",
+    "*.json",
+    "*.yaml",
+    "*.yml",
+    "*.toml",
+    "*.md",
+    "*.conf",
+    "*.glsl",
+    "*.svg",
+    "*.html",
+    "*.txt",
+    "*.png",
+    "*.jpg",
+    "*.jpeg",
+    "*.gif",
+    "*.ico",
+    "*.webp",
+    "plugins/uvu-anime/spec/fixtures/**",
+    "LICENSE*",
+    "THIRD-PARTY-LICENSES*",
+    "go.mod",
+    "go.sum",
+    ".gitignore",
+    ".gitattributes",
+    ".mpvhubignore",
+    ".luacheckrc",
+    ".golangci.yml"
+  ],
+  "categories": [
+    {
+      "name": "data-catalog-i18n",
+      "patterns": [
+        "pkg/registry/builtin.go",
+        "pkg/mpvconf/catalog.go",
+        "webui/src/i18n/locales/*.ts"
+      ],
+      "soft": 800,
+      "hard": 1200
+    },
+    {
+      "name": "go-test",
+      "patterns": [
+        "**/*_test.go"
+      ],
+      "soft": 800,
+      "hard": 1200
+    },
+    {
+      "name": "go-prod",
+      "patterns": [
+        "**/*.go"
+      ],
+      "soft": 600,
+      "hard": 900
+    },
+    {
+      "name": "ts-tsx-ui",
+      "patterns": [
+        "webui/src/**/*.ts",
+        "webui/src/**/*.tsx",
+        "webui/vite.config.ts",
+        "scripts/site/*.js"
+      ],
+      "soft": 400,
+      "hard": 600
+    },
+    {
+      "name": "css",
+      "patterns": [
+        "webui/src/**/*.css",
+        "scripts/site/*.css"
+      ],
+      "soft": 600,
+      "hard": 900
+    },
+    {
+      "name": "webui-test",
+      "patterns": [
+        "webui/tests/**/*.mjs",
+        "tests/webui-e2e/**/*.mjs",
+        "tests/webui-e2e/**/*.ts",
+        "tests/webui-e2e/**/*.js"
+      ],
+      "soft": 500,
+      "hard": 800
+    },
+    {
+      "name": "lua-mujs",
+      "patterns": [
+        "**/*.lua",
+        "plugins/*/scripts/*.js",
+        "plugins/*/scripts/**/*.js"
+      ],
+      "soft": 600,
+      "hard": 850
+    },
+    {
+      "name": "python-e2e",
+      "patterns": [
+        "scripts/test-*.py",
+        "scripts/e2e_*.py",
+        "scripts/mpv_e2e_harness.py"
+      ],
+      "soft": 600,
+      "hard": 1000
+    },
+    {
+      "name": "python-prod",
+      "patterns": [
+        "**/*.py"
+      ],
+      "soft": 500,
+      "hard": 800
+    }
+  ]
+}

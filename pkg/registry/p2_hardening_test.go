@@ -23,11 +23,11 @@ func writeRawZip(t *testing.T, dst string, fn func(*zip.Writer)) string {
 	}
 	zw := zip.NewWriter(f)
 	fn(zw)
-	if err := zw.Close(); err != nil {
+	if err = zw.Close(); err != nil {
 		_ = f.Close()
 		t.Fatal(err)
 	}
-	if err := f.Close(); err != nil {
+	if err = f.Close(); err != nil {
 		t.Fatal(err)
 	}
 	sha, err := registry.HashFileSHA256(dst)
@@ -289,11 +289,11 @@ func TestInstallerConfigMode0600RollbackUntouchedSymlinkAndSlotRequiredBy(t *tes
 				Artifacts: []registry.ArtifactSpec{{OS: "any", Arch: "any", URL: caseURL, SHA256: caseSHA, Format: "tar.gz"}},
 			}},
 		}
-		casePlan, err := registry.PlanInstall(caseIdx, lf, []string{"dev/case-collide"}, nil, runtime.GOOS, runtime.GOARCH)
-		if err != nil {
-			t.Fatal(err)
+		casePlan, cerr := registry.PlanInstall(caseIdx, lf, []string{"dev/case-collide"}, nil, runtime.GOOS, runtime.GOARCH)
+		if cerr != nil {
+			t.Fatal(cerr)
 		}
-		if _, err := registry.ApplyChangePlan(context.Background(), registry.ApplyOptions{MpvConfigDir: cfgDir}, caseIdx, registry.TapConfig{ID: "official"}, casePlan); err == nil {
+		if _, aerr := registry.ApplyChangePlan(context.Background(), registry.ApplyOptions{MpvConfigDir: cfgDir}, caseIdx, registry.TapConfig{ID: "official"}, casePlan); aerr == nil {
 			t.Fatal("expected case-insensitive single-owner collision error on Windows/macOS")
 		}
 	}
@@ -304,14 +304,14 @@ func TestInstallerConfigMode0600RollbackUntouchedSymlinkAndSlotRequiredBy(t *tes
 	outsideTarget := filepath.Join(t.TempDir(), "should_not_be_created.txt")
 	danglingLink := filepath.Join(symCfg, "scripts", "good_dep.lua")
 	if serr := os.Symlink(outsideTarget, danglingLink); serr == nil {
-		symPlan, err := registry.PlanInstall(failIdx, registry.LoadLockfile(symCfg), []string{"dev/good-dep"}, nil, runtime.GOOS, runtime.GOARCH)
-		if err != nil {
-			t.Fatal(err)
+		symPlan, perr := registry.PlanInstall(failIdx, registry.LoadLockfile(symCfg), []string{"dev/good-dep"}, nil, runtime.GOOS, runtime.GOARCH)
+		if perr != nil {
+			t.Fatal(perr)
 		}
-		if _, err := registry.ApplyChangePlan(context.Background(), registry.ApplyOptions{MpvConfigDir: symCfg}, failIdx, registry.TapConfig{ID: "official"}, symPlan); err == nil {
+		if _, aerr := registry.ApplyChangePlan(context.Background(), registry.ApplyOptions{MpvConfigDir: symCfg}, failIdx, registry.TapConfig{ID: "official"}, symPlan); aerr == nil {
 			t.Fatal("ApplyChangePlan MUST refuse writing through dangling symlink!")
 		}
-		if _, err := os.Stat(outsideTarget); !os.IsNotExist(err) {
+		if _, stErr := os.Stat(outsideTarget); !os.IsNotExist(stErr) {
 			t.Fatal("dangling symlink target outside mpvConfigDir MUST NOT be created!")
 		}
 	} else {
@@ -370,10 +370,10 @@ func TestInstallerConfigMode0600RollbackUntouchedSymlinkAndSlotRequiredBy(t *tes
 		t.Fatalf("expected direct dep dev/lib.RequiredBy to include dev/app, got %+v", slf.Packages["dev/lib"].RequiredBy)
 	}
 	// Removing or disabling dev/osc-a MUST be blocked while dev/app is enabled!
-	if _, err := registry.PlanRemove(slf, "dev/osc-a"); err == nil {
+	if _, rerr := registry.PlanRemove(slf, "dev/osc-a"); rerr == nil {
 		t.Fatal("PlanRemove MUST block removing slot:osc provider dev/osc-a while dev/app requires slot:osc")
 	}
-	if _, err := registry.PlanToggle(slf, "dev/osc-a", false); err == nil {
+	if _, terr := registry.PlanToggle(slf, "dev/osc-a", false); terr == nil {
 		t.Fatal("PlanToggle MUST block disabling slot:osc provider dev/osc-a while dev/app requires slot:osc")
 	}
 
@@ -382,7 +382,7 @@ func TestInstallerConfigMode0600RollbackUntouchedSymlinkAndSlotRequiredBy(t *tes
 		breakIdx := slotIdx
 		breakIdx.Packages = append([]registry.PackageManifest(nil), slotIdx.Packages...)
 		breakIdx.Packages[2].Version = breakingVer
-		if _, err := registry.PlanInstall(breakIdx, slf, []string{"dev/lib"}, nil, runtime.GOOS, runtime.GOARCH); err == nil {
+		if _, perr := registry.PlanInstall(breakIdx, slf, []string{"dev/lib"}, nil, runtime.GOOS, runtime.GOARCH); perr == nil {
 			t.Fatalf("PlanInstall MUST block upgrading dev/lib to %s breaking dev/app (^1.0.0)", breakingVer)
 		}
 	}
@@ -390,8 +390,8 @@ func TestInstallerConfigMode0600RollbackUntouchedSymlinkAndSlotRequiredBy(t *tes
 	compatIdx := slotIdx
 	compatIdx.Packages = append([]registry.PackageManifest(nil), slotIdx.Packages...)
 	compatIdx.Packages[2].Version = "1.5.0"
-	if _, err := registry.PlanInstall(compatIdx, slf, []string{"dev/lib"}, nil, runtime.GOOS, runtime.GOARCH); err != nil {
-		t.Fatalf("compatible upgrade dev/lib 1.5.0 should succeed, got %v", err)
+	if _, perr := registry.PlanInstall(compatIdx, slf, []string{"dev/lib"}, nil, runtime.GOOS, runtime.GOARCH); perr != nil {
+		t.Fatalf("compatible upgrade dev/lib 1.5.0 should succeed, got %v", perr)
 	}
 
 	// Upgrading dev/osc-a to drop Provides:["slot:osc"] MUST be blocked!
@@ -399,7 +399,7 @@ func TestInstallerConfigMode0600RollbackUntouchedSymlinkAndSlotRequiredBy(t *tes
 	dropSlotIdx.Packages = append([]registry.PackageManifest(nil), slotIdx.Packages...)
 	dropSlotIdx.Packages[0].Version = "1.1.0"
 	dropSlotIdx.Packages[0].Provides = nil
-	if _, err := registry.PlanInstall(dropSlotIdx, slf, []string{"dev/osc-a"}, nil, runtime.GOOS, runtime.GOARCH); err == nil {
+	if _, perr := registry.PlanInstall(dropSlotIdx, slf, []string{"dev/osc-a"}, nil, runtime.GOOS, runtime.GOARCH); perr == nil {
 		t.Fatal("PlanInstall MUST block upgrading dev/osc-a if it drops required slot:osc")
 	}
 
@@ -596,9 +596,9 @@ func TestSolverCheckSystemDepSkipsWindowsAppsStubAndHonorsEnvOverride(t *testing
 
 	// On Windows, non-python WindowsApps stubs MUST also be skipped!
 	if runtime.GOOS == "windows" {
-		planCLI, err := registry.PlanInstall(idx, registry.Lockfile{Version: 1}, []string{"dev/cli-plugin"}, nil, runtime.GOOS, runtime.GOARCH)
-		if err != nil {
-			t.Fatalf("PlanInstall cli-plugin error: %v", err)
+		planCLI, cerr := registry.PlanInstall(idx, registry.Lockfile{Version: 1}, []string{"dev/cli-plugin"}, nil, runtime.GOOS, runtime.GOARCH)
+		if cerr != nil {
+			t.Fatalf("PlanInstall cli-plugin error: %v", cerr)
 		}
 		hasCLIWarn := false
 		for _, w := range planCLI.Warnings {
@@ -613,8 +613,8 @@ func TestSolverCheckSystemDepSkipsWindowsAppsStubAndHonorsEnvOverride(t *testing
 
 	// 2. Setting MPVHUB_PYTHON_BIN to a valid Python 3 responder MUST clear the warning!
 	realBinDir := filepath.Join(td, "realpy")
-	if err := os.MkdirAll(realBinDir, 0o755); err != nil {
-		t.Fatal(err)
+	if merr := os.MkdirAll(realBinDir, 0o755); merr != nil {
+		t.Fatal(merr)
 	}
 	var fakePy3 string
 	if runtime.GOOS == "windows" {

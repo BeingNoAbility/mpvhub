@@ -41,8 +41,8 @@ func AtomicReplaceFile(tmp, dst string) error {
 	var lastErr error
 	for attempt := 0; attempt < atomicReplaceMaxRetries; attempt++ {
 		r1, _, callErr := moveFileExWProc.Call(
-			uintptr(unsafe.Pointer(srcPtr)),
-			uintptr(unsafe.Pointer(dstPtr)),
+			uintptr(unsafe.Pointer(srcPtr)), //nolint:gosec // G103: Win32 MoveFileExW requires UTF-16 source path pointer
+			uintptr(unsafe.Pointer(dstPtr)), //nolint:gosec // G103: Win32 MoveFileExW requires UTF-16 destination path pointer
 			uintptr(movefileReplaceExisting|movefileWriteThrough),
 		)
 		if r1 != 0 {

@@ -49,7 +49,7 @@ func TestAdminSchemaRelayCopyBranchesOnBuiltInRelayAvailability(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GET /admin/schema (%s) failed: %v", locale, err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("GET /admin/schema (%s) status=%d", locale, resp.StatusCode)
 		}

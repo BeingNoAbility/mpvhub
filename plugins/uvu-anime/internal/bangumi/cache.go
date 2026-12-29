@@ -171,7 +171,7 @@ func (c *LocalCache) saveAtomic(path string, v any) {
 	if c.dir == "" {
 		return
 	}
-	if err := os.MkdirAll(c.dir, 0o755); err != nil {
+	if err := os.MkdirAll(c.dir, 0o750); err != nil {
 		return
 	}
 	data, err := json.MarshalIndent(v, "", "  ")

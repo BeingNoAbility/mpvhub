@@ -1,0 +1,94 @@
+name: Weekly Go Fuzzing
+
+on:
+  schedule:
+    # Weekly Sunday 03:00 UTC
+    - cron: '0 3 * * 0'
+  workflow_dispatch:
+    inputs:
+      fuzztime:
+        description: "Per-target Go fuzz duration (e.g. 30s, 60s, 2m)"
+        required: false
+        default: "60s"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: Fuzz 13 Security & Parser Targets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: webui/package-lock.json
+
+      - name: Build Preact WebUI (for -tags embed_webui)
+        run: |
+          set -euo pipefail
+          cd webui
+          npm ci
+          npm run build
+
+      - name: Run all 13 Go fuzz targets
+        env:
+          FUZZTIME: ${{ inputs.fuzztime || '60s' }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$FUZZTIME" =~ ^[0-9]+(ms|s|m|h|x)$ ]]; then
+            echo "ERROR: Invalid fuzztime '$FUZZTIME' (expected e.g. 30s, 60s, 2m, 1000x)" >&2
+            exit 1
+          fi
+
+          targets=(
+            "./pkg/mpvconf FuzzParseMpvConfRoundTrip"
+            "./pkg/mpvconf FuzzNormalizeKeyToken"
+            "./pkg/registry FuzzExtractTarGz"
+            "./pkg/registry FuzzExtractZip"
+            "./pkg/registry FuzzParseSemVer"
+            "./pkg/registry FuzzParseDepConstraint"
+            "./pkg/registry FuzzValidateOptionMap"
+            "./pkg/registry FuzzValidateInputBindingCommand"
+            "./pkg/registry FuzzStripBlockCommentsAndScan"
+            "./pkg/registry FuzzDecodeShareCode"
+            "./plugins/uvu-anime/internal/bangumi FuzzParseBBCode"
+            "./plugins/uvu-anime/internal/dandan FuzzParseBiliXML"
+            "./plugins/uvu-anime/internal/extract FuzzParseMediaIdentitySignals"
+          )
+
+          echo "Running ${#targets[@]} Go fuzz targets with fuzztime=${FUZZTIME}"
+          for entry in "${targets[@]}"; do
+            read -r pkg target <<< "$entry"
+            if ! go test -tags embed_webui -list="^${target}$" "$pkg" | grep -qx "$target"; then
+              echo "ERROR: Fuzz target ${target} not found in ${pkg}" >&2
+              exit 1
+            fi
+            echo "=== Fuzzing ${pkg} :: ${target} (${FUZZTIME}) ==="
+            go test -tags embed_webui -run='^$' -fuzz="^${target}$" -fuzztime="${FUZZTIME}" "$pkg"
+          done
+          echo "OK: all ${#targets[@]} fuzz targets completed cleanly"
+
+      - name: Upload failing fuzz corpus artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-fuzz-corpus-failures
+          path: "**/testdata/fuzz/**"
+          if-no-files-found: ignore

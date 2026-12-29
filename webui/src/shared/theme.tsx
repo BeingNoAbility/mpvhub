@@ -10,7 +10,9 @@ function readStoredTheme(): ThemePref {
   try {
     const v = window.localStorage.getItem(THEME_KEY);
     if (v === 'auto' || v === 'light' || v === 'dark') return v;
-  } catch { /* ignore */ }
+  } catch {
+    /* ignore */
+  }
   return 'auto';
 }
 
@@ -25,7 +27,7 @@ function resolveEffectiveTheme(pref: ThemePref): 'light' | 'dark' {
 function applyThemeToDom(pref: ThemePref) {
   if (typeof document === 'undefined' || !document.documentElement) return;
   const resolved = resolveEffectiveTheme(pref);
-  document.documentElement.dataset.theme = resolved;
+  document.documentElement.setAttribute('data-theme', resolved);
   document.documentElement.style.colorScheme = resolved;
 }
 
@@ -36,7 +38,7 @@ const listeners = new Set<() => void>();
 let persistHandler: ((pref: ThemePref) => void) | null = null;
 
 function notify() {
-  listeners.forEach((fn) => fn());
+  for (const fn of listeners) fn();
 }
 
 export function hasStoredThemePref(): boolean {
@@ -64,13 +66,18 @@ if (typeof window !== 'undefined' && window.matchMedia) {
   else if (mq.addListener) mq.addListener(onMediaChange);
 }
 
-export function setThemePref(pref: ThemePref, opts?: { silent?: boolean; persistLocalStorage?: boolean }): void {
+export function setThemePref(
+  pref: ThemePref,
+  opts?: { silent?: boolean; persistLocalStorage?: boolean },
+): void {
   currentTheme = pref;
   applyThemeToDom(pref);
   if (opts?.persistLocalStorage !== false) {
     try {
       window.localStorage.setItem(THEME_KEY, pref);
-    } catch { /* ignore */ }
+    } catch {
+      /* ignore */
+    }
   }
   notify();
   if (!opts?.silent && persistHandler) {
@@ -79,9 +86,9 @@ export function setThemePref(pref: ThemePref, opts?: { silent?: boolean; persist
 }
 
 export function cycleThemePref(): void {
-  const order: ThemePref[] = ['auto', 'light', 'dark'];
+  const order: readonly ThemePref[] = ['auto', 'light', 'dark'];
   const idx = order.indexOf(currentTheme);
-  setThemePref(order[(idx + 1) % order.length]);
+  setThemePref(order[(idx + 1) % order.length] ?? 'auto');
 }
 
 export function useTheme() {
@@ -107,24 +114,35 @@ export function ThemeSwitcher({ compact = false }: { compact?: boolean }) {
 
   if (compact) {
     const label = pref === 'light' ? t('theme.light') : pref === 'dark' ? t('theme.dark') : t('theme.auto');
-    const shortLabel = pref === 'light' ? t('theme.lightShort') : pref === 'dark' ? t('theme.darkShort') : t('theme.autoShort');
+    const shortLabel =
+      pref === 'light'
+        ? t('theme.lightShort')
+        : pref === 'dark'
+          ? t('theme.darkShort')
+          : t('theme.autoShort');
     return (
       <button
         type="button"
         class="ghost small"
         title={t('theme.switchTip')}
-        aria-label={`${t('theme.label')}: ${label}`}
+        aria-label={`${shortLabel} — ${t('theme.label')}: ${label}`}
         onClick={cycle}
         style={{ padding: '5px 8px', whiteSpace: 'nowrap' }}
       >
-        {pref === 'light' ? <IconSun size={14} /> : pref === 'dark' ? <IconMoon size={14} /> : <IconAutoTheme size={14} />}
+        {pref === 'light' ? (
+          <IconSun size={14} />
+        ) : pref === 'dark' ? (
+          <IconMoon size={14} />
+        ) : (
+          <IconAutoTheme size={14} />
+        )}
         <span>{shortLabel}</span>
       </button>
     );
   }
 
   return (
-    <div class="seg-group full" role="group" aria-label={t('theme.label')}>
+    <fieldset class="seg-group full" aria-label={t('theme.label')}>
       <button
         type="button"
         aria-pressed={pref === 'auto' ? 'true' : 'false'}
@@ -155,6 +173,6 @@ export function ThemeSwitcher({ compact = false }: { compact?: boolean }) {
         <IconMoon size={13} />
         <span>{t('theme.darkShort')}</span>
       </button>
-    </div>
+    </fieldset>
   );
 }

@@ -18,7 +18,7 @@ Save favorite moments, jump between timestamps, and loop A-B clips directly from
 
 - Stock **`mpv >= 0.37.0`**
 - **`mpvhub >= 0.2.0`** (provides Studio Admin settings, Phone Companion remote, and prebuilt `mpvhub-bookmarks` binary installation)
-- **Go 1.22+** (only needed if building the `mpvhub-bookmarks` binary from source; zero external Go dependencies)
+- **Go 1.26+** (only needed if building the `mpvhub-bookmarks` binary from source; zero external Go dependencies)
 
 ## Installation
 
@@ -89,7 +89,7 @@ Edit settings visually inside **`mpvhub` Studio** — both live while `mpv` is p
 
 ### Building from Source & Manual Installation
 
-Requires **Go 1.22+** (zero external dependencies), run from the repository root:
+Requires **Go 1.26+** (zero external dependencies), run from the repository root:
 
 ```bash
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o mpvhub-bookmarks ./plugins/bookmarks/cmd/mpvhub-bookmarks

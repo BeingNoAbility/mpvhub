@@ -24,6 +24,7 @@ func maybeDelegateStudioToGUI(args []string, noBrowser bool) (bool, error) {
 		return false, nil
 	}
 	cmdArgs := append([]string{"studio"}, args...)
+	//nolint:gosec // G204: guiExe is validated sibling mpvhub.exe next to current executable
 	cmd := exec.Command(guiExe, cmdArgs...)
 	if err := cmd.Start(); err != nil {
 		return true, fmt.Errorf("launch sibling %s: %w", filepath.Base(guiExe), err)

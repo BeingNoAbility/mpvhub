@@ -9,12 +9,12 @@ import (
 
 func TestParseBBCodeNestedAndCrossNestedSpoilers(t *testing.T) {
 	cases := []struct {
-		name           string
-		input          string
-		secret         string
-		wantPlain      string
-		wantLinkURL    string
-		wantASSReveal  string
+		name          string
+		input         string
+		secret        string
+		wantPlain     string
+		wantLinkURL   string
+		wantASSReveal string
 	}{
 		{
 			name:          "mask_with_unclosed_underline",

@@ -143,8 +143,8 @@ func EncodeShareCode(b ShareBundle) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	gzw.Header.ModTime = time.Time{}
-	gzw.Header.OS = 255
+	gzw.ModTime = time.Time{}
+	gzw.OS = 255
 	if _, err := gzw.Write(rawJSON); err != nil {
 		_ = gzw.Close()
 		return "", err
@@ -176,7 +176,7 @@ func DecodeShareCode(code string) (ShareBundle, error) {
 	if err != nil {
 		return ShareBundle{}, fmt.Errorf("invalid gzip payload in share code: %w", err)
 	}
-	defer gzr.Close()
+	defer func() { _ = gzr.Close() }()
 	limited, err := io.ReadAll(io.LimitReader(gzr, MaxShareDecodedBytes+1))
 	if err != nil {
 		return ShareBundle{}, fmt.Errorf("decompress share code: %w", err)

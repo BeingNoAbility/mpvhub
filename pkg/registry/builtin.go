@@ -2,8 +2,8 @@ package registry
 
 import "github.com/BeingNoAbility/mpvhub/pkg/mpvconf"
 
-func fptr(v float64) *float64      { return &v }
-func sptr(v ...string) *[]string   { s := append([]string(nil), v...); return &s }
+func fptr(v float64) *float64    { return &v }
+func sptr(v ...string) *[]string { s := append([]string(nil), v...); return &s }
 
 func zhPkg(name, summary string) map[string]PackageL10n {
 	return map[string]PackageL10n{"zh-CN": {Name: name, Summary: summary}}
@@ -32,8 +32,9 @@ func strOpts(vals ...string) []OptionChoice {
 // OfficialPublicKeyID and OfficialPublicKeyHex default to the official mpvhub registry Ed25519
 // public key so local `go build` binaries verify the official signed index out of the box,
 // while still remaining overridable at release build time via -ldflags:
-//   -X github.com/BeingNoAbility/mpvhub/pkg/registry.OfficialPublicKeyID=<key-id>
-//   -X github.com/BeingNoAbility/mpvhub/pkg/registry.OfficialPublicKeyHex=<64-hex-ed25519-pub>
+//
+//	-X github.com/BeingNoAbility/mpvhub/pkg/registry.OfficialPublicKeyID=<key-id>
+//	-X github.com/BeingNoAbility/mpvhub/pkg/registry.OfficialPublicKeyHex=<64-hex-ed25519-pub>
 var (
 	OfficialPublicKeyID  = "official-2026"
 	OfficialPublicKeyHex = "e1c317b33ff30c798dc297b29a6094e222f73bdab5fa7648749305308a2a5c11"
@@ -72,8 +73,8 @@ func BuiltinPreviewIndex() RegistryIndex {
 			// Modern UI (slot:osc)
 			{
 				SchemaVersion: 1, ID: "tomasklaen/uosc", Name: "uosc",
-				Summary: "Feature-rich minimalist proximity-based UI for mpv",
-				L10n:    zhPkg("uosc 现代界面", "极简高颜值贴边交互界面、菜单与文件浏览器（主流首选）"),
+				Summary:  "Feature-rich minimalist proximity-based UI for mpv",
+				L10n:     zhPkg("uosc 现代界面", "极简高颜值贴边交互界面、菜单与文件浏览器（主流首选）"),
 				Category: "ui", Version: "5.13.0", Homepage: "https://github.com/tomasklaen/uosc", License: "LGPL-2.1",
 				Provides: []string{"slot:osc"}, Recommends: []string{"po5/thumbfast"},
 				MpvConfPatches: map[string]string{"osc": "no", "osd-bar": "no", "border": "no"},
@@ -90,8 +91,8 @@ func BuiltinPreviewIndex() RegistryIndex {
 			},
 			{
 				SchemaVersion: 1, ID: "samillion/modernz", Name: "ModernZ",
-				Summary: "Sleek modern OSC replacing deprecated ModernX with active maintenance",
-				L10n:    zhPkg("ModernZ 现代底栏", "活跃维护的现代化底栏 OSC（替代停更的 ModernX）"),
+				Summary:  "Sleek modern OSC replacing deprecated ModernX with active maintenance",
+				L10n:     zhPkg("ModernZ 现代底栏", "活跃维护的现代化底栏 OSC（替代停更的 ModernX）"),
 				Category: "ui", Version: "0.3.3", Homepage: "https://github.com/Samillion/ModernZ", License: "LGPL-2.1",
 				Provides: []string{"slot:osc"}, Recommends: []string{"po5/thumbfast"},
 				MpvConfPatches: map[string]string{"osc": "no"},
@@ -105,10 +106,10 @@ func BuiltinPreviewIndex() RegistryIndex {
 			},
 			{
 				SchemaVersion: 1, ID: "po5/thumbfast", Name: "thumbfast",
-				Summary: "High-performance on-the-fly thumbnailer script for mpv",
-				L10n:    zhPkg("thumbfast 进度条缩略图", "高性能零缓存进度条实时预览缩略图引擎"),
+				Summary:  "High-performance on-the-fly thumbnailer script for mpv",
+				L10n:     zhPkg("thumbfast 进度条缩略图", "高性能零缓存进度条实时预览缩略图引擎"),
 				Category: "ui", Version: "1.0.0", Homepage: "https://github.com/po5/thumbfast", License: "MPL-2.0",
-				Provides: []string{"slot:thumbnailer"},
+				Provides:       []string{"slot:thumbnailer"},
 				ScriptOptsName: "thumbfast", Capabilities: []string{"subprocess"},
 				OptionsSchema: []OptionSchemaField{
 					{Key: "max_height", Label: "Max Height", L10n: zhOpt("缩略图最大高度"), Type: "number", Default: "200", Min: fptr(80), Max: fptr(480), Unit: "px"},
@@ -120,10 +121,10 @@ func BuiltinPreviewIndex() RegistryIndex {
 			// Studio Extension Plugins
 			{
 				SchemaVersion: 1, ID: "uvu/uvu-anime", Name: "UvU Anime",
-				Summary: "Cross-platform Danmaku (Dandanplay) + Bangumi Comments HUD & Phone Companion",
-				L10n:    zhPkg("UvU 弹幕与 Bangumi 评论", "三档无损弹幕渲染 + 本地繁简实时转换 + Bangumi 单集评论/长评 + 手机副屏联动扩展"),
+				Summary:  "Cross-platform Danmaku (Dandanplay) + Bangumi Comments HUD & Phone Companion",
+				L10n:     zhPkg("UvU 弹幕与 Bangumi 评论", "三档无损弹幕渲染 + 本地繁简实时转换 + Bangumi 单集评论/长评 + 手机副屏联动扩展"),
 				Category: "extension", Version: "0.2.4", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/uvu-anime", License: "GPL-3.0",
-				Provides: []string{"slot:danmaku"},
+				Provides:       []string{"slot:danmaku"},
 				ScriptOptsName: "uvu_plugin", Capabilities: []string{"native-binary", "network", "subprocess"},
 				Extension: &ExtensionSpec{
 					Protocol:   "ext-v1",
@@ -135,43 +136,43 @@ func BuiltinPreviewIndex() RegistryIndex {
 			// First-Party v1 Plugins (mpvhub/*)
 			{
 				SchemaVersion: 1, ID: "mpvhub/hold-speed", Name: "Hold to Fast-Forward",
-				Summary: "Press and hold a key for instant 2x–3x playback speed, and release to snap right back",
-				L10n:    zhPkg("长按倍速播放", "长按快捷键临时开启 2x/3x 倍速快进，松手瞬间恢复原倍速，追剧刷片更顺手"),
+				Summary:  "Press and hold a key for instant 2x–3x playback speed, and release to snap right back",
+				L10n:     zhPkg("长按倍速播放", "长按快捷键临时开启 2x/3x 倍速快进，松手瞬间恢复原倍速，追剧刷片更顺手"),
 				Category: "script", Version: "1.0.2", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/hold-speed", License: "MIT",
 				ScriptOptsName: "hold_speed",
 			},
 			{
 				SchemaVersion: 1, ID: "mpvhub/smart-pause", Name: "Smart Pause on Minimize",
-				Summary: "Automatically pause video playback when minimized and resume when restored, without interrupting audio-only listening",
-				L10n:    zhPkg("最小化自动暂停", "窗口最小化或失焦时自动暂停视频、还原后无缝续播；纯音频听歌不打断，也不误恢复手动暂停的画面"),
+				Summary:  "Automatically pause video playback when minimized and resume when restored, without interrupting audio-only listening",
+				L10n:     zhPkg("最小化自动暂停", "窗口最小化或失焦时自动暂停视频、还原后无缝续播；纯音频听歌不打断，也不误恢复手动暂停的画面"),
 				Category: "script", Version: "1.0.2", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/smart-pause", License: "MIT",
 				ScriptOptsName: "smart_pause",
 			},
 			{
 				SchemaVersion: 1, ID: "mpvhub/stream-reload", Name: "Auto Stream Reconnect",
-				Summary: "Automatically reconnect and resume playback when NAS, WebDAV, or HTTP streams stall or drop",
-				L10n:    zhPkg("断流自动重连", "看 NAS、WebDAV 或网络流媒体卡顿断流时自动记进度并退避重连续播，不影响本地文件正常播完"),
+				Summary:  "Automatically reconnect and resume playback when NAS, WebDAV, or HTTP streams stall or drop",
+				L10n:     zhPkg("断流自动重连", "看 NAS、WebDAV 或网络流媒体卡顿断流时自动记进度并退避重连续播，不影响本地文件正常播完"),
 				Category: "script", Version: "1.0.2", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/stream-reload", License: "MIT",
 				ScriptOptsName: "stream_reload",
 			},
 			{
 				SchemaVersion: 1, ID: "mpvhub/auto-crop", Name: "Auto Black-Bar Crop",
-				Summary: "One-key black bar detection and cropping for ultrawide screens, with instant lossless restore",
-				L10n:    zhPkg("超宽屏自动去黑边", "一键识别并裁掉影片自带的上下或左右黑边，适配带鱼屏与超宽屏，再按一次无损还原"),
+				Summary:  "One-key black bar detection and cropping for ultrawide screens, with instant lossless restore",
+				L10n:     zhPkg("超宽屏自动去黑边", "一键识别并裁掉影片自带的上下或左右黑边，适配带鱼屏与超宽屏，再按一次无损还原"),
 				Category: "script", Version: "1.0.2", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/auto-crop", License: "MIT",
 				Provides: []string{"slot:mpvhub.auto-crop"}, ScriptOptsName: "auto_crop",
 			},
 			{
 				SchemaVersion: 1, ID: "mpvhub/night-audio", Name: "Night Audio & Clear Voice",
-				Summary: "Tame sudden loud explosions for late-night viewing or boost dialogue clarity without touching your other audio filters",
-				L10n:    zhPkg("深夜护耳与人声增强", "一键切换深夜护耳（柔和压缩防爆炸震耳）与清晰人声（提升对白），采用独立命名滤镜不覆盖你原有的音频滤镜"),
+				Summary:  "Tame sudden loud explosions for late-night viewing or boost dialogue clarity without touching your other audio filters",
+				L10n:     zhPkg("深夜护耳与人声增强", "一键切换深夜护耳（柔和压缩防爆炸震耳）与清晰人声（提升对白），采用独立命名滤镜不覆盖你原有的音频滤镜"),
 				Category: "script", Version: "1.0.2", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/night-audio", License: "MIT",
 				Provides: []string{"slot:mpvhub.night-audio"}, ScriptOptsName: "night_audio",
 			},
 			{
 				SchemaVersion: 1, ID: "mpvhub/sleep-timer", Name: "Sleep Timer & Gentle Fade",
-				Summary: "Set a bedtime countdown or stop after the current episode, smoothly fading out volume before pausing",
-				L10n:    zhPkg("睡前定时与渐弱暂停", "支持 15/30/45/60 分钟睡前倒计时与播完当前集自动停止，到期前渐弱音量再暂停，取消或续播自动恢复原音量"),
+				Summary:  "Set a bedtime countdown or stop after the current episode, smoothly fading out volume before pausing",
+				L10n:     zhPkg("睡前定时与渐弱暂停", "支持 15/30/45/60 分钟睡前倒计时与播完当前集自动停止，到期前渐弱音量再暂停，取消或续播自动恢复原音量"),
 				Category: "script", Version: "1.0.2", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/sleep-timer", License: "MIT",
 				Provides: []string{"slot:mpvhub.sleep-timer"}, ScriptOptsName: "sleep_timer",
 				InputBindings: []mpvconf.InputBinding{
@@ -182,29 +183,29 @@ func BuiltinPreviewIndex() RegistryIndex {
 			},
 			{
 				SchemaVersion: 1, ID: "mpvhub/sub-pause", Name: "Language Listening Assistant",
-				Summary: "Auto-pause at each subtitle line, replay sentences with one key, and practice blind listening with quick subtitle peek",
-				L10n:    zhPkg("外语精听学习助手", "支持每句字幕自动暂停、一键复读当前或上一句台词，以及盲听隐藏字幕与临时偷看字幕"),
+				Summary:  "Auto-pause at each subtitle line, replay sentences with one key, and practice blind listening with quick subtitle peek",
+				L10n:     zhPkg("外语精听学习助手", "支持每句字幕自动暂停、一键复读当前或上一句台词，以及盲听隐藏字幕与临时偷看字幕"),
 				Category: "script", Version: "1.1.2", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/sub-pause", License: "MIT",
 				ScriptOptsName: "sub_pause",
 			},
 			{
 				SchemaVersion: 1, ID: "mpvhub/chapter-skip", Name: "Chapter Auto-Skip",
-				Summary: "Automatically skip anime openings, endings, and sponsor chapters with one-key undo",
-				L10n:    zhPkg("片头片尾自动跳过", "自动识别并跳过 MKV 剧集的片头、片尾与预告章节，支持一键撤销回到原位置"),
+				Summary:  "Automatically skip anime openings, endings, and sponsor chapters with one-key undo",
+				L10n:     zhPkg("片头片尾自动跳过", "自动识别并跳过 MKV 剧集的片头、片尾与预告章节，支持一键撤销回到原位置"),
 				Category: "script", Version: "1.0.2", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/chapter-skip", License: "MIT",
 				Provides: []string{"slot:mpvhub.chapter-skip"}, ScriptOptsName: "chapter_skip",
 			},
 			{
 				SchemaVersion: 1, ID: "mpvhub/sharpen-lite", Name: "Sharpen Lite",
-				Summary: "Ultra-lightweight contrast sharpening filter that crisps up soft videos with minimal GPU load",
-				L10n:    zhPkg("轻度画面锐化", "极低显卡占用的柔和锐化滤镜，让偏糊的老片和网盘视频线条更清晰自然"),
+				Summary:  "Ultra-lightweight contrast sharpening filter that crisps up soft videos with minimal GPU load",
+				L10n:     zhPkg("轻度画面锐化", "极低显卡占用的柔和锐化滤镜，让偏糊的老片和网盘视频线条更清晰自然"),
 				Category: "shader", Version: "1.0.1", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/sharpen-lite", License: "MIT",
 				Shaders: []mpvconf.ShaderEntry{{Path: "~~/shaders/mpvhub_sharpen_lite.glsl", Stage: "sharpen", Order: 10}},
 			},
 			{
 				SchemaVersion: 1, ID: "mpvhub/file-remote", Name: "Remote Media Browser",
-				Summary: "Browse local folders and switch or queue videos right from your phone on the same Wi-Fi",
-				L10n:    zhPkg("手机远程选片", "躺在沙发上用手机浏览电脑里的本地影视文件夹，一键切集或加入播放列表"),
+				Summary:  "Browse local folders and switch or queue videos right from your phone on the same Wi-Fi",
+				L10n:     zhPkg("手机远程选片", "躺在沙发上用手机浏览电脑里的本地影视文件夹，一键切集或加入播放列表"),
 				Category: "extension", Version: "1.0.3", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/file-remote", License: "MIT",
 				Provides: []string{"slot:media-browser"}, SystemDeps: []string{"python3"}, ScriptOptsName: "mpvhub_file_remote",
 				OSOverrides: map[string]OSOverrideBlock{"windows": {SystemDeps: sptr("python")}},
@@ -218,8 +219,8 @@ func BuiltinPreviewIndex() RegistryIndex {
 			},
 			{
 				SchemaVersion: 1, ID: "mpvhub/bookmarks", Name: "Bookmarks & A-B Loop",
-				Summary: "Save favorite moments, jump between timestamps, and loop A-B clips from mpv or your phone",
-				L10n:    zhPkg("时间书签与片段循环", "一键收藏精彩画面时间点、随时回跳，并支持手机与快捷键设置 A-B 片段循环"),
+				Summary:  "Save favorite moments, jump between timestamps, and loop A-B clips from mpv or your phone",
+				L10n:     zhPkg("时间书签与片段循环", "一键收藏精彩画面时间点、随时回跳，并支持手机与快捷键设置 A-B 片段循环"),
 				Category: "extension", Version: "1.0.3", Homepage: "https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/bookmarks", License: "MIT",
 				Provides: []string{"slot:mpvhub.bookmarks"}, ScriptOptsName: "mpvhub_bookmarks",
 				Extension: &ExtensionSpec{
@@ -243,8 +244,8 @@ func BuiltinPreviewIndex() RegistryIndex {
 			// GLSL Shaders
 			{
 				SchemaVersion: 1, ID: "bloc97/anime4k", Name: "Anime4K v4",
-				Summary: "High-quality real-time anime upscaling GLSL shaders with multi-mode presets",
-				L10n:    zhPkg("Anime4K 动漫实时超分着色器", "支持 Mode A / B / C 多档预设切换的 1080p 番剧实时 4K 线条锐化与去模糊着色器"),
+				Summary:  "High-quality real-time anime upscaling GLSL shaders with multi-mode presets",
+				L10n:     zhPkg("Anime4K 动漫实时超分着色器", "支持 Mode A / B / C 多档预设切换的 1080p 番剧实时 4K 线条锐化与去模糊着色器"),
 				Category: "shader", Version: "4.0.1", Homepage: "https://github.com/bloc97/Anime4K", License: "MIT",
 				ShaderPresets: []mpvconf.ShaderPreset{
 					{

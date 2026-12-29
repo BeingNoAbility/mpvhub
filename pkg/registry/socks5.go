@@ -27,13 +27,9 @@ func dialSOCKS5(ctx context.Context, proxyURL *url.URL, targetAddr string) (net.
 		return nil, errors.New("socks5 proxy URL missing host")
 	}
 
-	targetHost, targetPortStr, err := net.SplitHostPort(targetAddr)
+	targetHost, targetPort, err := parseSOCKS5Target(targetAddr)
 	if err != nil {
-		return nil, fmt.Errorf("invalid target address %q: %w", targetAddr, err)
-	}
-	targetPortNum, err := strconv.Atoi(targetPortStr)
-	if err != nil || targetPortNum < 1 || targetPortNum > 65535 {
-		return nil, fmt.Errorf("invalid target port %q", targetPortStr)
+		return nil, err
 	}
 
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
@@ -54,61 +50,108 @@ func dialSOCKS5(ctx context.Context, proxyURL *url.URL, targetAddr string) (net.
 		}
 	}()
 
+	if err := socks5Handshake(conn, proxyURL.User); err != nil {
+		return nil, err
+	}
+	if err := socks5SendConnect(conn, targetHost, targetPort); err != nil {
+		return nil, err
+	}
+	if err := socks5ReadReply(conn); err != nil {
+		return nil, err
+	}
+
+	_ = conn.SetDeadline(time.Time{})
+	success = true
+	return conn, nil
+}
+
+func parseSOCKS5Target(targetAddr string) (string, uint16, error) {
+	targetHost, targetPortStr, err := net.SplitHostPort(targetAddr)
+	if err != nil {
+		return "", 0, fmt.Errorf("invalid target address %q: %w", targetAddr, err)
+	}
+	portNum, err := strconv.ParseUint(targetPortStr, 10, 16)
+	if err != nil || portNum == 0 {
+		return "", 0, fmt.Errorf("invalid target port %q", targetPortStr)
+	}
+	return targetHost, uint16(portNum), nil
+}
+
+func socks5Handshake(conn net.Conn, user *url.Userinfo) error {
 	var username, password string
 	hasAuth := false
-	if proxyURL.User != nil {
-		username = proxyURL.User.Username()
-		password, _ = proxyURL.User.Password()
+	if user != nil {
+		username = user.Username()
+		password, _ = user.Password()
 		if len(username) > 255 || len(password) > 255 {
-			return nil, errors.New("socks5 credentials exceed 255 bytes")
+			return errors.New("socks5 credentials exceed 255 bytes")
 		}
 		hasAuth = username != "" || password != ""
 	}
 
-	// 1. Greeting: version 5 + offered auth methods
+	greeting := []byte{0x05, 0x01, 0x00}
 	if hasAuth {
-		if _, err := conn.Write([]byte{0x05, 0x02, 0x00, 0x02}); err != nil {
-			return nil, err
-		}
-	} else {
-		if _, err := conn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
-			return nil, err
-		}
+		greeting = []byte{0x05, 0x02, 0x00, 0x02}
 	}
+	if _, err := conn.Write(greeting); err != nil {
+		return err
+	}
+
 	var methodResp [2]byte
 	if _, err := io.ReadFull(conn, methodResp[:]); err != nil {
-		return nil, fmt.Errorf("socks5 handshake read: %w", err)
+		return fmt.Errorf("socks5 handshake read: %w", err)
 	}
 	if methodResp[0] != 0x05 {
-		return nil, fmt.Errorf("socks5 invalid server version 0x%02x", methodResp[0])
+		return fmt.Errorf("socks5 invalid server version 0x%02x", methodResp[0])
 	}
 	switch methodResp[1] {
 	case 0x00:
-		// No authentication required
+		return nil
 	case 0x02:
 		if !hasAuth {
-			return nil, errors.New("socks5 proxy requires username/password authentication")
+			return errors.New("socks5 proxy requires username/password authentication")
 		}
-		authBuf := make([]byte, 0, 3+len(username)+len(password))
-		authBuf = append(authBuf, 0x01, byte(len(username)))
-		authBuf = append(authBuf, username...)
-		authBuf = append(authBuf, byte(len(password)))
-		authBuf = append(authBuf, password...)
-		if _, err := conn.Write(authBuf); err != nil {
-			return nil, err
-		}
-		var authResp [2]byte
-		if _, err := io.ReadFull(conn, authResp[:]); err != nil {
-			return nil, fmt.Errorf("socks5 auth read: %w", err)
-		}
-		if authResp[1] != 0x00 {
-			return nil, errors.New("socks5 username/password authentication failed")
-		}
+		return socks5Authenticate(conn, username, password)
 	default:
-		return nil, fmt.Errorf("socks5 proxy rejected auth methods (0x%02x)", methodResp[1])
+		return fmt.Errorf("socks5 proxy rejected auth methods (0x%02x)", methodResp[1])
 	}
+}
 
-	// 2. CONNECT request
+func socks5Authenticate(conn net.Conn, username, password string) error {
+	uLen, err := checkedSOCKS5Len(len(username))
+	if err != nil {
+		return errors.New("socks5 credentials exceed 255 bytes")
+	}
+	pLen, err := checkedSOCKS5Len(len(password))
+	if err != nil {
+		return errors.New("socks5 credentials exceed 255 bytes")
+	}
+	authBuf := make([]byte, 0, 3+len(username)+len(password))
+	authBuf = append(authBuf, 0x01, uLen)
+	authBuf = append(authBuf, username...)
+	authBuf = append(authBuf, pLen)
+	authBuf = append(authBuf, password...)
+	if _, err := conn.Write(authBuf); err != nil {
+		return err
+	}
+	var authResp [2]byte
+	if _, err := io.ReadFull(conn, authResp[:]); err != nil {
+		return fmt.Errorf("socks5 auth read: %w", err)
+	}
+	if authResp[1] != 0x00 {
+		return errors.New("socks5 username/password authentication failed")
+	}
+	return nil
+}
+
+func checkedSOCKS5Len(n int) (byte, error) {
+	if n < 0 || n > 255 {
+		return 0, fmt.Errorf("length %d out of byte range", n)
+	}
+	return byte(n), nil
+}
+
+func socks5SendConnect(conn net.Conn, targetHost string, targetPort uint16) error {
 	req := make([]byte, 0, 7+len(targetHost))
 	req = append(req, 0x05, 0x01, 0x00) // VER=5, CMD=CONNECT, RSV=0
 	if ip := net.ParseIP(targetHost); ip != nil {
@@ -120,55 +163,49 @@ func dialSOCKS5(ctx context.Context, proxyURL *url.URL, targetAddr string) (net.
 			req = append(req, ip.To16()...)
 		}
 	} else {
-		if len(targetHost) > 255 {
-			return nil, errors.New("socks5 target hostname exceeds 255 bytes")
+		hostLen, err := checkedSOCKS5Len(len(targetHost))
+		if err != nil {
+			return errors.New("socks5 target hostname exceeds 255 bytes")
 		}
-		req = append(req, 0x03, byte(len(targetHost)))
+		req = append(req, 0x03, hostLen)
 		req = append(req, targetHost...)
 	}
 	var portBytes [2]byte
-	binary.BigEndian.PutUint16(portBytes[:], uint16(targetPortNum))
+	binary.BigEndian.PutUint16(portBytes[:], targetPort)
 	req = append(req, portBytes[:]...)
-	if _, err := conn.Write(req); err != nil {
-		return nil, err
-	}
+	_, err := conn.Write(req)
+	return err
+}
 
-	// 3. CONNECT reply
+func socks5ReadReply(conn net.Conn) error {
 	var repHdr [4]byte
 	if _, err := io.ReadFull(conn, repHdr[:]); err != nil {
-		return nil, fmt.Errorf("socks5 connect reply read: %w", err)
+		return fmt.Errorf("socks5 connect reply read: %w", err)
 	}
 	if repHdr[0] != 0x05 {
-		return nil, fmt.Errorf("socks5 invalid reply version 0x%02x", repHdr[0])
+		return fmt.Errorf("socks5 invalid reply version 0x%02x", repHdr[0])
 	}
 	if repHdr[1] != 0x00 {
-		return nil, fmt.Errorf("socks5 connect failed with reply code 0x%02x", repHdr[1])
+		return fmt.Errorf("socks5 connect failed with reply code 0x%02x", repHdr[1])
 	}
 	switch repHdr[3] {
 	case 0x01:
 		var skip [4 + 2]byte
-		if _, err := io.ReadFull(conn, skip[:]); err != nil {
-			return nil, err
-		}
+		_, err := io.ReadFull(conn, skip[:])
+		return err
 	case 0x04:
 		var skip [16 + 2]byte
-		if _, err := io.ReadFull(conn, skip[:]); err != nil {
-			return nil, err
-		}
+		_, err := io.ReadFull(conn, skip[:])
+		return err
 	case 0x03:
 		var ln [1]byte
 		if _, err := io.ReadFull(conn, ln[:]); err != nil {
-			return nil, err
+			return err
 		}
 		skip := make([]byte, int(ln[0])+2)
-		if _, err := io.ReadFull(conn, skip); err != nil {
-			return nil, err
-		}
+		_, err := io.ReadFull(conn, skip)
+		return err
 	default:
-		return nil, fmt.Errorf("socks5 unsupported reply atyp 0x%02x", repHdr[3])
+		return fmt.Errorf("socks5 unsupported reply atyp 0x%02x", repHdr[3])
 	}
-
-	_ = conn.SetDeadline(time.Time{})
-	success = true
-	return conn, nil
 }

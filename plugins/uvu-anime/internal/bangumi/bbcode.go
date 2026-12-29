@@ -192,6 +192,84 @@ func (f *frame) toNode(explicitClose bool) RichTextNode {
 	}
 }
 
+func nextPlainTextEnd(truncated string, idx int) int {
+	nextTag := strings.IndexByte(truncated[idx:], '[')
+	nextEmoji := strings.IndexByte(truncated[idx:], '(')
+	end := len(truncated)
+	if nextTag >= 0 {
+		end = idx + nextTag
+	}
+	if nextEmoji >= 0 && idx+nextEmoji < end {
+		end = idx + nextEmoji
+	}
+	if end < idx+1 {
+		return idx + 1
+	}
+	return end
+}
+
+func closeTagFrame(stack []*frame, tagName, literal string) []*frame {
+	matchIdx := -1
+	for i := len(stack) - 1; i >= 1; i-- {
+		if tagsMatch(stack[i].tag, tagName) {
+			matchIdx = i
+			break
+		}
+	}
+	if matchIdx < 0 {
+		stack[len(stack)-1].appendText(literal)
+		return stack
+	}
+	for len(stack)-1 > matchIdx {
+		inner := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		stack[len(stack)-1].appendNode(inner.toNode(false))
+	}
+	matched := stack[matchIdx]
+	stack = stack[:matchIdx]
+	stack[len(stack)-1].appendNode(matched.toNode(true))
+	return stack
+}
+
+func parseImgTag(truncated string, closeIdx int, literal string, top *frame) int {
+	closingRel := indexFold(truncated[closeIdx+1:], "[/img]")
+	if closingRel < 0 {
+		top.appendText(literal)
+		return closeIdx + 1
+	}
+	closing := closeIdx + 1 + closingRel
+	safe := SafeRemoteURL(strings.TrimSpace(truncated[closeIdx+1 : closing]))
+	top.appendNode(RichTextNode{Kind: NodeImage, URL: safe, HasURL: safe != ""})
+	return closing + len("[/img]")
+}
+
+func parsePhotoTag(truncated string, closeIdx int, literal, imageBaseURL string, top *frame) int {
+	closingRel := indexFold(truncated[closeIdx+1:], "[/photo]")
+	if closingRel < 0 {
+		top.appendText(literal)
+		return closeIdx + 1
+	}
+	closing := closeIdx + 1 + closingRel
+	safePath := SafePhotoPath(strings.TrimSpace(truncated[closeIdx+1 : closing]))
+	imgURL := ""
+	if safePath != "" {
+		imgURL = strings.TrimRight(imageBaseURL, "/") + "/pic/photo/l/" + safePath
+	}
+	top.appendNode(RichTextNode{Kind: NodeImage, URL: imgURL, HasURL: imgURL != ""})
+	return closing + len("[/photo]")
+}
+
+func flushUnfinishedFrames(stack []*frame) {
+	for len(stack) > 1 {
+		unfinished := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		stack[len(stack)-1].appendText(unfinished.opening)
+		for _, n := range unfinished.nodes {
+			stack[len(stack)-1].appendNode(n)
+		}
+	}
+}
+
 func ParseBBCode(source string, imageBaseURL string) RichText {
 	if imageBaseURL == "" {
 		imageBaseURL = "https://lain.bgm.tv"
@@ -214,18 +292,7 @@ func ParseBBCode(source string, imageBaseURL string) RichText {
 			continue
 		}
 		if truncated[idx] != '[' {
-			nextTag := strings.IndexByte(truncated[idx:], '[')
-			nextEmoji := strings.IndexByte(truncated[idx:], '(')
-			end := len(truncated)
-			if nextTag >= 0 {
-				end = idx + nextTag
-			}
-			if nextEmoji >= 0 && idx+nextEmoji < end {
-				end = idx + nextEmoji
-			}
-			if end < idx+1 {
-				end = idx + 1
-			}
+			end := nextPlainTextEnd(truncated, idx)
 			stack[len(stack)-1].appendText(truncated[idx:end])
 			idx = end
 			continue
@@ -244,68 +311,21 @@ func ParseBBCode(source string, imageBaseURL string) RichText {
 			idx = closeIdx + 1
 			continue
 		}
-		if tok.closing {
-			matchIdx := -1
-			for i := len(stack) - 1; i >= 1; i-- {
-				if tagsMatch(stack[i].tag, tok.name) {
-					matchIdx = i
-					break
-				}
-			}
-			if matchIdx < 0 {
-				stack[len(stack)-1].appendText(literal)
-			} else {
-				for len(stack)-1 > matchIdx {
-					inner := stack[len(stack)-1]
-					stack = stack[:len(stack)-1]
-					stack[len(stack)-1].appendNode(inner.toNode(false))
-				}
-				matched := stack[matchIdx]
-				stack = stack[:matchIdx]
-				stack[len(stack)-1].appendNode(matched.toNode(true))
-			}
+		switch {
+		case tok.closing:
+			stack = closeTagFrame(stack, tok.name, literal)
 			idx = closeIdx + 1
-			continue
-		}
-		if tok.name == "img" {
-			closingRel := indexFold(truncated[closeIdx+1:], "[/img]")
-			if closingRel < 0 {
-				stack[len(stack)-1].appendText(literal)
-				idx = closeIdx + 1
-			} else {
-				closing := closeIdx + 1 + closingRel
-				rawURL := strings.TrimSpace(truncated[closeIdx+1 : closing])
-				safe := SafeRemoteURL(rawURL)
-				stack[len(stack)-1].appendNode(RichTextNode{Kind: NodeImage, URL: safe, HasURL: safe != ""})
-				idx = closing + len("[/img]")
-			}
-			continue
-		}
-		if tok.name == "photo" {
-			closingRel := indexFold(truncated[closeIdx+1:], "[/photo]")
-			if closingRel < 0 {
-				stack[len(stack)-1].appendText(literal)
-				idx = closeIdx + 1
-			} else {
-				closing := closeIdx + 1 + closingRel
-				rawPath := strings.TrimSpace(truncated[closeIdx+1 : closing])
-				safePath := SafePhotoPath(rawPath)
-				imgURL := ""
-				if safePath != "" {
-					imgURL = strings.TrimRight(imageBaseURL, "/") + "/pic/photo/l/" + safePath
-				}
-				stack[len(stack)-1].appendNode(RichTextNode{Kind: NodeImage, URL: imgURL, HasURL: imgURL != ""})
-				idx = closing + len("[/photo]")
-			}
-			continue
-		}
-		if len(stack) >= maxDepth || !isSupportedOpening(tok) {
+		case tok.name == "img":
+			idx = parseImgTag(truncated, closeIdx, literal, stack[len(stack)-1])
+		case tok.name == "photo":
+			idx = parsePhotoTag(truncated, closeIdx, literal, imageBaseURL, stack[len(stack)-1])
+		case len(stack) >= maxDepth || !isSupportedOpening(tok):
 			stack[len(stack)-1].appendText(literal)
 			idx = closeIdx + 1
-			continue
+		default:
+			stack = append(stack, &frame{tag: tok.name, opening: literal, value: tok.value, totalNodes: &totalNodes})
+			idx = closeIdx + 1
 		}
-		stack = append(stack, &frame{tag: tok.name, opening: literal, value: tok.value, totalNodes: &totalNodes})
-		idx = closeIdx + 1
 	}
 	if idx < len(truncated) {
 		rem := []rune(truncated[idx:])
@@ -314,14 +334,7 @@ func ParseBBCode(source string, imageBaseURL string) RichText {
 		}
 		root.appendText(string(rem) + "...")
 	}
-	for len(stack) > 1 {
-		unfinished := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		stack[len(stack)-1].appendText(unfinished.opening)
-		for _, n := range unfinished.nodes {
-			stack[len(stack)-1].appendNode(n)
-		}
-	}
+	flushUnfinishedFrames(stack)
 	if overLimit {
 		root.appendText("...")
 	}
@@ -329,6 +342,23 @@ func ParseBBCode(source string, imageBaseURL string) RichText {
 		Nodes:      root.nodes,
 		HasSpoiler: containsSpoiler(root.nodes),
 	}
+}
+
+func isSafePhotoRune(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
+		r == '.' || r == '/' || r == '_' || r == '-'
+}
+
+func isASCIILetter(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+}
+
+func isLowerHexByte(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+}
+
+func isEmojiCodeRune(r rune) bool {
+	return isASCIILetter(r) || (r >= '0' && r <= '9') || r == '_'
 }
 
 func SafePhotoPath(value string) string {
@@ -351,7 +381,7 @@ func SafePhotoPath(value string) string {
 		}
 	}
 	for _, r := range trimmed {
-		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '/' || r == '_' || r == '-') {
+		if !isSafePhotoRune(r) {
 			return ""
 		}
 	}
@@ -405,7 +435,7 @@ func parseTag(literal string) (tagToken, bool) {
 		return tagToken{}, false
 	}
 	for _, r := range name {
-		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')) {
+		if !isASCIILetter(r) {
 			return tagToken{}, false
 		}
 	}
@@ -443,8 +473,7 @@ func isSafeColor(v string) bool {
 		return false
 	}
 	for i := 1; i < len(lower); i++ {
-		c := lower[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+		if !isLowerHexByte(lower[i]) {
 			return false
 		}
 	}
@@ -466,11 +495,11 @@ func parseEmojiAt(source string, idx int) (string, int, bool) {
 		return "", 0, false
 	}
 	code := source[idx+1 : idx+1+relClose]
-	if !(strings.HasPrefix(code, "bgm") || strings.HasPrefix(code, "musume_") || strings.HasPrefix(code, "blake_")) {
+	if !strings.HasPrefix(code, "bgm") && !strings.HasPrefix(code, "musume_") && !strings.HasPrefix(code, "blake_") {
 		return "", 0, false
 	}
 	for _, r := range code {
-		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_') {
+		if !isEmojiCodeRune(r) {
 			return "", 0, false
 		}
 	}

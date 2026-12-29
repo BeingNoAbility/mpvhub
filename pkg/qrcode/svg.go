@@ -10,12 +10,12 @@ import (
 // Supports payloads up to 271 UTF-8 bytes and renders compact inline SVG (<svg><path/></svg>).
 
 type versionSpec struct {
-	version    int
-	size       int
-	totalCode  int
-	eccPerBlk  int
-	numBlocks  int
-	alignPos   []int
+	version   int
+	size      int
+	totalCode int
+	eccPerBlk int
+	numBlocks int
+	alignPos  []int
 }
 
 var versionsL = []versionSpec{

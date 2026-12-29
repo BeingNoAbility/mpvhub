@@ -88,6 +88,151 @@ type mergeBucket struct {
 	count          int
 }
 
+func sortEntriesChronologically(entries []dandan.CommentEntry) []dandan.CommentEntry {
+	for i := 1; i < len(entries); i++ {
+		if entries[i-1].TimeSec > entries[i].TimeSec {
+			ordered := make([]dandan.CommentEntry, len(entries))
+			copy(ordered, entries)
+			sort.SliceStable(ordered, func(a, b int) bool {
+				return ordered[a].TimeSec < ordered[b].TimeSec
+			})
+			return ordered
+		}
+	}
+	return entries
+}
+
+type keywordFilter struct {
+	literals []string
+	regexes  []*regexp.Regexp
+}
+
+func compileKeywordFilter(rawKeywords []string, chConvert int) keywordFilter {
+	var kf keywordFilter
+	if len(rawKeywords) == 0 {
+		return kf
+	}
+	seen := make(map[string]struct{}, len(rawKeywords))
+	addLiteral := func(v string) {
+		if v == "" {
+			return
+		}
+		if _, ok := seen[v]; !ok {
+			seen[v] = struct{}{}
+			kf.literals = append(kf.literals, v)
+		}
+	}
+	convertActive := chConvert == ChConvertSimplified || chConvert == ChConvertTraditional
+	for _, kw := range rawKeywords {
+		trimmed := strings.TrimSpace(kw)
+		if trimmed == "" {
+			continue
+		}
+		if len(trimmed) > 3 && strings.EqualFold(trimmed[:3], "re:") {
+			if pattern := strings.TrimSpace(trimmed[3:]); pattern != "" {
+				if compiled, err := regexp.Compile("(?i)" + pattern); err == nil {
+					kf.regexes = append(kf.regexes, compiled)
+				}
+			}
+			continue
+		}
+		addLiteral(strings.ToLower(trimmed))
+		// Mirror active ChConvert mode onto literal blocked keywords so Simplified keywords
+		// still block Traditional danmaku (and vice versa) after conversion.
+		if convertActive {
+			addLiteral(strings.ToLower(ConvertChinese(trimmed, chConvert)))
+		}
+	}
+	return kf
+}
+
+func (kf keywordFilter) empty() bool {
+	return len(kf.literals) == 0 && len(kf.regexes) == 0
+}
+
+func (kf keywordFilter) matches(text string) bool {
+	if kf.empty() {
+		return false
+	}
+	lower := strings.ToLower(text)
+	for _, kw := range kf.literals {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	for _, re := range kf.regexes {
+		if re.MatchString(text) {
+			return true
+		}
+	}
+	return false
+}
+
+func buildBlockedSourceSet(sources []string) map[string]struct{} {
+	if len(sources) == 0 {
+		return nil
+	}
+	blocked := make(map[string]struct{}, len(sources))
+	for _, src := range sources {
+		if clean := strings.ToLower(strings.TrimSpace(src)); clean != "" {
+			blocked[clean] = struct{}{}
+		}
+	}
+	return blocked
+}
+
+func isEntryModeAllowed(mode dandan.Mode, opts PreprocessOptions) bool {
+	switch mode {
+	case dandan.ModeScroll:
+		return !opts.HideScroll
+	case dandan.ModeTop:
+		return !opts.HideTop
+	case dandan.ModeBottom:
+		return !opts.HideBottom
+	default:
+		return false
+	}
+}
+
+func flushMergedBucket(out []dandan.CommentEntry, b *mergeBucket) {
+	if b != nil && b.count > 1 {
+		rep := b.representative
+		rep.Text = fmt.Sprintf("%s ×%d", strings.TrimSpace(rep.Text), b.count)
+		out[b.outputIndex] = rep
+	}
+}
+
+func mergeDuplicateEntries(filtered []dandan.CommentEntry) []dandan.CommentEntry {
+	out := make([]dandan.CommentEntry, 0, len(filtered))
+	buckets := make(map[mergeBucketKey]*mergeBucket, len(filtered))
+	for _, e := range filtered {
+		norm := NormalizeForDedup(e.Text)
+		if norm == "" {
+			out = append(out, e)
+			continue
+		}
+		key := mergeBucketKey{mode: e.Mode, norm: norm}
+		if existing, ok := buckets[key]; ok && e.TimeSec-existing.firstTimeSec <= MergeWindowSec {
+			existing.count++
+			continue
+		} else {
+			flushMergedBucket(out, existing)
+		}
+		idx := len(out)
+		out = append(out, e)
+		buckets[key] = &mergeBucket{
+			firstTimeSec:   e.TimeSec,
+			outputIndex:    idx,
+			representative: e,
+			count:          1,
+		}
+	}
+	for _, b := range buckets {
+		flushMergedBucket(out, b)
+	}
+	return out
+}
+
 // PreprocessEntries mirrors Kotlin DanmakuPreprocessor.preprocess:
 // chronological sort -> filter (type, colored, case-insensitive keywords) ->
 // anchored 5-second (mode, normalizedText) duplicate merge emitting "原文 ×N".
@@ -95,69 +240,10 @@ func PreprocessEntries(entries []dandan.CommentEntry, opts PreprocessOptions) []
 	if len(entries) == 0 {
 		return nil
 	}
-
-	isSorted := true
-	for i := 1; i < len(entries); i++ {
-		if entries[i-1].TimeSec > entries[i].TimeSec {
-			isSorted = false
-			break
-		}
-	}
-	ordered := entries
-	if !isSorted {
-		ordered = make([]dandan.CommentEntry, len(entries))
-		copy(ordered, entries)
-		sort.SliceStable(ordered, func(i, j int) bool {
-			return ordered[i].TimeSec < ordered[j].TimeSec
-		})
-	}
-
-	var keywords []string
-	var regexes []*regexp.Regexp
-	if len(opts.BlockedKeywords) > 0 {
-		seen := make(map[string]struct{}, len(opts.BlockedKeywords))
-		for _, kw := range opts.BlockedKeywords {
-			trimmed := strings.TrimSpace(kw)
-			if trimmed == "" {
-				continue
-			}
-			if len(trimmed) > 3 && strings.EqualFold(trimmed[:3], "re:") {
-				pattern := strings.TrimSpace(trimmed[3:])
-				if pattern != "" {
-					if compiled, err := regexp.Compile("(?i)" + pattern); err == nil {
-						regexes = append(regexes, compiled)
-					}
-				}
-				continue
-			}
-			clean := strings.ToLower(trimmed)
-			if _, ok := seen[clean]; !ok {
-				seen[clean] = struct{}{}
-				keywords = append(keywords, clean)
-			}
-			// Mirror active ChConvert mode onto literal blocked keywords so Simplified keywords
-			// still block Traditional danmaku (and vice versa) after conversion.
-			if opts.ChConvert == ChConvertSimplified || opts.ChConvert == ChConvertTraditional {
-				conv := strings.ToLower(ConvertChinese(trimmed, opts.ChConvert))
-				if conv != "" {
-					if _, ok := seen[conv]; !ok {
-						seen[conv] = struct{}{}
-						keywords = append(keywords, conv)
-					}
-				}
-			}
-		}
-	}
-	var blockedSources map[string]struct{}
-	if len(opts.BlockedSources) > 0 {
-		blockedSources = make(map[string]struct{}, len(opts.BlockedSources))
-		for _, src := range opts.BlockedSources {
-			clean := strings.ToLower(strings.TrimSpace(src))
-			if clean != "" {
-				blockedSources[clean] = struct{}{}
-			}
-		}
-	}
+	ordered := sortEntriesChronologically(entries)
+	kwFilter := compileKeywordFilter(opts.BlockedKeywords, opts.ChConvert)
+	blockedSources := buildBlockedSourceSet(opts.BlockedSources)
+	convertActive := opts.ChConvert == ChConvertSimplified || opts.ChConvert == ChConvertTraditional
 
 	filtered := make([]dandan.CommentEntry, 0, len(ordered))
 	for _, e := range ordered {
@@ -169,50 +255,19 @@ func PreprocessEntries(entries []dandan.CommentEntry, opts PreprocessOptions) []
 				continue
 			}
 		}
-		switch e.Mode {
-		case dandan.ModeScroll:
-			if opts.HideScroll {
-				continue
-			}
-		case dandan.ModeTop:
-			if opts.HideTop {
-				continue
-			}
-		case dandan.ModeBottom:
-			if opts.HideBottom {
-				continue
-			}
-		default:
+		if !isEntryModeAllowed(e.Mode, opts) {
 			continue
 		}
 		if opts.HideColored && (e.Color&0xFFFFFF) != 0xFFFFFF {
 			continue
 		}
-		if opts.ChConvert == ChConvertSimplified || opts.ChConvert == ChConvertTraditional {
+		if convertActive {
 			// Value copy e.Text is replaced without mutating caller's entries slice,
 			// preserving lossless 0<->1<->2 live switching and improving cross-script dedup merging.
 			e.Text = ConvertChinese(e.Text, opts.ChConvert)
 		}
-		if len(keywords) > 0 || len(regexes) > 0 {
-			lower := strings.ToLower(e.Text)
-			blocked := false
-			for _, kw := range keywords {
-				if strings.Contains(lower, kw) {
-					blocked = true
-					break
-				}
-			}
-			if !blocked {
-				for _, re := range regexes {
-					if re.MatchString(e.Text) {
-						blocked = true
-						break
-					}
-				}
-			}
-			if blocked {
-				continue
-			}
+		if kwFilter.matches(e.Text) {
+			continue
 		}
 		filtered = append(filtered, e)
 	}
@@ -220,42 +275,5 @@ func PreprocessEntries(entries []dandan.CommentEntry, opts PreprocessOptions) []
 	if !opts.MergeDuplicates || len(filtered) <= 1 {
 		return filtered
 	}
-
-	out := make([]dandan.CommentEntry, 0, len(filtered))
-	buckets := make(map[mergeBucketKey]*mergeBucket, len(filtered))
-
-	for _, e := range filtered {
-		norm := NormalizeForDedup(e.Text)
-		if norm == "" {
-			out = append(out, e)
-			continue
-		}
-		key := mergeBucketKey{mode: e.Mode, norm: norm}
-		if existing, ok := buckets[key]; ok && e.TimeSec-existing.firstTimeSec <= MergeWindowSec {
-			existing.count++
-		} else {
-			if existing != nil && existing.count > 1 {
-				rep := existing.representative
-				rep.Text = fmt.Sprintf("%s ×%d", strings.TrimSpace(rep.Text), existing.count)
-				out[existing.outputIndex] = rep
-			}
-			idx := len(out)
-			out = append(out, e)
-			buckets[key] = &mergeBucket{
-				firstTimeSec:   e.TimeSec,
-				outputIndex:    idx,
-				representative: e,
-				count:          1,
-			}
-		}
-	}
-
-	for _, b := range buckets {
-		if b.count > 1 {
-			rep := b.representative
-			rep.Text = fmt.Sprintf("%s ×%d", strings.TrimSpace(rep.Text), b.count)
-			out[b.outputIndex] = rep
-		}
-	}
-	return out
+	return mergeDuplicateEntries(filtered)
 }

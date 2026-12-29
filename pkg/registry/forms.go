@@ -1,11 +1,7 @@
 package registry
 
 import (
-	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -195,33 +191,89 @@ func findReadOptionsCall(src, fallbackName string) (scriptOptsID, tableName stri
 	return scriptOptsID, tableName
 }
 
-func scanLuaTableDefaults(luaSource, tableName string) []ScriptOptField {
-	norm := strings.ReplaceAll(luaSource, "\r\n", "\n")
-	lines := strings.Split(norm, "\n")
+type scriptBlockScanSpec struct {
+	startRe       *regexp.Regexp
+	kvRe          *regexp.Regexp
+	commentPrefix string
+	sourceTag     string
+	allowSemiEnd  bool
+}
+
+var (
+	luaBlockScanSpec = scriptBlockScanSpec{
+		startRe:       reLuaTableStart,
+		kvRe:          reLuaKV,
+		commentPrefix: "--",
+		sourceTag:     "lua-scan",
+	}
+	jsBlockScanSpec = scriptBlockScanSpec{
+		startRe:       reJSObjectStart,
+		kvRe:          reJSKV,
+		commentPrefix: "//",
+		sourceTag:     "js-scan",
+		allowSemiEnd:  true,
+	}
+)
+
+func parseScriptBlockKVField(codeOnly, inlineDesc string, commentBuf []string, spec scriptBlockScanSpec) (ScriptOptField, bool) {
+	m := spec.kvRe.FindStringSubmatch(codeOnly)
+	if m == nil {
+		return ScriptOptField{}, false
+	}
+	key := m[1]
+	if key == "" {
+		key = m[2]
+	}
+	rawVal := strings.TrimSpace(m[3])
+	if spec.allowSemiEnd {
+		rawVal = strings.TrimRight(rawVal, ";")
+	}
+	desc := strings.Join(commentBuf, " ")
+	if inlineDesc != "" {
+		if desc != "" {
+			desc += " "
+		}
+		desc += inlineDesc
+	}
+	val, typ := parseScriptLiteral(rawVal)
+	return ScriptOptField{
+		Key:         key,
+		Label:       humanizeScriptOptKey(key),
+		Description: desc,
+		Type:        typ,
+		Value:       val,
+		Default:     val,
+		Source:      spec.sourceTag,
+	}, true
+}
+
+func isScriptBlockCloseLine(trim string, allowSemiEnd bool) bool {
+	return trim == "}" || (allowSemiEnd && trim == "};")
+}
+
+func scanScriptBlockDefaults(src, targetName string, spec scriptBlockScanSpec) []ScriptOptField {
+	norm := strings.ReplaceAll(src, "\r\n", "\n")
 	var fields []ScriptOptField
-	inTable := false
+	inBlock := false
 	depth := 0
 	var commentBuf []string
 
-	for _, line := range lines {
-		trim := strings.TrimSpace(line)
-		if !inTable {
-			if m := reLuaTableStart.FindStringSubmatch(line); m != nil && m[1] == tableName {
-				inTable = true
-				codeOnly, _ := splitInlineCommentWithMarker(line, "--")
+	for _, line := range strings.Split(norm, "\n") {
+		if !inBlock {
+			if m := spec.startRe.FindStringSubmatch(line); m != nil && m[1] == targetName {
+				codeOnly, _ := splitInlineCommentWithMarker(line, spec.commentPrefix)
 				depth = strings.Count(codeOnly, "{") - strings.Count(codeOnly, "}")
-				if depth <= 0 {
-					inTable = false
-				}
+				inBlock = depth > 0
 			}
 			continue
 		}
 
-		if depth == 1 && trim == "}" {
+		trim := strings.TrimSpace(line)
+		if depth == 1 && isScriptBlockCloseLine(trim, spec.allowSemiEnd) {
 			break
 		}
-		if depth == 1 && strings.HasPrefix(trim, "--") {
-			commentBuf = append(commentBuf, strings.TrimSpace(strings.TrimPrefix(trim, "--")))
+		if depth == 1 && strings.HasPrefix(trim, spec.commentPrefix) {
+			commentBuf = append(commentBuf, strings.TrimSpace(strings.TrimPrefix(trim, spec.commentPrefix)))
 			continue
 		}
 		if depth == 1 && trim == "" {
@@ -229,40 +281,15 @@ func scanLuaTableDefaults(luaSource, tableName string) []ScriptOptField {
 			continue
 		}
 
-		codeOnly, inlineDesc := splitInlineCommentWithMarker(line, "--")
-		openCount := strings.Count(codeOnly, "{")
-		closeCount := strings.Count(codeOnly, "}")
-
+		codeOnly, inlineDesc := splitInlineCommentWithMarker(line, spec.commentPrefix)
 		if depth == 1 && codeOnly != "" {
-			if m := reLuaKV.FindStringSubmatch(codeOnly); m != nil {
-				key := m[1]
-				if key == "" {
-					key = m[2]
-				}
-				rawVal := strings.TrimSpace(m[3])
-				desc := strings.Join(commentBuf, " ")
-				if inlineDesc != "" {
-					if desc != "" {
-						desc += " "
-					}
-					desc += inlineDesc
-				}
+			if field, ok := parseScriptBlockKVField(codeOnly, inlineDesc, commentBuf, spec); ok {
 				commentBuf = nil
-
-				val, typ := parseScriptLiteral(rawVal)
-				fields = append(fields, ScriptOptField{
-					Key:         key,
-					Label:       humanizeScriptOptKey(key),
-					Description: desc,
-					Type:        typ,
-					Value:       val,
-					Default:     val,
-					Source:      "lua-scan",
-				})
+				fields = append(fields, field)
 			}
 		}
 
-		depth += openCount - closeCount
+		depth += strings.Count(codeOnly, "{") - strings.Count(codeOnly, "}")
 		if depth <= 0 {
 			break
 		}
@@ -270,76 +297,12 @@ func scanLuaTableDefaults(luaSource, tableName string) []ScriptOptField {
 	return fields
 }
 
+func scanLuaTableDefaults(luaSource, tableName string) []ScriptOptField {
+	return scanScriptBlockDefaults(luaSource, tableName, luaBlockScanSpec)
+}
+
 func scanJSObjectDefaults(jsSource, objName string) []ScriptOptField {
-	norm := strings.ReplaceAll(jsSource, "\r\n", "\n")
-	lines := strings.Split(norm, "\n")
-	var fields []ScriptOptField
-	inObj := false
-	depth := 0
-	var commentBuf []string
-
-	for _, line := range lines {
-		trim := strings.TrimSpace(line)
-		if !inObj {
-			if m := reJSObjectStart.FindStringSubmatch(line); m != nil && m[1] == objName {
-				inObj = true
-				codeOnly, _ := splitInlineCommentWithMarker(line, "//")
-				depth = strings.Count(codeOnly, "{") - strings.Count(codeOnly, "}")
-				if depth <= 0 {
-					inObj = false
-				}
-			}
-			continue
-		}
-		if depth == 1 && (trim == "}" || trim == "};") {
-			break
-		}
-		if depth == 1 && strings.HasPrefix(trim, "//") {
-			commentBuf = append(commentBuf, strings.TrimSpace(strings.TrimPrefix(trim, "//")))
-			continue
-		}
-		if depth == 1 && trim == "" {
-			commentBuf = nil
-			continue
-		}
-
-		codeOnly, inlineDesc := splitInlineCommentWithMarker(line, "//")
-		openCount := strings.Count(codeOnly, "{")
-		closeCount := strings.Count(codeOnly, "}")
-		if depth == 1 && codeOnly != "" {
-			if m := reJSKV.FindStringSubmatch(codeOnly); m != nil {
-				key := m[1]
-				if key == "" {
-					key = m[2]
-				}
-				rawVal := strings.TrimRight(strings.TrimSpace(m[3]), ";")
-				desc := strings.Join(commentBuf, " ")
-				if inlineDesc != "" {
-					if desc != "" {
-						desc += " "
-					}
-					desc += inlineDesc
-				}
-				commentBuf = nil
-
-				val, typ := parseScriptLiteral(rawVal)
-				fields = append(fields, ScriptOptField{
-					Key:         key,
-					Label:       humanizeScriptOptKey(key),
-					Description: desc,
-					Type:        typ,
-					Value:       val,
-					Default:     val,
-					Source:      "js-scan",
-				})
-			}
-		}
-		depth += openCount - closeCount
-		if depth <= 0 {
-			break
-		}
-	}
-	return fields
+	return scanScriptBlockDefaults(jsSource, objName, jsBlockScanSpec)
 }
 
 func parseScriptLiteral(raw string) (string, string) {
@@ -542,293 +505,4 @@ func inferValueType(v string) string {
 		return "number"
 	}
 	return "string"
-}
-
-// DiscoverScriptOptsForm builds a unified L1+L2 progressive form following exact §5.2 priority:
-//   L2 optionsSchema > packaged default template .conf > static Lua/JS read_options scan > disk current values.
-// Field ordering strictly preserves L2 optionsSchema declaration order; extra L1/disk keys follow alphabetically.
-func DiscoverScriptOptsForm(mpvConfigDir string, pkg *PackageManifest, locked *LockedPackage) (ScriptOptsForm, error) {
-	form := ScriptOptsForm{
-		Groups: EffectiveOptionGroups(pkg, locked),
-	}
-	if pkg != nil {
-		form.PackageID = pkg.ID
-		form.ScriptOptsName = pkg.ScriptOptsName
-	}
-	if locked != nil {
-		if form.PackageID == "" {
-			form.PackageID = locked.ID
-		}
-		if form.ScriptOptsName == "" {
-			form.ScriptOptsName = locked.ScriptOptsName
-		}
-	}
-
-	// Step A: Scan installed .lua and .js/.mjs scripts (static non-executing scan) to discover scriptOptsName & L1 defaults
-	type scriptSourceFile struct {
-		rel     string
-		ext     string
-		content string
-	}
-	var scannedFields []ScriptOptField
-	if locked != nil {
-		var scriptFiles []scriptSourceFile
-		for _, f := range locked.Files {
-			ext := strings.ToLower(filepath.Ext(f.Path))
-			if ext == ".lua" || ext == ".js" || ext == ".mjs" {
-				full := filepath.Join(mpvConfigDir, filepath.FromSlash(f.Path))
-				if locked.Status == "disabled" && (f.Kind == "script" || f.Kind == "script-module") && locked.DisabledDir != "" {
-					full = filepath.Join(mpvConfigDir, filepath.FromSlash(locked.DisabledDir), filepath.FromSlash(f.Path))
-				}
-				if raw, err := os.ReadFile(full); err == nil {
-					scriptFiles = append(scriptFiles, scriptSourceFile{rel: f.Path, ext: ext, content: string(raw)})
-				}
-			}
-		}
-		for _, sf := range scriptFiles {
-			fallback := strings.TrimSuffix(filepath.Base(sf.rel), filepath.Ext(sf.rel))
-			if fallback == "main" {
-				fallback = filepath.Base(filepath.Dir(sf.rel))
-			}
-			id, tableName := findReadOptionsCall(sf.content, fallback)
-			if tableName == "" {
-				continue
-			}
-			if form.ScriptOptsName == "" && id != "" {
-				form.ScriptOptsName = id
-			}
-			var scanned []ScriptOptField
-			if sf.ext == ".lua" {
-				scanned = scanLuaTableDefaults(sf.content, tableName)
-				if len(scanned) == 0 {
-					for _, other := range scriptFiles {
-						if other.rel == sf.rel || other.ext != ".lua" {
-							continue
-						}
-						if alt := scanLuaTableDefaults(other.content, tableName); len(alt) > 0 {
-							scanned = alt
-							break
-						}
-					}
-				}
-			} else {
-				scanned = scanJSObjectDefaults(sf.content, tableName)
-				if len(scanned) == 0 {
-					for _, other := range scriptFiles {
-						if other.rel == sf.rel || (other.ext != ".js" && other.ext != ".mjs") {
-							continue
-						}
-						if alt := scanJSObjectDefaults(other.content, tableName); len(alt) > 0 {
-							scanned = alt
-							break
-						}
-					}
-				}
-			}
-			scannedFields = append(scannedFields, scanned...)
-		}
-	}
-	if form.ScriptOptsName == "" && form.PackageID != "" {
-		parts := strings.Split(form.PackageID, "/")
-		form.ScriptOptsName = parts[len(parts)-1]
-	}
-
-	// Strictly validate ScriptOptsName BEFORE touching disk (prevents path traversal e.g. "../mpv")
-	cleanOptName := strings.TrimSpace(form.ScriptOptsName)
-	if cleanOptName == "" || !reSafeScriptOptName.MatchString(cleanOptName) || strings.Contains(cleanOptName, "..") {
-		return ScriptOptsForm{}, fmt.Errorf("invalid scriptOptsName %q", form.ScriptOptsName)
-	}
-	form.ScriptOptsName = cleanOptName
-
-	fieldsByKey := make(map[string]ScriptOptField)
-	var extraKeys []string
-	seenExtra := make(map[string]bool)
-	recordExtra := func(k string) {
-		if !seenExtra[k] {
-			seenExtra[k] = true
-			extraKeys = append(extraKeys, k)
-		}
-	}
-
-	// Layer 1 (lowest metadata priority): static Lua/JS scan
-	for _, field := range scannedFields {
-		if _, exists := fieldsByKey[field.Key]; !exists {
-			fieldsByKey[field.Key] = field
-			recordExtra(field.Key)
-		}
-	}
-
-	// Layer 2 (higher metadata priority than static scan per §5.2): packaged template .conf
-	var tmplOrder []string
-	if locked != nil && locked.TemplateDir != "" {
-		tmplPath := filepath.Join(mpvConfigDir, filepath.FromSlash(locked.TemplateDir), "script-opts", form.ScriptOptsName+".conf")
-		if tmplRaw, err := os.ReadFile(tmplPath); err == nil && len(tmplRaw) > 0 {
-			for _, tf := range ParseTemplateConf(tmplRaw) {
-				tmplOrder = append(tmplOrder, tf.Key)
-				if cur, exists := fieldsByKey[tf.Key]; exists {
-					// Packaged template overrides static-scan default & comment while preserving richer inferred type if needed
-					if tf.Default != "" {
-						cur.Default = tf.Default
-						cur.Value = tf.Value
-					}
-					if tf.Description != "" {
-						cur.Description = tf.Description
-					}
-					if tf.Type != "" && tf.Type != "string" {
-						cur.Type = tf.Type
-					}
-					cur.Source = "template"
-					fieldsByKey[tf.Key] = cur
-				} else {
-					fieldsByKey[tf.Key] = tf
-					recordExtra(tf.Key)
-				}
-			}
-		}
-	}
-
-	// Layer 3 (authoritative user current value): disk script-opts/<id>.conf
-	confPath := filepath.Join(mpvConfigDir, "script-opts", form.ScriptOptsName+".conf")
-	form.ConfPath = confPath
-	diskRaw, rev, _ := mpvconf.ReadFileWithRevision(confPath)
-	form.FileRevision = rev
-	diskValues := make(map[string]string)
-	if len(diskRaw) > 0 {
-		for _, tf := range ParseTemplateConf(diskRaw) {
-			diskValues[tf.Key] = tf.Value
-			if cur, exists := fieldsByKey[tf.Key]; exists {
-				cur.Value = tf.Value
-				if cur.Description == "" && tf.Description != "" {
-					cur.Description = tf.Description
-				}
-				fieldsByKey[tf.Key] = cur
-			} else {
-				tf.Default = ""
-				tf.Source = "disk"
-				fieldsByKey[tf.Key] = tf
-				recordExtra(tf.Key)
-			}
-		}
-	}
-
-	// Layer 4 (highest metadata priority): L2 OptionsSchema, preserving exact author declaration order!
-	l2Schema := EffectiveOptionsSchema(pkg, locked)
-	l2KeySet := make(map[string]bool, len(l2Schema))
-	l2Order := make([]string, 0, len(l2Schema))
-	for _, l2 := range l2Schema {
-		if !l2KeySet[l2.Key] {
-			l2KeySet[l2.Key] = true
-			l2Order = append(l2Order, l2.Key)
-		}
-		cur, exists := fieldsByKey[l2.Key]
-		if !exists {
-			cur = ScriptOptField{
-				Key:     l2.Key,
-				Label:   humanizeScriptOptKey(l2.Key),
-				Value:   l2.Default,
-				Default: l2.Default,
-				Source:  "l2-schema",
-			}
-		}
-		if l2.Label != "" {
-			cur.Label = l2.Label
-		}
-		if l2.Group != "" {
-			cur.Group = l2.Group
-		}
-		if l2.Description != "" {
-			cur.Description = l2.Description
-		}
-		if l2.Placeholder != "" {
-			cur.Placeholder = l2.Placeholder
-		}
-		if l2.Type != "" {
-			cur.Type = l2.Type
-		}
-		if l2.Readonly {
-			cur.Readonly = true
-		}
-		if len(l2.Options) > 0 {
-			cur.Options = l2.Options
-		}
-		if l2.Min != nil {
-			cur.Min = l2.Min
-		}
-		if l2.Max != nil {
-			cur.Max = l2.Max
-		}
-		if l2.Step != nil {
-			cur.Step = l2.Step
-		}
-		if l2.Unit != "" {
-			cur.Unit = l2.Unit
-		}
-		if len(l2.L10n) > 0 {
-			cur.L10n = l2.L10n
-		}
-		if cur.Default == "" && l2.Default != "" {
-			cur.Default = l2.Default
-		}
-		if cur.Type != "secret" && !IsSensitiveScriptOptKeyName(l2.Key) && cur.Value == "" {
-			cur.Value = cur.Default
-		}
-		fieldsByKey[l2.Key] = cur
-	}
-
-	// Defense-in-depth: redact BOTH L2 type="secret" fields AND any L1/disk/template field
-	// whose key matches IsSensitiveScriptOptKeyName so credentials never leak to browsers.
-	for k, cur := range fieldsByKey {
-		if cur.Type == "secret" || IsSensitiveScriptOptKeyName(k) {
-			cur.Type = "secret"
-			form.HasSecrets = true
-			diskVal := strings.TrimSpace(diskValues[k])
-			if diskVal != "" {
-				cur.SecretState = &SecretFieldState{
-					Configured: true,
-					Source:     "file",
-					MaskedHint: MaskSecretHint(diskVal),
-				}
-			} else {
-				cur.SecretState = &SecretFieldState{Configured: false}
-			}
-			// NEVER send secret plaintext to the browser!
-			cur.Value = ""
-			cur.Default = ""
-			fieldsByKey[k] = cur
-		}
-	}
-
-	// Deterministic final field ordering:
-	//   1. Exact L2 optionsSchema declaration order
-	//   2. Remaining template-declared keys (template order) when no L2 schema exists
-	//   3. Remaining extra L1 static-scan / disk keys sorted alphabetically
-	emitted := make(map[string]bool, len(fieldsByKey))
-	for _, k := range l2Order {
-		if f, ok := fieldsByKey[k]; ok && !emitted[k] {
-			emitted[k] = true
-			form.Fields = append(form.Fields, f)
-		}
-	}
-	if len(l2Order) == 0 {
-		for _, k := range tmplOrder {
-			if f, ok := fieldsByKey[k]; ok && !emitted[k] {
-				emitted[k] = true
-				form.Fields = append(form.Fields, f)
-			}
-		}
-	}
-	var remaining []string
-	for _, k := range extraKeys {
-		if !emitted[k] {
-			remaining = append(remaining, k)
-		}
-	}
-	sort.Strings(remaining)
-	for _, k := range remaining {
-		if f, ok := fieldsByKey[k]; ok && !emitted[k] {
-			emitted[k] = true
-			form.Fields = append(form.Fields, f)
-		}
-	}
-	return form, nil
 }

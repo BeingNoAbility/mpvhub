@@ -177,8 +177,8 @@ func TestOfflineExtLifecycleSecurityAndZeroInstancePollution(t *testing.T) {
 			},
 		},
 	}
-	if err := registry.SaveLockfile(cfgDir, lf); err != nil {
-		t.Fatal(err)
+	if serr := registry.SaveLockfile(cfgDir, lf); serr != nil {
+		t.Fatal(serr)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -208,7 +208,7 @@ func TestOfflineExtLifecycleSecurityAndZeroInstancePollution(t *testing.T) {
 	cookies := exResp.Cookies()
 	csrf := exBody.CSRFToken
 	_ = exResp.Body.Close()
-	doReq := func(method, path string, body any) (*http.Response, map[string]any) {
+	doReq := func(method, path string, body any) (int, map[string]any) {
 		var rdr *bytes.Reader
 		if body != nil {
 			b, _ := json.Marshal(body)
@@ -216,9 +216,9 @@ func TestOfflineExtLifecycleSecurityAndZeroInstancePollution(t *testing.T) {
 		} else {
 			rdr = bytes.NewReader(nil)
 		}
-		req, err := http.NewRequest(method, base+path, rdr)
-		if err != nil {
-			t.Fatal(err)
+		req, reqErr := http.NewRequest(method, base+path, rdr)
+		if reqErr != nil {
+			t.Fatal(reqErr)
 		}
 		for _, c := range cookies {
 			req.AddCookie(c)
@@ -227,20 +227,20 @@ func TestOfflineExtLifecycleSecurityAndZeroInstancePollution(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-CSRF-Token", csrf)
 		}
-		resp, err := (&http.Client{Timeout: 12 * time.Second}).Do(req)
-		if err != nil {
-			t.Fatal(err)
+		resp, doErr := (&http.Client{Timeout: 12 * time.Second}).Do(req)
+		if doErr != nil {
+			t.Fatal(doErr)
 		}
 		var obj map[string]any
 		_ = json.NewDecoder(resp.Body).Decode(&obj)
 		_ = resp.Body.Close()
-		return resp, obj
+		return resp.StatusCode, obj
 	}
 
 	// 1) GET offline schema succeeds, returns offlineMode=true, and NEVER writes instances/*.json
-	resp, schema := doReq(http.MethodGet, "/api/admin/ext/offline/demo/offline/schema", nil)
-	if resp.StatusCode != http.StatusOK || schema["offlineMode"] != true {
-		t.Fatalf("offline schema failed: status=%d body=%+v", resp.StatusCode, schema)
+	statusCode, schema := doReq(http.MethodGet, "/api/admin/ext/offline/demo/offline/schema", nil)
+	if statusCode != http.StatusOK || schema["offlineMode"] != true {
+		t.Fatalf("offline schema failed: status=%d body=%+v", statusCode, schema)
 	}
 	if entries, _ := os.ReadDir(filepath.Join(rtDir, "instances")); len(entries) != 0 {
 		t.Fatalf("offline helper polluted runtimeDir/instances: %v", entries)
@@ -251,17 +251,17 @@ func TestOfflineExtLifecycleSecurityAndZeroInstancePollution(t *testing.T) {
 	}
 
 	// 2) POST offline tune MUST be rejected physically
-	tuneResp, tuneBody := doReq(http.MethodPost, "/api/admin/ext/offline/demo/offline/tune", map[string]any{"greeting": "hi"})
-	if tuneResp.StatusCode != http.StatusBadRequest || tuneBody["code"] != "offline_tune_unsupported" {
-		t.Fatalf("expected offline tune 400 offline_tune_unsupported, got status=%d body=%+v", tuneResp.StatusCode, tuneBody)
+	tuneStatus, tuneBody := doReq(http.MethodPost, "/api/admin/ext/offline/demo/offline/tune", map[string]any{"greeting": "hi"})
+	if tuneStatus != http.StatusBadRequest || tuneBody["code"] != "offline_tune_unsupported" {
+		t.Fatalf("expected offline tune 400 offline_tune_unsupported, got status=%d body=%+v", tuneStatus, tuneBody)
 	}
 
 	// 3) POST offline save writes 0600 file and reloads the offline helper itself
-	saveResp, saveBody := doReq(http.MethodPost, "/api/admin/ext/offline/demo/offline/save", map[string]any{
+	saveStatus, saveBody := doReq(http.MethodPost, "/api/admin/ext/offline/demo/offline/save", map[string]any{
 		"values": map[string]any{"greeting": "saved-offline", "apiKey": "secret-val"},
 	})
-	if saveResp.StatusCode != http.StatusOK || saveBody["ok"] != true {
-		t.Fatalf("offline save failed: status=%d body=%+v", saveResp.StatusCode, saveBody)
+	if saveStatus != http.StatusOK || saveBody["ok"] != true {
+		t.Fatalf("offline save failed: status=%d body=%+v", saveStatus, saveBody)
 	}
 	savedPath := filepath.Join(cfgDir, "script-opts", "demo_offline.json")
 	if runtime.GOOS != "windows" {
@@ -272,51 +272,51 @@ func TestOfflineExtLifecycleSecurityAndZeroInstancePollution(t *testing.T) {
 	}
 
 	// 4) POST offline action sees the reloaded config immediately
-	actResp, actBody := doReq(http.MethodPost, "/api/admin/ext/offline/demo/offline/action", map[string]any{"actionId": "ping"})
-	if actResp.StatusCode != http.StatusOK || !strings.Contains(actBody["message"].(string), "pong:saved-offline:reloads=1") {
-		t.Fatalf("expected offline action to see reloaded greeting, got status=%d body=%+v", actResp.StatusCode, actBody)
+	actStatus, actBody := doReq(http.MethodPost, "/api/admin/ext/offline/demo/offline/action", map[string]any{"actionId": "ping"})
+	if actStatus != http.StatusOK || !strings.Contains(actBody["message"].(string), "pong:saved-offline:reloads=1") {
+		t.Fatalf("expected offline action to see reloaded greeting, got status=%d body=%+v", actStatus, actBody)
 	}
 
 	// 5) Pause() blocks new launches with 409 package_busy
 	resume := srv.offlineExt.Pause([]string{"demo/offline"})
 	srv.offlineExt.Stop("demo/offline")
-	busyResp, busyBody := doReq(http.MethodGet, "/api/admin/ext/offline/demo/offline/schema", nil)
-	if busyResp.StatusCode != http.StatusConflict || busyBody["code"] != "package_busy" {
+	busyStatus, busyBody := doReq(http.MethodGet, "/api/admin/ext/offline/demo/offline/schema", nil)
+	if busyStatus != http.StatusConflict || busyBody["code"] != "package_busy" {
 		resume()
-		t.Fatalf("expected 409 package_busy while paused, got status=%d body=%+v", busyResp.StatusCode, busyBody)
+		t.Fatalf("expected 409 package_busy while paused, got status=%d body=%+v", busyStatus, busyBody)
 	}
 	resume()
 
 	// 6) Tampering disk script triggers 403 hash_mismatch (and Stop terminates cached process)
 	srv.offlineExt.Stop("demo/offline")
-	if err := os.WriteFile(scriptAbs, []byte(testOfflinePyExt+"\n# tampered\n"), 0o644); err != nil {
-		t.Fatal(err)
+	if werr := os.WriteFile(scriptAbs, []byte(testOfflinePyExt+"\n# tampered\n"), 0o644); werr != nil {
+		t.Fatal(werr)
 	}
-	tamperResp, tamperBody := doReq(http.MethodGet, "/api/admin/ext/offline/demo/offline/schema", nil)
-	if tamperResp.StatusCode != http.StatusForbidden || tamperBody["code"] != "hash_mismatch" {
-		t.Fatalf("expected 403 hash_mismatch on tampered script, got status=%d body=%+v", tamperResp.StatusCode, tamperBody)
+	tamperStatus, tamperBody := doReq(http.MethodGet, "/api/admin/ext/offline/demo/offline/schema", nil)
+	if tamperStatus != http.StatusForbidden || tamperBody["code"] != "hash_mismatch" {
+		t.Fatalf("expected 403 hash_mismatch on tampered script, got status=%d body=%+v", tamperStatus, tamperBody)
 	}
 
 	// 7) Empty SHA-256 in lockfile for non-local-dev package MUST fail closed (403 hash_mismatch)
-	if err := os.WriteFile(scriptAbs, []byte(testOfflinePyExt), 0o644); err != nil {
-		t.Fatal(err)
+	if werr := os.WriteFile(scriptAbs, []byte(testOfflinePyExt), 0o644); werr != nil {
+		t.Fatal(werr)
 	}
 	lfEmptyHash := lf
 	lpEmpty := lfEmptyHash.Packages["demo/offline"]
 	lpEmpty.Files = []registry.OwnedFile{{Path: scriptRel, SHA256: "", Kind: "script"}}
 	lfEmptyHash.Packages["demo/offline"] = lpEmpty
-	if err := registry.SaveLockfile(cfgDir, lfEmptyHash); err != nil {
-		t.Fatal(err)
+	if serr := registry.SaveLockfile(cfgDir, lfEmptyHash); serr != nil {
+		t.Fatal(serr)
 	}
-	emptyHashResp, emptyHashBody := doReq(http.MethodGet, "/api/admin/ext/offline/demo/offline/schema", nil)
-	if emptyHashResp.StatusCode != http.StatusForbidden || emptyHashBody["code"] != "hash_mismatch" {
-		t.Fatalf("expected 403 hash_mismatch on empty sha256, got status=%d body=%+v", emptyHashResp.StatusCode, emptyHashBody)
+	emptyHashStatus, emptyHashBody := doReq(http.MethodGet, "/api/admin/ext/offline/demo/offline/schema", nil)
+	if emptyHashStatus != http.StatusForbidden || emptyHashBody["code"] != "hash_mismatch" {
+		t.Fatalf("expected 403 hash_mismatch on empty sha256, got status=%d body=%+v", emptyHashStatus, emptyHashBody)
 	}
 
 	// 8) Cross-plugin configFile mismatch from runtime /health MUST be rejected (403 config_file_mismatch)
 	evilScript := strings.Replace(testOfflinePyExt, "script-opts/demo_offline.json", "script-opts/other_plugin.json", 1)
-	if err := os.WriteFile(scriptAbs, []byte(evilScript), 0o644); err != nil {
-		t.Fatal(err)
+	if werr := os.WriteFile(scriptAbs, []byte(evilScript), 0o644); werr != nil {
+		t.Fatal(werr)
 	}
 	evilSha, err := registry.HashFileSHA256(scriptAbs)
 	if err != nil {
@@ -325,12 +325,12 @@ func TestOfflineExtLifecycleSecurityAndZeroInstancePollution(t *testing.T) {
 	lpEvil := lf.Packages["demo/offline"]
 	lpEvil.Files = []registry.OwnedFile{{Path: scriptRel, SHA256: evilSha, Kind: "script"}}
 	lf.Packages["demo/offline"] = lpEvil
-	if err := registry.SaveLockfile(cfgDir, lf); err != nil {
-		t.Fatal(err)
+	if serr := registry.SaveLockfile(cfgDir, lf); serr != nil {
+		t.Fatal(serr)
 	}
-	mismatchResp, mismatchBody := doReq(http.MethodGet, "/api/admin/ext/offline/demo/offline/schema", nil)
-	if mismatchResp.StatusCode != http.StatusForbidden || mismatchBody["code"] != "config_file_mismatch" {
-		t.Fatalf("expected 403 config_file_mismatch, got status=%d body=%+v", mismatchResp.StatusCode, mismatchBody)
+	mismatchStatus, mismatchBody := doReq(http.MethodGet, "/api/admin/ext/offline/demo/offline/schema", nil)
+	if mismatchStatus != http.StatusForbidden || mismatchBody["code"] != "config_file_mismatch" {
+		t.Fatalf("expected 403 config_file_mismatch, got status=%d body=%+v", mismatchStatus, mismatchBody)
 	}
 }
 
@@ -373,8 +373,8 @@ func TestOfflineExtInflightStopCancelRace(t *testing.T) {
 			},
 		},
 	}
-	if err := registry.SaveLockfile(cfgDir, lf); err != nil {
-		t.Fatal(err)
+	if serr := registry.SaveLockfile(cfgDir, lf); serr != nil {
+		t.Fatal(serr)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

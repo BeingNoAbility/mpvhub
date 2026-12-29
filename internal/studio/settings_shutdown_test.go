@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,7 +31,7 @@ func exchangeTestSession(t *testing.T, base, tok string) (*http.Client, string) 
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("exchange failed: status=%v err=%v", resp, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var out struct {
 		CSRFToken string `json:"csrfToken"`
 	}
@@ -73,7 +74,7 @@ func TestSettingsAndGracefulShutdownRoutes(t *testing.T) {
 		Env      mpvenv.EnvInfo    `json:"env"`
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&got)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if got.Settings.ProxyMode != "system" || got.Settings.IdleExitSec != 30 {
 		t.Fatalf("unexpected default settings: %+v", got.Settings)
 	}
@@ -92,7 +93,7 @@ func TestSettingsAndGracefulShutdownRoutes(t *testing.T) {
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("POST /api/admin/settings failed: err=%v status=%v", err, resp)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	persisted := settings.Load()
 	if persisted.ProxyMode != "direct" || persisted.GithubMirror != "https://ghfast.top" || persisted.IdleExitSec != 45 {
 		t.Fatalf("settings not persisted properly: %+v", persisted)
@@ -107,7 +108,7 @@ func TestSettingsAndGracefulShutdownRoutes(t *testing.T) {
 	if err != nil || resp.StatusCode != 400 {
 		t.Fatalf("expected 400 for invalid settings, got err=%v status=%v", err, resp)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 
 	// 3b. POST /api/admin/settings (reject proxy credential leakage & verify write-only redaction!)
 	authBody, _ := json.Marshal(map[string]any{
@@ -128,7 +129,7 @@ func TestSettingsAndGracefulShutdownRoutes(t *testing.T) {
 		ProxyHasAuth bool              `json:"proxyHasAuth"`
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&authResp)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if !authResp.ProxyHasAuth || strings.Contains(authResp.Settings.ProxyURL, "SuperSecret99") {
 		t.Fatalf("proxy password MUST be redacted in API response: %+v", authResp)
 	}
@@ -141,7 +142,7 @@ func TestSettingsAndGracefulShutdownRoutes(t *testing.T) {
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("POST preserving redacted proxy failed: err=%v status=%v", err, resp)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if disk := settings.Load(); !strings.Contains(disk.ProxyURL, "SuperSecret99") {
 		t.Fatalf("expected disk settings to preserve stored proxy secret, got %q", disk.ProxyURL)
 	}
@@ -163,7 +164,7 @@ func TestSettingsAndGracefulShutdownRoutes(t *testing.T) {
 	if err != nil || resp.StatusCode != 400 {
 		t.Fatalf("expected 400 rejecting fake non-mpv executable, got err=%v status=%v", err, resp)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 
 	// 4. POST /api/admin/settings/clear-cache
 	req, _ = http.NewRequest(http.MethodPost, base+"/api/admin/settings/clear-cache", bytes.NewReader([]byte(`{}`)))
@@ -173,7 +174,7 @@ func TestSettingsAndGracefulShutdownRoutes(t *testing.T) {
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("clear-cache failed: err=%v status=%v", err, resp)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 
 	// 5. POST /api/admin/shutdown cancels server runCtx cleanly!
 	req, _ = http.NewRequest(http.MethodPost, base+"/api/admin/shutdown", bytes.NewReader([]byte(`{}`)))
@@ -183,7 +184,7 @@ func TestSettingsAndGracefulShutdownRoutes(t *testing.T) {
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("shutdown failed: err=%v status=%v", err, resp)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 
 	select {
 	case <-srv.runCtx.Done():
@@ -279,55 +280,50 @@ func TestPhase1UIPrefsCompanionDefaultsLocaleVanishedMpvAndRevokeAllSSE(t *testi
 		UIPrefs   settings.UIPrefs `json:"uiPrefs"`
 	}
 	_ = json.NewDecoder(exResp.Body).Decode(&exJSON)
-	exResp.Body.Close()
+	_ = exResp.Body.Close()
 	csrf := exJSON.CSRFToken
 	if exJSON.UIPrefs.UIMode != "simple" || exJSON.UIPrefs.Theme != "auto" || exJSON.UIPrefs.OnboardingDone {
 		t.Fatalf("unexpected initial exchange uiPrefs: %+v", exJSON.UIPrefs)
 	}
 
-	adminPostJSON := func(path string, payload any) *http.Response {
+	adminPostJSON := func(path string, payload any) (int, []byte) {
 		t.Helper()
 		raw, _ := json.Marshal(payload)
 		req, _ := http.NewRequest(http.MethodPost, base+path, bytes.NewReader(raw))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-CSRF-Token", csrf)
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatalf("POST %s failed: %v", path, err)
+		resp, reqErr := client.Do(req)
+		if reqErr != nil {
+			t.Fatalf("POST %s failed: %v", path, reqErr)
 		}
-		return resp
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, b
 	}
 
 	// 2. Partial POST /api/admin/ui-prefs updates preserve omitted fields even with vanished mpvBin
-	resp := adminPostJSON("/api/admin/ui-prefs", map[string]any{"uiMode": "pro"})
-	if resp.StatusCode != 200 {
-		b, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		t.Fatalf("POST /api/admin/ui-prefs uiMode failed: %d %s", resp.StatusCode, string(b))
+	statusCode, rawBody := adminPostJSON("/api/admin/ui-prefs", map[string]any{"uiMode": "pro"})
+	if statusCode != 200 {
+		t.Fatalf("POST /api/admin/ui-prefs uiMode failed: %d %s", statusCode, string(rawBody))
 	}
-	resp.Body.Close()
 
-	resp = adminPostJSON("/api/admin/ui-prefs", map[string]any{"theme": "dark", "onboardingDone": true})
-	if resp.StatusCode != 200 {
-		b, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		t.Fatalf("POST /api/admin/ui-prefs theme failed: %d %s", resp.StatusCode, string(b))
+	statusCode, rawBody = adminPostJSON("/api/admin/ui-prefs", map[string]any{"theme": "dark", "onboardingDone": true})
+	if statusCode != 200 {
+		t.Fatalf("POST /api/admin/ui-prefs theme failed: %d %s", statusCode, string(rawBody))
 	}
 	var uiPrefsResp struct {
 		OK      bool             `json:"ok"`
 		UIPrefs settings.UIPrefs `json:"uiPrefs"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&uiPrefsResp)
-	resp.Body.Close()
+	_ = json.Unmarshal(rawBody, &uiPrefsResp)
 	if !uiPrefsResp.OK || uiPrefsResp.UIPrefs.UIMode != "pro" || uiPrefsResp.UIPrefs.Theme != "dark" || !uiPrefsResp.UIPrefs.OnboardingDone {
 		t.Fatalf("partial /api/admin/ui-prefs response mismatch: %+v", uiPrefsResp)
 	}
 
 	// Reject invalid theme value
-	badResp := adminPostJSON("/api/admin/ui-prefs", map[string]any{"theme": "neon"})
-	badResp.Body.Close()
-	if badResp.StatusCode != 400 {
-		t.Fatalf("expected 400 on invalid ui-prefs theme, got %d", badResp.StatusCode)
+	badStatus, _ := adminPostJSON("/api/admin/ui-prefs", map[string]any{"theme": "neon"})
+	if badStatus != 400 {
+		t.Fatalf("expected 400 on invalid ui-prefs theme, got %d", badStatus)
 	}
 
 	// 3. GET /api/auth/session and GET /api/admin/status both reflect updated uiPrefs
@@ -339,7 +335,7 @@ func TestPhase1UIPrefsCompanionDefaultsLocaleVanishedMpvAndRevokeAllSSE(t *testi
 		UIPrefs settings.UIPrefs `json:"uiPrefs"`
 	}
 	_ = json.NewDecoder(sessResp.Body).Decode(&sessJSON)
-	sessResp.Body.Close()
+	_ = sessResp.Body.Close()
 	if sessJSON.UIPrefs.UIMode != "pro" || sessJSON.UIPrefs.Theme != "dark" || !sessJSON.UIPrefs.OnboardingDone {
 		t.Fatalf("/api/auth/session uiPrefs mismatch: %+v", sessJSON.UIPrefs)
 	}
@@ -352,26 +348,23 @@ func TestPhase1UIPrefsCompanionDefaultsLocaleVanishedMpvAndRevokeAllSSE(t *testi
 		UIPrefs settings.UIPrefs `json:"uiPrefs"`
 	}
 	_ = json.NewDecoder(statusResp.Body).Decode(&statusJSON)
-	statusResp.Body.Close()
+	_ = statusResp.Body.Close()
 	if statusJSON.UIPrefs.UIMode != "pro" || statusJSON.UIPrefs.Theme != "dark" || !statusJSON.UIPrefs.OnboardingDone {
 		t.Fatalf("/api/admin/status uiPrefs mismatch: %+v", statusJSON.UIPrefs)
 	}
 
 	// 4. POST /api/admin/settings omitting uiPrefs MUST preserve uiMode/theme/onboardingDone
 	//    AND sync SetBridgeLocale when locale changes!
-	saveResp := adminPostJSON("/api/admin/settings", map[string]any{
+	saveStatus, saveBody := adminPostJSON("/api/admin/settings", map[string]any{
 		"locale":         "zh-CN",
 		"mpvBin":         vanishedBin, // unchanged from disk -> allowed despite vanished file!
 		"proxyMode":      "direct",
 		"autoExitOnIdle": true,
 		"idleExitSec":    45,
 	})
-	if saveResp.StatusCode != 200 {
-		b, _ := io.ReadAll(saveResp.Body)
-		saveResp.Body.Close()
-		t.Fatalf("POST /api/admin/settings failed: %d %s", saveResp.StatusCode, string(b))
+	if saveStatus != 200 {
+		t.Fatalf("POST /api/admin/settings failed: %d %s", saveStatus, string(saveBody))
 	}
-	saveResp.Body.Close()
 	disk := settings.Load()
 	if disk.UIMode != "pro" || disk.Theme != "dark" || !disk.OnboardingDone || disk.Locale != "zh-CN" {
 		t.Fatalf("POST /api/admin/settings clobbered uiPrefs or locale: %+v", disk)
@@ -381,13 +374,10 @@ func TestPhase1UIPrefsCompanionDefaultsLocaleVanishedMpvAndRevokeAllSSE(t *testi
 	}
 
 	// 5. POST /api/admin/locale MUST succeed even when persisted mpvBin has vanished!
-	locResp := adminPostJSON("/api/admin/locale", map[string]any{"locale": "en"})
-	if locResp.StatusCode != 200 {
-		b, _ := io.ReadAll(locResp.Body)
-		locResp.Body.Close()
-		t.Fatalf("POST /api/admin/locale failed with vanished mpvBin: %d %s", locResp.StatusCode, string(b))
+	locStatus, locBody := adminPostJSON("/api/admin/locale", map[string]any{"locale": "en"})
+	if locStatus != 200 {
+		t.Fatalf("POST /api/admin/locale failed with vanished mpvBin: %d %s", locStatus, string(locBody))
 	}
-	locResp.Body.Close()
 	if gotLoc := settings.Load().Locale; gotLoc != "en" {
 		t.Fatalf("expected locale updated to en, got %q", gotLoc)
 	}
@@ -416,7 +406,7 @@ func TestPhase1UIPrefsCompanionDefaultsLocaleVanishedMpvAndRevokeAllSSE(t *testi
 		DefaultTheme  string `json:"defaultTheme"`
 	}
 	_ = json.NewDecoder(pairResp.Body).Decode(&pairJSON)
-	pairResp.Body.Close()
+	_ = pairResp.Body.Close()
 	if !pairJSON.Authenticated || pairJSON.DefaultLocale != "en" || pairJSON.DefaultTheme != "dark" {
 		t.Fatalf("/api/companion/pair extra fields mismatch: %+v", pairJSON)
 	}
@@ -428,10 +418,13 @@ func TestPhase1UIPrefsCompanionDefaultsLocaleVanishedMpvAndRevokeAllSSE(t *testi
 	defer sseCancel()
 	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, compBase+"/api/companion/events", nil)
 	sseResp, err := sseClient.Do(sseReq)
-	if err != nil || sseResp.StatusCode != 200 {
-		t.Fatalf("GET /api/companion/events failed: %v %v", sseResp, err)
+	if err != nil {
+		t.Fatalf("GET /api/companion/events failed: %v", err)
 	}
-	defer sseResp.Body.Close()
+	defer func() { _ = sseResp.Body.Close() }()
+	if sseResp.StatusCode != 200 {
+		t.Fatalf("GET /api/companion/events status=%d", sseResp.StatusCode)
+	}
 
 	buf := make([]byte, 4096)
 	n, err := sseResp.Body.Read(buf)
@@ -440,28 +433,25 @@ func TestPhase1UIPrefsCompanionDefaultsLocaleVanishedMpvAndRevokeAllSSE(t *testi
 	}
 
 	eofCh := make(chan error, 1)
-	go func() {
+	go func(body io.Reader) {
 		b := make([]byte, 256)
 		for {
-			_, rerr := sseResp.Body.Read(b)
+			_, rerr := body.Read(b)
 			if rerr != nil {
 				eofCh <- rerr
 				return
 			}
 		}
-	}()
+	}(sseResp.Body)
 
-	revResp := adminPostJSON("/api/admin/companion/revoke-all", map[string]any{})
-	if revResp.StatusCode != 200 {
-		b, _ := io.ReadAll(revResp.Body)
-		revResp.Body.Close()
-		t.Fatalf("POST /api/admin/companion/revoke-all failed: %d %s", revResp.StatusCode, string(b))
+	revStatus, revBody := adminPostJSON("/api/admin/companion/revoke-all", map[string]any{})
+	if revStatus != 200 {
+		t.Fatalf("POST /api/admin/companion/revoke-all failed: %d %s", revStatus, string(revBody))
 	}
-	revResp.Body.Close()
 
 	select {
 	case rerr := <-eofCh:
-		if rerr != io.EOF {
+		if !errors.Is(rerr, io.EOF) {
 			t.Fatalf("expected io.EOF on revoked Companion SSE stream, got %v", rerr)
 		}
 	case <-time.After(1500 * time.Millisecond):
@@ -473,7 +463,7 @@ func TestPhase1UIPrefsCompanionDefaultsLocaleVanishedMpvAndRevokeAllSSE(t *testi
 	if err != nil {
 		t.Fatalf("GET /api/companion/session after revoke: %v", err)
 	}
-	afterRev.Body.Close()
+	_ = afterRev.Body.Close()
 	if afterRev.StatusCode != 401 {
 		t.Fatalf("expected 401 after RevokeAll, got %d", afterRev.StatusCode)
 	}

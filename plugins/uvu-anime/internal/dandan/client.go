@@ -538,7 +538,7 @@ func (c *Client) doRequest(ctx context.Context, method, path, query string, body
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errPayload, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		retrySec := 0
@@ -632,7 +632,7 @@ func (c *Client) loadDiskCache(episodeID int64, withRelated bool) ([]CommentEntr
 	c.diskMu.Lock()
 	defer c.diskMu.Unlock()
 	p := c.diskCachePath(episodeID, withRelated)
-	raw, err := os.ReadFile(p)
+	raw, err := os.ReadFile(p) //nolint:gosec // G304: reads disk cache path formatted from integer episodeID under diskCacheDir
 	if err != nil {
 		return nil, false
 	}
@@ -653,7 +653,7 @@ func (c *Client) saveDiskCache(episodeID int64, withRelated bool, entries []Comm
 	}
 	c.diskMu.Lock()
 	defer c.diskMu.Unlock()
-	if err := os.MkdirAll(c.diskCacheDir, 0o755); err != nil {
+	if err := os.MkdirAll(c.diskCacheDir, 0o750); err != nil {
 		return
 	}
 	data, err := json.Marshal(diskCachedDanmaku{

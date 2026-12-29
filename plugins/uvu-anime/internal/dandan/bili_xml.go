@@ -94,4 +94,3 @@ func FindSidecarXML(videoPath string) string {
 	}
 	return ""
 }
-

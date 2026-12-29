@@ -270,7 +270,7 @@ local function format_key_display(raw)
     if trimmed == "" then return "" end
     if trimmed == "+" then return "+" end
     local mod_parts = {}
-    local last = ""
+    local last
     if trimmed:sub(-2) == "++" then
         local prefix = trimmed:sub(1, -3)
         for seg in prefix:gmatch("[^+]+") do
@@ -725,7 +725,7 @@ start_daemon = function()
         capture_stdout = false,
         capture_stderr = false,
         detach = false,
-    }, function(success, result, error)
+    }, function(success, result, err)
         daemon_started = false
         set_hud_bindings(false)
         if shutting_down or (result and result.killed_by_us) then
@@ -738,7 +738,7 @@ start_daemon = function()
         local init_failed = result and result.error_string == "init"
         local bad_exit = (not success) or (result and result.status and result.status ~= 0)
         if bad_exit then
-            local detail = tostring(error or (result and result.error_string) or (result and result.status) or "unknown")
+            local detail = tostring(err or (result and result.error_string) or (result and result.status) or "unknown")
             mp.msg.warn("uvu_plugin: uvu-anime exited (" .. detail .. ") [bin=" .. tostring(bin) .. "]")
             if uptime < 3.0 and reconnect_attempts == 0 then
                 if is_macos then

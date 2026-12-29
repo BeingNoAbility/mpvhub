@@ -1,7 +1,7 @@
 package dandan
 
 import (
-	"crypto/md5"
+	"crypto/md5" //nolint:gosec // G501: Dandanplay API protocol requires MD5 helper
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -15,7 +15,7 @@ func Signature(appID string, timestamp int64, path string, appSecret string) str
 }
 
 func MD5Hex(data []byte) string {
-	sum := md5.Sum(data)
+	sum := md5.Sum(data) //nolint:gosec // G401: Dandanplay API protocol requires MD5
 	return hex.EncodeToString(sum[:])
 }
 

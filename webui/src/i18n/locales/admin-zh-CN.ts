@@ -14,10 +14,12 @@ const adminZhCN: AdminMessageCatalog = {
   'admin.simpleQuitBtn': '退出 mpvhub',
   'admin.connecting': '正在建立本地安全会话...',
   'admin.unauthTitle': '会话已失效或未通过本地鉴权',
-  'admin.unauthBody': '为保护本地配置安全，控制中心仅接受由 mpvhub 签发的一次性引导链接。请重新运行 {cmd} 或在 mpv 内按快捷键打开。',
+  'admin.unauthBody':
+    '为保护本地配置安全，控制中心仅接受由 mpvhub 签发的一次性引导链接。请重新运行 {cmd} 或在 mpv 内按快捷键打开。',
   'admin.authExpired': '会话已失效或尚未认证',
   'admin.authUnreachable': '无法连接到本机 mpvhub Studio 服务，请确认服务仍在运行。',
-  'admin.sseDisconnected': '与 mpvhub Studio 连接已断开（可能因空闲自动退出），请在 mpv 触发 mpvhub-open 或重新运行 mpvhub studio。',
+  'admin.sseDisconnected':
+    '与 mpvhub Studio 连接已断开（可能因空闲自动退出），请在 mpv 触发 mpvhub-open 或重新运行 mpvhub studio。',
   'admin.nav.overview': '实例概览 ({count})',
   'admin.nav.doctor': 'Config Doctor 体检',
   'admin.nav.mpvconf': 'mpv 可视化配置',
@@ -30,9 +32,11 @@ const adminZhCN: AdminMessageCatalog = {
   'admin.quitConfirm': '确认立即关闭 mpvhub Studio 后台服务？',
   'admin.quitConfirmCompanion': '手机副屏服务正在运行，确认一并关闭 mpvhub Studio 与手机副屏？',
   'admin.stoppedTitle': 'mpvhub Studio 已安全退出',
-  'admin.stoppedBody': '本地后台服务进程已完全退出，你现在可以安全关闭此标签页；随时可再次双击 mpvhub 或在 mpv 内按快捷键重新打开。',
+  'admin.stoppedBody':
+    '本地后台服务进程已完全退出，你现在可以安全关闭此标签页；随时可再次双击 mpvhub 或在 mpv 内按快捷键重新打开。',
   'overview.mpvMissingTitle': '尚未检测到 mpv 可执行文件',
-  'overview.mpvMissingDesc': '请安装原版 mpv，或在设置中手动指定已有的 mpv 路径（如 Windows 绿色便携版 mpv.exe），以开启能力自省与实机 Dry-run 校验。',
+  'overview.mpvMissingDesc':
+    '请安装原版 mpv，或在设置中手动指定已有的 mpv 路径（如 Windows 绿色便携版 mpv.exe），以开启能力自省与实机 Dry-run 校验。',
   'overview.mpvMissingBtn': '定位或安装 mpv',
   'admin.activeWindows': '活跃 mpv 窗口：',
   'admin.connectedWindows': '已连接 {count} 窗口',
@@ -50,11 +54,13 @@ const adminZhCN: AdminMessageCatalog = {
   'overview.configDirOffline': '未指定（离线模式）',
   'overview.localSafePlane': '127.0.0.1 本地安全面',
   'overview.activeCount': '活跃 mpv 实例：{count}',
-  'overview.noInstancesHint': '尚未检测到运行中的 mpv 窗口。即使未启动播放器，也可以直接体检配置、可视化调整 mpv.conf 或浏览插件与配方市场：',
+  'overview.noInstancesHint':
+    '尚未检测到运行中的 mpv 窗口。即使未启动播放器，也可以直接体检配置、可视化调整 mpv.conf 或浏览插件与配方市场：',
   'overview.instanceMeta': 'mpv PID {pid} · 实例 {id}',
   'overview.tuneExt': '调参：{name}',
   'overview.bridgeTitle': '一键接入 mpv（安装 mpvhub.lua 桥接脚本）',
-  'overview.bridgeDesc': '自动将中立桥接脚本 mpvhub.lua 安装到 mpv scripts/ 目录，并写入当前 mpvhub 绝对路径（解决 Windows/macOS 图形启动 mpv 丢失 PATH 问题），立刻启用热预览与手机副屏。',
+  'overview.bridgeDesc':
+    '自动将中立桥接脚本 mpvhub.lua 安装到 mpv scripts/ 目录，并写入当前 mpvhub 绝对路径（解决 Windows/macOS 图形启动 mpv 丢失 PATH 问题），立刻启用热预览与手机副屏。',
   'overview.bridgeUpdateTitle': '更新 mpvhub.lua 桥接脚本',
   'overview.bridgeBindKey': '同时绑定 Ctrl+, 快捷键在 mpv 内一键打开控制中心',
   'overview.bridgeBtnInstall': '一键接入 mpv',
@@ -149,7 +155,8 @@ const adminZhCN: AdminMessageCatalog = {
   'mpvconf.srcUser': '用户手写 {loc}',
   'mpvconf.srcUserOverride': '被 {loc} 覆盖',
   'mpvconf.srcSimpleUserOverride': '被手写配置覆盖',
-  'mpvconf.postAnchorWarn': 'mpv 实际生效值为 {loc} 的「{val}」（该行位于托管区块下方，优先级更高）。如需让此处生效，请将该行移至托管区块上方或删除。',
+  'mpvconf.postAnchorWarn':
+    'mpv 实际生效值为 {loc} 的「{val}」（该行位于托管区块下方，优先级更高）。如需让此处生效，请将该行移至托管区块上方或删除。',
   'mpvconf.srcDefault': '默认',
   'mpvconf.mpvDefaultOption': '（mpv 默认）',
   'mpvconf.dirtyBadge': '{count} 项未保存',
@@ -176,18 +183,25 @@ const adminZhCN: AdminMessageCatalog = {
   'ext.modeLiveBadge': '实时预览中',
   'ext.modeOfflineBadge': '离线设置模式',
   'ext.modeOfflineHint': '当前未运行 mpv，保存后下次打开 mpv 自动生效（实时滑块预览暂不可用）。',
-  'ext.modeOfflineHintRunning': '检测到运行中的 mpv 窗口，但该扩展尚未在其中激活（安装或启用后需重启 mpv 以使用实时预览）。保存的改动将在下次加载时生效。',
-  'ext.modeLiveSwitchedBanner': '检测到 mpv 已启动，你的未保存草稿已保留；点击保存即可同步生效，或切至实时预览模式。',
+  'ext.modeOfflineHintRunning':
+    '检测到运行中的 mpv 窗口，但该扩展尚未在其中激活（安装或启用后需重启 mpv 以使用实时预览）。保存的改动将在下次加载时生效。',
+  'ext.modeLiveSwitchedBanner':
+    '检测到 mpv 已启动，你的未保存草稿已保留；点击保存即可同步生效，或切至实时预览模式。',
   'ext.switchLiveBtn': '切至实时预览',
   'ext.offlineLoading': '正在启动 {name} 离线设置服务...',
-  'ext.offlineErrUnsupported': '此已安装版本暂不支持离线详细设置：你可以直接打开 mpv 配置，或在商店将该插件升级到最新版本。',
+  'ext.offlineErrUnsupported':
+    '此已安装版本暂不支持离线详细设置：你可以直接打开 mpv 配置，或在商店将该插件升级到最新版本。',
   'ext.offlineErrDisabled': '该插件当前已停用，请先启用后再配置详细设置。',
-  'ext.offlineErrMissingPython': '该插件的离线详细设置需要本机安装 Python 3；安装后即可使用，或直接打开 mpv 进行配置。',
+  'ext.offlineErrMissingPython':
+    '该插件的离线详细设置需要本机安装 Python 3；安装后即可使用，或直接打开 mpv 进行配置。',
   'ext.offlineErrHashMismatch': '检测到插件文件被外部修改，完整性校验未通过，出于安全已阻止离线启动。',
-  'ext.offlineErrQuarantine': 'macOS 拦截了未公证的扩展程序，请对插件目录执行一次 xattr -dr com.apple.quarantine 放行，或直接打开 mpv。',
-  'ext.offlineErrTimeout': '启动离线设置服务超时（可能正被安全软件扫描或拦截）。请稍后重试，或直接打开 mpv 配置。',
+  'ext.offlineErrQuarantine':
+    'macOS 拦截了未公证的扩展程序，请对插件目录执行一次 xattr -dr com.apple.quarantine 放行，或直接打开 mpv。',
+  'ext.offlineErrTimeout':
+    '启动离线设置服务超时（可能正被安全软件扫描或拦截）。请稍后重试，或直接打开 mpv 配置。',
   'ext.offlineErrBusy': '该插件正在执行安装、升级或启停操作，请稍候片刻后重试。',
-  'ext.offlineErrGeneric': '离线详细设置暂不可用（{msg}）。你仍可切换到「快捷键与桥接」标签页编辑快捷键，或直接打开 mpv 配置。',
+  'ext.offlineErrGeneric':
+    '离线详细设置暂不可用（{msg}）。你仍可切换到「快捷键与桥接」标签页编辑快捷键，或直接打开 mpv 配置。',
   'admin.nav.runningExtsCollapsed': '运行中扩展 ({count})',
   'ext.saveErr': '保存失败：{msg}',
   'ext.actionDone': '操作完成',
@@ -210,7 +224,8 @@ const adminZhCN: AdminMessageCatalog = {
   'ext.casCopiedRedacted': '已复制当前草稿 JSON（已自动剔除全部 secret 字段）',
   'ext.casCopied': '已复制当前草稿 JSON 供手动合并',
   'compAdmin.title': '手机副屏伴侣（Opt-in 物理隔离局域网面）',
-  'compAdmin.desc': '独立端口与路由表，零写盘、零安装、零文件浏览接口；仅提供多窗口播控与扩展插件声明的只读视图及内存级微调。',
+  'compAdmin.desc':
+    '独立端口与路由表，零写盘、零安装、零文件浏览接口；仅提供多窗口播控与扩展插件声明的只读视图及内存级微调。',
   'compAdmin.running': '运行中 · 端口 {port}',
   'compAdmin.stopped': '已关闭',
   'compAdmin.btnStop': '关闭手机副屏',
@@ -221,14 +236,16 @@ const adminZhCN: AdminMessageCatalog = {
   'compAdmin.selectLan': '选择本机局域网网卡（避开 Docker / WSL / VPN 虚拟网卡）',
   'compAdmin.defaultNic': ' · 默认出口',
   'compAdmin.virtualNicTag': ' · 虚拟/VPN 网卡',
-  'compAdmin.virtualNicWarn': '提示：{ip}（{name}）看起来是虚拟 / VPN / TUN 网卡，同一 Wi-Fi 下的手机可能无法访问，请在下方切换为物理局域网或 Wi-Fi 网卡。',
+  'compAdmin.virtualNicWarn':
+    '提示：{ip}（{name}）看起来是虚拟 / VPN / TUN 网卡，同一 Wi-Fi 下的手机可能无法访问，请在下方切换为物理局域网或 Wi-Fi 网卡。',
   'compAdmin.phoneUrl': '手机浏览器访问地址',
   'compAdmin.shortCodeLabel': '6 位手动配对码（全局错误 5 次立即作废）',
   'compAdmin.remainSec': '剩余 {sec}s',
   'compAdmin.pairedDevices': '当前已配对设备数：{count}',
   'compAdmin.revokeAll': '一键断开所有副屏设备',
   'compAdmin.revokedMsg': '已立即断开所有已配对手机设备并作废旧配对码',
-  'compAdmin.firewallTip': '提示：若手机无法打开，请确认手机与电脑在同一 Wi-Fi 局域网，并在系统防火墙放行入站端口 {port}。',
+  'compAdmin.firewallTip':
+    '提示：若手机无法打开，请确认手机与电脑在同一 Wi-Fi 局域网，并在系统防火墙放行入站端口 {port}。',
   'store.title': '插件、着色器与配方市场',
   'store.tabCatalog': '插件目录 ({count})',
   'store.tabRecipes': '开箱配方与分享 ({count})',
@@ -255,7 +272,8 @@ const adminZhCN: AdminMessageCatalog = {
   'store.capFsWrite': '写入文件',
   'store.capDynamicCode': '动态代码执行',
   'store.capPure': '纯脚本 / 资源',
-  'store.noSandboxNotice': '透明说明：mpv 脚本与原生程序均以当前用户权限无沙箱运行（标记「原生二进制」即具备完整本地读写与网络能力）；本商店所有包均在本地强制校验 Ed25519 签名、SHA-256 及安装期静态能力复扫。',
+  'store.noSandboxNotice':
+    '透明说明：mpv 脚本与原生程序均以当前用户权限无沙箱运行（标记「原生二进制」即具备完整本地读写与网络能力）；本商店所有包均在本地强制校验 Ed25519 签名、SHA-256 及安装期静态能力复扫。',
   'store.scanFindingsSummary': '查看静态能力扫描明细（共 {count} 条）',
   'store.provenanceSummary': '构建溯源：{repo} ({commit})',
   'store.shaderPresetLabel': '着色器档位：',
@@ -299,7 +317,8 @@ const adminZhCN: AdminMessageCatalog = {
   'store.recipeOffline': '离线预览',
   'store.recipeUnavailable': '含未上架或不支持 {os}/{arch} 资产',
   'store.shareTitle': '2KB 配方分享码（一键导出 / 抄作业）',
-  'store.shareDesc': '仅导出已启用插件列表与托管 mpv.conf 安全项（绝不含 script-opts 与任何密钥）；导入同样走 Diff 预览与真实 mpv Dry-run 校验。',
+  'store.shareDesc':
+    '仅导出已启用插件列表与托管 mpv.conf 安全项（绝不含 script-opts 与任何密钥）；导入同样走 Diff 预览与真实 mpv Dry-run 校验。',
   'store.shareExportBtn': '导出当前配置分享码',
   'store.shareImportPlaceholder': '粘贴 mpvhub1:... 配方分享码',
   'store.shareImportBtn': '解析并预览导入 Diff',
@@ -377,8 +396,10 @@ const adminZhCN: AdminMessageCatalog = {
   'store.modalRecommend': '推荐搭配安装（可选）：{list}',
   'store.modalManagedDiff': 'managed.mpv.conf 变更预览',
   'store.modalInputDiff': 'input.conf 快捷键变更预览',
-  'store.modalPreviewNotice': '当前处于离线精选预览模式（未连接到可用的 Ed25519 签名索引源），仅支持浏览变更计划。请先在「软件源 Taps」配置可访问的签名源后再执行安装。',
-  'store.simpleModalPreviewNotice': '当前处于离线预览模式，请先前往「设置 → 网络与镜像」连接官方插件源后再执行安装。',
+  'store.modalPreviewNotice':
+    '当前处于离线精选预览模式（未连接到可用的 Ed25519 签名索引源），仅支持浏览变更计划。请先在「软件源 Taps」配置可访问的签名源后再执行安装。',
+  'store.simpleModalPreviewNotice':
+    '当前处于离线预览模式，请先前往「设置 → 网络与镜像」连接官方插件源后再执行安装。',
   'store.modalProgress': '进度：[{step}] {detail}',
   'store.modalFooterHint': '执行前自动创建回滚快照并运行真实 mpv Dry-run 校验，任一步失败自动全量回滚。',
   'store.modalConfirm': '确认执行',
@@ -390,7 +411,8 @@ const adminZhCN: AdminMessageCatalog = {
   'wizard.subtitle': '按你的观影习惯生成安全配置——无损可回滚，随时可跳过。',
   'wizard.skipSimple': '先随便看看（跳过）',
   'wizard.safePreviewSimple': '安全检查与自动备份保护',
-  'wizard.s3.simpleSummary': '准备为你应用 {count} 项推荐设置。保存前会自动备份原配置并由本机 mpv 检查，随时可还原。',
+  'wizard.s3.simpleSummary':
+    '准备为你应用 {count} 项推荐设置。保存前会自动备份原配置并由本机 mpv 检查，随时可还原。',
   'wizard.s3.simpleConnectMpv': '同时连接 mpv（开启实时预览与手机遥控）',
   'wizard.s3.simpleApplyBtn': '预览并安全保存',
   'wizard.back': '上一步',
@@ -423,7 +445,8 @@ const adminZhCN: AdminMessageCatalog = {
   'wizard.scen.laptop.tags': '低功耗预设 · 省内存',
   'wizard.s0.badge': '前置检查 · mpv',
   'wizard.s0.title': '定位或一键安装原版 mpv',
-  'wizard.s0.desc': 'mpvhub 直接配合原版上游 mpv 工作（绝不魔改或重打包播放器）。你可以一键安装官方原版 mpv，或直接指向已有的绿色便携版目录：',
+  'wizard.s0.desc':
+    'mpvhub 直接配合原版上游 mpv 工作（绝不魔改或重打包播放器）。你可以一键安装官方原版 mpv，或直接指向已有的绿色便携版目录：',
   'wizard.s0.wingetBtn': '通过 winget 一键安装官方 mpv',
   'wizard.s0.installing': '正在调用 winget 安装官方 mpv...',
   'wizard.s0.cmdLabel': '官方包管理器安装命令：',
@@ -469,7 +492,8 @@ const adminZhCN: AdminMessageCatalog = {
   'settings.mirrorLabel': 'GitHub 下载镜像前缀（可选，国内访问 github.com 缓慢时填写）',
   'settings.mirrorPlaceholder': '留空直连 GitHub（例如 https://your-mirror.example）',
   'settings.mirrorDirect': '清空镜像（直连）',
-  'settings.mirrorTrustNote': '镜像仅用于加速下载通道；所有索引与插件压缩包均在本地 100% 强制执行 Ed25519 + SHA-256 验签。',
+  'settings.mirrorTrustNote':
+    '镜像仅用于加速下载通道；所有索引与插件压缩包均在本地 100% 强制执行 Ed25519 + SHA-256 验签。',
   'settings.testNetBtn': '测试连通性',
   'settings.testNetOk': '连接成功（{ms} ms · 通道：{proxy}）',
   'settings.testNetFail': '连接失败（通道：{proxy}）：{err}',
@@ -479,7 +503,8 @@ const adminZhCN: AdminMessageCatalog = {
   'settings.lifeTitle': '后台驻留与自动退出',
   'settings.autoExitLabel': '关闭所有浏览器标签页后自动退出 mpvhub Studio 后台服务',
   'settings.idleCliOverrideBadge': '已被启动参数暂停',
-  'settings.idleCliOverrideHint': '本次会话因启动参数 --no-idle-exit 已临时关闭自动退出；修改此开关仍会保存为下次正常启动时的默认设置。',
+  'settings.idleCliOverrideHint':
+    '本次会话因启动参数 --no-idle-exit 已临时关闭自动退出；修改此开关仍会保存为下次正常启动时的默认设置。',
   'settings.idleSecLabel': '空闲等待时长（秒，10–3600）',
   'settings.saveBtn': '保存设置',
   'settings.savedOk': '设置已保存至 {path}',
@@ -488,9 +513,11 @@ const adminZhCN: AdminMessageCatalog = {
   'settings.quitNowBtn': '立即退出后台服务',
   'overview.simpleTitle': '欢迎回到 mpvhub',
   'overview.simpleBridgeTitle': '一键连接 mpv 播放器',
-  'overview.simpleBridgeDesc': '将轻量连接组件放入 mpv，看片时就能使用实时画质预览、手机遥控，并按快捷键随时呼出 mpvhub。',
+  'overview.simpleBridgeDesc':
+    '将轻量连接组件放入 mpv，看片时就能使用实时画质预览、手机遥控，并按快捷键随时呼出 mpvhub。',
   'overview.simpleBridgeBtnInstall': '立即连接 mpv',
-  'overview.welcomeLead': '不用折腾配置文件——挑一套喜欢的精选套装，或调好画质与字幕后，照常打开影片即可享受顺手的 mpv。',
+  'overview.welcomeLead':
+    '不用折腾配置文件——挑一套喜欢的精选套装，或调好画质与字幕后，照常打开影片即可享受顺手的 mpv。',
   'overview.step1': '挑一套「精选套装」或微调画质与字幕习惯',
   'overview.step2': '照常打开任意视频，插件与设置立即自动生效',
   'overview.playingCount': '{count} 个播放窗口运行中',
@@ -565,7 +592,8 @@ const adminZhCN: AdminMessageCatalog = {
   'compAdmin.simpleBtnStop': '关闭手机遥控',
   'compAdmin.simpleDesc': '同一 Wi-Fi 下扫码即可用手机遥控播放与浏览插件面板，无需安装手机 App。',
   'compAdmin.showcaseTitle': '把手机变成专属观影遥控器',
-  'compAdmin.showcaseLead': '躺在沙发或床上，打开手机浏览器扫码就能控制播放、调音量、逛本地影片库、看弹幕评论与书签。',
+  'compAdmin.showcaseLead':
+    '躺在沙发或床上，打开手机浏览器扫码就能控制播放、调音量、逛本地影片库、看弹幕评论与书签。',
   'compAdmin.showcaseStep1': '点击「开启手机遥控」生成 60 秒临时配对二维码',
   'compAdmin.showcaseStep2': '手机连同一 Wi-Fi 扫码即连，无需安装任何手机 App',
   'compAdmin.showcaseSafe': '严格安全隔离：手机端只做播控与阅读，绝不会修改电脑上的任何配置或文件。',
@@ -576,27 +604,35 @@ const adminZhCN: AdminMessageCatalog = {
   'doctor.simpleProposeFix': '一键优化',
   'doctor.simpleFixAllBtn': '一键全部优化 ({count} 项)',
   'doctor.simpleFixPlan': '优化内容：',
-  'doctor.simpleShadowedHint': '暂无法一键优化：{loc} 位于 mpvhub 托管区块下方且优先级更高。请将该行移至托管区块上方或删除后再应用建议。',
+  'doctor.simpleShadowedHint':
+    '暂无法一键优化：{loc} 位于 mpvhub 托管区块下方且优先级更高。请将该行移至托管区块上方或删除后再应用建议。',
   'doctor.simpleHealthy': '一切状态良好，放心看片吧！',
   'doctor.rule.mpv-not-found.title': '尚未找到 mpv 播放器',
-  'doctor.rule.mpv-not-found.detail': '请先安装官方原版 mpv，或在「设置」中指向已有的 mpv 文件夹，这样修改设置时就能自动帮你做安全检查。',
+  'doctor.rule.mpv-not-found.detail':
+    '请先安装官方原版 mpv，或在「设置」中指向已有的 mpv 文件夹，这样修改设置时就能自动帮你做安全检查。',
   'doctor.rule.macos-iina-hint.title': '检测到你安装了 IINA',
   'doctor.rule.macos-iina-hint.detail': 'IINA 使用自己独立的设置目录；mpvhub 负责帮你配置与增强原版 mpv。',
   'doctor.rule.linux-flatpak-mpv-hint.title': '正在使用 Flatpak 版 mpv',
-  'doctor.rule.linux-flatpak-mpv-hint.detail': 'mpvhub 已自动对接你的 Flatpak 版 mpv；部分增强功能若需互通，可按需开启运行时目录授权。',
+  'doctor.rule.linux-flatpak-mpv-hint.detail':
+    'mpvhub 已自动对接你的 Flatpak 版 mpv；部分增强功能若需互通，可按需开启运行时目录授权。',
   'doctor.rule.deprecated-gpu-hq.title': '当前画质预设名称较旧',
-  'doctor.rule.deprecated-gpu-hq.detail': '新版 mpv 已推荐使用全新的高画质预设，升级后画面调校更完整且不会出现过时提示。',
+  'doctor.rule.deprecated-gpu-hq.detail':
+    '新版 mpv 已推荐使用全新的高画质预设，升级后画面调校更完整且不会出现过时提示。',
   'doctor.rule.deprecated-gpu-hq.fix': '升级为新版高画质预设',
   'doctor.rule.dual-osc-conflict.title': '自带底栏与第三方现代界面重叠',
-  'doctor.rule.dual-osc-conflict.detail': '你已经安装了第三方播放器界面，关闭 mpv 自带底栏就能让画面更清爽、不挡点击。',
+  'doctor.rule.dual-osc-conflict.detail':
+    '你已经安装了第三方播放器界面，关闭 mpv 自带底栏就能让画面更清爽、不挡点击。',
   'doctor.rule.dual-osc-conflict.fix': '关闭自带底栏，保留清爽现代界面',
   'doctor.rule.sub-ass-override-destructive.title': '当前字幕设置可能破坏动漫特效字幕',
-  'doctor.rule.sub-ass-override-destructive.detail': '这会去掉精排字幕的颜色、定位与弹幕动画，建议恢复为保留特效的模式。',
+  'doctor.rule.sub-ass-override-destructive.detail':
+    '这会去掉精排字幕的颜色、定位与弹幕动画，建议恢复为保留特效的模式。',
   'doctor.rule.sub-ass-override-destructive.fix': '保留精排特效字幕与弹幕动画',
   'doctor.rule.gpu-next-opengl-pbo.title': '有一条旧版渲染选项已自动失效',
-  'doctor.rule.gpu-next-opengl-pbo.detail': '你正在使用更现代的视频渲染引擎，该旧选项已被自动忽略，不会影响观影。',
+  'doctor.rule.gpu-next-opengl-pbo.detail':
+    '你正在使用更现代的视频渲染引擎，该旧选项已被自动忽略，不会影响观影。',
   'doctor.rule.hwdec-vf-copy-needed.title': '硬解模式与部分视频滤镜存在冲突',
-  'doctor.rule.hwdec-vf-copy-needed.detail': '切换为兼容滤镜的硬件解码模式后，既能保持流畅播放，也能让视频滤镜正常生效。',
+  'doctor.rule.hwdec-vf-copy-needed.detail':
+    '切换为兼容滤镜的硬件解码模式后，既能保持流畅播放，也能让视频滤镜正常生效。',
   'doctor.rule.hwdec-vf-copy-needed.fix': '切换为滤镜兼容型硬件解码',
   'doctor.rule.hwdec-disabled.title': '开启硬件解码，看 4K 视频更流畅省电',
   'doctor.rule.hwdec-disabled.detail': '让显卡分担视频解码工作，能大幅降低风扇噪音、发热量和电量消耗。',
@@ -605,10 +641,12 @@ const adminZhCN: AdminMessageCatalog = {
   'doctor.rule.windows-cjk-sub-font.detail': '普通纯文本字幕默认字体偏旧，设为微软雅黑后阅读体验会舒服很多。',
   'doctor.rule.windows-cjk-sub-font.fix': '将纯文本字幕设为微软雅黑',
   'doctor.rule.tip-keep-open.title': '播完影片后保持窗口不自动闪退',
-  'doctor.rule.tip-keep-open.detail': '原版 mpv 播到最后一秒会直接关掉窗口；开启后停在末帧，方便回看或切换下一集。',
+  'doctor.rule.tip-keep-open.detail':
+    '原版 mpv 播到最后一秒会直接关掉窗口；开启后停在末帧，方便回看或切换下一集。',
   'doctor.rule.tip-keep-open.fix': '开启播完停在末帧',
   'doctor.rule.readonly-nix-symlink.title': 'mpv 配置文件当前为只读状态',
-  'doctor.rule.readonly-nix-symlink.detail': '你的配置文件由只读系统链接托管，请改为可写副本或在系统配置中引入 mpvhub 托管文件。',
+  'doctor.rule.readonly-nix-symlink.detail':
+    '你的配置文件由只读系统链接托管，请改为可写副本或在系统配置中引入 mpvhub 托管文件。',
   'settings.simpleTitle': '应用设置',
   'settings.simpleSubtitle': '外观主题、mpv 播放器路径、网络下载加速与退出方式',
   'settings.appearanceTitle': '外观主题',

@@ -12,10 +12,12 @@ const adminEn = {
   'admin.simpleQuitBtn': 'Quit mpvhub',
   'admin.connecting': 'Establishing secure local session...',
   'admin.unauthTitle': 'Session Expired or Unauthenticated',
-  'admin.unauthBody': 'For local security, Admin Studio only accepts one-time bootstrap links launched by mpvhub. Please run {cmd} or press your mpvhub hotkey inside mpv.',
+  'admin.unauthBody':
+    'For local security, Admin Studio only accepts one-time bootstrap links launched by mpvhub. Please run {cmd} or press your mpvhub hotkey inside mpv.',
   'admin.authExpired': 'Session expired or not authenticated',
   'admin.authUnreachable': 'Unable to reach local mpvhub Studio server. Please confirm it is running.',
-  'admin.sseDisconnected': 'Disconnected from mpvhub Studio (may have auto-exited while idle). Trigger mpvhub-open in mpv or re-run mpvhub studio.',
+  'admin.sseDisconnected':
+    'Disconnected from mpvhub Studio (may have auto-exited while idle). Trigger mpvhub-open in mpv or re-run mpvhub studio.',
   'admin.nav.overview': 'Overview ({count})',
   'admin.nav.doctor': 'Config Doctor',
   'admin.nav.mpvconf': 'mpv Config',
@@ -26,11 +28,14 @@ const adminEn = {
   'admin.loadingSettings': 'Loading Settings...',
   'admin.quitBtn': 'Quit Studio',
   'admin.quitConfirm': 'Stop mpvhub Studio background process now?',
-  'admin.quitConfirmCompanion': 'Phone Companion is currently running. Stop both mpvhub Studio and Phone Companion now?',
+  'admin.quitConfirmCompanion':
+    'Phone Companion is currently running. Stop both mpvhub Studio and Phone Companion now?',
   'admin.stoppedTitle': 'mpvhub Studio Stopped',
-  'admin.stoppedBody': 'The local background process has exited cleanly. You can safely close this browser tab and re-open mpvhub anytime from your desktop or mpv hotkey.',
+  'admin.stoppedBody':
+    'The local background process has exited cleanly. You can safely close this browser tab and re-open mpvhub anytime from your desktop or mpv hotkey.',
   'overview.mpvMissingTitle': 'mpv executable was not detected automatically',
-  'overview.mpvMissingDesc': 'Install upstream mpv or point mpvhub to your existing mpv binary (such as a Windows portable mpv.exe) to enable capability introspection and Dry-run validation.',
+  'overview.mpvMissingDesc':
+    'Install upstream mpv or point mpvhub to your existing mpv binary (such as a Windows portable mpv.exe) to enable capability introspection and Dry-run validation.',
   'overview.mpvMissingBtn': 'Locate or Install mpv',
   'admin.activeWindows': 'Active mpv windows:',
   'admin.connectedWindows': '{count} window(s) connected',
@@ -48,11 +53,13 @@ const adminEn = {
   'overview.configDirOffline': 'Not set (offline)',
   'overview.localSafePlane': '127.0.0.1 Local Security Plane',
   'overview.activeCount': 'Active mpv instances: {count}',
-  'overview.noInstancesHint': 'No running mpv windows detected yet. You can still run Config Doctor, visually configure mpv.conf, or browse plugins & starter recipes offline:',
+  'overview.noInstancesHint':
+    'No running mpv windows detected yet. You can still run Config Doctor, visually configure mpv.conf, or browse plugins & starter recipes offline:',
   'overview.instanceMeta': 'mpv PID {pid} · Instance {id}',
   'overview.tuneExt': 'Configure: {name}',
   'overview.bridgeTitle': 'Connect mpv in One Click (mpvhub.lua)',
-  'overview.bridgeDesc': 'Install the neutral mpvhub.lua bridge into your mpv scripts/ folder and save the absolute mpvhub binary path so hot-preview, telemetry, and Phone Companion work even from GUI-launched mpv.',
+  'overview.bridgeDesc':
+    'Install the neutral mpvhub.lua bridge into your mpv scripts/ folder and save the absolute mpvhub binary path so hot-preview, telemetry, and Phone Companion work even from GUI-launched mpv.',
   'overview.bridgeUpdateTitle': 'Update mpvhub.lua Bridge',
   'overview.bridgeBindKey': 'Also bind Ctrl+, hotkey inside mpv to open Studio',
   'overview.bridgeBtnInstall': 'Install mpvhub.lua Now',
@@ -68,7 +75,8 @@ const adminEn = {
   'doctor.infos': 'Tips {count}',
   'doctor.rescan': 'Re-scan',
   'doctor.copyReportBtn': 'Copy Diagnostic Report',
-  'doctor.copyReportOk': 'Copied redacted diagnostic report JSON to clipboard (safe to share in bug reports).',
+  'doctor.copyReportOk':
+    'Copied redacted diagnostic report JSON to clipboard (safe to share in bug reports).',
   'doctor.copyReportErr': 'Failed to copy diagnostic report: {msg}',
   'doctor.detectedScripts': 'Detected scripts/:',
   'doctor.summaryCount': '{count} item(s) to review (every fix previews Diff & real mpv Dry-run first)',
@@ -104,9 +112,11 @@ const adminEn = {
   'mpvconf.dropsLabel': 'ΔDrops/3s: {val}',
   'mpvconf.dropsGray': 'paused/seeking',
   'mpvconf.fpsLabel': 'FPS: {val}',
-  'mpvconf.attachOk': 'Attached to {name} (⚡ live preview enabled; stopping restores all properties atomically)',
+  'mpvconf.attachOk':
+    'Attached to {name} (⚡ live preview enabled; stopping restores all properties atomically)',
   'mpvconf.attachBtn': '⚡ Live Attach ({name})',
-  'mpvconf.sandboxOk': 'Launched isolated sandbox mpv window (loads staged options, plugin patches & current position)',
+  'mpvconf.sandboxOk':
+    'Launched isolated sandbox mpv window (loads staged options, plugin patches & current position)',
   'mpvconf.sandboxBtn': '🔄 Launch Sandbox Preview',
   'mpvconf.stopExternalOk': 'Stopped live preview and rolled back all temporary properties atomically',
   'mpvconf.stopSandboxOk': 'Closed sandbox preview window',
@@ -147,7 +157,8 @@ const adminEn = {
   'mpvconf.srcUser': 'User {loc}',
   'mpvconf.srcUserOverride': 'Overridden by {loc}',
   'mpvconf.srcSimpleUserOverride': 'Overridden in mpv.conf',
-  'mpvconf.postAnchorWarn': 'mpv actually uses "{val}" from {loc} because it sits below the managed anchor. Move that line above the anchor or remove it to apply this setting.',
+  'mpvconf.postAnchorWarn':
+    'mpv actually uses "{val}" from {loc} because it sits below the managed anchor. Move that line above the anchor or remove it to apply this setting.',
   'mpvconf.srcDefault': 'Default',
   'mpvconf.mpvDefaultOption': '(mpv default)',
   'mpvconf.dirtyBadge': '{count} unsaved',
@@ -158,7 +169,8 @@ const adminEn = {
   'mpvconf.tipUnmanage': 'Remove from managed (revert to user/default)',
   'mpvconf.currentVal': '{val} (current)',
   'mpvconf.unavailable': ' [unavailable: {reason}]',
-  'mpvconf.allHint': 'Live search across all local mpv --list-options (enter a value to add to managed draft):',
+  'mpvconf.allHint':
+    'Live search across all local mpv --list-options (enter a value to add to managed draft):',
   'mpvconf.deprecated': 'Deprecated',
   'mpvconf.enterValPlaceholder': 'Enter value',
   'ext.loading': 'Loading {name} extension form...',
@@ -173,19 +185,29 @@ const adminEn = {
   'ext.saveOkOfflineReloaded': 'Saved to {path} and synced to {count} running mpv window(s)',
   'ext.modeLiveBadge': 'Live Preview',
   'ext.modeOfflineBadge': 'Offline Settings Mode',
-  'ext.modeOfflineHint': 'mpv is not running — saved changes apply next time you open mpv (live sliders are paused).',
-  'ext.modeOfflineHintRunning': 'Running mpv window(s) detected, but this extension is not active in them (restart mpv after installing or enabling to use live preview). Saved changes apply next time mpv loads it.',
-  'ext.modeLiveSwitchedBanner': 'mpv is now running — your unsaved draft is preserved. Save now to apply, or switch to live preview.',
+  'ext.modeOfflineHint':
+    'mpv is not running — saved changes apply next time you open mpv (live sliders are paused).',
+  'ext.modeOfflineHintRunning':
+    'Running mpv window(s) detected, but this extension is not active in them (restart mpv after installing or enabling to use live preview). Saved changes apply next time mpv loads it.',
+  'ext.modeLiveSwitchedBanner':
+    'mpv is now running — your unsaved draft is preserved. Save now to apply, or switch to live preview.',
   'ext.switchLiveBtn': 'Switch to Live Preview',
   'ext.offlineLoading': 'Starting {name} offline settings helper...',
-  'ext.offlineErrUnsupported': 'Detailed offline settings are not yet available for this installed version. Upgrade this plugin in the Store, or open mpv directly.',
+  'ext.offlineErrUnsupported':
+    'Detailed offline settings are not yet available for this installed version. Upgrade this plugin in the Store, or open mpv directly.',
   'ext.offlineErrDisabled': 'This plugin is currently disabled. Enable it first to edit detailed settings.',
-  'ext.offlineErrMissingPython': 'Python 3 is required for offline detailed settings of this plugin. Install Python 3, or open mpv directly.',
-  'ext.offlineErrHashMismatch': 'Extension files were modified outside mpvhub and failed integrity verification; offline launch was blocked for safety.',
-  'ext.offlineErrQuarantine': 'macOS blocked the unsigned helper binary. Run xattr -dr com.apple.quarantine on the plugin folder, or open mpv.',
-  'ext.offlineErrTimeout': 'Starting the offline helper timed out (security software may be scanning it). Retry, or open mpv directly.',
-  'ext.offlineErrBusy': 'This plugin is currently being updated, toggled, or removed. Please wait a moment and retry.',
-  'ext.offlineErrGeneric': 'Could not open offline detailed settings ({msg}). You can still edit shortcuts in the other tab, or open mpv.',
+  'ext.offlineErrMissingPython':
+    'Python 3 is required for offline detailed settings of this plugin. Install Python 3, or open mpv directly.',
+  'ext.offlineErrHashMismatch':
+    'Extension files were modified outside mpvhub and failed integrity verification; offline launch was blocked for safety.',
+  'ext.offlineErrQuarantine':
+    'macOS blocked the unsigned helper binary. Run xattr -dr com.apple.quarantine on the plugin folder, or open mpv.',
+  'ext.offlineErrTimeout':
+    'Starting the offline helper timed out (security software may be scanning it). Retry, or open mpv directly.',
+  'ext.offlineErrBusy':
+    'This plugin is currently being updated, toggled, or removed. Please wait a moment and retry.',
+  'ext.offlineErrGeneric':
+    'Could not open offline detailed settings ({msg}). You can still edit shortcuts in the other tab, or open mpv.',
   'admin.nav.runningExtsCollapsed': 'Running Extensions ({count})',
   'ext.saveErr': 'Save failed: {msg}',
   'ext.actionDone': 'Action completed',
@@ -196,10 +218,13 @@ const adminEn = {
   'ext.dirty': 'Unsaved changes',
   'ext.resetDraft': 'Reset Draft',
   'ext.saveBtn': 'Save to Config File',
-  'ext.newerSchemaWarn': 'This plugin returned a newer extension schema (v{ver}); unknown controls degrade gracefully to read-only.',
+  'ext.newerSchemaWarn':
+    'This plugin returned a newer extension schema (v{ver}); unknown controls degrade gracefully to read-only.',
   'ext.casTitle': 'External Modification Conflict (HTTP 409 CAS Conflict)',
-  'ext.casDesc': 'The target file changed on disk since you loaded it. Your draft is preserved — choose how to proceed:',
-  'ext.casRedacted': 'This config contains secrets; raw disk contents and Diff are automatically redacted for security.',
+  'ext.casDesc':
+    'The target file changed on disk since you loaded it. Your draft is preserved — choose how to proceed:',
+  'ext.casRedacted':
+    'This config contains secrets; raw disk contents and Diff are automatically redacted for security.',
   'ext.casDiffTitle': 'Disk Latest vs Draft Diff',
   'ext.casEmptyDisk': '(file on disk is empty or removed)',
   'ext.casReload': '1. Discard Draft & Reload Disk',
@@ -208,7 +233,8 @@ const adminEn = {
   'ext.casCopiedRedacted': 'Copied current draft JSON (all secret fields stripped automatically)',
   'ext.casCopied': 'Copied current draft JSON for manual merge',
   'compAdmin.title': 'Phone Companion (Opt-In Isolated LAN Plane)',
-  'compAdmin.desc': 'Physically isolated port & mux with zero config-write, install, or filesystem routes; exposes only playback controls and extension-declared safe views.',
+  'compAdmin.desc':
+    'Physically isolated port & mux with zero config-write, install, or filesystem routes; exposes only playback controls and extension-declared safe views.',
   'compAdmin.running': 'Running · Port {port}',
   'compAdmin.stopped': 'Stopped',
   'compAdmin.btnStop': 'Stop Companion',
@@ -219,14 +245,16 @@ const adminEn = {
   'compAdmin.selectLan': 'Select local LAN interface (avoid Docker / WSL / VPN virtual adapters)',
   'compAdmin.defaultNic': ' · Default route',
   'compAdmin.virtualNicTag': ' · Virtual/VPN',
-  'compAdmin.virtualNicWarn': 'Warning: {ip} ({name}) looks like a virtual, VPN, or tunnel adapter. Your phone on Wi-Fi may not reach it — choose a physical LAN/Wi-Fi adapter below.',
+  'compAdmin.virtualNicWarn':
+    'Warning: {ip} ({name}) looks like a virtual, VPN, or tunnel adapter. Your phone on Wi-Fi may not reach it — choose a physical LAN/Wi-Fi adapter below.',
   'compAdmin.phoneUrl': 'Phone browser URL',
   'compAdmin.shortCodeLabel': '6-digit manual pairing code (invalidated after 5 failed tries)',
   'compAdmin.remainSec': '{sec}s left',
   'compAdmin.pairedDevices': 'Paired devices: {count}',
   'compAdmin.revokeAll': 'Disconnect All Devices',
   'compAdmin.revokedMsg': 'Disconnected all paired phone devices and invalidated previous codes.',
-  'compAdmin.firewallTip': 'Tip: ensure your phone and computer are on the same Wi-Fi LAN and allow inbound port {port} in your firewall.',
+  'compAdmin.firewallTip':
+    'Tip: ensure your phone and computer are on the same Wi-Fi LAN and allow inbound port {port} in your firewall.',
   'store.title': 'Plugins, Shaders & Recipes',
   'store.tabCatalog': 'Catalog ({count})',
   'store.tabRecipes': 'Recipes & Share ({count})',
@@ -253,7 +281,8 @@ const adminEn = {
   'store.capFsWrite': 'File Write',
   'store.capDynamicCode': 'Dynamic Code',
   'store.capPure': 'Pure Script / Asset',
-  'store.noSandboxNotice': 'Transparency note: mpv scripts and native binaries run with your current OS user permissions without a sandbox (Native Binary implies full local file & network capability). Every package here is locally verified with Ed25519 signatures, SHA-256 checksums, and install-time capability re-scanning.',
+  'store.noSandboxNotice':
+    'Transparency note: mpv scripts and native binaries run with your current OS user permissions without a sandbox (Native Binary implies full local file & network capability). Every package here is locally verified with Ed25519 signatures, SHA-256 checksums, and install-time capability re-scanning.',
   'store.scanFindingsSummary': 'View static capability scan details ({count} finding(s))',
   'store.provenanceSummary': 'Build provenance: {repo} ({commit})',
   'store.shaderPresetLabel': 'Shader preset:',
@@ -280,7 +309,8 @@ const adminEn = {
   'store.pendingRelease': 'Pending Release',
   'store.unsupportedPlatform': 'Unsupported ({os}/{arch})',
   'store.viewUpstream': 'Upstream',
-  'store.previewBanner': 'Offline preview catalog — connect to a signed registry or add a Tap to install packages.',
+  'store.previewBanner':
+    'Offline preview catalog — connect to a signed registry or add a Tap to install packages.',
   'store.openNetSettings': 'Proxy & Mirror Settings',
   'store.cacheBadge': 'Cached',
   'store.cacheBadgeAge': 'Cached · {age}',
@@ -297,7 +327,8 @@ const adminEn = {
   'store.recipeOffline': 'Offline Preview',
   'store.recipeUnavailable': 'Unavailable on {os}/{arch}',
   'store.shareTitle': '2KB Portable Setup Share Code',
-  'store.shareDesc': 'Export or import your enabled package list + safe global mpv.conf options (never includes script-opts or secrets). Imports go through full Diff preview & mpv Dry-run.',
+  'store.shareDesc':
+    'Export or import your enabled package list + safe global mpv.conf options (never includes script-opts or secrets). Imports go through full Diff preview & mpv Dry-run.',
   'store.shareExportBtn': 'Export My Setup Code',
   'store.shareImportPlaceholder': 'Paste mpvhub1:... share code here',
   'store.shareImportBtn': 'Preview Import Diff',
@@ -316,7 +347,8 @@ const adminEn = {
   'store.optLoadErr': 'Failed to load plugin script-opts',
   'store.optSaveOk': 'Losslessly saved script-opts/{name}.conf{sec}',
   'store.optSaveLive': 'Saved and applied live to {n} running mpv window(s)',
-  'store.optSaveLiveSecret': 'Saved and applied live to {n} window(s) (secret changes take effect on next mpv launch)',
+  'store.optSaveLiveSecret':
+    'Saved and applied live to {n} window(s) (secret changes take effect on next mpv launch)',
   'store.optSaveOffline': 'Saved — takes effect next time you open mpv',
   'store.optSaveOfflineSecret': 'Saved with 0600 protection — takes effect next time you open mpv',
   'store.optSaveSec': ' (0600 mode)',
@@ -341,7 +373,8 @@ const adminEn = {
   'store.modalRecipeOptsSet': 'Will set to {val}',
   'store.optSaveErr': 'Failed to save script-opts',
   'store.optTitle': 'Plugin Options: {id}',
-  'store.optSub': 'File: script-opts/{name}.conf (line-preserving · keeps #RRGGBB & comments · CAS lock{sec})',
+  'store.optSub':
+    'File: script-opts/{name}.conf (line-preserving · keeps #RRGGBB & comments · CAS lock{sec})',
   'store.optSubSec': ' · 0600 secret protection',
   'store.optCasTitle': 'Concurrent External File Modification (CAS 409)',
   'store.optCasSub': 'Your current draft was preserved.',
@@ -366,7 +399,8 @@ const adminEn = {
   'store.tapUrlPlaceholder': 'HTTPS index base URL (hosting index.v1.json.gz & index.v1.sig.json)',
   'store.tapKeyIdPlaceholder': 'TOFU Ed25519 Key ID (e.g. tap-2026)',
   'store.tapPubHexPlaceholder': 'TOFU Ed25519 Public Key Hex (64 hex chars)',
-  'store.tapAllowUnsigned': 'Explicitly allow skipping Ed25519 signature verification when no public key is provided (supply-chain risk)',
+  'store.tapAllowUnsigned':
+    'Explicitly allow skipping Ed25519 signature verification when no public key is provided (supply-chain risk)',
   'store.tapAddBtn': 'Add Tap Source',
   'store.tapAdded': 'Added Tap source {id}',
   'store.tapAddErr': 'Failed to add Tap source',
@@ -375,10 +409,13 @@ const adminEn = {
   'store.modalRecommend': 'Recommended optional companions: {list}',
   'store.modalManagedDiff': 'managed.mpv.conf Diff Preview',
   'store.modalInputDiff': 'input.conf Keybindings Diff Preview',
-  'store.modalPreviewNotice': 'Offline preview mode (no reachable Ed25519 signed index). You can inspect the plan, but applying installs requires a reachable signed Tap in Sources / Taps.',
-  'store.simpleModalPreviewNotice': 'Offline preview mode — open Settings → Network & Mirror to connect to the plugin store before installing.',
+  'store.modalPreviewNotice':
+    'Offline preview mode (no reachable Ed25519 signed index). You can inspect the plan, but applying installs requires a reachable signed Tap in Sources / Taps.',
+  'store.simpleModalPreviewNotice':
+    'Offline preview mode — open Settings → Network & Mirror to connect to the plugin store before installing.',
   'store.modalProgress': 'Progress: [{step}] {detail}',
-  'store.modalFooterHint': 'Creates an automatic rollback snapshot & runs real mpv Dry-run before applying; any failure rolls back completely.',
+  'store.modalFooterHint':
+    'Creates an automatic rollback snapshot & runs real mpv Dry-run before applying; any failure rolls back completely.',
   'store.modalConfirm': 'Confirm & Apply',
   'mode.label': 'Interface Mode',
   'mode.simple': 'Simple',
@@ -388,24 +425,30 @@ const adminEn = {
   'wizard.subtitle': 'Tailor mpv in 30 seconds — lossless, reversible, and always skippable.',
   'wizard.skipSimple': 'Skip for now',
   'wizard.safePreviewSimple': 'Auto-Backup & Safety Checked',
-  'wizard.s3.simpleSummary': 'Ready to apply {count} recommended settings. We back up your config and verify with mpv first — completely reversible.',
+  'wizard.s3.simpleSummary':
+    'Ready to apply {count} recommended settings. We back up your config and verify with mpv first — completely reversible.',
   'wizard.s3.simpleConnectMpv': 'Connect to mpv (enables live preview & phone remote)',
   'wizard.s3.simpleApplyBtn': 'Review & Save Safely',
   'wizard.back': 'Back',
   'wizard.next': 'Continue',
   'wizard.finishLater': 'Enter Studio without applying',
-  'mpvconf.wizardNextStore': 'Next step: visit Plugin Store → Starter Packs to install modern UI, shaders, or extensions in one click.',
+  'mpvconf.wizardNextStore':
+    'Next step: visit Plugin Store → Starter Packs to install modern UI, shaders, or extensions in one click.',
   'mpvconf.wizardOpenStoreBtn': 'Open Plugin Store →',
-  'mpvconf.doctorReturnHint': 'Doctor fix committed — return to Config Doctor to re-scan or review remaining findings.',
+  'mpvconf.doctorReturnHint':
+    'Doctor fix committed — return to Config Doctor to re-scan or review remaining findings.',
   'mpvconf.doctorReturnBtn': 'Back to Config Doctor →',
-  'mpvconf.simpleDoctorReturnHint': 'Optimization applied! Return to Health Check to confirm everything looks great.',
+  'mpvconf.simpleDoctorReturnHint':
+    'Optimization applied! Return to Health Check to confirm everything looks great.',
   'mpvconf.simpleDoctorReturnBtn': 'Back to Health Check →',
   'wizard.reopenBtn': 'Run Setup Wizard',
   'wizard.s1.simpleTitle': 'Guided Setup (Simple Mode)',
   'wizard.s1.simpleDesc': 'Plain-language settings, visual presets, and technical jargon tucked away.',
   'wizard.s1.proTitle': 'mpv Power User (Pro Mode)',
-  'wizard.s1.proDesc': 'Skip wizard straight into full dynamic mpv option introspection, line origins, Taps, and raw Diffs.',
-  'wizard.s1.proDescCount': 'Skip wizard straight into full {count}-option introspection, line origins, Taps, and raw Diffs.',
+  'wizard.s1.proDesc':
+    'Skip wizard straight into full dynamic mpv option introspection, line origins, Taps, and raw Diffs.',
+  'wizard.s1.proDescCount':
+    'Skip wizard straight into full {count}-option introspection, line origins, Taps, and raw Diffs.',
   'wizard.s2.question': 'What do you mainly watch with mpv?',
   'wizard.scen.everyday.title': 'Everyday Balanced',
   'wizard.scen.everyday.desc': 'Crisp picture, safe hardware decoding, resume playback, and auto subtitles.',
@@ -421,7 +464,8 @@ const adminEn = {
   'wizard.scen.laptop.tags': 'Fast Profile · Low RAM',
   'wizard.s0.badge': 'Prerequisite · mpv',
   'wizard.s0.title': 'Locate or Install Upstream mpv',
-  'wizard.s0.desc': 'mpvhub works directly with standard upstream mpv (never forks or repacks it). Install official mpv or point to an existing portable mpv folder:',
+  'wizard.s0.desc':
+    'mpvhub works directly with standard upstream mpv (never forks or repacks it). Install official mpv or point to an existing portable mpv folder:',
   'wizard.s0.wingetBtn': 'Install Official mpv via winget',
   'wizard.s0.installing': 'Installing official mpv via winget...',
   'wizard.s0.cmdLabel': 'Official package manager command:',
@@ -434,7 +478,8 @@ const adminEn = {
   'wizard.s0.detectedOk': 'Detected mpv {ver} ({path})',
   'wizard.s0.portableBound': 'Auto-linked sibling portable_config: {dir}',
   'settings.title': 'Settings & Environment',
-  'settings.subtitle': 'Configure mpv paths, network proxy/GitHub mirror, registry cache, and background exit behavior.',
+  'settings.subtitle':
+    'Configure mpv paths, network proxy/GitHub mirror, registry cache, and background exit behavior.',
   'settings.envTitle': 'mpv Executable & Config Directory',
   'settings.mpvFound': 'Detected mpv {ver}',
   'settings.mpvMissing': 'mpv not detected',
@@ -451,7 +496,8 @@ const adminEn = {
   'settings.configDirLabel': 'mpv config directory (leave blank to auto-detect)',
   'settings.configDirPlaceholder': 'Auto-detect (e.g. portable_config or ~/.config/mpv)',
   'settings.browseBtn': 'Browse...',
-  'settings.pickerOpenHint': 'System file picker window is open — check your taskbar or switch windows if it opened behind the browser.',
+  'settings.pickerOpenHint':
+    'System file picker window is open — check your taskbar or switch windows if it opened behind the browser.',
   'settings.autoResetBtn': 'Reset to Auto-detect',
   'settings.portableSuggested': 'Found sibling portable_config directory and filled it automatically.',
   'settings.netTitle': 'Network Proxy, GitHub Mirror & Cache',
@@ -467,7 +513,8 @@ const adminEn = {
   'settings.mirrorLabel': 'GitHub download mirror prefix (optional, for regions where github.com is slow)',
   'settings.mirrorPlaceholder': 'Leave blank for direct GitHub (e.g. https://your-mirror.example)',
   'settings.mirrorDirect': 'Clear Mirror (Direct)',
-  'settings.mirrorTrustNote': 'Mirrors only accelerate transport; every index and archive is still 100% Ed25519 + SHA-256 verified locally.',
+  'settings.mirrorTrustNote':
+    'Mirrors only accelerate transport; every index and archive is still 100% Ed25519 + SHA-256 verified locally.',
   'settings.testNetBtn': 'Test Connection',
   'settings.testNetOk': 'Connected in {ms} ms via {proxy}',
   'settings.testNetFail': 'Connection failed ({proxy}): {err}',
@@ -477,18 +524,22 @@ const adminEn = {
   'settings.lifeTitle': 'Background Process & Auto-Exit',
   'settings.autoExitLabel': 'Automatically exit mpvhub Studio after all browser tabs close',
   'settings.idleCliOverrideBadge': 'Paused by CLI flag',
-  'settings.idleCliOverrideHint': 'Auto-exit is disabled for this session because Studio was launched with --no-idle-exit. Changing this switch still updates your default for future sessions.',
+  'settings.idleCliOverrideHint':
+    'Auto-exit is disabled for this session because Studio was launched with --no-idle-exit. Changing this switch still updates your default for future sessions.',
   'settings.idleSecLabel': 'Idle exit delay (seconds, 10–3600)',
   'settings.saveBtn': 'Save Settings',
   'settings.savedOk': 'Settings saved to {path}',
-  'settings.loadFailedBanner': 'Failed to load settings ({msg}). Saving is disabled to prevent overwriting your config.',
+  'settings.loadFailedBanner':
+    'Failed to load settings ({msg}). Saving is disabled to prevent overwriting your config.',
   'settings.loadErrFallback': 'server unreachable',
   'settings.quitNowBtn': 'Quit mpvhub Studio Now',
   'overview.simpleTitle': 'Welcome to mpvhub',
   'overview.simpleBridgeTitle': 'Connect Your mpv Player',
-  'overview.simpleBridgeDesc': 'Adds a lightweight bridge to mpv so live picture preview, Phone Remote, and in-player shortcuts work seamlessly.',
+  'overview.simpleBridgeDesc':
+    'Adds a lightweight bridge to mpv so live picture preview, Phone Remote, and in-player shortcuts work seamlessly.',
   'overview.simpleBridgeBtnInstall': 'Connect mpv',
-  'overview.welcomeLead': 'Pick a curated starter pack or fine-tune picture & subtitles — open any video in mpv and enjoy right away.',
+  'overview.welcomeLead':
+    'Pick a curated starter pack or fine-tune picture & subtitles — open any video in mpv and enjoy right away.',
   'overview.step1': 'Choose a Starter Pack or tweak playback settings',
   'overview.step2': 'Open any movie in mpv — everything activates automatically',
   'overview.playingCount': '{count} player window(s) active',
@@ -502,7 +553,8 @@ const adminEn = {
   'overview.taskPhoneTitle': 'Phone Remote',
   'overview.taskPhoneDesc': 'Control playback and browse media from your phone on the same Wi-Fi.',
   'mpvconf.simpleTitle': 'Playback & Video Settings',
-  'mpvconf.simpleSubtitle': 'Automatically backed up and verified by mpv before saving — safe to adjust anytime.',
+  'mpvconf.simpleSubtitle':
+    'Automatically backed up and verified by mpv before saving — safe to adjust anytime.',
   'mpvconf.simpleStageBtn': 'Review & Save',
   'mpvconf.simpleModalTitle': 'Confirm Your Changes',
   'mpvconf.simpleDeltaSummary': 'Changes to save: {added} added, {modified} modified, {removed} removed',
@@ -546,27 +598,35 @@ const adminEn = {
   'store.modalTitleEnable': 'Enable Plugin: {title}',
   'store.modalTitleDisable': 'Disable Plugin: {title}',
   'store.modalTitleRemove': 'Uninstall Plugin: {title}',
-  'store.simpleModalFooterInstall': 'Backs up your config and checks with mpv before installing; easy to uninstall anytime.',
-  'store.simpleModalFooterUpgrade': 'Backs up your config and checks with mpv before upgrading; your personal settings & shortcuts stay intact.',
+  'store.simpleModalFooterInstall':
+    'Backs up your config and checks with mpv before installing; easy to uninstall anytime.',
+  'store.simpleModalFooterUpgrade':
+    'Backs up your config and checks with mpv before upgrading; your personal settings & shortcuts stay intact.',
   'store.simpleModalFooterEnable': 'Backs up your config and checks with mpv before re-enabling this plugin.',
-  'store.simpleModalFooterDisable': 'Temporarily disables this plugin while preserving your personal settings and secrets.',
-  'store.simpleModalFooterRemove': 'Backs up your config first. Your custom settings and secrets are preserved on disk.',
+  'store.simpleModalFooterDisable':
+    'Temporarily disables this plugin while preserving your personal settings and secrets.',
+  'store.simpleModalFooterRemove':
+    'Backs up your config first. Your custom settings and secrets are preserved on disk.',
   'store.modalConfirmInstall': 'Confirm & Install',
   'store.modalConfirmUpgrade': 'Confirm & Upgrade',
   'store.modalConfirmEnable': 'Confirm & Enable',
   'store.modalConfirmDisable': 'Confirm & Disable',
   'store.modalConfirmRemove': 'Confirm Uninstall',
   'store.simpleBtnConfig': 'Options',
-  'store.simpleInstalledEmpty': 'No plugins installed yet — explore Starter Packs or All Plugins to get started!',
+  'store.simpleInstalledEmpty':
+    'No plugins installed yet — explore Starter Packs or All Plugins to get started!',
   'compAdmin.simpleTitle': 'Phone Remote',
   'compAdmin.simpleBtnStart': 'Start Phone Remote',
   'compAdmin.simpleBtnStop': 'Stop Phone Remote',
-  'compAdmin.simpleDesc': 'Scan a QR code from your phone on the same Wi-Fi to control playback — no phone app needed.',
+  'compAdmin.simpleDesc':
+    'Scan a QR code from your phone on the same Wi-Fi to control playback — no phone app needed.',
   'compAdmin.showcaseTitle': 'Turn Your Phone Into a Cozy Remote',
-  'compAdmin.showcaseLead': 'Control playback, adjust volume, browse local folders, jump bookmarks, or read comments right from your phone browser.',
+  'compAdmin.showcaseLead':
+    'Control playback, adjust volume, browse local folders, jump bookmarks, or read comments right from your phone browser.',
   'compAdmin.showcaseStep1': 'Click Start to generate a temporary 60-second pairing QR code',
   'compAdmin.showcaseStep2': 'Scan with your phone camera on the same Wi-Fi — no app install needed',
-  'compAdmin.showcaseSafe': 'Isolated for safety: your phone can control playback but can never alter computer settings.',
+  'compAdmin.showcaseSafe':
+    'Isolated for safety: your phone can control playback but can never alter computer settings.',
   'compAdmin.advNetwork': 'Cannot connect? Select network adapter & port details',
   'doctor.simpleTitle': 'Playback Health Check',
   'doctor.simpleSubtitle': 'Read-only check for common mpv issues (makes zero changes until you confirm)',
@@ -574,44 +634,58 @@ const adminEn = {
   'doctor.simpleProposeFix': 'Optimize',
   'doctor.simpleFixAllBtn': 'Optimize All ({count})',
   'doctor.simpleFixPlan': 'Will update:',
-  'doctor.simpleShadowedHint': 'Auto-fix is unavailable because {loc} in your mpv.conf sits below the mpvhub managed block and overrides it. Move or remove that line to apply the recommended setting.',
+  'doctor.simpleShadowedHint':
+    'Auto-fix is unavailable because {loc} in your mpv.conf sits below the mpvhub managed block and overrides it. Move or remove that line to apply the recommended setting.',
   'doctor.simpleHealthy': 'Everything looks great — ready to watch!',
   'doctor.rule.mpv-not-found.title': 'mpv player was not found yet',
-  'doctor.rule.mpv-not-found.detail': 'Install official mpv or point to your existing mpv folder in Settings so mpvhub can verify settings automatically.',
+  'doctor.rule.mpv-not-found.detail':
+    'Install official mpv or point to your existing mpv folder in Settings so mpvhub can verify settings automatically.',
   'doctor.rule.macos-iina-hint.title': 'IINA detected on macOS',
-  'doctor.rule.macos-iina-hint.detail': 'IINA manages its own separate settings. mpvhub configures standard upstream mpv directly.',
+  'doctor.rule.macos-iina-hint.detail':
+    'IINA manages its own separate settings. mpvhub configures standard upstream mpv directly.',
   'doctor.rule.linux-flatpak-mpv-hint.title': 'Using Flatpak version of mpv',
-  'doctor.rule.linux-flatpak-mpv-hint.detail': 'mpvhub connects to Flatpak mpv automatically. Some extensions may need Flatpak runtime folder permission.',
+  'doctor.rule.linux-flatpak-mpv-hint.detail':
+    'mpvhub connects to Flatpak mpv automatically. Some extensions may need Flatpak runtime folder permission.',
   'doctor.rule.deprecated-gpu-hq.title': 'Outdated quality preset detected',
-  'doctor.rule.deprecated-gpu-hq.detail': 'Newer mpv versions use the modern High-Quality preset instead of the older name.',
+  'doctor.rule.deprecated-gpu-hq.detail':
+    'Newer mpv versions use the modern High-Quality preset instead of the older name.',
   'doctor.rule.deprecated-gpu-hq.fix': 'Upgrade to the modern High-Quality preset',
   'doctor.rule.dual-osc-conflict.title': 'Built-in player bar overlaps with your custom UI',
-  'doctor.rule.dual-osc-conflict.detail': 'You have a modern UI plugin installed, so turning off the default player bar prevents overlapping controls.',
+  'doctor.rule.dual-osc-conflict.detail':
+    'You have a modern UI plugin installed, so turning off the default player bar prevents overlapping controls.',
   'doctor.rule.dual-osc-conflict.fix': 'Hide built-in player bar for a clean custom UI',
   'doctor.rule.sub-ass-override-destructive.title': 'Subtitle style override may break anime signs',
-  'doctor.rule.sub-ass-override-destructive.detail': 'Current setting strips styled subtitle colors, positions, and danmaku animations.',
+  'doctor.rule.sub-ass-override-destructive.detail':
+    'Current setting strips styled subtitle colors, positions, and danmaku animations.',
   'doctor.rule.sub-ass-override-destructive.fix': 'Preserve styled subtitle layouts and animations',
   'doctor.rule.gpu-next-opengl-pbo.title': 'Unused legacy OpenGL option detected',
-  'doctor.rule.gpu-next-opengl-pbo.detail': 'Your modern video renderer ignores this older option automatically — no action needed.',
+  'doctor.rule.gpu-next-opengl-pbo.detail':
+    'Your modern video renderer ignores this older option automatically — no action needed.',
   'doctor.rule.hwdec-vf-copy-needed.title': 'Hardware decoding mode may conflict with video filters',
-  'doctor.rule.hwdec-vf-copy-needed.detail': 'Switching to filter-compatible hardware decoding keeps custom video filters working smoothly.',
+  'doctor.rule.hwdec-vf-copy-needed.detail':
+    'Switching to filter-compatible hardware decoding keeps custom video filters working smoothly.',
   'doctor.rule.hwdec-vf-copy-needed.fix': 'Use filter-compatible hardware decoding',
   'doctor.rule.hwdec-disabled.title': 'Enable hardware decoding for smoother 4K playback',
-  'doctor.rule.hwdec-disabled.detail': 'Using your graphics card to decode video keeps playback fluid, cool, and battery-friendly.',
+  'doctor.rule.hwdec-disabled.detail':
+    'Using your graphics card to decode video keeps playback fluid, cool, and battery-friendly.',
   'doctor.rule.hwdec-disabled.fix': 'Enable safe automatic hardware decoding',
   'doctor.rule.windows-cjk-sub-font.title': 'Set a crisp Chinese subtitle font on Windows',
-  'doctor.rule.windows-cjk-sub-font.detail': 'Using Microsoft YaHei UI makes plain-text SRT subtitles much clearer and easier to read.',
+  'doctor.rule.windows-cjk-sub-font.detail':
+    'Using Microsoft YaHei UI makes plain-text SRT subtitles much clearer and easier to read.',
   'doctor.rule.windows-cjk-sub-font.fix': 'Use Microsoft YaHei UI for plain subtitles',
   'doctor.rule.tip-keep-open.title': 'Keep window open when a video finishes',
-  'doctor.rule.tip-keep-open.detail': 'By default mpv closes immediately at the end of a video. Pausing on the last frame makes it easy to replay or pick the next episode.',
+  'doctor.rule.tip-keep-open.detail':
+    'By default mpv closes immediately at the end of a video. Pausing on the last frame makes it easy to replay or pick the next episode.',
   'doctor.rule.tip-keep-open.fix': 'Pause on the final frame instead of closing',
   'doctor.rule.readonly-nix-symlink.title': 'mpv config file is read-only',
-  'doctor.rule.readonly-nix-symlink.detail': 'Your mpv.conf is managed by a read-only system link. Make it writable or include the mpvhub config file.',
+  'doctor.rule.readonly-nix-symlink.detail':
+    'Your mpv.conf is managed by a read-only system link. Make it writable or include the mpvhub config file.',
   'settings.simpleTitle': 'App Settings',
   'settings.simpleSubtitle': 'Appearance theme, mpv player location, download speed, and exit behavior',
   'settings.appearanceTitle': 'Appearance Theme',
   'settings.appearanceDesc': 'Choose warm paper light, cozy cinema dark, or match your system automatically.',
-  'settings.simpleMirrorTrustNote': 'Mirrors only speed up downloads — every plugin is automatically checked locally against tampering.',
+  'settings.simpleMirrorTrustNote':
+    'Mirrors only speed up downloads — every plugin is automatically checked locally against tampering.',
   'settings.simpleQuitNowBtn': 'Quit mpvhub',
 } as const;
 

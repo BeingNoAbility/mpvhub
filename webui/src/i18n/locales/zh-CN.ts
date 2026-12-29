@@ -94,7 +94,8 @@ const zhCN: SharedMessageCatalog = {
   'comp.emptyFeed': '暂无内容',
   'comp.totalItems': '（共 {count} 条）',
   'comp.detailLoadErr': '加载详情失败：{msg}',
-  'comp.unsupportedPrimitive': '当前 Companion 版本暂不支持原语「{primitive}」，请升级 mpvhub Studio 以获得完整视图。',
+  'comp.unsupportedPrimitive':
+    '当前 Companion 版本暂不支持原语「{primitive}」，请升级 mpvhub Studio 以获得完整视图。',
   'comp.maskedHideTip': '点击隐藏遮罩内容',
   'comp.maskedShowTip': '点击展开遮罩内容',
   'comp.imageFallback': '[图片]',

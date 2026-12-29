@@ -1,5 +1,5 @@
-import type en from './locales/en';
 import type adminEn from './locales/admin-en';
+import type en from './locales/en';
 
 export type SharedMessageKey = keyof typeof en;
 export type AdminMessageKey = keyof typeof adminEn;

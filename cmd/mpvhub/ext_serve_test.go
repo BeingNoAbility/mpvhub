@@ -33,7 +33,7 @@ func TestHelperExtServeChild(t *testing.T) {
 	if err != nil {
 		os.Exit(2)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 
 	var mu sync.Mutex
 	lastSeq := int64(0)
@@ -67,7 +67,7 @@ func TestHelperExtServeChild(t *testing.T) {
 					"zh-CN": "辅助扩展",
 					"en":    "Helper Ext",
 				},
-				ConfigFile:      "script-opts/helper_ext.conf",
+				ConfigFile: "script-opts/helper_ext.conf",
 				Capabilities: runtimehub.ExtensionCapabilities{
 					AdminSchema:       true,
 					AdminTune:         true,
@@ -159,7 +159,7 @@ func TestHelperExtServeChild(t *testing.T) {
 		<-r.Context().Done()
 	}))
 
-	srv := &http.Server{Handler: mux}
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
 
 	// Publish ready file atomically
@@ -168,9 +168,11 @@ func TestHelperExtServeChild(t *testing.T) {
 		RPCAddr:    ln.Addr().String(),
 	})
 	tmp := readyFile + ".tmp"
+	//nolint:gosec // G703: readyFile is provided by ext-serve test harness via MPVHUB_EXT_READY_FILE
 	if err := os.WriteFile(tmp, payload, 0o600); err != nil {
 		os.Exit(3)
 	}
+	//nolint:gosec // G703: readyFile is provided by ext-serve test harness via MPVHUB_EXT_READY_FILE
 	if err := os.Rename(tmp, readyFile); err != nil {
 		os.Exit(4)
 	}

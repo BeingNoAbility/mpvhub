@@ -111,6 +111,22 @@ func isBarePythonCommand(bin string) (string, bool) {
 	}
 }
 
+func parseShortPythonFlags(arg string) (hasI, hasB, nonScript bool) {
+	for j := 1; j < len(arg); j++ {
+		switch arg[j] {
+		case 'c', 'm':
+			return hasI, hasB, true
+		case 'W', 'X':
+			return hasI, hasB, false
+		case 'I':
+			hasI = true
+		case 'B':
+			hasB = true
+		}
+	}
+	return hasI, hasB, false
+}
+
 func inspectPythonArgs(args []string) (hasI, hasB, isPyScript bool) {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -118,39 +134,28 @@ func inspectPythonArgs(args []string) (hasI, hasB, isPyScript bool) {
 			if i+1 < len(args) {
 				isPyScript = strings.HasSuffix(strings.ToLower(args[i+1]), ".py")
 			}
-			return
+			return hasI, hasB, isPyScript
 		}
 		if a == "-c" || a == "-m" {
 			return hasI, hasB, false
 		}
-		if strings.HasPrefix(a, "-") && len(a) > 1 {
-			if a == "-W" || a == "-X" || a == "--check-hash-based-pycs" {
-				i++
-				continue
-			}
-			if !strings.HasPrefix(a, "--") {
-				for j := 1; j < len(a); j++ {
-					ch := a[j]
-					if ch == 'c' || ch == 'm' {
-						return hasI, hasB, false
-					}
-					if ch == 'W' || ch == 'X' {
-						break
-					}
-					if ch == 'I' {
-						hasI = true
-					}
-					if ch == 'B' {
-						hasB = true
-					}
-				}
-			}
+		if !strings.HasPrefix(a, "-") || len(a) == 1 {
+			return hasI, hasB, strings.HasSuffix(strings.ToLower(a), ".py")
+		}
+		if a == "-W" || a == "-X" || a == "--check-hash-based-pycs" {
+			i++
 			continue
 		}
-		isPyScript = strings.HasSuffix(strings.ToLower(a), ".py")
-		return
+		if !strings.HasPrefix(a, "--") {
+			fi, fb, nonScript := parseShortPythonFlags(a)
+			hasI = hasI || fi
+			hasB = hasB || fb
+			if nonScript {
+				return hasI, hasB, false
+			}
+		}
 	}
-	return
+	return hasI, hasB, false
 }
 
 // resolveExtServeCommand resolves bare python/python3/py commands through mpvenv.DiscoverPython3Context
@@ -196,55 +201,35 @@ func readExtReadyFileSafe(path string) ([]byte, error) {
 			return nil, fmt.Errorf("ready file %q is not a regular non-symlink file", path)
 		}
 	}
+	//nolint:gosec // G304: ready file path is created inside private mpvhub runtime directory
 	return os.ReadFile(path)
 }
 
-func executeExtServe(parentCtx context.Context, opts extServeOptions) error {
-	if len(opts.Command) == 0 {
-		return errors.New("missing child command")
-	}
-	rtDir := opts.RuntimeDir
+func prepareExtServeRuntimeDir(rtDir string) (string, error) {
 	if rtDir == "" {
-		var err error
-		rtDir, err = runtimehub.EnsureRuntimeDir()
-		if err != nil {
-			return err
-		}
-	} else {
-		if err := os.MkdirAll(rtDir, 0o700); err != nil {
-			return err
-		}
-		if runtime.GOOS != "windows" {
-			_ = os.Chmod(rtDir, 0o700)
-		}
+		return runtimehub.EnsureRuntimeDir()
 	}
-
-	readyTimeout := opts.ReadyTimeout
-	if readyTimeout <= 0 {
-		readyTimeout = 10 * time.Second
+	if err := os.MkdirAll(rtDir, 0o700); err != nil {
+		return "", err
 	}
-	ipcConnectTimeout := opts.IPCConnectTimeout
-	if ipcConnectTimeout <= 0 {
-		ipcConnectTimeout = 5 * time.Second
+	if runtime.GOOS != "windows" {
+		//nolint:gosec // G302: runtime directory intentionally uses 0700 owner-only mode
+		_ = os.Chmod(rtDir, 0o700)
 	}
+	return rtDir, nil
+}
 
-	instanceID := runtimehub.NewID(8)
-	rpcSecret := runtimehub.NewID(32)
-	startedAt := time.Now().UnixMilli()
-
-	// Do NOT pre-create empty readyPath: on Windows, polling os.ReadFile against an existing
-	// empty file opens it without FILE_SHARE_DELETE and causes ERROR_ACCESS_DENIED during
-	// the child's atomic rename/os.replace(tmp, readyPath).
-	readyPath := filepath.Join(rtDir, "ready-"+instanceID+".json")
-	defer os.Remove(readyPath)
-
-	ctx, cancel := context.WithCancel(parentCtx)
-	defer cancel()
-
+func startExtServeChild(
+	ctx context.Context,
+	opts extServeOptions,
+	rtDir, instanceID, rpcSecret, readyPath string,
+	startedAt int64,
+) (*os.File, *procguard.Guard, <-chan error, error) {
 	cmdBin, cmdArgs, err := resolveExtServeCommand(ctx, opts.Command)
 	if err != nil {
-		return err
+		return nil, nil, nil, err
 	}
+	//nolint:gosec // G204: ext-serve explicitly supervises the configured extension command
 	cmd := exec.Command(cmdBin, cmdArgs...)
 	// Never let the grandchild inherit mpv's raw stdout/stderr pipe FDs directly (which could block mpv quit if
 	// a plugin launches ext-serve with detach=false on POSIX); forward stderr via a lightweight Go pipe instead,
@@ -275,13 +260,10 @@ func executeExtServe(parentCtx context.Context, opts extServeOptions) error {
 		if stdinW != nil {
 			_ = stdinW.Close()
 		}
-		return fmt.Errorf("start extension command %q: %w", opts.Command[0], err)
+		return nil, nil, nil, fmt.Errorf("start extension command %q: %w", opts.Command[0], err)
 	}
 	if stdinR != nil {
 		_ = stdinR.Close()
-	}
-	if stdinW != nil {
-		defer stdinW.Close()
 	}
 	if stderrErr == nil && stderrPipe != nil {
 		go func() {
@@ -289,13 +271,190 @@ func executeExtServe(parentCtx context.Context, opts extServeOptions) error {
 		}()
 	}
 	guard, _ := procguard.Attach(cmd)
-	defer guard.Close()
-
 	childDone := make(chan error, 1)
 	go func() {
 		childDone <- cmd.Wait()
 		close(childDone)
 	}()
+	return stdinW, guard, childDone, nil
+}
+
+func startExtServeIPCWatchdog(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	opts extServeOptions,
+	ipcConnectTimeout time.Duration,
+) func() {
+	var ipcClient atomic.Pointer[mpvipc.Client]
+	ipcDone := make(chan struct{})
+	var closeIPCOnce sync.Once
+	closeIPCDone := func() {
+		closeIPCOnce.Do(func() { close(ipcDone) })
+	}
+	go func() {
+		if opts.MpvSocket == "" {
+			return
+		}
+		connectExtServeIPC(ctx, opts, ipcConnectTimeout, &ipcClient, closeIPCDone)
+	}()
+	if opts.MpvPID > 0 || opts.MpvSocket != "" {
+		go watchdog.Monitor(ctx, cancel, ipcDone, opts.MpvPID, 250*time.Millisecond)
+	}
+	return func() {
+		if cl := ipcClient.Swap(nil); cl != nil {
+			cl.Close()
+		}
+	}
+}
+
+func connectExtServeIPC(
+	ctx context.Context,
+	opts extServeOptions,
+	ipcConnectTimeout time.Duration,
+	ipcClient *atomic.Pointer[mpvipc.Client],
+	closeIPCDone func(),
+) {
+	deadline := time.Now().Add(ipcConnectTimeout)
+	backoff := 100 * time.Millisecond
+	for time.Now().Before(deadline) && ctx.Err() == nil {
+		attemptTimeout := min(time.Until(deadline), 1*time.Second)
+		if attemptTimeout <= 0 {
+			break
+		}
+		cctx, ccancel := context.WithTimeout(ctx, attemptTimeout)
+		cl, cerr := mpvipc.Connect(cctx, opts.MpvSocket)
+		ccancel()
+		if cerr == nil {
+			if ctx.Err() != nil {
+				cl.Close()
+				return
+			}
+			ipcClient.Store(cl)
+			if ctx.Err() != nil {
+				if prev := ipcClient.Swap(nil); prev != nil {
+					prev.Close()
+				}
+				return
+			}
+			<-cl.Done()
+			closeIPCDone()
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		if backoff < 500*time.Millisecond {
+			backoff *= 2
+		}
+	}
+	// If MpvPID == 0 and IPC never connected within ipcConnectTimeout, signal ipcDone
+	// so watchdog.Monitor cancels ctx instead of hanging forever without a parent PID.
+	if opts.MpvPID <= 0 && ctx.Err() == nil {
+		closeIPCDone()
+	}
+}
+
+func waitForExtReadyFile(
+	ctx context.Context,
+	readyPath string,
+	readyTimeout time.Duration,
+	childDone <-chan error,
+) (readyFilePayload, bool, error) {
+	readyDeadline := time.Now().Add(readyTimeout)
+	for {
+		if raw, rerr := readExtReadyFileSafe(readyPath); rerr == nil && len(strings.TrimSpace(string(raw))) > 0 {
+			var parsed readyFilePayload
+			if jerr := json.Unmarshal(raw, &parsed); jerr == nil && parsed.RPCNetwork != "" && parsed.RPCAddr != "" {
+				return parsed, false, nil
+			}
+		}
+		select {
+		case cerr := <-childDone:
+			if cerr != nil {
+				return readyFilePayload{}, false, fmt.Errorf("extension exited before writing ready file: %w", cerr)
+			}
+			return readyFilePayload{}, false, errors.New("extension exited before writing ready file")
+		case <-ctx.Done():
+			return readyFilePayload{}, true, nil
+		case <-time.After(40 * time.Millisecond):
+		}
+		if time.Now().After(readyDeadline) {
+			return readyFilePayload{}, false, fmt.Errorf("timed out after %v waiting for ready file %s", readyTimeout, readyPath)
+		}
+	}
+}
+
+func waitForExtHealth(
+	ctx context.Context,
+	rtDir string,
+	rec runtimehub.InstanceRecord,
+	childDone <-chan error,
+) (bool, error) {
+	healthDeadline := time.Now().Add(3 * time.Second)
+	var lastHealthErr error
+	for {
+		_, herr := runtimehub.ProbeHealth(ctx, nil, rtDir, rec)
+		if herr == nil {
+			return false, nil
+		}
+		lastHealthErr = herr
+		if time.Now().After(healthDeadline) {
+			break
+		}
+		select {
+		case cerr := <-childDone:
+			if cerr != nil {
+				return false, fmt.Errorf("extension exited before /ext/v1/health became ready: %w", cerr)
+			}
+			return false, errors.New("extension exited before /ext/v1/health became ready")
+		case <-ctx.Done():
+			return true, nil
+		case <-time.After(60 * time.Millisecond):
+		}
+	}
+	return false, fmt.Errorf("extension failed /ext/v1/health check: %w", lastHealthErr)
+}
+
+func executeExtServe(parentCtx context.Context, opts extServeOptions) error {
+	if len(opts.Command) == 0 {
+		return errors.New("missing child command")
+	}
+	rtDir, err := prepareExtServeRuntimeDir(opts.RuntimeDir)
+	if err != nil {
+		return err
+	}
+	readyTimeout := opts.ReadyTimeout
+	if readyTimeout <= 0 {
+		readyTimeout = 10 * time.Second
+	}
+	ipcConnectTimeout := opts.IPCConnectTimeout
+	if ipcConnectTimeout <= 0 {
+		ipcConnectTimeout = 5 * time.Second
+	}
+
+	instanceID := runtimehub.NewID(8)
+	rpcSecret := runtimehub.NewID(32)
+	startedAt := time.Now().UnixMilli()
+
+	// Do NOT pre-create empty readyPath: on Windows, polling os.ReadFile against an existing
+	// empty file opens it without FILE_SHARE_DELETE and causes ERROR_ACCESS_DENIED during
+	// the child's atomic rename/os.replace(tmp, readyPath).
+	readyPath := filepath.Join(rtDir, "ready-"+instanceID+".json")
+	defer func() { _ = os.Remove(readyPath) }()
+
+	ctx, cancel := context.WithCancel(parentCtx)
+	defer cancel()
+
+	stdinW, guard, childDone, err := startExtServeChild(ctx, opts, rtDir, instanceID, rpcSecret, readyPath, startedAt)
+	if err != nil {
+		return err
+	}
+	if stdinW != nil {
+		defer func() { _ = stdinW.Close() }()
+	}
+	defer guard.Close()
 
 	var registeredRec *runtimehub.InstanceRecord
 	cleanup := func() {
@@ -311,101 +470,25 @@ func executeExtServe(parentCtx context.Context, opts extServeOptions) error {
 		guard.KillTree(func() <-chan struct{} {
 			ch := make(chan struct{})
 			go func() {
-				<-childDone
+				for range childDone {
+				}
 				close(ch)
 			}()
 			return ch
 		}())
 	}
 
-	// Start mpv IPC cold-start retry (up to 5s) + EOF + parent PID watchdog in background!
-	var ipcClient atomic.Pointer[mpvipc.Client]
-	ipcDone := make(chan struct{})
-	var closeIPCOnce sync.Once
-	closeIPCDone := func() {
-		closeIPCOnce.Do(func() { close(ipcDone) })
-	}
-	go func() {
-		if opts.MpvSocket == "" {
-			return
-		}
-		deadline := time.Now().Add(ipcConnectTimeout)
-		backoff := 100 * time.Millisecond
-		for time.Now().Before(deadline) && ctx.Err() == nil {
-			rem := time.Until(deadline)
-			attemptTimeout := 1 * time.Second
-			if rem < attemptTimeout {
-				attemptTimeout = rem
-			}
-			if attemptTimeout <= 0 {
-				break
-			}
-			cctx, ccancel := context.WithTimeout(ctx, attemptTimeout)
-			cl, cerr := mpvipc.Connect(cctx, opts.MpvSocket)
-			ccancel()
-			if cerr == nil {
-				if ctx.Err() != nil {
-					cl.Close()
-					return
-				}
-				ipcClient.Store(cl)
-				if ctx.Err() != nil {
-					if prev := ipcClient.Swap(nil); prev != nil {
-						prev.Close()
-					}
-					return
-				}
-				<-cl.Done()
-				closeIPCDone()
-				return
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			if backoff < 500*time.Millisecond {
-				backoff *= 2
-			}
-		}
-		// If MpvPID == 0 and IPC never connected within ipcConnectTimeout, signal ipcDone
-		// so watchdog.Monitor cancels ctx instead of hanging forever without a parent PID.
-		if opts.MpvPID <= 0 && ctx.Err() == nil {
-			closeIPCDone()
-		}
-	}()
-	if opts.MpvPID > 0 || opts.MpvSocket != "" {
-		go watchdog.Monitor(ctx, cancel, ipcDone, opts.MpvPID, 250*time.Millisecond)
-	}
-	defer func() {
-		if cl := ipcClient.Swap(nil); cl != nil {
-			cl.Close()
-		}
-	}()
+	closeIPC := startExtServeIPCWatchdog(ctx, cancel, opts, ipcConnectTimeout)
+	defer closeIPC()
 
-	// Poll ready file until child atomically publishes {"rpcNetwork","rpcAddr"}
-	readyDeadline := time.Now().Add(readyTimeout)
-	var ready readyFilePayload
-	for {
-		if raw, rerr := readExtReadyFileSafe(readyPath); rerr == nil && len(strings.TrimSpace(string(raw))) > 0 {
-			var parsed readyFilePayload
-			if jerr := json.Unmarshal(raw, &parsed); jerr == nil && parsed.RPCNetwork != "" && parsed.RPCAddr != "" {
-				ready = parsed
-				break
-			}
-		}
-		select {
-		case err := <-childDone:
-			return fmt.Errorf("extension exited before writing ready file: %v", err)
-		case <-ctx.Done():
-			cleanup()
-			return nil
-		case <-time.After(40 * time.Millisecond):
-		}
-		if time.Now().After(readyDeadline) {
-			cleanup()
-			return fmt.Errorf("timed out after %v waiting for ready file %s", readyTimeout, readyPath)
-		}
+	ready, canceled, err := waitForExtReadyFile(ctx, readyPath, readyTimeout, childDone)
+	if canceled {
+		cleanup()
+		return nil
+	}
+	if err != nil {
+		cleanup()
+		return err
 	}
 
 	if ready.StartedAt > 0 {
@@ -424,31 +507,14 @@ func executeExtServe(parentCtx context.Context, opts extServeOptions) error {
 		StartedAt:    startedAt,
 	}
 
-	// Verify child's GET /ext/v1/health before registering (short retry loop for accept-loop readiness)
-	healthDeadline := time.Now().Add(3 * time.Second)
-	var lastHealthErr error
-	for {
-		_, herr := runtimehub.ProbeHealth(ctx, nil, rtDir, rec)
-		if herr == nil {
-			lastHealthErr = nil
-			break
-		}
-		lastHealthErr = herr
-		if time.Now().After(healthDeadline) {
-			break
-		}
-		select {
-		case err := <-childDone:
-			return fmt.Errorf("extension exited before /ext/v1/health became ready: %v", err)
-		case <-ctx.Done():
-			cleanup()
-			return nil
-		case <-time.After(60 * time.Millisecond):
-		}
-	}
-	if lastHealthErr != nil {
+	canceled, err = waitForExtHealth(ctx, rtDir, rec, childDone)
+	if canceled {
 		cleanup()
-		return fmt.Errorf("extension failed /ext/v1/health check: %w", lastHealthErr)
+		return nil
+	}
+	if err != nil {
+		cleanup()
+		return err
 	}
 
 	if _, err := runtimehub.Register(rtDir, rec); err != nil {

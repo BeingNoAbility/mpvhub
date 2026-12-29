@@ -1,7 +1,6 @@
 package match
 
 import (
-	"fmt"
 	"math"
 	"regexp"
 	"sort"
@@ -168,86 +167,106 @@ func isMovieAnimeTitle(title, typ string) bool {
 	return strings.EqualFold(typ, "movie") || strings.Contains(t, "剧场版") || strings.Contains(t, "movie")
 }
 
+func scoreDandanTitleOverlap(normQuery, normTitle string) int {
+	if normQuery == "" || normTitle == "" {
+		return 0
+	}
+	switch {
+	case normTitle == normQuery:
+		return 100
+	case strings.Contains(normTitle, normQuery):
+		return 55
+	case len([]rune(normTitle)) >= 2 && strings.Contains(normQuery, normTitle):
+		return 35
+	}
+	setA := make(map[rune]struct{})
+	for _, r := range normQuery {
+		setA[r] = struct{}{}
+	}
+	setB := make(map[rune]struct{})
+	for _, r := range normTitle {
+		setB[r] = struct{}{}
+	}
+	common := 0
+	for r := range setA {
+		if _, ok := setB[r]; ok {
+			common++
+		}
+	}
+	denom := max(min(len(setA), len(setB)), 1)
+	return int(math.Round((float64(common) / float64(denom)) * 35.0))
+}
+
+func scoreDandanSeason(title string, seasonHint *int) int {
+	candSeason := ExtractExplicitSeason(title)
+	if seasonHint == nil {
+		if candSeason == nil {
+			return 15
+		}
+		return 0
+	}
+	switch {
+	case candSeason != nil && *candSeason == *seasonHint:
+		return 80
+	case *seasonHint == 1 && candSeason == nil:
+		return 30
+	case candSeason != nil && *candSeason != *seasonHint:
+		return -45
+	default:
+		return 0
+	}
+}
+
+func scoreDandanPart(title string, partHint *int) int {
+	if partHint == nil {
+		return 0
+	}
+	candPart := extract.ExtractPartHint(title)
+	if candPart == nil {
+		return 0
+	}
+	if *candPart == *partHint {
+		return 45
+	}
+	return -30
+}
+
+func scoreDandanMediaForm(title, typ string, mediaFormHint extract.MediaFormHint) int {
+	isMovie := isMovieAnimeTitle(title, typ)
+	isTv := strings.EqualFold(typ, "tvseries") || strings.EqualFold(typ, "web")
+	if mediaFormHint == extract.FormMovie {
+		if isMovie {
+			return 50
+		}
+		if isTv {
+			return -25
+		}
+		return 0
+	}
+	score := 0
+	if isTv {
+		score += 20
+	}
+	if isMovie {
+		score -= 30
+	}
+	return score
+}
+
 func scoreDandanAnime(
 	title, typ, normQuery string,
 	seasonHint, partHint *int,
 	normArc string,
 	mediaFormHint extract.MediaFormHint,
 ) int {
-	score := 0
 	normTitle := extract.NormalizeForMatch(title)
-	if normQuery != "" && normTitle != "" {
-		switch {
-		case normTitle == normQuery:
-			score += 100
-		case strings.Contains(normTitle, normQuery):
-			score += 55
-		case len([]rune(normTitle)) >= 2 && strings.Contains(normQuery, normTitle):
-			score += 35
-		default:
-			setA := make(map[rune]struct{})
-			for _, r := range normQuery {
-				setA[r] = struct{}{}
-			}
-			setB := make(map[rune]struct{})
-			for _, r := range normTitle {
-				setB[r] = struct{}{}
-			}
-			common := 0
-			for r := range setA {
-				if _, ok := setB[r]; ok {
-					common++
-				}
-			}
-			denom := len(setA)
-			if len(setB) < denom {
-				denom = len(setB)
-			}
-			if denom < 1 {
-				denom = 1
-			}
-			score += int(math.Round((float64(common) / float64(denom)) * 35.0))
-		}
-	}
+	score := scoreDandanTitleOverlap(normQuery, normTitle)
 	if normArc != "" && strings.Contains(normTitle, normArc) {
 		score += 65
 	}
-	candSeason := ExtractExplicitSeason(title)
-	if seasonHint != nil {
-		if candSeason != nil && *candSeason == *seasonHint {
-			score += 80
-		} else if *seasonHint == 1 && candSeason == nil {
-			score += 30
-		} else if candSeason != nil && *candSeason != *seasonHint {
-			score -= 45
-		}
-	} else if candSeason == nil {
-		score += 15
-	}
-	if partHint != nil {
-		candPart := extract.ExtractPartHint(title)
-		if candPart != nil && *candPart == *partHint {
-			score += 45
-		} else if candPart != nil && *candPart != *partHint {
-			score -= 30
-		}
-	}
-	isMovie := isMovieAnimeTitle(title, typ)
-	isTv := strings.EqualFold(typ, "tvseries") || strings.EqualFold(typ, "web")
-	if mediaFormHint == extract.FormMovie {
-		if isMovie {
-			score += 50
-		} else if isTv {
-			score -= 25
-		}
-	} else {
-		if isTv {
-			score += 20
-		}
-		if isMovie {
-			score -= 30
-		}
-	}
+	score += scoreDandanSeason(title, seasonHint)
+	score += scoreDandanPart(title, partHint)
+	score += scoreDandanMediaForm(title, typ, mediaFormHint)
 	return score
 }
 
@@ -339,6 +358,42 @@ func SelectAnimeForFileNameSearchDetailed(
 	return &AnimeSearchSelection{Anime: scored[0].anime, Ambiguous: ambiguous}
 }
 
+func resolveDisambigRefTitle(fileName string, signals *extract.MediaIdentitySignals) string {
+	if signals != nil && strings.TrimSpace(signals.SeriesRoot) != "" {
+		return signals.SeriesRoot
+	}
+	if signals != nil && len(signals.QueryCandidates) > 0 && strings.TrimSpace(signals.QueryCandidates[0]) != "" {
+		return signals.QueryCandidates[0]
+	}
+	return extract.CleanSearchKeyword(fileName)
+}
+
+func scoreDandanEpisodeTitle(epTitle string, effEp *int, isSpecial bool, specialIdx *int, epDec *float64) int {
+	switch {
+	case isSpecial && specialIdx != nil:
+		if sp := extract.ExtractSpecialInfo(epTitle); sp != nil && sp.Index == *specialIdx {
+			return 55
+		}
+		return -40
+	case epDec != nil:
+		if cd := extract.ExtractFractionalEpisode(epTitle); cd != nil && math.Abs(*cd-*epDec) < 1e-6 {
+			return 55
+		}
+		return -40
+	case effEp != nil:
+		ce := extract.ExtractEpisode(epTitle)
+		if ce == nil {
+			return 0
+		}
+		if *ce == *effEp {
+			return 55
+		}
+		return -45
+	default:
+		return 0
+	}
+}
+
 // DisambiguateDandanMatches mirrors Kotlin DanmakuMatcher.disambiguateDandanMatches.
 func DisambiguateDandanMatches(
 	matches []DandanMatchCandidate,
@@ -355,15 +410,7 @@ func DisambiguateDandanMatches(
 	if len(valid) == 0 {
 		return nil
 	}
-	refTitle := ""
-	if signals != nil && strings.TrimSpace(signals.SeriesRoot) != "" {
-		refTitle = signals.SeriesRoot
-	} else if signals != nil && len(signals.QueryCandidates) > 0 && strings.TrimSpace(signals.QueryCandidates[0]) != "" {
-		refTitle = signals.QueryCandidates[0]
-	} else {
-		refTitle = extract.CleanSearchKeyword(fileName)
-	}
-	normRef := extract.NormalizeForMatch(refTitle)
+	normRef := extract.NormalizeForMatch(resolveDisambigRefTitle(fileName, signals))
 	if normRef == "" {
 		return nil
 	}
@@ -380,9 +427,8 @@ func DisambiguateDandanMatches(
 	}
 	normArc := ""
 	mediaForm := extract.FormUnknown
-	var partHint *int
+	var partHint, specialIdx *int
 	var isSpecial bool
-	var specialIdx *int
 	var epDec *float64
 	if signals != nil {
 		if signals.ArcSubtitle != nil {
@@ -401,27 +447,8 @@ func DisambiguateDandanMatches(
 	}
 	scored := make([]scoredMatch, len(valid))
 	for i, cand := range valid {
-		s := scoreDandanAnime(cand.AnimeTitle, cand.Type, normRef, effSeason, partHint, normArc, mediaForm)
-		switch {
-		case isSpecial && specialIdx != nil:
-			if sp := extract.ExtractSpecialInfo(cand.EpisodeTitle); sp != nil && sp.Index == *specialIdx {
-				s += 55
-			} else {
-				s -= 40
-			}
-		case epDec != nil:
-			if cd := extract.ExtractFractionalEpisode(cand.EpisodeTitle); cd != nil && math.Abs(*cd-*epDec) < 1e-6 {
-				s += 55
-			} else {
-				s -= 40
-			}
-		case effEp != nil:
-			if ce := extract.ExtractEpisode(cand.EpisodeTitle); ce != nil && *ce == *effEp {
-				s += 55
-			} else if ce != nil && *ce != *effEp {
-				s -= 45
-			}
-		}
+		s := scoreDandanAnime(cand.AnimeTitle, cand.Type, normRef, effSeason, partHint, normArc, mediaForm) +
+			scoreDandanEpisodeTitle(cand.EpisodeTitle, effEp, isSpecial, specialIdx, epDec)
 		scored[i] = scoredMatch{cand: cand, score: s}
 	}
 	sort.SliceStable(scored, func(i, j int) bool {
@@ -497,285 +524,4 @@ func SelectAnimeForSeason(animes []Anime, season *int) *Anime {
 		}
 	}
 	return &firstSeason
-}
-
-func episodeNumValue(ep Episode) (int, bool) {
-	if ep.EpisodeNumber == nil {
-		return 0, false
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(*ep.EpisodeNumber))
-	if err != nil {
-		return 0, false
-	}
-	return n, true
-}
-
-func findByNumber(episodes []Episode, num int) *Episode {
-	for i := range episodes {
-		if n, ok := episodeNumValue(episodes[i]); ok && n == num {
-			return &episodes[i]
-		}
-	}
-	return nil
-}
-
-func findSpecialEpisode(episodes []Episode, idx int) *Episode {
-	pat := regexp.MustCompile(fmt.Sprintf(`(?i)^(?:S|SP|OVA|OAD)0*%d$`, idx))
-	for i := range episodes {
-		if episodes[i].EpisodeNumber == nil {
-			continue
-		}
-		raw := strings.TrimSpace(*episodes[i].EpisodeNumber)
-		if raw != "" && pat.MatchString(raw) {
-			return &episodes[i]
-		}
-	}
-	return nil
-}
-
-func findDecimalEpisode(episodes []Episode, target float64) *Episode {
-	for i := range episodes {
-		if episodes[i].EpisodeNumber == nil {
-			continue
-		}
-		if v, err := strconv.ParseFloat(strings.TrimSpace(*episodes[i].EpisodeNumber), 64); err == nil && math.Abs(v-target) < 1e-6 {
-			return &episodes[i]
-		}
-	}
-	return nil
-}
-
-func locateEpisodeByOrdinal(episodes []Episode, ordinal int) *Episode {
-	if ordinal <= 0 {
-		return nil
-	}
-	type pair struct {
-		num int
-		ep  Episode
-	}
-	var numbered []pair
-	for _, ep := range episodes {
-		if n, ok := episodeNumValue(ep); ok && n > 0 {
-			numbered = append(numbered, pair{num: n, ep: ep})
-		}
-	}
-	sort.Slice(numbered, func(i, j int) bool {
-		return numbered[i].num < numbered[j].num
-	})
-	for i := 1; i < len(numbered); i++ {
-		if numbered[i].num != numbered[i-1].num+1 {
-			return nil
-		}
-	}
-	if ordinal-1 >= 0 && ordinal-1 < len(numbered) {
-		found := numbered[ordinal-1].ep
-		return &found
-	}
-	return nil
-}
-
-// LocateEpisode mirrors Kotlin DanmakuMatcher.locateEpisode.
-func LocateEpisode(
-	episodes []Episode,
-	fileName string,
-	episodeHint *int,
-	episodeOrdinalHint *int,
-	bangumiEpisodeOffset int64,
-	allowReverseOffset bool,
-	allowFileNameFallback bool,
-) *Episode {
-	return LocateEpisodeWithHints(episodes, fileName, episodeHint, episodeOrdinalHint, bangumiEpisodeOffset, allowReverseOffset, allowFileNameFallback, nil, false, nil, nil)
-}
-
-func LocateEpisodeWithSibling(
-	episodes []Episode,
-	fileName string,
-	episodeHint *int,
-	episodeOrdinalHint *int,
-	bangumiEpisodeOffset int64,
-	allowReverseOffset bool,
-	allowFileNameFallback bool,
-	siblingMinEpisode *int,
-) *Episode {
-	return LocateEpisodeWithHints(episodes, fileName, episodeHint, episodeOrdinalHint, bangumiEpisodeOffset, allowReverseOffset, allowFileNameFallback, siblingMinEpisode, false, nil, nil)
-}
-
-func LocateEpisodeWithHints(
-	episodes []Episode,
-	fileName string,
-	episodeHint *int,
-	episodeOrdinalHint *int,
-	bangumiEpisodeOffset int64,
-	allowReverseOffset bool,
-	allowFileNameFallback bool,
-	siblingMinEpisode *int,
-	isSpecial bool,
-	specialIndex *int,
-	episodeDecimalHint *float64,
-) *Episode {
-	return locateEpisodeCore(
-		episodes,
-		fileName,
-		episodeHint,
-		episodeOrdinalHint,
-		bangumiEpisodeOffset,
-		allowReverseOffset,
-		allowFileNameFallback,
-		siblingMinEpisode,
-		isSpecial,
-		specialIndex,
-		episodeDecimalHint,
-		false,
-	)
-}
-
-// LocateEpisodeForFolderBinding enforces strictOffset when bangumiEpisodeOffset != 0 so out-of-range
-// episodes never silently snap back to an unshifted episodeHint or filename fallback.
-func LocateEpisodeForFolderBinding(
-	episodes []Episode,
-	fileName string,
-	episodeHint *int,
-	bangumiEpisodeOffset int64,
-	siblingMinEpisode *int,
-	isSpecial bool,
-	specialIndex *int,
-	episodeDecimalHint *float64,
-) *Episode {
-	return locateEpisodeCore(
-		episodes,
-		fileName,
-		episodeHint,
-		nil,
-		bangumiEpisodeOffset,
-		false,
-		bangumiEpisodeOffset == 0,
-		siblingMinEpisode,
-		isSpecial,
-		specialIndex,
-		episodeDecimalHint,
-		bangumiEpisodeOffset != 0,
-	)
-}
-
-func locateEpisodeCore(
-	episodes []Episode,
-	fileName string,
-	episodeHint *int,
-	episodeOrdinalHint *int,
-	bangumiEpisodeOffset int64,
-	allowReverseOffset bool,
-	allowFileNameFallback bool,
-	siblingMinEpisode *int,
-	isSpecial bool,
-	specialIndex *int,
-	episodeDecimalHint *float64,
-	strictOffset bool,
-) *Episode {
-	var fileSpecial *extract.SpecialEpisodeInfo
-	if !isSpecial {
-		fileSpecial = extract.ExtractSpecialInfo(fileName)
-	}
-	effSpecial := isSpecial || (episodeHint == nil && episodeDecimalHint == nil && fileSpecial != nil)
-	effSpecialIdx := specialIndex
-	if effSpecialIdx == nil && fileSpecial != nil {
-		idx := fileSpecial.Index
-		effSpecialIdx = &idx
-	}
-	if effSpecial {
-		if effSpecialIdx == nil || *effSpecialIdx <= 0 {
-			return nil
-		}
-		return findSpecialEpisode(episodes, *effSpecialIdx)
-	}
-
-	effDecimal := episodeDecimalHint
-	if effDecimal == nil && episodeHint == nil {
-		effDecimal = extract.ExtractFractionalEpisode(fileName)
-	}
-	if effDecimal != nil {
-		return findDecimalEpisode(episodes, *effDecimal)
-	}
-
-	if episodeHint != nil && *episodeHint == 0 {
-		return findByNumber(episodes, 0)
-	}
-
-	offset := int(bangumiEpisodeOffset)
-	if int64(offset) == bangumiEpisodeOffset && offset != 0 {
-		if episodeHint != nil {
-			seriesNumber := *episodeHint - offset
-			if seriesNumber > 0 {
-				if ep := findByNumber(episodes, seriesNumber); ep != nil {
-					return ep
-				}
-			}
-		}
-		if strictOffset {
-			return nil
-		}
-	}
-	if episodeHint != nil {
-		if ep := findByNumber(episodes, *episodeHint); ep != nil {
-			return ep
-		}
-	}
-	if episodeOrdinalHint != nil {
-		if ep := locateEpisodeByOrdinal(episodes, *episodeOrdinalHint); ep != nil {
-			return ep
-		}
-	}
-	if int64(offset) == bangumiEpisodeOffset && offset != 0 && episodeHint != nil && allowReverseOffset {
-		withinNumber := *episodeHint + offset
-		if withinNumber > 0 {
-			if ep := findByNumber(episodes, withinNumber); ep != nil {
-				return ep
-			}
-		}
-	}
-	if episodeHint != nil && siblingMinEpisode != nil && *siblingMinEpisode > 1 {
-		rel := *episodeHint - *siblingMinEpisode + 1
-		if rel > 0 {
-			if ep := findByNumber(episodes, rel); ep != nil {
-				return ep
-			}
-		}
-	}
-	if !allowFileNameFallback {
-		return nil
-	}
-	epNum := extract.ExtractEpisode(fileName)
-	if epNum != nil {
-		if *epNum == 0 {
-			return findByNumber(episodes, 0)
-		}
-		if ep := findByNumber(episodes, *epNum); ep != nil {
-			return ep
-		}
-		if siblingMinEpisode != nil && *siblingMinEpisode > 1 {
-			rel := *epNum - *siblingMinEpisode + 1
-			if rel > 0 {
-				if ep := findByNumber(episodes, rel); ep != nil {
-					return ep
-				}
-			}
-		}
-		return nil
-	}
-	if episodeHint == nil {
-		if len(episodes) == 1 {
-			ep := episodes[0]
-			return &ep
-		}
-		var numbered []Episode
-		for _, ep := range episodes {
-			if n, ok := episodeNumValue(ep); ok && n > 0 {
-				numbered = append(numbered, ep)
-			}
-		}
-		if len(numbered) == 1 {
-			ep := numbered[0]
-			return &ep
-		}
-	}
-	return nil
 }

@@ -204,9 +204,9 @@ func (p *PreviewManager) StartSandbox(ctx context.Context, mpvBin, realConfigDir
 	if err != nil {
 		return PreviewStatus{}, err
 	}
-	if err := mpvenv.StageIsolatedConfigDir(realConfigDir, sbDir, mpvConfText, managedConfText); err != nil {
+	if stageErr := mpvenv.StageIsolatedConfigDir(realConfigDir, sbDir, mpvConfText, managedConfText); stageErr != nil {
 		_ = os.RemoveAll(sbDir)
-		return PreviewStatus{}, err
+		return PreviewStatus{}, stageErr
 	}
 
 	var sockPath string
@@ -225,7 +225,7 @@ func (p *PreviewManager) StartSandbox(ctx context.Context, mpvBin, realConfigDir
 	if targetMedia == "" {
 		// Generate a deterministic 640x360 P6 PPM color-bar test image (zero external deps, works even without lavfi)
 		ppmPath := filepath.Join(sbDir, "test-pattern.ppm")
-		if err := writeColorBarsPPM(ppmPath, 640, 360); err == nil {
+		if ppmErr := writeColorBarsPPM(ppmPath, 640, 360); ppmErr == nil {
 			targetMedia = ppmPath
 		}
 	}
@@ -253,13 +253,13 @@ func (p *PreviewManager) StartSandbox(ctx context.Context, mpvBin, realConfigDir
 	if targetMedia != "" && !strings.Contains(targetMedia, "://") {
 		extraRoots = append(extraRoots, filepath.Dir(targetMedia))
 	}
-	cmd := mpvenv.BuildMpvCommand(nil, mpvBin, extraRoots, args...)
+	cmd := mpvenv.BuildMpvCommand(context.Background(), mpvBin, extraRoots, args...)
 	if exe, eerr := os.Executable(); eerr == nil && exe != "" {
 		cmd.Env = append(os.Environ(), "MPVHUB_BIN="+exe)
 	}
-	if err := cmd.Start(); err != nil {
+	if startErr := cmd.Start(); startErr != nil {
 		_ = os.RemoveAll(sbDir)
-		return PreviewStatus{}, fmt.Errorf("launch sandbox mpv: %w", err)
+		return PreviewStatus{}, fmt.Errorf("launch sandbox mpv: %w", startErr)
 	}
 
 	connCtx, connCancel := context.WithTimeout(ctx, 5*time.Second)
@@ -541,7 +541,7 @@ func writeColorBarsPPM(path string, w, h int) error {
 		for x := 0; x < w; x++ {
 			if y > h*3/4 {
 				// Bottom smooth gradient bar to visibly test debanding
-				g := byte((x * 255) / w)
+				g := byte(((x * 255) / w) & 0xff)
 				buf = append(buf, g/3, g/2, g)
 				continue
 			}

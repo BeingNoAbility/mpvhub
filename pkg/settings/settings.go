@@ -238,6 +238,106 @@ func Validate(in Settings) (Settings, error) {
 	return ValidateWithOptions(in, ValidateOptions{CheckMpvBinExists: true})
 }
 
+func validateMpvBin(raw string, checkExists bool) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(raw, "flatpak:") {
+		if raw != "flatpak:io.mpv.Mpv" {
+			return raw, fmt.Errorf("invalid mpvBin %q: only flatpak:io.mpv.Mpv is allowed", raw)
+		}
+		if runtime.GOOS != "linux" {
+			return raw, errors.New("flatpak:io.mpv.Mpv is only supported on Linux")
+		}
+		return raw, nil
+	}
+	cleaned := filepath.Clean(raw)
+	if !filepath.IsAbs(cleaned) {
+		return cleaned, fmt.Errorf("mpvBin must be an absolute path: %s", cleaned)
+	}
+	if !isAllowedMpvName(cleaned) {
+		return cleaned, fmt.Errorf("mpvBin filename must be mpv / mpv.exe / mpv.com (got %q)", filepath.Base(cleaned))
+	}
+	if checkExists {
+		st, err := os.Stat(cleaned)
+		if err != nil {
+			return cleaned, fmt.Errorf("mpvBin does not exist: %s", cleaned)
+		}
+		if st.IsDir() {
+			return cleaned, fmt.Errorf("mpvBin must point to an executable file, not a directory: %s", cleaned)
+		}
+	}
+	return cleaned, nil
+}
+
+func validateMpvConfigDir(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	cleaned := filepath.Clean(raw)
+	if !filepath.IsAbs(cleaned) {
+		return cleaned, fmt.Errorf("mpvConfigDir must be an absolute path: %s", cleaned)
+	}
+	if filepath.Dir(cleaned) == cleaned {
+		return cleaned, fmt.Errorf("mpvConfigDir refuses filesystem root directory: %s", cleaned)
+	}
+	if st, err := os.Stat(cleaned); err == nil && !st.IsDir() {
+		return cleaned, fmt.Errorf("mpvConfigDir points to a file instead of a directory: %s", cleaned)
+	}
+	return cleaned, nil
+}
+
+func validateProxySettings(mode, proxyURL string) error {
+	if proxyURL == "" {
+		if mode == "custom" {
+			return errors.New("proxyUrl is required when proxyMode is custom")
+		}
+		return nil
+	}
+	u, err := url.Parse(proxyURL)
+	if err != nil {
+		return fmt.Errorf("invalid proxyUrl: %w", err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return fmt.Errorf("unsupported proxyUrl scheme %q (expected http, https, socks5, or socks5h)", u.Scheme)
+	}
+	if u.Hostname() == "" {
+		return errors.New("proxyUrl missing host")
+	}
+	if port := u.Port(); port != "" {
+		if _, err := net.LookupPort("tcp", port); err != nil {
+			return fmt.Errorf("invalid proxyUrl port %q", port)
+		}
+	}
+	return nil
+}
+
+func validateGithubMirror(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw, fmt.Errorf("invalid githubMirror: %w", err)
+	}
+	allowLoopback := strings.TrimSpace(os.Getenv("MPVHUB_REGISTRY_ALLOW_LOOPBACK")) == "1"
+	scheme := strings.ToLower(u.Scheme)
+	host := u.Hostname()
+	if host == "" {
+		return raw, errors.New("githubMirror missing host")
+	}
+	if scheme == "https" {
+		if isPrivateOrLocalHost(host) && !allowLoopback {
+			return raw, fmt.Errorf("githubMirror refuses private/local host %q", host)
+		}
+	} else if scheme != "http" || !allowLoopback || !isPrivateOrLocalHost(host) {
+		return raw, fmt.Errorf("githubMirror must use https:// (got %q)", raw)
+	}
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
 // ValidateWithOptions normalizes and validates settings with configurable MpvBin disk existence checking.
 // Security invariants (control chars, absolute path, allowed mpv executable basename, URL schemes)
 // are ALWAYS enforced even when CheckMpvBinExists is false.
@@ -278,88 +378,18 @@ func ValidateWithOptions(in Settings, opts ValidateOptions) (Settings, error) {
 		return out, errors.New("settings fields must not contain control characters")
 	}
 
-	if out.MpvBin != "" {
-		if strings.HasPrefix(out.MpvBin, "flatpak:") {
-			if out.MpvBin != "flatpak:io.mpv.Mpv" {
-				return out, fmt.Errorf("invalid mpvBin %q: only flatpak:io.mpv.Mpv is allowed", out.MpvBin)
-			}
-			if runtime.GOOS != "linux" {
-				return out, errors.New("flatpak:io.mpv.Mpv is only supported on Linux")
-			}
-		} else {
-			out.MpvBin = filepath.Clean(out.MpvBin)
-			if !filepath.IsAbs(out.MpvBin) {
-				return out, fmt.Errorf("mpvBin must be an absolute path: %s", out.MpvBin)
-			}
-			if !isAllowedMpvName(out.MpvBin) {
-				return out, fmt.Errorf("mpvBin filename must be mpv / mpv.exe / mpv.com (got %q)", filepath.Base(out.MpvBin))
-			}
-			if opts.CheckMpvBinExists {
-				st, err := os.Stat(out.MpvBin)
-				if err != nil {
-					return out, fmt.Errorf("mpvBin does not exist: %s", out.MpvBin)
-				}
-				if st.IsDir() {
-					return out, fmt.Errorf("mpvBin must point to an executable file, not a directory: %s", out.MpvBin)
-				}
-			}
-		}
+	var err error
+	if out.MpvBin, err = validateMpvBin(out.MpvBin, opts.CheckMpvBinExists); err != nil {
+		return out, err
 	}
-	if out.MpvConfigDir != "" {
-		out.MpvConfigDir = filepath.Clean(out.MpvConfigDir)
-		if !filepath.IsAbs(out.MpvConfigDir) {
-			return out, fmt.Errorf("mpvConfigDir must be an absolute path: %s", out.MpvConfigDir)
-		}
-		if filepath.Dir(out.MpvConfigDir) == out.MpvConfigDir {
-			return out, fmt.Errorf("mpvConfigDir refuses filesystem root directory: %s", out.MpvConfigDir)
-		}
-		if st, err := os.Stat(out.MpvConfigDir); err == nil && !st.IsDir() {
-			return out, fmt.Errorf("mpvConfigDir points to a file instead of a directory: %s", out.MpvConfigDir)
-		}
+	if out.MpvConfigDir, err = validateMpvConfigDir(out.MpvConfigDir); err != nil {
+		return out, err
 	}
-
-	if out.ProxyURL != "" {
-		u, err := url.Parse(out.ProxyURL)
-		if err != nil {
-			return out, fmt.Errorf("invalid proxyUrl: %w", err)
-		}
-		scheme := strings.ToLower(u.Scheme)
-		switch scheme {
-		case "http", "https", "socks5", "socks5h":
-		default:
-			return out, fmt.Errorf("unsupported proxyUrl scheme %q (expected http, https, socks5, or socks5h)", u.Scheme)
-		}
-		if u.Hostname() == "" {
-			return out, errors.New("proxyUrl missing host")
-		}
-		if port := u.Port(); port != "" {
-			if _, err := net.LookupPort("tcp", port); err != nil {
-				return out, fmt.Errorf("invalid proxyUrl port %q", port)
-			}
-		}
-	} else if out.ProxyMode == "custom" {
-		return out, errors.New("proxyUrl is required when proxyMode is custom")
+	if err = validateProxySettings(out.ProxyMode, out.ProxyURL); err != nil {
+		return out, err
 	}
-
-	if out.GithubMirror != "" {
-		u, err := url.Parse(out.GithubMirror)
-		if err != nil {
-			return out, fmt.Errorf("invalid githubMirror: %w", err)
-		}
-		allowLoopback := strings.TrimSpace(os.Getenv("MPVHUB_REGISTRY_ALLOW_LOOPBACK")) == "1"
-		scheme := strings.ToLower(u.Scheme)
-		host := u.Hostname()
-		if host == "" {
-			return out, errors.New("githubMirror missing host")
-		}
-		if scheme == "https" {
-			if isPrivateOrLocalHost(host) && !allowLoopback {
-				return out, fmt.Errorf("githubMirror refuses private/local host %q", host)
-			}
-		} else if !(scheme == "http" && allowLoopback && isPrivateOrLocalHost(host)) {
-			return out, fmt.Errorf("githubMirror must use https:// (got %q)", out.GithubMirror)
-		}
-		out.GithubMirror = strings.TrimRight(u.String(), "/")
+	if out.GithubMirror, err = validateGithubMirror(out.GithubMirror); err != nil {
+		return out, err
 	}
 
 	if out.AutoExitOnIdle == nil {
@@ -382,7 +412,7 @@ func Load() Settings {
 	if err != nil {
 		return def
 	}
-	raw, err := os.ReadFile(p)
+	raw, err := os.ReadFile(p) //nolint:gosec // G304: settings path is resolved from user config dir or MPVHUB_SETTINGS_PATH
 	if err != nil {
 		return def
 	}
@@ -430,7 +460,7 @@ func SaveWithOptions(in Settings, opts ValidateOptions) (Settings, error) {
 	if err != nil {
 		return norm, err
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+	if err = os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return norm, err
 	}
 	raw, err := json.MarshalIndent(norm, "", "  ")
@@ -439,10 +469,10 @@ func SaveWithOptions(in Settings, opts ValidateOptions) (Settings, error) {
 	}
 	raw = append(raw, '\n')
 	tmp := p + ".tmp." + runtimehub.NewID(4)
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	if err = os.WriteFile(tmp, raw, 0o600); err != nil {
 		return norm, err
 	}
-	if err := runtimehub.AtomicReplaceFile(tmp, p); err != nil {
+	if err = runtimehub.AtomicReplaceFile(tmp, p); err != nil {
 		_ = os.Remove(tmp)
 		return norm, err
 	}

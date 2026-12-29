@@ -265,7 +265,7 @@ func (g *CompanionGuard) HandlePair(w http.ResponseWriter, r *http.Request) {
 	g.notifyStatusChange()
 
 	// LAN Companion runs over plain HTTP; explicitly omit Secure flag while enforcing HttpOnly + SameSite=Strict.
-	http.SetCookie(w, &http.Cookie{
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: LAN HTTP companion session intentionally omits Secure while enforcing HttpOnly and SameSite=Strict
 		Name:     CompanionCookieName,
 		Value:    sid,
 		Path:     "/",
@@ -358,7 +358,7 @@ func (g *CompanionGuard) HandleLogout(w http.ResponseWriter, r *http.Request) {
 		g.mu.Unlock()
 		g.notifyStatusChange()
 	}
-	http.SetCookie(w, &http.Cookie{
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: LAN HTTP companion logout cookie intentionally omits Secure while enforcing HttpOnly and SameSite=Strict
 		Name:     CompanionCookieName,
 		Value:    "",
 		Path:     "/",

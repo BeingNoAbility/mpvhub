@@ -92,15 +92,15 @@ func TestMpvConfStageAndCommitPreservesConditionalShadersAndRemovesGlobalOption(
 		t.Fatalf("RecomputeManagedConfigs: %v", err)
 	}
 	managedBytes = append(managedBytes, []byte("[my-hdr]\ntone-mapping=spline\n\n[default]\n")...)
-	if err := os.WriteFile(filepath.Join(cfgDir, "mpv.conf"), mpvBytes, 0o644); err != nil {
-		t.Fatal(err)
+	if werr := os.WriteFile(filepath.Join(cfgDir, "mpv.conf"), mpvBytes, 0o644); werr != nil {
+		t.Fatal(werr)
 	}
 	managedPath := filepath.Join(cfgDir, filepath.FromSlash(mpvconf.ManagedRelPath))
-	if err := os.MkdirAll(filepath.Dir(managedPath), 0o755); err != nil {
-		t.Fatal(err)
+	if merr := os.MkdirAll(filepath.Dir(managedPath), 0o755); merr != nil {
+		t.Fatal(merr)
 	}
-	if err := os.WriteFile(managedPath, managedBytes, 0o644); err != nil {
-		t.Fatal(err)
+	if werr := os.WriteFile(managedPath, managedBytes, 0o644); werr != nil {
+		t.Fatal(werr)
 	}
 	initManaged := string(managedBytes)
 	if !strings.Contains(initManaged, "[mpvhub-shaders-tier-1]") || !strings.Contains(initManaged, "Anime4K_Restore_CNN_M.glsl") {
@@ -123,33 +123,33 @@ func TestMpvConfStageAndCommitPreservesConditionalShadersAndRemovesGlobalOption(
 	base := "http://" + srv.AdminAddr()
 	client, csrf := exchangeTestSession(t, base, tok)
 
-	postJSON := func(path string, payload any) (*http.Response, []byte) {
+	postJSON := func(path string, payload any) (int, []byte) {
 		raw, _ := json.Marshal(payload)
 		req, _ := http.NewRequest(http.MethodPost, base+path, bytes.NewReader(raw))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-CSRF-Token", csrf)
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatalf("POST %s: %v", path, err)
+		resp, reqErr := client.Do(req)
+		if reqErr != nil {
+			t.Fatalf("POST %s: %v", path, reqErr)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		var buf bytes.Buffer
 		_, _ = buf.ReadFrom(resp.Body)
-		return resp, buf.Bytes()
+		return resp.StatusCode, buf.Bytes()
 	}
 
 	// 1. Stage changing "deband" and removing "keep-open" (simulating clicking × on keep-open).
-	stageResp, stageRaw := postJSON("/api/admin/mpvconf/stage", map[string]any{
+	stageStatus, stageRaw := postJSON("/api/admin/mpvconf/stage", map[string]any{
 		"globalOptions": map[string]string{"deband": "no"},
 	})
-	if stageResp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /api/admin/mpvconf/stage status=%d body=%s", stageResp.StatusCode, stageRaw)
+	if stageStatus != http.StatusOK {
+		t.Fatalf("POST /api/admin/mpvconf/stage status=%d body=%s", stageStatus, stageRaw)
 	}
 	var stageOut struct {
 		StagedManagedText string `json:"stagedManagedText"`
 	}
-	if err := json.Unmarshal(stageRaw, &stageOut); err != nil {
-		t.Fatalf("decode stage response: %v", err)
+	if uerr := json.Unmarshal(stageRaw, &stageOut); uerr != nil {
+		t.Fatalf("decode stage response: %v", uerr)
 	}
 	for _, want := range []string{
 		"[mpvhub-shaders-tier-1]",
@@ -170,12 +170,12 @@ func TestMpvConfStageAndCommitPreservesConditionalShadersAndRemovesGlobalOption(
 	}
 
 	// 2. Commit changing "deband" and removing "keep-open".
-	commitResp, commitRaw := postJSON("/api/admin/mpvconf/commit", map[string]any{
+	commitStatus, commitRaw := postJSON("/api/admin/mpvconf/commit", map[string]any{
 		"globalOptions": map[string]string{"deband": "no"},
 		"reason":        "test-preserve-conditional-shaders",
 	})
-	if commitResp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /api/admin/mpvconf/commit status=%d body=%s", commitResp.StatusCode, commitRaw)
+	if commitStatus != http.StatusOK {
+		t.Fatalf("POST /api/admin/mpvconf/commit status=%d body=%s", commitStatus, commitRaw)
 	}
 	diskManagedBytes, err := os.ReadFile(managedPath)
 	if err != nil {
@@ -202,12 +202,12 @@ func TestMpvConfStageAndCommitPreservesConditionalShadersAndRemovesGlobalOption(
 
 	// 3. Remove the remaining global option too (clicking × on last global option -> empty GlobalOptions)
 	// and verify conditional shaders & plugin patches STILL survive cleanly!
-	commitResp2, commitRaw2 := postJSON("/api/admin/mpvconf/commit", map[string]any{
+	commitStatus2, commitRaw2 := postJSON("/api/admin/mpvconf/commit", map[string]any{
 		"globalOptions": map[string]string{},
 		"reason":        "test-remove-all-global-options",
 	})
-	if commitResp2.StatusCode != http.StatusOK {
-		t.Fatalf("second commit status=%d body=%s", commitResp2.StatusCode, commitRaw2)
+	if commitStatus2 != http.StatusOK {
+		t.Fatalf("second commit status=%d body=%s", commitStatus2, commitRaw2)
 	}
 	diskManaged2Bytes, err := os.ReadFile(managedPath)
 	if err != nil {
@@ -263,7 +263,7 @@ func TestAdminDoctorHonorsRequestLocale(t *testing.T) {
 		if err != nil || resp.StatusCode != http.StatusOK {
 			t.Fatalf("GET /api/admin/doctor (%s) failed: resp=%v err=%v", locale, resp, err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		var rep mpvconf.DoctorReport
 		if err := json.NewDecoder(resp.Body).Decode(&rep); err != nil {
 			t.Fatalf("decode doctor report: %v", err)

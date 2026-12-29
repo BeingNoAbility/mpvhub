@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -81,31 +82,31 @@ options.read_options(opts, "l1_plug")
 	base := "http://" + srv.AdminAddr()
 	client, csrf := exchangeTestSession(t, base, tok)
 
-	postJSON := func(path string, body any) (*http.Response, []byte) {
+	postJSON := func(path string, body any) (int, []byte) {
 		t.Helper()
 		b, _ := json.Marshal(body)
 		req, _ := http.NewRequest(http.MethodPost, base+path, bytes.NewReader(b))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-CSRF-Token", csrf)
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatalf("POST %s: %v", path, err)
+		resp, reqErr := client.Do(req)
+		if reqErr != nil {
+			t.Fatalf("POST %s: %v", path, reqErr)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		var buf bytes.Buffer
 		_, _ = buf.ReadFrom(resp.Body)
-		return resp, buf.Bytes()
+		return resp.StatusCode, buf.Bytes()
 	}
 
 	// 1. Reject overwriting protected "mpvhub" bridge conf!
 	for _, target := range []string{"mpvhub", "MPVHUB"} {
-		resp, body := postJSON("/api/admin/store/script-opts", map[string]any{
+		statusCode, body := postJSON("/api/admin/store/script-opts", map[string]any{
 			"packageId":      "dev/l1-plug",
 			"scriptOptsName": target,
 			"updates":        map[string]string{"locale": "pwned"},
 		})
-		if resp.StatusCode != http.StatusForbidden {
-			t.Fatalf("target=%q: expected 403 rejecting mpvhub bridge overwrite, got %d (%s)", target, resp.StatusCode, body)
+		if statusCode != http.StatusForbidden {
+			t.Fatalf("target=%q: expected 403 rejecting mpvhub bridge overwrite, got %d (%s)", target, statusCode, body)
 		}
 	}
 	if raw, _ := os.ReadFile(bridgeConf); string(raw) != "locale=en\n" {
@@ -113,25 +114,25 @@ options.read_options(opts, "l1_plug")
 	}
 
 	// 2. Reject writing another plugin's scriptOptsName not owned by packageId!
-	resp, body := postJSON("/api/admin/store/script-opts", map[string]any{
+	statusCode, body := postJSON("/api/admin/store/script-opts", map[string]any{
 		"packageId":      "dev/l1-plug",
 		"scriptOptsName": "some_other_plugin",
 		"updates":        map[string]string{"foo": "bar"},
 	})
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 rejecting unowned scriptOptsName, got %d (%s)", resp.StatusCode, body)
+	if statusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 rejecting unowned scriptOptsName, got %d (%s)", statusCode, body)
 	}
 
 	// 3. Stale CAS on L1 plugin with sensitive key on disk MUST return 409 with secretsRedacted=true and ZERO plaintext!
 	staleRev := mpvconf.FileRevision{Path: l1Conf, Exists: true, SHA256: strings.Repeat("0", 64)}
-	resp, body = postJSON("/api/admin/store/script-opts", map[string]any{
+	statusCode, body = postJSON("/api/admin/store/script-opts", map[string]any{
 		"packageId":        "dev/l1-plug",
 		"scriptOptsName":   "l1_plug",
 		"updates":          map[string]string{"theme": "dark"},
 		"expectedRevision": staleRev,
 	})
-	if resp.StatusCode != http.StatusConflict {
-		t.Fatalf("expected 409 CAS conflict, got %d (%s)", resp.StatusCode, body)
+	if statusCode != http.StatusConflict {
+		t.Fatalf("expected 409 CAS conflict, got %d (%s)", statusCode, body)
 	}
 	if strings.Contains(string(body), "SUPER_L1_SECRET_8888") {
 		t.Fatalf("SECURITY VIOLATION: L1 sensitive secret leaked in 409 response: %s", body)
@@ -143,13 +144,13 @@ options.read_options(opts, "l1_plug")
 	}
 
 	// 4. Valid save updating theme="dark" with empty api_token MUST preserve existing L1 secret on disk and tighten mode to 0600!
-	resp, body = postJSON("/api/admin/store/script-opts", map[string]any{
+	statusCode, body = postJSON("/api/admin/store/script-opts", map[string]any{
 		"packageId":      "dev/l1-plug",
 		"scriptOptsName": "l1_plug",
 		"updates":        map[string]string{"theme": "dark", "api_token": ""},
 	})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 save, got %d (%s)", resp.StatusCode, body)
+	if statusCode != http.StatusOK {
+		t.Fatalf("expected 200 save, got %d (%s)", statusCode, body)
 	}
 	if strings.Contains(string(body), "SUPER_L1_SECRET_8888") {
 		t.Fatalf("SECURITY VIOLATION: L1 secret leaked in 200 response: %s", body)
@@ -286,7 +287,7 @@ func TestExtProxyNon200SchemaDoesNotPoisonExtSecretsAndSettingsFallback(t *testi
 	}
 	var errBody bytes.Buffer
 	_, _ = errBody.ReadFrom(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("expected 500 from failing /schema, got %d", resp.StatusCode)
 	}
@@ -316,7 +317,7 @@ func TestExtProxyNon200SchemaDoesNotPoisonExtSecretsAndSettingsFallback(t *testi
 	}
 	var sBuf bytes.Buffer
 	_, _ = sBuf.ReadFrom(sResp.Body)
-	sResp.Body.Close()
+	_ = sResp.Body.Close()
 	if sResp.StatusCode != http.StatusConflict {
 		t.Fatalf("expected 409 CAS conflict, got %d (%s)", sResp.StatusCode, sBuf.String())
 	}
@@ -355,12 +356,12 @@ func TestCompanionPairAndLogoutPublishCompanionStatusSSE(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sseResp.Body.Close()
+	defer func() { _ = sseResp.Body.Close() }()
 
 	statusCh := make(chan map[string]any, 8)
 	readyCh := make(chan struct{}, 1)
-	go func() {
-		sc := bufio.NewScanner(sseResp.Body)
+	go func(body io.Reader) {
+		sc := bufio.NewScanner(body)
 		buf := make([]byte, 64*1024)
 		sc.Buffer(buf, 512*1024)
 		lastEv := ""
@@ -381,7 +382,7 @@ func TestCompanionPairAndLogoutPublishCompanionStatusSSE(t *testing.T) {
 				}
 			}
 		}
-	}()
+	}(sseResp.Body)
 
 	select {
 	case <-readyCh:
@@ -410,7 +411,7 @@ func TestCompanionPairAndLogoutPublishCompanionStatusSSE(t *testing.T) {
 		CSRFToken string `json:"csrfToken"`
 	}
 	_ = json.NewDecoder(pResp.Body).Decode(&pData)
-	pResp.Body.Close()
+	_ = pResp.Body.Close()
 
 	select {
 	case st := <-statusCh:
@@ -429,7 +430,7 @@ func TestCompanionPairAndLogoutPublishCompanionStatusSSE(t *testing.T) {
 	if err != nil || outResp.StatusCode != http.StatusOK {
 		t.Fatalf("companion logout failed: resp=%v err=%v", outResp, err)
 	}
-	outResp.Body.Close()
+	_ = outResp.Body.Close()
 
 	select {
 	case st := <-statusCh:
@@ -549,14 +550,14 @@ func TestCompanionSessionShadersRollbackOnIPCErrorAndStalePrune(t *testing.T) {
 		CSRFToken string `json:"csrfToken"`
 	}
 	_ = json.NewDecoder(pResp.Body).Decode(&pData)
-	pResp.Body.Close()
+	_ = pResp.Body.Close()
 
 	// GET /api/companion/instances prunes stale mpv-999999!
 	iResp, err := compClient.Get(compBase + "/api/companion/instances")
 	if err != nil || iResp.StatusCode != 200 {
 		t.Fatalf("GET companion instances failed: %v %v", iResp, err)
 	}
-	iResp.Body.Close()
+	_ = iResp.Body.Close()
 	srv.sessionShadersMu.Lock()
 	_, staleStillThere := srv.sessionShaders["mpv-999999"]
 	srv.sessionShadersMu.Unlock()
@@ -574,7 +575,7 @@ func TestCompanionSessionShadersRollbackOnIPCErrorAndStalePrune(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shResp.Body.Close()
+	_ = shResp.Body.Close()
 	if shResp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("expected 502 on IPC failure, got %d", shResp.StatusCode)
 	}
@@ -658,7 +659,7 @@ func TestWatchInstancesResetsPrevHashOnSSEDisconnectAndReconnect(t *testing.T) {
 
 	// 2. Disconnect #1 and wait until ActiveCount() drops to 0 -> watchInstancesStep MUST reset prevAdmin to ""!
 	c1()
-	r1.Body.Close()
+	_ = r1.Body.Close()
 	deadline := time.Now().Add(2 * time.Second)
 	for srv.adminSSE.ActiveCount() > 0 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
@@ -675,7 +676,7 @@ func TestWatchInstancesResetsPrevHashOnSSEDisconnectAndReconnect(t *testing.T) {
 	r2, c2, ev2 := openSSE()
 	defer func() {
 		c2()
-		r2.Body.Close()
+		_ = r2.Body.Close()
 	}()
 	srv.watchInstancesStep(ctx, &prevAdmin, &prevComp)
 	if prevAdmin == "" {

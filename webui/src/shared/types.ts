@@ -34,76 +34,82 @@ export interface CompanionExtensionDecl {
   allowedCompanionRoutes?: string[];
 }
 
+function findLocaleEntry<T>(
+  map: Record<string, T>,
+  raw: string,
+  norm: string,
+  extract: (v: T | undefined) => string | undefined,
+): string | undefined {
+  const exact = extract(map[raw]);
+  if (exact) return exact;
+  for (const [k, v] of Object.entries(map)) {
+    if (k.trim().toLowerCase().replace(/_/g, '-') === norm) {
+      const val = extract(v);
+      if (val) return val;
+    }
+  }
+  const base = norm.split('-')[0];
+  if (base) {
+    const byBase = extract(map[base]);
+    if (byBase) return byBase;
+    for (const [k, v] of Object.entries(map)) {
+      if (k.trim().toLowerCase() === base) {
+        const val = extract(v);
+        if (val) return val;
+      }
+    }
+  }
+  return undefined;
+}
+
+function findMatchingLocaleValue<T>(
+  map: Record<string, T>,
+  pred: (normKey: string) => boolean,
+  extract: (v: T | undefined) => string | undefined,
+): string | undefined {
+  for (const [k, v] of Object.entries(map)) {
+    if (pred(k.trim().toLowerCase().replace(/_/g, '-'))) {
+      const val = extract(v);
+      if (val) return val;
+    }
+  }
+  return undefined;
+}
+
+export function lookupLocaleMapValue<T>(
+  map: Record<string, T> | undefined,
+  locale: string,
+  extract: (v: T | undefined) => string | undefined,
+  skipEnglish = false,
+): string | undefined {
+  if (!map) return undefined;
+  const raw = (locale || '').trim();
+  const norm = raw.toLowerCase().replace(/_/g, '-');
+  if (!norm || (skipEnglish && (norm === 'en' || norm.startsWith('en-')))) return undefined;
+  const direct = findLocaleEntry(map, raw, norm, extract);
+  if (direct) return direct;
+  if (norm.startsWith('zh')) {
+    const zhVal = extract(map['zh-CN']) ?? findMatchingLocaleValue(map, (k) => k.startsWith('zh'), extract);
+    if (zhVal) return zhVal;
+  }
+  const base = norm.split('-')[0];
+  if (!base) return undefined;
+  return findMatchingLocaleValue(map, (k) => k.split('-')[0] === base, extract);
+}
+
 export function pickExtDisplayName(
   ext: { displayName: string; displayNameL10n?: Record<string, string> },
   locale: string,
 ): string {
-  const l10n = ext.displayNameL10n;
-  if (!l10n) return ext.displayName;
-  const raw = (locale || '').trim();
-  const norm = raw.toLowerCase().replace(/_/g, '-');
-  if (!norm) return ext.displayName;
-  const exact = l10n[raw];
-  if (exact) return exact;
-  for (const [k, v] of Object.entries(l10n)) {
-    if (k.trim().toLowerCase().replace(/_/g, '-') === norm && v) return v;
-  }
-  const base = norm.split('-')[0];
-  if (base) {
-    if (l10n[base]) return l10n[base];
-    for (const [k, v] of Object.entries(l10n)) {
-      if (k.trim().toLowerCase() === base && v) return v;
-    }
-  }
-  if (norm.startsWith('zh')) {
-    if (l10n['zh-CN']) return l10n['zh-CN'];
-    for (const [k, v] of Object.entries(l10n)) {
-      if (k.trim().toLowerCase().startsWith('zh') && v) return v;
-    }
-  }
-  if (base) {
-    for (const [k, v] of Object.entries(l10n)) {
-      if (k.trim().toLowerCase().replace(/_/g, '-').split('-')[0] === base && v) return v;
-    }
-  }
-  return ext.displayName;
+  return lookupLocaleMapValue(ext.displayNameL10n, locale, (v) => v || undefined) ?? ext.displayName;
 }
 
 export function pickShaderPackageName(
   pkg: { packageId: string; name?: string; l10n?: Record<string, { name?: string; summary?: string }> },
   locale: string,
 ): string {
-  const fallback = (pkg.name && pkg.name.trim()) ? pkg.name : pkg.packageId;
-  const l10n = pkg.l10n;
-  if (!l10n) return fallback;
-  const raw = (locale || '').trim();
-  const norm = raw.toLowerCase().replace(/_/g, '-');
-  if (!norm || norm === 'en' || norm.startsWith('en-')) return fallback;
-  const exact = l10n[raw]?.name;
-  if (exact) return exact;
-  for (const [k, v] of Object.entries(l10n)) {
-    if (k.trim().toLowerCase().replace(/_/g, '-') === norm && v?.name) return v.name;
-  }
-  const base = norm.split('-')[0];
-  if (base) {
-    const byBase = l10n[base]?.name;
-    if (byBase) return byBase;
-    for (const [k, v] of Object.entries(l10n)) {
-      if (k.trim().toLowerCase() === base && v?.name) return v.name;
-    }
-  }
-  if (norm.startsWith('zh')) {
-    if (l10n['zh-CN']?.name) return l10n['zh-CN'].name;
-    for (const [k, v] of Object.entries(l10n)) {
-      if (k.trim().toLowerCase().startsWith('zh') && v?.name) return v.name;
-    }
-  }
-  if (base) {
-    for (const [k, v] of Object.entries(l10n)) {
-      if (k.trim().toLowerCase().replace(/_/g, '-').split('-')[0] === base && v?.name) return v.name;
-    }
-  }
-  return fallback;
+  const fallback = pkg.name?.trim() ? pkg.name : pkg.packageId;
+  return lookupLocaleMapValue(pkg.l10n, locale, (v) => v?.name || undefined, true) ?? fallback;
 }
 
 export function handleTabListKeyDown(
@@ -123,6 +129,7 @@ export function handleTabListKeyDown(
   if (nextIdx < 0) return;
   e.preventDefault();
   const nextId = ids[nextIdx];
+  if (nextId === undefined) return;
   onSelect(nextId);
   const listEl = (e.currentTarget as HTMLElement | null)?.closest?.('[role="tablist"]');
   const tabs = listEl?.querySelectorAll<HTMLElement>('[role="tab"]');
@@ -273,16 +280,7 @@ export interface EmptyState {
 }
 
 export type RichTextStyle =
-  | 'bold'
-  | 'italic'
-  | 'underline'
-  | 'strike'
-  | 'code'
-  | 'quote'
-  | 'masked'
-  | 'muted'
-  | 'color'
-  | 'size';
+  'bold' | 'italic' | 'underline' | 'strike' | 'code' | 'quote' | 'masked' | 'muted' | 'color' | 'size';
 
 export interface RichTextNode {
   kind: 'text' | 'link' | 'image' | 'styled';
@@ -304,7 +302,12 @@ function splitMpvKeyParts(raw: string): { modParts: string[]; last: string } | n
   if (trimmed === '+') return { modParts: [], last: '+' };
   if (trimmed.endsWith('++')) {
     const prefix = trimmed.slice(0, -2);
-    const modParts = prefix ? prefix.split('+').map((s) => s.trim()).filter(Boolean) : [];
+    const modParts = prefix
+      ? prefix
+          .split('+')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
     return { modParts, last: '+' };
   }
   const parts = trimmed.split('+').map((s) => s.trim());
@@ -374,7 +377,7 @@ export function formatMpvKeyDisplay(k: string): string {
       const ob = MOD_DISPLAY_ORDER[b] ?? 99;
       return oa !== ob ? oa - ob : a.localeCompare(b);
     })
-    .map((m) => MOD_DISPLAY_NAME[m] || (m.charAt(0).toUpperCase() + m.slice(1)));
+    .map((m) => MOD_DISPLAY_NAME[m] || m.charAt(0).toUpperCase() + m.slice(1));
   return mods.length > 0 ? `${mods.join('+')}+${last}` : last;
 }
 
@@ -391,8 +394,18 @@ export function shouldShowKeyDisplayHint(raw: string): boolean {
 }
 
 const MODIFIER_ONLY_KEYS = new Set([
-  'Control', 'Alt', 'Shift', 'Meta', 'CapsLock', 'NumLock', 'ScrollLock',
-  'AltGraph', 'OS', 'Fn', 'Super', 'Hyper',
+  'Control',
+  'Alt',
+  'Shift',
+  'Meta',
+  'CapsLock',
+  'NumLock',
+  'ScrollLock',
+  'AltGraph',
+  'OS',
+  'Fn',
+  'Super',
+  'Hyper',
 ]);
 
 const CODE_PUNCT_FALLBACK: Record<string, string> = {
@@ -408,73 +421,62 @@ const CODE_PUNCT_FALLBACK: Record<string, string> = {
   Slash: '/',
 };
 
+const SPECIAL_MPV_KEYS: Record<string, string> = {
+  ' ': 'SPACE',
+  ArrowRight: 'RIGHT',
+  ArrowLeft: 'LEFT',
+  ArrowUp: 'UP',
+  ArrowDown: 'DOWN',
+  Enter: 'ENTER',
+  Tab: 'TAB',
+  Backspace: 'BS',
+  Delete: 'DEL',
+  Home: 'HOME',
+  End: 'END',
+  PageUp: 'PGUP',
+  PageDown: 'PGDWN',
+  Insert: 'INS',
+};
+
+function resolvePrintableMpvKey(ev: KeyboardEvent): { key: string; shiftedPunctuation: boolean } | null {
+  if (ev.key === ';') return null;
+  if (ev.key === '#') return { key: 'SHARP', shiftedPunctuation: ev.shiftKey };
+  if (/^[a-zA-Z]$/.test(ev.key)) return { key: ev.key.toLowerCase(), shiftedPunctuation: false };
+  if (/^[0-9]$/.test(ev.key)) return { key: ev.key, shiftedPunctuation: false };
+  return { key: ev.key, shiftedPunctuation: ev.shiftKey };
+}
+
+function resolveCodeFallbackMpvKey(code: string): string | null {
+  if (code.startsWith('Key') && code.length === 4) return code.slice(3).toLowerCase();
+  if (code.startsWith('Digit') && code.length === 6) return code.slice(5);
+  if (code === 'Space') return 'SPACE';
+  return CODE_PUNCT_FALLBACK[code] ?? null;
+}
+
+function resolveBaseMpvKey(ev: KeyboardEvent): { key: string; shiftedPunctuation: boolean } | null {
+  const special = SPECIAL_MPV_KEYS[ev.key];
+  if (special) return { key: special, shiftedPunctuation: false };
+  if (/^F([1-9]|1[0-2])$/.test(ev.key)) return { key: ev.key, shiftedPunctuation: false };
+  if (ev.key.length === 1 && ev.key >= '!' && ev.key <= '~') return resolvePrintableMpvKey(ev);
+  if (ev.altKey || ev.ctrlKey || ev.metaKey) {
+    const fallbackKey = resolveCodeFallbackMpvKey(ev.code || '');
+    return fallbackKey ? { key: fallbackKey, shiftedPunctuation: false } : null;
+  }
+  return null;
+}
+
 export function eventToMpvKey(ev: KeyboardEvent): string | null {
   if (ev.key === 'Escape') return '__CANCEL__';
   if (MODIFIER_ONLY_KEYS.has(ev.key)) return null;
-  const special: Record<string, string> = {
-    ' ': 'SPACE',
-    ArrowRight: 'RIGHT',
-    ArrowLeft: 'LEFT',
-    ArrowUp: 'UP',
-    ArrowDown: 'DOWN',
-    Enter: 'ENTER',
-    Tab: 'TAB',
-    Backspace: 'BS',
-    Delete: 'DEL',
-    Home: 'HOME',
-    End: 'END',
-    PageUp: 'PGUP',
-    PageDown: 'PGDWN',
-    Insert: 'INS',
-  };
-  const hasNonShiftMod = Boolean(ev.altKey || ev.ctrlKey || ev.metaKey);
-  let key = special[ev.key] || '';
-  let shiftedPunctuation = false;
-
-  if (!key) {
-    if (/^F([1-9]|1[0-2])$/.test(ev.key)) {
-      key = ev.key;
-    } else if (ev.key.length === 1 && ev.key >= '!' && ev.key <= '~') {
-      // Prefer ev.key for printable ASCII so non-QWERTY layouts (AZERTY/Dvorak/QWERTZ)
-      // and shifted punctuation (Shift+1 -> "!", Shift+/ -> "?", Shift+[ -> "{") record accurately.
-      if (ev.key === ';') return null;
-      if (ev.key === '#') {
-        key = 'SHARP';
-        if (ev.shiftKey) shiftedPunctuation = true;
-      } else if (/^[a-zA-Z]$/.test(ev.key)) {
-        key = ev.key.toLowerCase();
-      } else if (/^[0-9]$/.test(ev.key)) {
-        key = ev.key;
-      } else {
-        key = ev.key;
-        if (ev.shiftKey) shiftedPunctuation = true;
-      }
-    } else if (hasNonShiftMod) {
-      // macOS Option+key (e.g. Option+e -> "Dead", Option+a -> "å", Option+Space -> NBSP)
-      // and Ctrl/Meta with non-Latin IME layouts fall back to physical ev.code.
-      const code = ev.code || '';
-      if (code.startsWith('Key') && code.length === 4) {
-        key = code[3].toLowerCase();
-      } else if (code.startsWith('Digit') && code.length === 6) {
-        key = code[5];
-      } else if (code === 'Space') {
-        key = 'SPACE';
-      } else if (CODE_PUNCT_FALLBACK[code]) {
-        key = CODE_PUNCT_FALLBACK[code];
-      } else {
-        return null;
-      }
-    } else {
-      return null;
-    }
-  }
+  const resolved = resolveBaseMpvKey(ev);
+  if (!resolved) return null;
 
   const mods: string[] = [];
   if (ev.ctrlKey) mods.push('Ctrl');
   if (ev.altKey) mods.push('Alt');
-  if (ev.shiftKey && !shiftedPunctuation) mods.push('Shift');
+  if (ev.shiftKey && !resolved.shiftedPunctuation) mods.push('Shift');
   if (ev.metaKey) mods.push('Meta');
-  return mods.length > 0 ? `${mods.join('+')}+${key}` : key;
+  return mods.length > 0 ? `${mods.join('+')}+${resolved.key}` : resolved.key;
 }
 
 export function formatTime(sec: number): string {

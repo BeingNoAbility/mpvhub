@@ -40,7 +40,7 @@ func subscribeRPCSSE(t *testing.T, ctx context.Context, cli *http.Client, secret
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+secret)
-	resp, err := cli.Do(req)
+	resp, err := cli.Do(req) //nolint:bodyclose // response body is closed by the SSE reader goroutine below
 	if err != nil {
 		t.Fatalf("GET /ext/v1/events failed: %v", err)
 	}
@@ -52,7 +52,7 @@ func subscribeRPCSSE(t *testing.T, ctx context.Context, cli *http.Client, secret
 	out := make(chan sseFrame, 64)
 	ready := make(chan struct{})
 	go func() {
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		defer close(out)
 		sc := bufio.NewScanner(resp.Body)
 		sc.Buffer(make([]byte, 64*1024), 512*1024)
@@ -199,7 +199,7 @@ func doRPCJSON(t *testing.T, cli *http.Client, secret, method, path string, body
 	if err != nil {
 		t.Fatalf("%s %s failed: %v", method, path, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var out map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	return resp.StatusCode, out
@@ -601,8 +601,8 @@ func TestPhase2ReloadConfigPreservesCLICacheDirOverride(t *testing.T) {
 	}
 
 	// Case 2: uvu_plugin.json omits cacheDir completely; CLI CacheDirOverride MUST STILL win (not OS default!).
-	if err := os.WriteFile(cfgPath, []byte(`{"danmakuFontSize":50}`), 0o600); err != nil {
-		t.Fatal(err)
+	if wErr := os.WriteFile(cfgPath, []byte(`{"danmakuFontSize":50}`), 0o600); wErr != nil {
+		t.Fatal(wErr)
 	}
 	snap2, err := eng.ReloadConfigFromFile(context.Background(), cfgPath)
 	if err != nil {
@@ -685,8 +685,8 @@ func TestPhase2BangumiGatewayCustomOfficialURLAndEpisodesTimeoutCircuitBreaker(t
 		officialSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			officialHits.Add(1)
 			w.Header().Set("Content-Type", "application/json")
-			sid := r.URL.Query().Get("subject_id")
-			_, _ = w.Write([]byte(fmt.Sprintf(`{"data":[{"id":5001,"subject_id":%s,"type":0,"ep":1,"sort":1,"name":"Ep1"}],"total":1}`, sid)))
+			sidNum, _ := strconv.Atoi(r.URL.Query().Get("subject_id"))
+			_, _ = fmt.Fprintf(w, `{"data":[{"id":5001,"subject_id":%d,"type":0,"ep":1,"sort":1,"name":"Ep1"}],"total":1}`, sidNum)
 		}))
 		defer officialSrv.Close()
 
@@ -749,7 +749,7 @@ func TestPhase2DandanBgmCacheDuplicateEvictionAndDiskCacheConcurrency(t *testing
 			hitsByID[id]++
 			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(fmt.Sprintf(`{"bangumi":{"animeId":%d,"animeTitle":"Anime #%d","episodes":[]}}`, id, id)))
+			_, _ = fmt.Fprintf(w, `{"bangumi":{"animeId":%d,"animeTitle":"Anime #%d","episodes":[]}}`, id, id)
 		}))
 		defer srv.Close()
 
@@ -867,7 +867,7 @@ func TestPhase2OnlineMpvConfigDirDerivationAndLuaChecks(t *testing.T) {
 	if strings.Contains(luaText, `file_exists(expanded)`) && strings.Contains(luaText, `~~/script-opts/uvu_plugin.json`) {
 		// Verify specifically resolve_default_config_path no longer gates on file_exists(expanded).
 		idx := strings.Index(luaText, `~~/script-opts/uvu_plugin.json`)
-		snippet := luaText[idx : min(len(luaText), idx+200)]
+		snippet := luaText[idx:min(len(luaText), idx+200)]
 		if strings.Contains(snippet, `file_exists(expanded)`) {
 			t.Fatalf("uvu_plugin.lua still gates ~~/script-opts/uvu_plugin.json on file_exists:\n%s", snippet)
 		}
@@ -956,7 +956,7 @@ func TestPhase2OnlineMpvConfigDirDerivationAndLuaChecks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GET /ext/v1/admin/schema failed: %v", err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		var body struct {
 			Values map[string]any `json:"values"`
 		}

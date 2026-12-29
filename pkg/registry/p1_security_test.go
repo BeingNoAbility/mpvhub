@@ -427,7 +427,11 @@ func TestP1VerifySSRFBlockedRangesNonCanonicalIPv4AndPerRequestProxy(t *testing.
 	})
 	for _, host := range []string{"rebind-loopback.example", "rebind-cgnat.example", "rebind-zero.example", "rebind-lan.example"} {
 		req, _ := http.NewRequest(http.MethodGet, "https://"+host+"/index.v1.sig.json", nil)
-		if _, err := httpProxyClient.Do(req); err == nil {
+		resp, err := httpProxyClient.Do(req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		if err == nil {
 			t.Errorf("HTTP proxied request to DNS-rebinding host %s MUST be blocked", host)
 		}
 	}
@@ -440,7 +444,11 @@ func TestP1VerifySSRFBlockedRangesNonCanonicalIPv4AndPerRequestProxy(t *testing.
 		ProxyURL:  "socks5://127.0.0.1:1080",
 	})
 	reqSocks, _ := http.NewRequest(http.MethodGet, "https://rebind-loopback.example/index.v1.sig.json", nil)
-	if _, err := socksClient.Do(reqSocks); err == nil || !strings.Contains(err.Error(), "disallowed resolved IP") {
+	respSocks, err := socksClient.Do(reqSocks)
+	if respSocks != nil {
+		_ = respSocks.Body.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "disallowed resolved IP") {
 		t.Fatalf("SOCKS5 proxied request to DNS-rebinding host MUST be blocked before dial, got err=%v", err)
 	}
 }

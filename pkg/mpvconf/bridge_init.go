@@ -39,13 +39,13 @@ func InspectBridge(configDir string, expectedLua []byte) BridgeStatus {
 		ScriptPath: scriptPath,
 		ConfPath:   confPath,
 	}
-	if raw, err := os.ReadFile(scriptPath); err == nil {
+	if raw, err := os.ReadFile(scriptPath); err == nil { //nolint:gosec // G304: scriptPath is scoped to scripts/mpvhub.lua inside configDir
 		st.Installed = true
 		if len(expectedLua) > 0 && bytes.Equal(bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n")), bytes.ReplaceAll(expectedLua, []byte("\r\n"), []byte("\n"))) {
 			st.UpToDate = true
 		}
 	}
-	if rawConf, err := os.ReadFile(confPath); err == nil {
+	if rawConf, err := os.ReadFile(confPath); err == nil { //nolint:gosec // G304: confPath is scoped to script-opts/mpvhub.conf inside configDir
 		kv, _ := ParseScriptOpts(rawConf)
 		st.MpvhubBin = strings.TrimSpace(kv["mpvhub_bin"])
 		st.OpenKey = strings.TrimSpace(kv["open_key"])
@@ -151,6 +151,11 @@ func WriteHostInfo(configDir, mpvhubBin string) error {
 	return err
 }
 
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
 // SetBridgeLocale updates `locale=<val>` in script-opts/mpvhub.conf if the bridge script or conf
 // already exists in configDir (never creates files in an uninitialized mpv config directory).
 func SetBridgeLocale(configDir, locale string) error {
@@ -163,9 +168,7 @@ func SetBridgeLocale(configDir, locale string) error {
 	}
 	scriptPath := filepath.Join(configDir, "scripts", "mpvhub.lua")
 	confPath := filepath.Join(configDir, "script-opts", "mpvhub.conf")
-	_, scriptErr := os.Stat(scriptPath)
-	_, confErr := os.Stat(confPath)
-	if scriptErr != nil && confErr != nil {
+	if !fileExists(scriptPath) && !fileExists(confPath) {
 		return nil
 	}
 	curConf, curRev, err := ReadFileWithRevision(confPath)

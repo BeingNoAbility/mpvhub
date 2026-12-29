@@ -34,7 +34,7 @@ func openPlatform(safeURL string) error {
 		hr, _, _ := procCoInitializeEx.Call(0, uintptr(coinitApartmentThreaded|coinitDisableOLE1DDE))
 		// S_OK (0) or S_FALSE (1) require matching CoUninitialize; RPC_E_CHANGED_MODE does not.
 		if hr == 0 || hr == 1 {
-			defer procCoUninitialize.Call()
+			defer func() { _, _, _ = procCoUninitialize.Call() }()
 		}
 
 		verbPtr, err := syscall.UTF16PtrFromString("open")
@@ -49,14 +49,14 @@ func openPlatform(safeURL string) error {
 		}
 		r1, _, callErr := procShellExecuteW.Call(
 			0,
-			uintptr(unsafe.Pointer(verbPtr)),
-			uintptr(unsafe.Pointer(urlPtr)),
+			uintptr(unsafe.Pointer(verbPtr)), //nolint:gosec // G103: Win32 ShellExecuteW requires UTF-16 verb pointer
+			uintptr(unsafe.Pointer(urlPtr)),  //nolint:gosec // G103: Win32 ShellExecuteW requires UTF-16 URL pointer
 			0,
 			0,
 			uintptr(swShowNormal),
 		)
 		if r1 <= 32 {
-			errCh <- fmt.Errorf("ShellExecuteW failed (code=%d): %v", r1, callErr)
+			errCh <- fmt.Errorf("ShellExecuteW failed (code=%d): %w", r1, callErr)
 			return
 		}
 		errCh <- nil

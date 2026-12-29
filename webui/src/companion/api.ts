@@ -1,5 +1,6 @@
 import { getLocale, hasStoredLocale, isZhLocale, setLocale } from '../i18n';
 import { hasStoredThemePref, setThemePref, type ThemePref } from '../shared/theme';
+
 export type { CompanionShaderPackage } from '../shared/types';
 
 const COMP_PREFS_COOKIE = 'mpvhub_comp_prefs';
@@ -26,38 +27,42 @@ function parseAllowedTheme(v: unknown): ThemePref | undefined {
   return v === 'auto' || v === 'light' || v === 'dark' ? v : undefined;
 }
 
+function parseCompanionCookieValue(rawVal: string): CompanionLocalPrefs {
+  let decoded = rawVal;
+  try {
+    decoded = decodeURIComponent(rawVal);
+  } catch {
+    return {};
+  }
+  const out: CompanionLocalPrefs = {};
+  for (const pair of decoded.split('&')) {
+    const eq = pair.indexOf('=');
+    if (eq <= 0) continue;
+    const k = pair.slice(0, eq).trim();
+    const v = pair.slice(eq + 1).trim();
+    if (k === 'locale') {
+      const loc = parseAllowedLocale(v);
+      if (loc) out.locale = loc;
+    } else if (k === 'theme') {
+      const th = parseAllowedTheme(v);
+      if (th) out.theme = th;
+    }
+  }
+  return out;
+}
+
 export function readCompanionPrefsCookie(): CompanionLocalPrefs {
   if (typeof document === 'undefined' || !document.cookie) return {};
   try {
-    const entries = document.cookie.split(';');
-    for (const rawEntry of entries) {
+    for (const rawEntry of document.cookie.split(';')) {
       const idx = rawEntry.indexOf('=');
       if (idx <= 0) continue;
       if (rawEntry.slice(0, idx).trim() !== COMP_PREFS_COOKIE) continue;
-      const rawVal = rawEntry.slice(idx + 1).trim();
-      let decoded = rawVal;
-      try {
-        decoded = decodeURIComponent(rawVal);
-      } catch {
-        return {};
-      }
-      const out: CompanionLocalPrefs = {};
-      for (const pair of decoded.split('&')) {
-        const eq = pair.indexOf('=');
-        if (eq <= 0) continue;
-        const k = pair.slice(0, eq).trim();
-        const v = pair.slice(eq + 1).trim();
-        if (k === 'locale') {
-          const loc = parseAllowedLocale(v);
-          if (loc) out.locale = loc;
-        } else if (k === 'theme') {
-          const th = parseAllowedTheme(v);
-          if (th) out.theme = th;
-        }
-      }
-      return out;
+      return parseCompanionCookieValue(rawEntry.slice(idx + 1).trim());
     }
-  } catch { /* ignore */ }
+  } catch {
+    /* ignore */
+  }
   return {};
 }
 
@@ -78,7 +83,9 @@ export function writeCompanionPrefsCookie(patch: Partial<CompanionLocalPrefs>): 
   if (typeof document !== 'undefined' && parts.length > 0) {
     try {
       document.cookie = `${COMP_PREFS_COOKIE}=${encodeURIComponent(parts.join('&'))}; Path=/; Max-Age=31536000; SameSite=Strict`;
-    } catch { /* ignore */ }
+    } catch {
+      /* ignore */
+    }
   }
   return next;
 }
@@ -151,7 +158,7 @@ export async function bootstrapCompanionSession(): Promise<
   try {
     const hash = window.location.hash || '';
     const m = hash.match(/pair=([0-9a-fA-F]+)/);
-    if (m && m[1]) {
+    if (m?.[1]) {
       const token = m[1];
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
       const resp = await fetch('/api/companion/pair', {
@@ -188,9 +195,9 @@ export async function bootstrapCompanionSession(): Promise<
   }
 }
 
-export async function pairWithCode(code: string): Promise<
-  { ok: boolean; status?: number; error?: string; attemptsRemaining?: number } & CompanionDefaults
-> {
+export async function pairWithCode(
+  code: string,
+): Promise<{ ok: boolean; status?: number; error?: string; attemptsRemaining?: number } & CompanionDefaults> {
   const resp = await fetch('/api/companion/pair', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

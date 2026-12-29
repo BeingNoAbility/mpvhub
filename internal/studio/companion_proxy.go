@@ -248,6 +248,44 @@ func clonePackageL10nMap(src map[string]registry.PackageL10n) map[string]registr
 	return out
 }
 
+func shaderPackageHasWhen(lp registry.LockedPackage) bool {
+	for _, s := range lp.Shaders {
+		if s.When != nil {
+			return true
+		}
+	}
+	for _, p := range lp.ShaderPresets {
+		if p.When != nil {
+			return true
+		}
+		for _, s := range p.Shaders {
+			if s.When != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func resolveShaderPackageMeta(id string, lp registry.LockedPackage) (string, map[string]registry.PackageL10n) {
+	name := strings.TrimSpace(lp.Name)
+	l10n := clonePackageL10nMap(lp.L10n)
+	if name != "" && len(l10n) > 0 {
+		return name, l10n
+	}
+	meta, ok := lookupBuiltinPackageMeta(id)
+	if !ok {
+		return name, l10n
+	}
+	if name == "" {
+		name = meta.name
+	}
+	if len(l10n) == 0 && len(meta.l10n) > 0 {
+		l10n = clonePackageL10nMap(meta.l10n)
+	}
+	return name, l10n
+}
+
 func buildShaderPackagesSummary(lf registry.Lockfile, sp registry.ShaderPresetsStore) []shaderPackageSummary {
 	var ids []string
 	for id, lp := range lf.Packages {
@@ -260,41 +298,14 @@ func buildShaderPackagesSummary(lf registry.Lockfile, sp registry.ShaderPresetsS
 	for _, id := range ids {
 		lp := lf.Packages[id]
 		_, activeID := registry.EffectiveShadersForPackage(lp, sp)
-		hasWhen := false
-		for _, s := range lp.Shaders {
-			if s.When != nil {
-				hasWhen = true
-			}
-		}
-		for _, p := range lp.ShaderPresets {
-			if p.When != nil {
-				hasWhen = true
-			}
-			for _, s := range p.Shaders {
-				if s.When != nil {
-					hasWhen = true
-				}
-			}
-		}
-		name := strings.TrimSpace(lp.Name)
-		l10n := clonePackageL10nMap(lp.L10n)
-		if name == "" || len(l10n) == 0 {
-			if meta, ok := lookupBuiltinPackageMeta(id); ok {
-				if name == "" {
-					name = meta.name
-				}
-				if len(l10n) == 0 && len(meta.l10n) > 0 {
-					l10n = clonePackageL10nMap(meta.l10n)
-				}
-			}
-		}
+		name, l10n := resolveShaderPackageMeta(id, lp)
 		out = append(out, shaderPackageSummary{
 			PackageID:    id,
 			Name:         name,
 			L10n:         l10n,
 			ActivePreset: activeID,
 			HasPresets:   len(lp.ShaderPresets) > 0,
-			HasWhen:      hasWhen,
+			HasWhen:      shaderPackageHasWhen(lp),
 			Presets:      lp.ShaderPresets,
 		})
 	}
@@ -428,162 +439,175 @@ func (s *Server) handleCompanionInstance(w http.ResponseWriter, r *http.Request)
 		switch {
 		// Window-level /state & /playback ALWAYS go directly to mpvSocket (never delegated to a single plugin!)
 		case sub == "state" && r.Method == http.MethodGet:
-			win, err := s.rtIndex.FindWindow(r.Context(), windowID)
-			if err != nil {
-				writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "instance_offline"})
-				return
-			}
-			st, serr := readMpvWindowState(r.Context(), *win)
-			if serr != nil {
-				writeJSONResp(w, http.StatusBadGateway, map[string]string{"error": serr.Error()})
-				return
-			}
-			writeJSONResp(w, http.StatusOK, st)
-
+			s.handleCompanionWindowState(w, r, windowID)
 		case sub == "playback" && r.Method == http.MethodPost:
-			win, err := s.rtIndex.FindWindow(r.Context(), windowID)
-			if err != nil {
-				writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "instance_offline"})
-				return
-			}
-			body, rerr := io.ReadAll(io.LimitReader(r.Body, 8192))
-			if rerr != nil {
-				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "read_body_failed"})
-				return
-			}
-			st, code, perr := execMpvWindowPlayback(r.Context(), *win, body)
-			if perr != nil {
-				writeJSONResp(w, code, map[string]string{"error": perr.Error()})
-				return
-			}
-			if code != http.StatusOK {
-				writeJSONResp(w, code, map[string]string{"error": "unsupported_playback_action"})
-				return
-			}
-			writeJSONResp(w, http.StatusOK, st)
-
+			s.handleCompanionWindowPlayback(w, r, windowID)
 		// Native Picture Shader Preset hot-switch (session-only mpv IPC, ZERO disk writes on Companion plane!)
 		case sub == "shaders" && r.Method == http.MethodGet:
-			win, err := s.rtIndex.FindWindow(r.Context(), windowID)
-			if err != nil {
-				s.deleteSessionShadersForWindow(windowID)
-				writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "instance_offline"})
-				return
-			}
-			cfgDir := s.resolveConfigDirForWindow(win, nil)
-			lf := registry.LoadLockfile(cfgDir)
-			sp := s.effectiveCompanionShaderStore(win.WindowID, cfgDir)
-			writeJSONResp(w, http.StatusOK, map[string]any{
-				"windowId": win.WindowID,
-				"packages": buildShaderPackagesSummary(lf, sp),
-			})
-
+			s.handleCompanionShadersGet(w, r, windowID)
 		case sub == "shaders" && r.Method == http.MethodPost:
-			win, err := s.rtIndex.FindWindow(r.Context(), windowID)
-			if err != nil {
-				s.deleteSessionShadersForWindow(windowID)
-				writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "instance_offline"})
-				return
-			}
-			var req struct {
-				PackageID string `json:"packageId"`
-				PresetID  string `json:"presetId"`
-			}
-			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
-				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
-				return
-			}
-			pkgID := strings.TrimSpace(req.PackageID)
-			presetID := strings.TrimSpace(req.PresetID)
-			cfgDir := s.resolveConfigDirForWindow(win, nil)
-			lf := registry.LoadLockfile(cfgDir)
-			lp, exists := lf.Packages[pkgID]
-			if !exists || lp.Status != "enabled" || (len(lp.Shaders) == 0 && len(lp.ShaderPresets) == 0) {
-				writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "shader_package_not_found"})
-				return
-			}
-			if !isValidPresetForLockedPackage(lp, presetID) {
-				writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_shader_preset"})
-				return
-			}
-
-			sp := s.effectiveCompanionShaderStore(win.WindowID, cfgDir)
-			if sp.Active == nil {
-				sp.Active = make(map[string]string)
-			}
-			sp.Active[pkgID] = presetID
-			videoH, appliedPaths, perr := pushShadersToMpvWindow(r.Context(), win.MpvSocket, lf, sp)
-			if perr != nil {
-				writeJSONResp(w, http.StatusBadGateway, map[string]string{"error": perr.Error()})
-				return
-			}
-
-			s.sessionShadersMu.Lock()
-			if s.sessionShaders == nil {
-				s.sessionShaders = make(map[string]map[string]string)
-			}
-			if s.sessionShaders[win.WindowID] == nil {
-				s.sessionShaders[win.WindowID] = make(map[string]string)
-			}
-			s.sessionShaders[win.WindowID][pkgID] = presetID
-			s.sessionShadersMu.Unlock()
-
-			writeJSONResp(w, http.StatusOK, map[string]any{
-				"ok":          true,
-				"windowId":    win.WindowID,
-				"videoHeight": videoH,
-				"applied":     len(appliedPaths),
-				"packages":    buildShaderPackagesSummary(lf, sp),
-			})
-
+			s.handleCompanionShadersPost(w, r, windowID)
 		// Per-extension isolated Companion proxy: /api/companion/instances/{winId}/ext/{ns}/{slug}/ext/v1/companion/...
 		case strings.HasPrefix(sub, "ext/"):
-			extParts := strings.SplitN(strings.TrimPrefix(sub, "ext/"), "/", 3)
-			if len(extParts) < 3 || extParts[0] == "" || extParts[1] == "" || extParts[2] == "" {
-				writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "not_found"})
-				return
-			}
-			pluginID := extParts[0] + "/" + extParts[1]
-			targetPath := "/" + extParts[2]
-			win, bound, err := s.rtIndex.FindWindowExtension(r.Context(), windowID, pluginID)
-			if err != nil {
-				if win == nil {
-					writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "instance_offline"})
-				} else {
-					writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "extension_not_found"})
-				}
-				return
-			}
-			if !isCompanionRouteAllowed(r.Method, targetPath, bound.Decl) {
-				writeJSONResp(w, http.StatusForbidden, map[string]string{"error": "route_not_allowed_in_companion"})
-				return
-			}
-			var body []byte
-			if isWrite {
-				var rerr error
-				body, rerr = io.ReadAll(io.LimitReader(r.Body, 64*1024))
-				if rerr != nil {
-					writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "read_body_failed"})
-					return
-				}
-			}
-			rpcPath := targetPath
-			if r.URL.RawQuery != "" {
-				rpcPath += "?" + r.URL.RawQuery
-			}
-			status, raw, rerr := s.doExtRPC(r.Context(), bound.Service, pluginID, s.requestLocale(r), r.Method, rpcPath, body)
-			if rerr != nil {
-				writeJSONResp(w, http.StatusBadGateway, map[string]string{"error": rerr.Error()})
-				return
-			}
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.WriteHeader(status)
-			_, _ = w.Write(raw)
-
+			s.handleCompanionExtProxy(w, r, windowID, sub, isWrite)
 		default:
 			writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 		}
 	}, isWrite)(w, r)
+}
+
+func (s *Server) handleCompanionWindowState(w http.ResponseWriter, r *http.Request, windowID string) {
+	win, err := s.rtIndex.FindWindow(r.Context(), windowID)
+	if err != nil {
+		writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "instance_offline"})
+		return
+	}
+	st, serr := readMpvWindowState(r.Context(), *win)
+	if serr != nil {
+		writeJSONResp(w, http.StatusBadGateway, map[string]string{"error": serr.Error()})
+		return
+	}
+	writeJSONResp(w, http.StatusOK, st)
+}
+
+func (s *Server) handleCompanionWindowPlayback(w http.ResponseWriter, r *http.Request, windowID string) {
+	win, err := s.rtIndex.FindWindow(r.Context(), windowID)
+	if err != nil {
+		writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "instance_offline"})
+		return
+	}
+	body, rerr := io.ReadAll(io.LimitReader(r.Body, 8192))
+	if rerr != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "read_body_failed"})
+		return
+	}
+	st, code, perr := execMpvWindowPlayback(r.Context(), *win, body)
+	if perr != nil {
+		writeJSONResp(w, code, map[string]string{"error": perr.Error()})
+		return
+	}
+	if code != http.StatusOK {
+		writeJSONResp(w, code, map[string]string{"error": "unsupported_playback_action"})
+		return
+	}
+	writeJSONResp(w, http.StatusOK, st)
+}
+
+func (s *Server) handleCompanionShadersGet(w http.ResponseWriter, r *http.Request, windowID string) {
+	win, err := s.rtIndex.FindWindow(r.Context(), windowID)
+	if err != nil {
+		s.deleteSessionShadersForWindow(windowID)
+		writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "instance_offline"})
+		return
+	}
+	cfgDir := s.resolveConfigDirForWindow(win, nil)
+	lf := registry.LoadLockfile(cfgDir)
+	sp := s.effectiveCompanionShaderStore(win.WindowID, cfgDir)
+	writeJSONResp(w, http.StatusOK, map[string]any{
+		"windowId": win.WindowID,
+		"packages": buildShaderPackagesSummary(lf, sp),
+	})
+}
+
+func (s *Server) handleCompanionShadersPost(w http.ResponseWriter, r *http.Request, windowID string) {
+	win, err := s.rtIndex.FindWindow(r.Context(), windowID)
+	if err != nil {
+		s.deleteSessionShadersForWindow(windowID)
+		writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "instance_offline"})
+		return
+	}
+	var req struct {
+		PackageID string `json:"packageId"`
+		PresetID  string `json:"presetId"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		return
+	}
+	pkgID := strings.TrimSpace(req.PackageID)
+	presetID := strings.TrimSpace(req.PresetID)
+	cfgDir := s.resolveConfigDirForWindow(win, nil)
+	lf := registry.LoadLockfile(cfgDir)
+	lp, exists := lf.Packages[pkgID]
+	if !exists || lp.Status != "enabled" || (len(lp.Shaders) == 0 && len(lp.ShaderPresets) == 0) {
+		writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "shader_package_not_found"})
+		return
+	}
+	if !isValidPresetForLockedPackage(lp, presetID) {
+		writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "invalid_shader_preset"})
+		return
+	}
+
+	sp := s.effectiveCompanionShaderStore(win.WindowID, cfgDir)
+	if sp.Active == nil {
+		sp.Active = make(map[string]string)
+	}
+	sp.Active[pkgID] = presetID
+	videoH, appliedPaths, perr := pushShadersToMpvWindow(r.Context(), win.MpvSocket, lf, sp)
+	if perr != nil {
+		writeJSONResp(w, http.StatusBadGateway, map[string]string{"error": perr.Error()})
+		return
+	}
+
+	s.sessionShadersMu.Lock()
+	if s.sessionShaders == nil {
+		s.sessionShaders = make(map[string]map[string]string)
+	}
+	if s.sessionShaders[win.WindowID] == nil {
+		s.sessionShaders[win.WindowID] = make(map[string]string)
+	}
+	s.sessionShaders[win.WindowID][pkgID] = presetID
+	s.sessionShadersMu.Unlock()
+
+	writeJSONResp(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"windowId":    win.WindowID,
+		"videoHeight": videoH,
+		"applied":     len(appliedPaths),
+		"packages":    buildShaderPackagesSummary(lf, sp),
+	})
+}
+
+func (s *Server) handleCompanionExtProxy(w http.ResponseWriter, r *http.Request, windowID, sub string, isWrite bool) {
+	extParts := strings.SplitN(strings.TrimPrefix(sub, "ext/"), "/", 3)
+	if len(extParts) < 3 || extParts[0] == "" || extParts[1] == "" || extParts[2] == "" {
+		writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+		return
+	}
+	pluginID := extParts[0] + "/" + extParts[1]
+	targetPath := "/" + extParts[2]
+	win, bound, err := s.rtIndex.FindWindowExtension(r.Context(), windowID, pluginID)
+	if err != nil {
+		if win == nil {
+			writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "instance_offline"})
+		} else {
+			writeJSONResp(w, http.StatusNotFound, map[string]string{"error": "extension_not_found"})
+		}
+		return
+	}
+	if !isCompanionRouteAllowed(r.Method, targetPath, bound.Decl) {
+		writeJSONResp(w, http.StatusForbidden, map[string]string{"error": "route_not_allowed_in_companion"})
+		return
+	}
+	var body []byte
+	if isWrite {
+		var rerr error
+		body, rerr = io.ReadAll(io.LimitReader(r.Body, 64*1024))
+		if rerr != nil {
+			writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": "read_body_failed"})
+			return
+		}
+	}
+	rpcPath := targetPath
+	if r.URL.RawQuery != "" {
+		rpcPath += "?" + r.URL.RawQuery
+	}
+	status, raw, rerr := s.doExtRPC(r.Context(), bound.Service, pluginID, s.requestLocale(r), r.Method, rpcPath, body)
+	if rerr != nil {
+		writeJSONResp(w, http.StatusBadGateway, map[string]string{"error": rerr.Error()})
+		return
+	}
+	writeRawJSONProxy(w, status, raw)
 }
 
 func isValidPresetForLockedPackage(lp registry.LockedPackage, presetID string) bool {

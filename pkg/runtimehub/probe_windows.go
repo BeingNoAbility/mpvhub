@@ -3,6 +3,7 @@
 package runtimehub
 
 import (
+	"errors"
 	"syscall"
 	"unsafe"
 
@@ -31,11 +32,12 @@ func ProbeMpvSocket(sockPath string) bool {
 	if err != nil {
 		return false
 	}
-	r1, _, callErr := procWaitNamedPipeW.Call(uintptr(unsafe.Pointer(pathPtr)), 1)
+	r1, _, callErr := procWaitNamedPipeW.Call(uintptr(unsafe.Pointer(pathPtr)), 1) //nolint:gosec // G103: Win32 WaitNamedPipeW requires UTF-16 pipe name pointer
 	if r1 != 0 {
 		return true
 	}
-	if errno, ok := callErr.(syscall.Errno); ok {
+	var errno syscall.Errno
+	if errors.As(callErr, &errno) {
 		return errno == errorSemTimeout || errno == errorPipeBusy
 	}
 	return false

@@ -52,15 +52,19 @@ const en = {
   'comp.pairNeedSixDigits': 'Please enter the 6-digit pairing code shown on desktop.',
   'comp.pairFail': 'Pairing failed: {msg}',
   'comp.pairNetErr': 'Network error: {msg}',
-  'comp.sessionRevoked': 'Session disconnected or revoked on desktop. Please scan QR or enter a new pairing code.',
-  'comp.sseLost': 'Disconnected from desktop Companion (may have stopped or network switched). Tap Retry or re-pair.',
-  'comp.serverShutdown': 'Desktop mpvhub Studio has exited cleanly. Re-open Studio and start Phone Companion when needed.',
+  'comp.sessionRevoked':
+    'Session disconnected or revoked on desktop. Please scan QR or enter a new pairing code.',
+  'comp.sseLost':
+    'Disconnected from desktop Companion (may have stopped or network switched). Tap Retry or re-pair.',
+  'comp.serverShutdown':
+    'Desktop mpvhub Studio has exited cleanly. Re-open Studio and start Phone Companion when needed.',
   'comp.retryConnect': 'Retry',
   'comp.manifestErr': 'Failed to load extension manifest: {msg}',
   'comp.noWindows': 'No mpv windows',
   'comp.windowConnected': 'Connected',
   'comp.windowCount': 'Windows ({count})',
-  'comp.noWindowsHint': 'No active mpv windows right now. Open a video in mpv on your computer and it will appear here automatically.',
+  'comp.noWindowsHint':
+    'No active mpv windows right now. Open a video in mpv on your computer and it will appear here automatically.',
   'comp.extLabel': 'Extension:',
   'comp.offlineBanner': 'The original mpv window closed; keeping read-only offline view.',
   'comp.switchActive': 'Switch to Active Window',
@@ -80,7 +84,8 @@ const en = {
   'comp.volDown': 'Volume down',
   'comp.volUp': 'Volume up',
   'comp.seekBarLabel': 'Seek position',
-  'comp.noExtHint': 'Connected to vanilla mpv window (no L3 Companion extension mounted). Use the bottom bar to control playback, seek, and volume.',
+  'comp.noExtHint':
+    'Connected to vanilla mpv window (no L3 Companion extension mounted). Use the bottom bar to control playback, seek, and volume.',
   'comp.backToList': '← Back to List',
   'comp.hideMasked': 'Hide Masked',
   'comp.showMasked': 'Reveal Masked',
@@ -92,7 +97,8 @@ const en = {
   'comp.emptyFeed': 'No items yet',
   'comp.totalItems': ' ({count} total)',
   'comp.detailLoadErr': 'Failed to load detail: {msg}',
-  'comp.unsupportedPrimitive': 'This Companion version does not support primitive "{primitive}" yet. Upgrade mpvhub Studio for the full view.',
+  'comp.unsupportedPrimitive':
+    'This Companion version does not support primitive "{primitive}" yet. Upgrade mpvhub Studio for the full view.',
   'comp.maskedHideTip': 'Click to hide masked text',
   'comp.maskedShowTip': 'Click to reveal masked text',
   'comp.imageFallback': '[Image]',

@@ -76,6 +76,7 @@ func runKeygen(args []string) {
 	pubRaw, _ := json.MarshalIndent(pubObj, "", "  ")
 	pubPath := filepath.Join(*outDir, *keyID+".pub.json")
 	privPath := filepath.Join(*outDir, *keyID+".key.hex")
+	//nolint:gosec // G306: public Ed25519 key file is intentionally world-readable
 	if err := os.WriteFile(pubPath, append(pubRaw, '\n'), 0o644); err != nil {
 		fatal(err)
 	}
@@ -174,144 +175,10 @@ func runLint(args []string) {
 
 	report := map[string]any{"target": target}
 	var errs []string
-
 	if !st.IsDir() {
-		pkg, perr := registry.LoadPackageManifestFile(target)
-		if perr != nil {
-			fatal(perr)
-		}
-		if verr := registry.ValidateManifestStrict(pkg, *draft); verr != nil {
-			errs = append(errs, verr.Error())
-		}
-		report["packageId"] = pkg.ID
-		report["version"] = pkg.Version
-		report["category"] = pkg.Category
-		report["optionsSchemaCount"] = len(pkg.OptionsSchema)
+		errs = lintSingleManifestFile(target, *draft, report)
 	} else {
-		// Check optional manifest.yaml / manifest.json inside dir
-		var lintPkg *registry.PackageManifest
-		for _, cand := range []string{"manifest.yaml", "manifest.json"} {
-			mp := filepath.Join(target, cand)
-			if _, serr := os.Stat(mp); serr == nil {
-				pkg, perr := registry.LoadPackageManifestFile(mp)
-				if perr != nil {
-					errs = append(errs, perr.Error())
-				} else if verr := registry.ValidateManifestStrict(pkg, *draft); verr != nil {
-					errs = append(errs, verr.Error())
-				} else {
-					report["manifest"] = cand
-					report["packageId"] = pkg.ID
-					cp := pkg
-					lintPkg = &cp
-				}
-				break
-			}
-		}
-		// Validate directory layout allowlist & preview L1 Lua/JS options discovery (always skip .git/.mpvhubignore/__pycache__/manifest + --exclude globs)
-		effectiveExcludes := append(append([]string{".git", ".gitignore", ".DS_Store", ".mpvhubignore", "__pycache__", "*.pyc", "*.pyo"}, registry.LoadIgnoreFile(target)...), excludes...)
-		cleanPrefix := strings.Trim(filepath.ToSlash(strings.TrimSpace(*prefix)), "/")
-		var layoutViolations []string
-		var l1Fields []registry.ScriptOptField
-		seenRelFiles := make(map[string]bool)
-		_ = filepath.WalkDir(target, func(p string, d fs.DirEntry, werr error) error {
-			if werr != nil {
-				return werr
-			}
-			if p == target {
-				return nil
-			}
-			rel, rerr := filepath.Rel(target, p)
-			if rerr != nil {
-				return nil
-			}
-			slashRel := filepath.ToSlash(rel)
-			if registry.MatchesExcludePattern(slashRel, effectiveExcludes) {
-				if d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if d.IsDir() {
-				return nil
-			}
-			if slashRel == "manifest.yaml" || slashRel == "manifest.json" {
-				return nil
-			}
-			checkPath := slashRel
-			if cleanPrefix != "" {
-				checkPath = cleanPrefix + "/" + slashRel
-			}
-			seenRelFiles[checkPath] = true
-			if !registry.IsAllowedPackageInstallPath(checkPath) {
-				layoutViolations = append(layoutViolations, checkPath)
-			}
-			ext := strings.ToLower(filepath.Ext(slashRel))
-			if ext == ".lua" || ext == ".js" || ext == ".mjs" {
-				if raw, rerr := os.ReadFile(p); rerr == nil {
-					base := strings.TrimSuffix(filepath.Base(slashRel), ext)
-					if base == "main" {
-						parent := filepath.Base(filepath.Dir(slashRel))
-						if parent != "." && parent != "/" && parent != "scripts" {
-							base = parent
-						}
-					}
-					if ext == ".lua" {
-						_, fields := registry.ScanLuaReadOptions(string(raw), base)
-						l1Fields = append(l1Fields, fields...)
-					} else {
-						_, fields := registry.ScanJSReadOptions(string(raw), base)
-						l1Fields = append(l1Fields, fields...)
-					}
-				}
-			}
-			return nil
-		})
-		if len(layoutViolations) > 0 {
-			for _, v := range layoutViolations {
-				errs = append(errs, fmt.Sprintf("disallowed package path %q (allowed: scripts/, script-opts/, script-modules/, shaders/, fonts/, or top-level LICENSE/README)", v))
-			}
-		}
-		riskRep, rerr := registry.ScanDirectoryWithExcludes(target, effectiveExcludes)
-		if rerr != nil {
-			errs = append(errs, rerr.Error())
-		}
-		if cleanPrefix != "" {
-			for i := range riskRep.Findings {
-				riskRep.Findings[i].File = cleanPrefix + "/" + strings.TrimLeft(riskRep.Findings[i].File, "/")
-			}
-			for i := range riskRep.Warnings {
-				riskRep.Warnings[i].File = cleanPrefix + "/" + strings.TrimLeft(riskRep.Warnings[i].File, "/")
-			}
-		}
-		if lintPkg != nil && lintPkg.Extension != nil && lintPkg.Extension.AdminEntry != nil {
-			ae := lintPkg.Extension.AdminEntry
-			if ae.Kind == "python" {
-				if !seenRelFiles[ae.Path] {
-					errs = append(errs, fmt.Sprintf("extension.adminEntry.path %q not found in package directory", ae.Path))
-				}
-				if !riskRep.HasSubprocess {
-					errs = append(errs, fmt.Sprintf("extension.adminEntry.kind=python requires subprocess capability in scanned package files (for %q)", ae.Path))
-				}
-			} else if !*draft {
-				// Strict packaged-directory lint requires the compiled binary (POSIX or .exe) and a matching compiled-binary finding.
-				if !seenRelFiles[ae.Path] && !seenRelFiles[ae.Path+".exe"] {
-					errs = append(errs, fmt.Sprintf("extension.adminEntry.path %q (or .exe) not found in packaged directory", ae.Path))
-				}
-				hasCompiled := false
-				for _, rf := range riskRep.Findings {
-					norm := filepath.ToSlash(filepath.Clean(rf.File))
-					if rf.Rule == "compiled-binary" && (norm == ae.Path || norm == ae.Path+".exe") {
-						hasCompiled = true
-						break
-					}
-				}
-				if !hasCompiled {
-					errs = append(errs, fmt.Sprintf("extension.adminEntry.kind=binary requires a scanned compiled-binary executable at %q", ae.Path))
-				}
-			}
-		}
-		report["riskReport"] = riskRep
-		report["discoveredL1Fields"] = l1Fields
+		errs = lintPackageDir(target, *draft, *prefix, excludes, report)
 	}
 
 	report["ok"] = len(errs) == 0
@@ -323,6 +190,173 @@ func runLint(args []string) {
 	if len(errs) > 0 {
 		os.Exit(1)
 	}
+}
+
+func lintSingleManifestFile(target string, draft bool, report map[string]any) []string {
+	pkg, perr := registry.LoadPackageManifestFile(target)
+	if perr != nil {
+		fatal(perr)
+	}
+	var errs []string
+	if verr := registry.ValidateManifestStrict(pkg, draft); verr != nil {
+		errs = append(errs, verr.Error())
+	}
+	report["packageId"] = pkg.ID
+	report["version"] = pkg.Version
+	report["category"] = pkg.Category
+	report["optionsSchemaCount"] = len(pkg.OptionsSchema)
+	return errs
+}
+
+func loadDirLintManifest(target string, draft bool, report map[string]any) (*registry.PackageManifest, []string) {
+	var errs []string
+	for _, cand := range []string{"manifest.yaml", "manifest.json"} {
+		mp := filepath.Join(target, cand)
+		if _, serr := os.Stat(mp); serr != nil {
+			continue
+		}
+		pkg, perr := registry.LoadPackageManifestFile(mp)
+		if perr != nil {
+			errs = append(errs, perr.Error())
+		} else if verr := registry.ValidateManifestStrict(pkg, draft); verr != nil {
+			errs = append(errs, verr.Error())
+		} else {
+			report["manifest"] = cand
+			report["packageId"] = pkg.ID
+			cp := pkg
+			return &cp, errs
+		}
+		break
+	}
+	return nil, errs
+}
+
+func scanScriptL1Fields(filePath, slashRel, ext string) []registry.ScriptOptField {
+	//nolint:gosec // G304: filePath is a discovered file inside the audited package directory
+	raw, rerr := os.ReadFile(filePath)
+	if rerr != nil {
+		return nil
+	}
+	base := strings.TrimSuffix(filepath.Base(slashRel), ext)
+	if base == "main" {
+		parent := filepath.Base(filepath.Dir(slashRel))
+		if parent != "." && parent != "/" && parent != "scripts" {
+			base = parent
+		}
+	}
+	if ext == ".lua" {
+		_, fields := registry.ScanLuaReadOptions(string(raw), base)
+		return fields
+	}
+	_, fields := registry.ScanJSReadOptions(string(raw), base)
+	return fields
+}
+
+func walkLintPackageDir(target, cleanPrefix string, effectiveExcludes []string) ([]string, []registry.ScriptOptField, map[string]bool) {
+	var layoutViolations []string
+	var l1Fields []registry.ScriptOptField
+	seenRelFiles := make(map[string]bool)
+	_ = filepath.WalkDir(target, func(p string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			return werr
+		}
+		if p == target {
+			return nil
+		}
+		rel, rerr := filepath.Rel(target, p)
+		if rerr != nil {
+			return rerr
+		}
+		slashRel := filepath.ToSlash(rel)
+		if registry.MatchesExcludePattern(slashRel, effectiveExcludes) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() || slashRel == "manifest.yaml" || slashRel == "manifest.json" {
+			return nil
+		}
+		checkPath := slashRel
+		if cleanPrefix != "" {
+			checkPath = cleanPrefix + "/" + slashRel
+		}
+		seenRelFiles[checkPath] = true
+		if !registry.IsAllowedPackageInstallPath(checkPath) {
+			layoutViolations = append(layoutViolations, checkPath)
+		}
+		ext := strings.ToLower(filepath.Ext(slashRel))
+		if ext == ".lua" || ext == ".js" || ext == ".mjs" {
+			l1Fields = append(l1Fields, scanScriptL1Fields(p, slashRel, ext)...)
+		}
+		return nil
+	})
+	return layoutViolations, l1Fields, seenRelFiles
+}
+
+func validateLintAdminEntry(lintPkg *registry.PackageManifest, draft bool, seenRelFiles map[string]bool, riskRep registry.RiskReport) []string {
+	if lintPkg == nil || lintPkg.Extension == nil || lintPkg.Extension.AdminEntry == nil {
+		return nil
+	}
+	var errs []string
+	ae := lintPkg.Extension.AdminEntry
+	if ae.Kind == "python" {
+		if !seenRelFiles[ae.Path] {
+			errs = append(errs, fmt.Sprintf("extension.adminEntry.path %q not found in package directory", ae.Path))
+		}
+		if !riskRep.HasSubprocess {
+			errs = append(errs, fmt.Sprintf("extension.adminEntry.kind=python requires subprocess capability in scanned package files (for %q)", ae.Path))
+		}
+		return errs
+	}
+	if draft {
+		return nil
+	}
+	// Strict packaged-directory lint requires the compiled binary (POSIX or .exe) and a matching compiled-binary finding.
+	if !seenRelFiles[ae.Path] && !seenRelFiles[ae.Path+".exe"] {
+		errs = append(errs, fmt.Sprintf("extension.adminEntry.path %q (or .exe) not found in packaged directory", ae.Path))
+	}
+	hasCompiled := false
+	for _, rf := range riskRep.Findings {
+		norm := filepath.ToSlash(filepath.Clean(rf.File))
+		if rf.Rule == "compiled-binary" && (norm == ae.Path || norm == ae.Path+".exe") {
+			hasCompiled = true
+			break
+		}
+	}
+	if !hasCompiled {
+		errs = append(errs, fmt.Sprintf("extension.adminEntry.kind=binary requires a scanned compiled-binary executable at %q", ae.Path))
+	}
+	return errs
+}
+
+func lintPackageDir(target string, draft bool, prefix string, excludes []string, report map[string]any) []string {
+	lintPkg, errs := loadDirLintManifest(target, draft, report)
+	// Validate directory layout allowlist & preview L1 Lua/JS options discovery (always skip .git/.mpvhubignore/__pycache__/manifest + --exclude globs)
+	baseExcludes := []string{".git", ".gitignore", ".DS_Store", ".mpvhubignore", "__pycache__", "*.pyc", "*.pyo"}
+	effectiveExcludes := append(append(baseExcludes, registry.LoadIgnoreFile(target)...), excludes...)
+	cleanPrefix := strings.Trim(filepath.ToSlash(strings.TrimSpace(prefix)), "/")
+
+	layoutViolations, l1Fields, seenRelFiles := walkLintPackageDir(target, cleanPrefix, effectiveExcludes)
+	for _, v := range layoutViolations {
+		errs = append(errs, fmt.Sprintf("disallowed package path %q (allowed: scripts/, script-opts/, script-modules/, shaders/, fonts/, or top-level LICENSE/README)", v))
+	}
+	riskRep, rerr := registry.ScanDirectoryWithExcludes(target, effectiveExcludes)
+	if rerr != nil {
+		errs = append(errs, rerr.Error())
+	}
+	if cleanPrefix != "" {
+		for i := range riskRep.Findings {
+			riskRep.Findings[i].File = cleanPrefix + "/" + strings.TrimLeft(riskRep.Findings[i].File, "/")
+		}
+		for i := range riskRep.Warnings {
+			riskRep.Warnings[i].File = cleanPrefix + "/" + strings.TrimLeft(riskRep.Warnings[i].File, "/")
+		}
+	}
+	errs = append(errs, validateLintAdminEntry(lintPkg, draft, seenRelFiles, riskRep)...)
+	report["riskReport"] = riskRep
+	report["discoveredL1Fields"] = l1Fields
+	return errs
 }
 
 func runScan(args []string) {
@@ -383,11 +417,11 @@ func runBuildIndex(args []string) {
 		fatal(err)
 	}
 	var idx registry.RegistryIndex
-	if err := json.Unmarshal(rawIn, &idx); err != nil {
-		fatal(fmt.Errorf("parse input index JSON: %w", err))
+	if uerr := json.Unmarshal(rawIn, &idx); uerr != nil {
+		fatal(fmt.Errorf("parse input index JSON: %w", uerr))
 	}
-	if err := registry.ValidateIndex(idx); err != nil {
-		fatal(fmt.Errorf("validate input index: %w", err))
+	if verr := registry.ValidateIndex(idx); verr != nil {
+		fatal(fmt.Errorf("validate input index: %w", verr))
 	}
 	now := time.Now().UTC()
 	idx.FormatVersion = 1
@@ -406,6 +440,7 @@ func runBuildIndex(args []string) {
 			fatal(fmt.Errorf("invalid --key format %q (expected keyId:hexOrPath)", spec))
 		}
 		rawHex := strings.TrimSpace(parts[1])
+		//nolint:gosec // G304: explicit user CLI --key file path
 		if data, rerr := os.ReadFile(rawHex); rerr == nil {
 			rawHex = strings.TrimSpace(string(data))
 		}
@@ -430,25 +465,27 @@ func runBuildIndex(args []string) {
 	if err != nil {
 		fatal(err)
 	}
-	gzw.Header.ModTime = time.Unix(0, 0).UTC()
-	gzw.Header.OS = 255
-	if _, err := gzw.Write(canonicalJSON); err != nil {
+	gzw.ModTime = time.Unix(0, 0).UTC()
+	gzw.OS = 255
+	if _, err = gzw.Write(canonicalJSON); err != nil {
 		fatal(err)
 	}
-	if err := gzw.Close(); err != nil {
+	if err = gzw.Close(); err != nil {
 		fatal(err)
 	}
 
-	if err := os.MkdirAll(*outDir, 0o755); err != nil {
+	if err = os.MkdirAll(*outDir, 0o750); err != nil {
 		fatal(err)
 	}
 	gzPath := filepath.Join(*outDir, "index.v1.json.gz")
 	sigPath := filepath.Join(*outDir, "index.v1.sig.json")
-	if err := os.WriteFile(gzPath, gzBuf.Bytes(), 0o644); err != nil {
+	//nolint:gosec // G306: published registry index archive is intentionally world-readable
+	if err = os.WriteFile(gzPath, gzBuf.Bytes(), 0o644); err != nil {
 		fatal(err)
 	}
 	sigRaw, _ := json.MarshalIndent(env, "", "  ")
-	if err := os.WriteFile(sigPath, append(sigRaw, '\n'), 0o644); err != nil {
+	//nolint:gosec // G306: published registry signature envelope is intentionally world-readable
+	if err = os.WriteFile(sigPath, append(sigRaw, '\n'), 0o644); err != nil {
 		fatal(err)
 	}
 	fmt.Printf("Signed index built:\n  index: %s (%d bytes gz, %d bytes raw, serial=%d)\n  sig:   %s (%d signatures)\n",
@@ -472,11 +509,12 @@ func runVerify(args []string) {
 		fatal(err)
 	}
 	var env registry.SignatureEnvelope
-	if err := json.Unmarshal(sigRaw, &env); err != nil {
-		fatal(err)
+	if uerr := json.Unmarshal(sigRaw, &env); uerr != nil {
+		fatal(uerr)
 	}
 	var trusted []registry.TrustedKey
 	for _, spec := range pubkeys {
+		//nolint:gosec // G304: explicit user CLI --pubkey file path
 		if data, rerr := os.ReadFile(spec); rerr == nil {
 			var tk registry.TrustedKey
 			if json.Unmarshal(data, &tk) == nil && tk.KeyID != "" {

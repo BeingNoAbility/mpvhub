@@ -12,6 +12,7 @@ Usage:
     --download-base https://github.com/BeingNoAbility/mpvhub/releases/download/v1.0.0 \
     --out dist/raw-index.json
 """
+
 import argparse
 import glob
 import json
@@ -23,12 +24,48 @@ import sys
 RE_COMMIT = re.compile(r"^[0-9a-f]{40}$")
 
 
+def _collect_meta_artifacts(
+    archives_dir: str, prefix_map: dict[str, str], base: str
+) -> tuple[dict[str, list], dict[str, set], dict[str, list]]:
+    injected: dict[str, list] = {pid: [] for pid in prefix_map.values()}
+    caps_by_pid: dict[str, set] = {pid: set() for pid in prefix_map.values()}
+    findings_by_pid: dict[str, list] = {pid: [] for pid in prefix_map.values()}
+    seen_finding_keys: dict[str, set] = {pid: set() for pid in prefix_map.values()}
+
+    for meta_path in sorted(glob.glob(os.path.join(archives_dir, "*.meta.json"))):
+        fname = os.path.basename(meta_path)
+        matched_pid = next((pid for pref, pid in prefix_map.items() if fname.startswith(pref)), None)
+        if not matched_pid:
+            continue
+        with open(meta_path, encoding="utf-8") as fh:
+            meta = json.load(fh)
+        art = dict(meta["artifact"])
+        archive_name = os.path.basename(meta["archive"])
+        art["url"] = f"{base}/{archive_name}"
+        art["mirrorPath"] = archive_name
+        art["sha256"] = meta["sha256"]
+        art["size"] = meta["size"]
+        injected[matched_pid].append(art)
+
+        rr = meta.get("riskReport") or {}
+        for c in rr.get("capabilities") or []:
+            caps_by_pid[matched_pid].add(c)
+        for f in rr.get("findings") or []:
+            fk = (f.get("file", ""), f.get("line", 0), f.get("rule", ""), f.get("capability", ""))
+            if fk not in seen_finding_keys[matched_pid]:
+                seen_finding_keys[matched_pid].add(fk)
+                findings_by_pid[matched_pid].append(f)
+    return injected, caps_by_pid, findings_by_pid
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--registry-dir", default="registry")
     ap.add_argument("--archives-dir", required=True)
     ap.add_argument("--tag", required=True)
-    ap.add_argument("--commit", default="", help="40-hex Git commit SHA for provenance (defaults to GITHUB_SHA)")
+    ap.add_argument(
+        "--commit", default="", help="40-hex Git commit SHA for provenance (defaults to GITHUB_SHA)"
+    )
     ap.add_argument("--source-repo", default="https://github.com/BeingNoAbility/mpvhub")
     ap.add_argument("--download-base", required=True)
     ap.add_argument("--serial", type=int, default=1)
@@ -37,11 +74,20 @@ def main():
 
     build_script = os.path.join(args.registry_dir, "scripts", "build-index.py")
     subprocess.run(
-        [sys.executable, build_script, "--registry-dir", args.registry_dir,
-         "--validate-schema", "--draft", "--out", args.out],
+        [
+            sys.executable,
+            build_script,
+            "--registry-dir",
+            args.registry_dir,
+            "--validate-schema",
+            "--draft",
+            "--out",
+            args.out,
+        ],
         check=True,
     )
-    idx = json.load(open(args.out, encoding="utf-8"))
+    with open(args.out, encoding="utf-8") as fh:
+        idx = json.load(fh)
     idx["serial"] = args.serial
     by_id = {p["id"]: p for p in idx["packages"]}
 
@@ -64,37 +110,7 @@ def main():
         f"mpvhub-sleep-timer-registry-{args.tag}-": "mpvhub/sleep-timer",
     }
 
-    injected = {pid: [] for pid in prefix_map.values()}
-    caps_by_pid = {pid: set() for pid in prefix_map.values()}
-    findings_by_pid = {pid: [] for pid in prefix_map.values()}
-    seen_finding_keys = {pid: set() for pid in prefix_map.values()}
-
-    for meta_path in sorted(glob.glob(os.path.join(args.archives_dir, "*.meta.json"))):
-        fname = os.path.basename(meta_path)
-        matched_pid = None
-        for pref, pid in prefix_map.items():
-            if fname.startswith(pref):
-                matched_pid = pid
-                break
-        if not matched_pid:
-            continue
-        meta = json.load(open(meta_path, encoding="utf-8"))
-        art = dict(meta["artifact"])
-        archive_name = os.path.basename(meta["archive"])
-        art["url"] = f"{base}/{archive_name}"
-        art["mirrorPath"] = archive_name
-        art["sha256"] = meta["sha256"]
-        art["size"] = meta["size"]
-        injected[matched_pid].append(art)
-
-        rr = meta.get("riskReport") or {}
-        for c in rr.get("capabilities") or []:
-            caps_by_pid[matched_pid].add(c)
-        for f in rr.get("findings") or []:
-            fk = (f.get("file", ""), f.get("line", 0), f.get("rule", ""), f.get("capability", ""))
-            if fk not in seen_finding_keys[matched_pid]:
-                seen_finding_keys[matched_pid].add(fk)
-                findings_by_pid[matched_pid].append(f)
+    injected, caps_by_pid, findings_by_pid = _collect_meta_artifacts(args.archives_dir, prefix_map, base)
 
     for pid, arts in injected.items():
         if pid not in by_id:

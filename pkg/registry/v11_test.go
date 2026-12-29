@@ -243,8 +243,8 @@ func TestV11RecipeScriptOptsDefaults(t *testing.T) {
 		},
 	}
 	idx := RegistryIndex{FormatVersion: 1, Serial: 1, Packages: []PackageManifest{pkg}, Recipes: []RecipeSpec{rec}}
-	if err := ValidateIndex(idx); err != nil {
-		t.Fatalf("ValidateIndex valid recipe failed: %v", err)
+	if verr := ValidateIndex(idx); verr != nil {
+		t.Fatalf("ValidateIndex valid recipe failed: %v", verr)
 	}
 	lf := LoadLockfile(cfgDir)
 	plan, err := PlanInstall(idx, lf, nil, &rec, "linux", "amd64")

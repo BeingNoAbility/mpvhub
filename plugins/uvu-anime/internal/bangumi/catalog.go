@@ -191,7 +191,7 @@ func normalizeAllowedTypes(types []int) []int {
 	var out []int
 	seen := make(map[int]struct{})
 	for _, t := range types {
-		if (t == 2 || t == 6) {
+		if t == 2 || t == 6 {
 			if _, ok := seen[t]; !ok {
 				seen[t] = struct{}{}
 				out = append(out, t)
@@ -204,15 +204,28 @@ func normalizeAllowedTypes(types []int) []int {
 	return out
 }
 
-func (c *HTTPCatalog) doJSON(ctx context.Context, client *http.Client, useGatewayAuth bool, method, fullURL string, body []byte, allowNotFound bool) ([]byte, error) {
-	if err := dandan.ValidateEndpointURL(fullURL, c.allowInsecure); err != nil {
-		return nil, err
-	}
+func parseRetryAfterSec(retryAfter string, useGatewayAuth bool) int64 {
 	if useGatewayAuth {
-		if err := sharedGatewayGate.AwaitSlot(ctx); err != nil {
-			return nil, err
-		}
+		return sharedGatewayGate.RecordRateLimit(retryAfter)
 	}
+	if parsed, err := strconv.ParseInt(strings.TrimSpace(retryAfter), 10, 64); err == nil && parsed > 0 {
+		return parsed
+	}
+	return 0
+}
+
+func recordGatewayNon2xxStatus(statusCode int, useGatewayAuth bool) {
+	if !useGatewayAuth {
+		return
+	}
+	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+		sharedGatewayGate.RecordGatewayAuthFailure()
+	} else if statusCode >= 500 {
+		sharedGatewayGate.RecordGatewayFailure()
+	}
+}
+
+func (c *HTTPCatalog) newJSONRequest(ctx context.Context, useGatewayAuth bool, method, fullURL string, body []byte) (*http.Request, error) {
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
@@ -229,6 +242,22 @@ func (c *HTTPCatalog) doJSON(ctx context.Context, client *http.Client, useGatewa
 	if useGatewayAuth && c.gatewayAPIKey != "" {
 		req.Header.Set("X-API-Key", c.gatewayAPIKey)
 	}
+	return req, nil
+}
+
+func (c *HTTPCatalog) doJSON(ctx context.Context, client *http.Client, useGatewayAuth bool, method, fullURL string, body []byte, allowNotFound bool) ([]byte, error) {
+	if err := dandan.ValidateEndpointURL(fullURL, c.allowInsecure); err != nil {
+		return nil, err
+	}
+	if useGatewayAuth {
+		if err := sharedGatewayGate.AwaitSlot(ctx); err != nil {
+			return nil, err
+		}
+	}
+	req, err := c.newJSONRequest(ctx, useGatewayAuth, method, fullURL, body)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		if useGatewayAuth && ctx.Err() == nil {
@@ -236,7 +265,7 @@ func (c *HTTPCatalog) doJSON(ctx context.Context, client *http.Client, useGatewa
 		}
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if allowNotFound && resp.StatusCode == http.StatusNotFound {
 		if useGatewayAuth {
 			sharedGatewayGate.RecordGatewaySuccess()
@@ -244,22 +273,10 @@ func (c *HTTPCatalog) doJSON(ctx context.Context, client *http.Client, useGatewa
 		return nil, nil
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
-		var sec int64
-		if useGatewayAuth {
-			sec = sharedGatewayGate.RecordRateLimit(resp.Header.Get("Retry-After"))
-		} else if parsed, perr := strconv.ParseInt(strings.TrimSpace(resp.Header.Get("Retry-After")), 10, 64); perr == nil && parsed > 0 {
-			sec = parsed
-		}
-		return nil, &RateLimitError{RemainingSec: sec}
+		return nil, &RateLimitError{RemainingSec: parseRetryAfterSec(resp.Header.Get("Retry-After"), useGatewayAuth)}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if useGatewayAuth {
-			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-				sharedGatewayGate.RecordGatewayAuthFailure()
-			} else if resp.StatusCode >= 500 {
-				sharedGatewayGate.RecordGatewayFailure()
-			}
-		}
+		recordGatewayNon2xxStatus(resp.StatusCode, useGatewayAuth)
 		return nil, &httpStatusError{statusCode: resp.StatusCode, msg: fmt.Sprintf("bangumi HTTP %d", resp.StatusCode)}
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, bangumiJSONLimit+1))

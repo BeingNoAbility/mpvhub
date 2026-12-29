@@ -152,6 +152,73 @@ func EffectiveBindingsForPackage(pkgID string, base []mpvconf.InputBinding, kb K
 	return out
 }
 
+func readScriptOptDiskValues(mpvConfigDir, optName string) map[string]string {
+	diskVals := make(map[string]string)
+	if optName == "" || mpvConfigDir == "" || !reSafeScriptOptName.MatchString(optName) || strings.Contains(optName, "..") {
+		return diskVals
+	}
+	raw, err := os.ReadFile(filepath.Join(mpvConfigDir, "script-opts", optName+".conf")) //nolint:gosec // G304: optName validated against reSafeScriptOptName without path traversal
+	if err != nil || len(raw) == 0 {
+		return diskVals
+	}
+	for _, tf := range ParseTemplateConf(raw) {
+		diskVals[tf.Key] = tf.Value
+	}
+	return diskVals
+}
+
+func optionFieldL10nToBindingL10n(src map[string]OptionL10n) map[string]mpvconf.InputBindingL10n {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]mpvconf.InputBindingL10n, len(src))
+	for lang, loc := range src {
+		if loc.Label != "" {
+			out[lang] = mpvconf.InputBindingL10n{Comment: loc.Label}
+		}
+	}
+	return out
+}
+
+func collectPackageScriptOptKeybindings(mpvConfigDir, id string, lp LockedPackage) []ResolvedPluginBinding {
+	if lp.Status != "enabled" || len(lp.OptionsSchema) == 0 {
+		return nil
+	}
+	var kbFields []OptionSchemaField
+	for _, f := range lp.OptionsSchema {
+		if f.Type == "keybinding" {
+			kbFields = append(kbFields, f)
+		}
+	}
+	if len(kbFields) == 0 {
+		return nil
+	}
+	optName := strings.TrimSpace(lp.ScriptOptsName)
+	diskVals := readScriptOptDiskValues(mpvConfigDir, optName)
+	out := make([]ResolvedPluginBinding, 0, len(kbFields))
+	for _, f := range kbFields {
+		effKey := strings.TrimSpace(f.Default)
+		if v, exists := diskVals[f.Key]; exists {
+			effKey = strings.TrimSpace(v)
+		}
+		out = append(out, ResolvedPluginBinding{
+			PluginID:       id,
+			Source:         "script-opt",
+			OptionKey:      f.Key,
+			ScriptOptsName: optName,
+			Command:        "script-opts:" + f.Key,
+			DefaultKey:     strings.TrimSpace(f.Default),
+			EffectiveKey:   effKey,
+			Disabled:       effKey == "",
+			Overridden:     mpvconf.NormalizeKeyToken(effKey) != mpvconf.NormalizeKeyToken(f.Default),
+			Mode:           "press",
+			Comment:        f.Label,
+			L10n:           optionFieldL10nToBindingL10n(f.L10n),
+		})
+	}
+	return out
+}
+
 // CollectScriptOptKeybindings reads active type:"keybinding" fields across all enabled packages
 // (reading current disk script-opts/<name>.conf with fallback to OptionsSchema.Default) so dual-track
 // hotkeys participate bidirectionally in global conflict detection!
@@ -163,57 +230,7 @@ func CollectScriptOptKeybindings(mpvConfigDir string, lf Lockfile) []ResolvedPlu
 	sort.Strings(ids)
 	var out []ResolvedPluginBinding
 	for _, id := range ids {
-		lp := lf.Packages[id]
-		if lp.Status != "enabled" || len(lp.OptionsSchema) == 0 {
-			continue
-		}
-		var kbFields []OptionSchemaField
-		for _, f := range lp.OptionsSchema {
-			if f.Type == "keybinding" {
-				kbFields = append(kbFields, f)
-			}
-		}
-		if len(kbFields) == 0 {
-			continue
-		}
-		diskVals := make(map[string]string)
-		optName := strings.TrimSpace(lp.ScriptOptsName)
-		if optName != "" && mpvConfigDir != "" && reSafeScriptOptName.MatchString(optName) && !strings.Contains(optName, "..") {
-			if raw, err := os.ReadFile(filepath.Join(mpvConfigDir, "script-opts", optName+".conf")); err == nil && len(raw) > 0 {
-				for _, tf := range ParseTemplateConf(raw) {
-					diskVals[tf.Key] = tf.Value
-				}
-			}
-		}
-		for _, f := range kbFields {
-			effKey := strings.TrimSpace(f.Default)
-			if v, exists := diskVals[f.Key]; exists {
-				effKey = strings.TrimSpace(v)
-			}
-			var l10nMap map[string]mpvconf.InputBindingL10n
-			if len(f.L10n) > 0 {
-				l10nMap = make(map[string]mpvconf.InputBindingL10n, len(f.L10n))
-				for lang, loc := range f.L10n {
-					if loc.Label != "" {
-						l10nMap[lang] = mpvconf.InputBindingL10n{Comment: loc.Label}
-					}
-				}
-			}
-			out = append(out, ResolvedPluginBinding{
-				PluginID:       id,
-				Source:         "script-opt",
-				OptionKey:      f.Key,
-				ScriptOptsName: optName,
-				Command:        "script-opts:" + f.Key,
-				DefaultKey:     strings.TrimSpace(f.Default),
-				EffectiveKey:   effKey,
-				Disabled:       effKey == "",
-				Overridden:     mpvconf.NormalizeKeyToken(effKey) != mpvconf.NormalizeKeyToken(f.Default),
-				Mode:           "press",
-				Comment:        f.Label,
-				L10n:           l10nMap,
-			})
-		}
+		out = append(out, collectPackageScriptOptKeybindings(mpvConfigDir, id, lf.Packages[id])...)
 	}
 	return out
 }

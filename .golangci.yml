@@ -1,0 +1,53 @@
+version: "2"
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/BeingNoAbility/mpvhub
+
+linters:
+  default: standard
+  enable:
+    - govet
+    - errcheck
+    - staticcheck
+    - gosec
+    - bodyclose
+    - errorlint
+    - nilerr
+    - durationcheck
+    - copyloopvar
+    - nolintlint
+    - funlen
+    - gocognit
+
+  settings:
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    funlen:
+      lines: 180
+      statements: 100
+    gocognit:
+      min-complexity: 35
+
+  exclusions:
+    rules:
+      - path: '(_test\.go|_table\.go|pkg/registry/builtin\.go|pkg/mpvconf/catalog\.go)$'
+        linters:
+          - funlen
+          - gocognit
+      # Test fixtures routinely write temp files (0644/0755), read temp paths, invoke test binaries,
+      # and use synthetic test tokens/passwords; keep real security checks (G112/G115/G703/G705/etc.) active.
+      - path: '_test\.go$'
+        linters:
+          - gosec
+        text: 'G(101|204|301|302|304|306):'

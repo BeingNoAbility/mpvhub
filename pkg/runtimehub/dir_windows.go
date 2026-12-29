@@ -24,7 +24,7 @@ func EnsureRuntimeDir() (string, error) {
 		}
 		base = filepath.Join(localAppData, "mpvhub", "run")
 	}
-	if err := os.MkdirAll(filepath.Join(base, "instances"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(base, "instances"), 0o700); err != nil { //nolint:gosec // G703: base is resolved from MPVHUB_RUNTIME_DIR or per-user LOCALAPPDATA
 		return "", err
 	}
 	return base, nil

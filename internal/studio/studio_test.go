@@ -138,14 +138,14 @@ func TestCompanionPlanePhysicallyIsolatesAdminRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if runtime.GOOS != "windows" {
-		if err := os.Chmod(rtDir, 0o700); err != nil {
+		if cerr := os.Chmod(rtDir, 0o700); cerr != nil {
 			_ = os.RemoveAll(rtDir)
-			t.Fatal(err)
+			t.Fatal(cerr)
 		}
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(rtDir) })
-	if err := os.MkdirAll(filepath.Join(rtDir, "instances"), 0o700); err != nil {
-		t.Fatal(err)
+	if merr := os.MkdirAll(filepath.Join(rtDir, "instances"), 0o700); merr != nil {
+		t.Fatal(merr)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -180,7 +180,7 @@ func TestCompanionPlanePhysicallyIsolatesAdminRoutes(t *testing.T) {
 		CSRFToken string `json:"csrfToken"`
 	}
 	_ = json.NewDecoder(exResp.Body).Decode(&exBody)
-	exResp.Body.Close()
+	_ = exResp.Body.Close()
 	adminCookie := exResp.Cookies()[0]
 
 	startReq, _ := http.NewRequest(http.MethodPost, "http://"+srv.AdminAddr()+"/api/admin/companion/start", bytes.NewBufferString(`{}`))
@@ -199,7 +199,7 @@ func TestCompanionPlanePhysicallyIsolatesAdminRoutes(t *testing.T) {
 		} `json:"pairing"`
 	}
 	_ = json.NewDecoder(startResp.Body).Decode(&compStatus)
-	startResp.Body.Close()
+	_ = startResp.Body.Close()
 	if compStatus.Port <= 0 || compStatus.Pairing.ShortCode == "" || !strings.Contains(compStatus.Pairing.QRSvg, "<svg") {
 		t.Fatalf("unexpected companion start status: %+v", compStatus)
 	}
@@ -211,7 +211,7 @@ func TestCompanionPlanePhysicallyIsolatesAdminRoutes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("companion GET %s: %v", forbidden, err)
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusNotFound {
 			t.Fatalf("Companion route %s MUST return 404, got %d", forbidden, resp.StatusCode)
 		}

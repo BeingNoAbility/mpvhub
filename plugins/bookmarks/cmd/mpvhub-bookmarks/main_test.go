@@ -56,7 +56,7 @@ func waitReadyPayload(t *testing.T, readyPath string, timeout time.Duration) rea
 	return readyFilePayload{}
 }
 
-func doTestJSON(t *testing.T, client *http.Client, method, url, secret, locale string, body any) (*http.Response, map[string]any) {
+func doTestJSON(t *testing.T, client *http.Client, method, url, secret, locale string, body any) (int, map[string]any) {
 	t.Helper()
 	var rdr io.Reader
 	if body != nil {
@@ -83,10 +83,10 @@ func doTestJSON(t *testing.T, client *http.Client, method, url, secret, locale s
 	if err != nil {
 		t.Fatalf("%s %s failed: %v", method, url, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var out map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&out)
-	return resp, out
+	return resp.StatusCode, out
 }
 
 func TestAdminOnlyLifecycleAuthSchemaValidateReloadAndStdinEOF(t *testing.T) {
@@ -174,13 +174,13 @@ func TestAdminOnlyLifecycleAuthSchemaValidateReloadAndStdinEOF(t *testing.T) {
 	baseURL := runtimehub.RPCBaseURL(rec)
 
 	// Bearer auth enforcement
-	unauthResp, _ := doTestJSON(t, client, http.MethodGet, baseURL+"/ext/v1/health", "", "en", nil)
-	if unauthResp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 without Authorization header, got %d", unauthResp.StatusCode)
+	unauthStatus, _ := doTestJSON(t, client, http.MethodGet, baseURL+"/ext/v1/health", "", "en", nil)
+	if unauthStatus != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without Authorization header, got %d", unauthStatus)
 	}
-	wrongResp, _ := doTestJSON(t, client, http.MethodGet, baseURL+"/ext/v1/admin/schema", "wrong-secret", "en", nil)
-	if wrongResp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 with wrong Bearer token, got %d", wrongResp.StatusCode)
+	wrongStatus, _ := doTestJSON(t, client, http.MethodGet, baseURL+"/ext/v1/admin/schema", "wrong-secret", "en", nil)
+	if wrongStatus != http.StatusUnauthorized {
+		t.Fatalf("expected 401 with wrong Bearer token, got %d", wrongStatus)
 	}
 
 	// Health cross-check via runtimehub.ProbeHealth
@@ -206,9 +206,9 @@ func TestAdminOnlyLifecycleAuthSchemaValidateReloadAndStdinEOF(t *testing.T) {
 	}
 
 	// Schema in zh-CN: denoised statusItems, secret masked, offline-safe actions
-	schemaResp, schema := doTestJSON(t, client, http.MethodGet, baseURL+"/ext/v1/admin/schema", secret, "zh-CN", nil)
-	if schemaResp.StatusCode != http.StatusOK {
-		t.Fatalf("schema failed: status=%d body=%+v", schemaResp.StatusCode, schema)
+	schemaStatus, schema := doTestJSON(t, client, http.MethodGet, baseURL+"/ext/v1/admin/schema", secret, "zh-CN", nil)
+	if schemaStatus != http.StatusOK {
+		t.Fatalf("schema failed: status=%d body=%+v", schemaStatus, schema)
 	}
 	if schema["displayName"] != displayNameZH {
 		t.Fatalf("expected canonical zh-CN schema displayName %q, got %v", displayNameZH, schema["displayName"])
@@ -242,17 +242,17 @@ func TestAdminOnlyLifecycleAuthSchemaValidateReloadAndStdinEOF(t *testing.T) {
 	}
 
 	// Tune and Companion routes are rejected in offline mode
-	tuneResp, tuneBody := doTestJSON(t, client, http.MethodPost, baseURL+"/ext/v1/admin/tune", secret, "en", map[string]any{"leadInSec": 2.0})
-	if tuneResp.StatusCode != http.StatusBadRequest || tuneBody["code"] != "offline_tune_unsupported" {
-		t.Fatalf("expected 400 offline_tune_unsupported on /admin/tune, got %d %+v", tuneResp.StatusCode, tuneBody)
+	tuneStatus, tuneBody := doTestJSON(t, client, http.MethodPost, baseURL+"/ext/v1/admin/tune", secret, "en", map[string]any{"leadInSec": 2.0})
+	if tuneStatus != http.StatusBadRequest || tuneBody["code"] != "offline_tune_unsupported" {
+		t.Fatalf("expected 400 offline_tune_unsupported on /admin/tune, got %d %+v", tuneStatus, tuneBody)
 	}
-	compResp, _ := doTestJSON(t, client, http.MethodGet, baseURL+"/ext/v1/companion/manifest", secret, "en", nil)
-	if compResp.StatusCode != http.StatusNotFound {
-		t.Fatalf("expected 404 for companion route in offline mode, got %d", compResp.StatusCode)
+	compStatus, _ := doTestJSON(t, client, http.MethodGet, baseURL+"/ext/v1/companion/manifest", secret, "en", nil)
+	if compStatus != http.StatusNotFound {
+		t.Fatalf("expected 404 for companion route in offline mode, got %d", compStatus)
 	}
 
 	// Validate preserves unknown keys and disk secret when syncToken is blank
-	valResp, valBody := doTestJSON(t, client, http.MethodPost, baseURL+"/ext/v1/admin/validate", secret, "zh-CN", map[string]any{
+	valStatus, valBody := doTestJSON(t, client, http.MethodPost, baseURL+"/ext/v1/admin/validate", secret, "zh-CN", map[string]any{
 		"currentDiskText": initialDisk,
 		"values": map[string]any{
 			"leadInSec":    -1.5,
@@ -262,8 +262,8 @@ func TestAdminOnlyLifecycleAuthSchemaValidateReloadAndStdinEOF(t *testing.T) {
 			"syncToken":    "",
 		},
 	})
-	if valResp.StatusCode != http.StatusOK || valBody["valid"] != true || valBody["hasSecrets"] != true {
-		t.Fatalf("validate failed: status=%d body=%+v", valResp.StatusCode, valBody)
+	if valStatus != http.StatusOK || valBody["valid"] != true || valBody["hasSecrets"] != true {
+		t.Fatalf("validate failed: status=%d body=%+v", valStatus, valBody)
 	}
 	rendered := valBody["renderedText"].(string)
 	if !strings.Contains(rendered, `"customKey": "keep-me"`) || !strings.Contains(rendered, `"syncToken": "disk-secret-1234"`) {
@@ -272,7 +272,7 @@ func TestAdminOnlyLifecycleAuthSchemaValidateReloadAndStdinEOF(t *testing.T) {
 
 	// Env secret must NEVER be persisted to disk by validate
 	t.Setenv(envSyncTok, "env-only-secret-9999")
-	envValResp, envValBody := doTestJSON(t, client, http.MethodPost, baseURL+"/ext/v1/admin/validate", secret, "en", map[string]any{
+	envValStatus, envValBody := doTestJSON(t, client, http.MethodPost, baseURL+"/ext/v1/admin/validate", secret, "en", map[string]any{
 		"currentDiskText": "",
 		"values": map[string]any{
 			"leadInSec":  0.5,
@@ -281,31 +281,31 @@ func TestAdminOnlyLifecycleAuthSchemaValidateReloadAndStdinEOF(t *testing.T) {
 			"syncToken":  "",
 		},
 	})
-	if envValResp.StatusCode != http.StatusOK || strings.Contains(envValBody["renderedText"].(string), "env-only-secret-9999") {
+	if envValStatus != http.StatusOK || strings.Contains(envValBody["renderedText"].(string), "env-only-secret-9999") {
 		t.Fatalf("env secret must never be written to renderedText: %+v", envValBody)
 	}
 
 	// Validation error for bad URL
-	badValResp, badValBody := doTestJSON(t, client, http.MethodPost, baseURL+"/ext/v1/admin/validate", secret, "en", map[string]any{
+	badValStatus, badValBody := doTestJSON(t, client, http.MethodPost, baseURL+"/ext/v1/admin/validate", secret, "en", map[string]any{
 		"currentDiskText": "",
 		"values": map[string]any{
 			"leadInSec":    10.0,
 			"syncEndpoint": "http://insecure.example.com",
 		},
 	})
-	if badValResp.StatusCode != http.StatusBadRequest || badValBody["valid"] != false {
-		t.Fatalf("expected 400 validation_failed, got %d %+v", badValResp.StatusCode, badValBody)
+	if badValStatus != http.StatusBadRequest || badValBody["valid"] != false {
+		t.Fatalf("expected 400 validation_failed, got %d %+v", badValStatus, badValBody)
 	}
 
 	// Write renderedText to disk and reload
 	if err := os.WriteFile(cfgPath, []byte(rendered), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	relResp, relBody := doTestJSON(t, client, http.MethodPost, baseURL+"/ext/v1/admin/reload", secret, "en", map[string]any{
+	relStatus, relBody := doTestJSON(t, client, http.MethodPost, baseURL+"/ext/v1/admin/reload", secret, "en", map[string]any{
 		"configPath": cfgPath,
 	})
-	if relResp.StatusCode != http.StatusOK || relBody["ok"] != true {
-		t.Fatalf("reload failed: %d %+v", relResp.StatusCode, relBody)
+	if relStatus != http.StatusOK || relBody["ok"] != true {
+		t.Fatalf("reload failed: %d %+v", relStatus, relBody)
 	}
 	_, schemaAfter := doTestJSON(t, client, http.MethodGet, baseURL+"/ext/v1/admin/schema", secret, "en", nil)
 	valsAfter := schemaAfter["values"].(map[string]any)
@@ -314,18 +314,18 @@ func TestAdminOnlyLifecycleAuthSchemaValidateReloadAndStdinEOF(t *testing.T) {
 	}
 
 	// Offline actions: validate_sync works; clear_bookmarks returns clean bilingual offline notice (not 500)
-	actOKResp, actOK := doTestJSON(t, client, http.MethodPost, baseURL+"/ext/v1/admin/action", secret, "zh-CN", map[string]any{
+	actOKStatus, actOK := doTestJSON(t, client, http.MethodPost, baseURL+"/ext/v1/admin/action", secret, "zh-CN", map[string]any{
 		"actionId":    "validate_sync",
 		"draftValues": map[string]any{"syncEndpoint": "https://dav.example.com/ok"},
 	})
-	if actOKResp.StatusCode != http.StatusOK || actOK["ok"] != true {
-		t.Fatalf("validate_sync action failed: %d %+v", actOKResp.StatusCode, actOK)
+	if actOKStatus != http.StatusOK || actOK["ok"] != true {
+		t.Fatalf("validate_sync action failed: %d %+v", actOKStatus, actOK)
 	}
-	actClearResp, actClear := doTestJSON(t, client, http.MethodPost, baseURL+"/ext/v1/admin/action", secret, "zh-CN", map[string]any{
+	actClearStatus, actClear := doTestJSON(t, client, http.MethodPost, baseURL+"/ext/v1/admin/action", secret, "zh-CN", map[string]any{
 		"actionId": "clear_bookmarks",
 	})
-	if actClearResp.StatusCode != http.StatusOK || actClear["ok"] != false || !strings.Contains(actClear["message"].(string), "离线") {
-		t.Fatalf("clear_bookmarks in offline mode should return clear bilingual notice, got %d %+v", actClearResp.StatusCode, actClear)
+	if actClearStatus != http.StatusOK || actClear["ok"] != false || !strings.Contains(actClear["message"].(string), "离线") {
+		t.Fatalf("clear_bookmarks in offline mode should return clear bilingual notice, got %d %+v", actClearStatus, actClear)
 	}
 
 	// Closing stdin causes graceful exit
@@ -394,7 +394,7 @@ func TestAdminOnlySubprocessFlagAndEnvMode(t *testing.T) {
 			}
 			var stderr syncBuffer
 			cmd.Stderr = &stderr
-			if err := cmd.Start(); err != nil {
+			if err = cmd.Start(); err != nil {
 				t.Fatalf("start failed: %v", err)
 			}
 			waitCh := make(chan error, 1)
@@ -714,27 +714,27 @@ func TestCompanionLocaleAndListNodes(t *testing.T) {
 	client := srv.Client()
 
 	// Verify canonical displayName on /companion/manifest in both locales
-	mRespEn, mEn := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/manifest", secret, "en", nil)
-	if mRespEn.StatusCode != http.StatusOK || mEn["displayName"] != displayNameEN {
-		t.Fatalf("expected canonical en companion displayName %q, got %d %+v", displayNameEN, mRespEn.StatusCode, mEn)
+	mStatusEn, mEn := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/manifest", secret, "en", nil)
+	if mStatusEn != http.StatusOK || mEn["displayName"] != displayNameEN {
+		t.Fatalf("expected canonical en companion displayName %q, got %d %+v", displayNameEN, mStatusEn, mEn)
 	}
-	mRespZh, mZh := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/manifest", secret, "zh-CN", nil)
-	if mRespZh.StatusCode != http.StatusOK || mZh["displayName"] != displayNameZH {
-		t.Fatalf("expected canonical zh-CN companion displayName %q, got %d %+v", displayNameZH, mRespZh.StatusCode, mZh)
+	mStatusZh, mZh := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/manifest", secret, "zh-CN", nil)
+	if mStatusZh != http.StatusOK || mZh["displayName"] != displayNameZH {
+		t.Fatalf("expected canonical zh-CN companion displayName %q, got %d %+v", displayNameZH, mStatusZh, mZh)
 	}
 
 	// Add bookmark under en locale
-	resp, body := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/action", secret, "en", map[string]any{
+	addStatus, body := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/action", secret, "en", map[string]any{
 		"actionId": "add_bookmark",
 	})
-	if resp.StatusCode != http.StatusOK || !strings.Contains(body["message"].(string), "Added bookmark") {
-		t.Fatalf("expected English add_bookmark message, got %d %+v", resp.StatusCode, body)
+	if addStatus != http.StatusOK || !strings.Contains(body["message"].(string), "Added bookmark") {
+		t.Fatalf("expected English add_bookmark message, got %d %+v", addStatus, body)
 	}
 
 	// Browse under en locale -> Delete action label & confirmText in English
-	bRespEn, bEn := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/browse", secret, "en", nil)
-	if bRespEn.StatusCode != http.StatusOK {
-		t.Fatalf("browse en failed: %d", bRespEn.StatusCode)
+	bStatusEn, bEn := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/browse", secret, "en", nil)
+	if bStatusEn != http.StatusOK {
+		t.Fatalf("browse en failed: %d", bStatusEn)
 	}
 	itemsEn := bEn["items"].([]any)
 	actEn := itemsEn[0].(map[string]any)["actions"].([]any)[0].(map[string]any)
@@ -743,9 +743,9 @@ func TestCompanionLocaleAndListNodes(t *testing.T) {
 	}
 
 	// Browse under zh-CN locale -> 删除 action label & confirmText in Chinese
-	bRespZh, bZh := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/browse", secret, "zh-CN", nil)
-	if bRespZh.StatusCode != http.StatusOK {
-		t.Fatalf("browse zh-CN failed: %d", bRespZh.StatusCode)
+	bStatusZh, bZh := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/browse", secret, "zh-CN", nil)
+	if bStatusZh != http.StatusOK {
+		t.Fatalf("browse zh-CN failed: %d", bStatusZh)
 	}
 	itemsZh := bZh["items"].([]any)
 	actZh := itemsZh[0].(map[string]any)["actions"].([]any)[0].(map[string]any)
@@ -756,33 +756,33 @@ func TestCompanionLocaleAndListNodes(t *testing.T) {
 	bmID := itemsEn[0].(map[string]any)["id"].(string)
 
 	// Select (jump) under en vs zh-CN
-	sRespEn, sEn := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/select", secret, "en", map[string]any{"id": bmID})
-	if sRespEn.StatusCode != http.StatusOK || !strings.Contains(sEn["message"].(string), "Jumped to") {
-		t.Fatalf("expected English select message, got %d %+v", sRespEn.StatusCode, sEn)
+	sStatusEn, sEn := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/select", secret, "en", map[string]any{"id": bmID})
+	if sStatusEn != http.StatusOK || !strings.Contains(sEn["message"].(string), "Jumped to") {
+		t.Fatalf("expected English select message, got %d %+v", sStatusEn, sEn)
 	}
-	sRespZh, sZh := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/select", secret, "zh-CN", map[string]any{"id": bmID})
-	if sRespZh.StatusCode != http.StatusOK || !strings.Contains(sZh["message"].(string), "已跳转至") {
-		t.Fatalf("expected Chinese select message, got %d %+v", sRespZh.StatusCode, sZh)
+	sStatusZh, sZh := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/select", secret, "zh-CN", map[string]any{"id": bmID})
+	if sStatusZh != http.StatusOK || !strings.Contains(sZh["message"].(string), "已跳转至") {
+		t.Fatalf("expected Chinese select message, got %d %+v", sStatusZh, sZh)
 	}
 
 	// lead_in_delta & toggle_ab_loop & delete_bookmark under zh-CN
-	lRespZh, lZh := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/action", secret, "zh-CN", map[string]any{
+	lStatusZh, lZh := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/action", secret, "zh-CN", map[string]any{
 		"actionId": "lead_in_delta", "value": 0.5,
 	})
-	if lRespZh.StatusCode != http.StatusOK || !strings.Contains(lZh["message"].(string), "提前回退") {
-		t.Fatalf("expected Chinese lead_in_delta message, got %d %+v", lRespZh.StatusCode, lZh)
+	if lStatusZh != http.StatusOK || !strings.Contains(lZh["message"].(string), "提前回退") {
+		t.Fatalf("expected Chinese lead_in_delta message, got %d %+v", lStatusZh, lZh)
 	}
-	abRespZh, abZh := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/action", secret, "zh-CN", map[string]any{
+	abStatusZh, abZh := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/action", secret, "zh-CN", map[string]any{
 		"actionId": "toggle_ab_loop",
 	})
-	if abRespZh.StatusCode != http.StatusOK || !strings.Contains(abZh["message"].(string), "A-B 循环") {
-		t.Fatalf("expected Chinese toggle_ab_loop message, got %d %+v", abRespZh.StatusCode, abZh)
+	if abStatusZh != http.StatusOK || !strings.Contains(abZh["message"].(string), "A-B 循环") {
+		t.Fatalf("expected Chinese toggle_ab_loop message, got %d %+v", abStatusZh, abZh)
 	}
-	dRespZh, dZh := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/action", secret, "zh-CN", map[string]any{
+	dStatusZh, dZh := doTestJSON(t, client, http.MethodPost, srv.URL+"/ext/v1/companion/action", secret, "zh-CN", map[string]any{
 		"actionId": "delete_bookmark", "itemId": bmID,
 	})
-	if dRespZh.StatusCode != http.StatusOK || dZh["message"] != "已删除书签" {
-		t.Fatalf("expected Chinese delete_bookmark message, got %d %+v", dRespZh.StatusCode, dZh)
+	if dStatusZh != http.StatusOK || dZh["message"] != "已删除书签" {
+		t.Fatalf("expected Chinese delete_bookmark message, got %d %+v", dStatusZh, dZh)
 	}
 }
 
@@ -804,9 +804,9 @@ func TestABStatusLabelLocalizedAndTimestamps(t *testing.T) {
 	client := srv.Client()
 
 	// 1) /companion/manifest metric key points to "abStatusLabel" (not raw "abStatus")
-	mResp, mBody := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/manifest", secret, "en", nil)
-	if mResp.StatusCode != http.StatusOK {
-		t.Fatalf("manifest failed: %d", mResp.StatusCode)
+	mStatus, mBody := doTestJSON(t, client, http.MethodGet, srv.URL+"/ext/v1/companion/manifest", secret, "en", nil)
+	if mStatus != http.StatusOK {
+		t.Fatalf("manifest failed: %d", mStatus)
 	}
 	tabs := mBody["tabs"].([]any)
 	ctrlMetrics := tabs[1].(map[string]any)["metrics"].([]any)

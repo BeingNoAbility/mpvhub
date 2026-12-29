@@ -10,106 +10,7 @@ import (
 
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/danmaku"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/osd"
-	"github.com/BeingNoAbility/mpvhub/pkg/mpvguard"
-	"github.com/BeingNoAbility/mpvhub/pkg/mpvipc"
 )
-
-func parseChoiceStringProp(raw json.RawMessage) (string, bool) {
-	return mpvguard.ParseChoiceString(raw)
-}
-
-func (e *Engine) syncInitialProperties(ctx context.Context) {
-	if raw, err := e.ipc.GetPropertyRaw(ctx, "secondary-sub-ass-override"); err == nil {
-		if _, ok := parseChoiceStringProp(raw); ok {
-			e.secondarySubSupported = true
-		}
-	}
-	if raw, err := e.ipc.GetPropertyRaw(ctx, "osd-dimensions"); err == nil {
-		e.applyOSDDimensions(raw)
-	}
-	if raw, err := e.ipc.GetPropertyRaw(ctx, "video-params/aspect"); err == nil {
-		e.applyVideoAspect(raw)
-	}
-	if raw, err := e.ipc.GetPropertyRaw(ctx, "media-title"); err == nil {
-		var mt string
-		if json.Unmarshal(raw, &mt) == nil {
-			e.mediaTitle = strings.TrimSpace(mt)
-		}
-	}
-	if raw, err := e.ipc.GetPropertyRaw(ctx, "pause"); err == nil {
-		var p bool
-		if json.Unmarshal(raw, &p) == nil {
-			e.paused = p
-		}
-	}
-	if raw, err := e.ipc.GetPropertyRaw(ctx, "speed"); err == nil {
-		var sp float64
-		if json.Unmarshal(raw, &sp) == nil && sp > 0 {
-			e.speed = sp
-		}
-	}
-	if raw, err := e.ipc.GetPropertyRaw(ctx, "volume"); err == nil {
-		var vol float64
-		if json.Unmarshal(raw, &vol) == nil && vol >= 0 {
-			e.volume = vol
-		}
-	}
-	if raw, err := e.ipc.GetPropertyRaw(ctx, "duration"); err == nil {
-		var dur float64
-		if json.Unmarshal(raw, &dur) == nil && dur > 0 {
-			e.durationSec = dur
-		}
-	}
-	if raw, err := e.ipc.GetPropertyRaw(ctx, "time-pos"); err == nil {
-		var tp float64
-		if json.Unmarshal(raw, &tp) == nil {
-			e.anchorTimeSec = tp
-			e.anchorWall = time.Now()
-		}
-	}
-	if raw, err := e.ipc.GetPropertyRaw(ctx, "sub-visibility"); err == nil {
-		var vis bool
-		if json.Unmarshal(raw, &vis) == nil {
-			e.subVisibility = vis
-		}
-	}
-	if raw, err := e.ipc.GetPropertyRaw(ctx, "secondary-sub-visibility"); err == nil {
-		var vis bool
-		if json.Unmarshal(raw, &vis) == nil {
-			e.secondarySubVisibility = vis
-		}
-	}
-	if raw, err := e.ipc.GetPropertyRaw(ctx, "sid"); err == nil {
-		e.applySid(raw)
-	}
-	if raw, err := e.ipc.GetPropertyRaw(ctx, "secondary-sid"); err == nil {
-		e.applySecondarySid(raw)
-	}
-	if raw, err := e.ipc.GetPropertyRaw(ctx, "track-list"); err == nil {
-		e.applyTrackList(ctx, raw)
-	}
-	if raw, err := e.ipc.GetPropertyRaw(ctx, "user-data/uvu-locale"); err == nil {
-		var loc string
-		if json.Unmarshal(raw, &loc) == nil && strings.TrimSpace(loc) != "" {
-			e.locale = strings.TrimSpace(loc)
-			e.explicitUvuLocale = true
-		}
-	}
-	if !e.explicitUvuLocale {
-		if raw, err := e.ipc.GetPropertyRaw(ctx, "user-data/mpvhub-locale"); err == nil {
-			var loc string
-			if json.Unmarshal(raw, &loc) == nil && strings.TrimSpace(loc) != "" {
-				e.locale = strings.TrimSpace(loc)
-			}
-		}
-	}
-	if raw, err := e.ipc.GetPropertyRaw(ctx, "path"); err == nil {
-		var p string
-		if json.Unmarshal(raw, &p) == nil && p != "" {
-			e.onMediaLoaded(ctx, p)
-		}
-	}
-}
 
 func (e *Engine) applyVideoAspect(raw json.RawMessage) bool {
 	var aspect float64
@@ -119,201 +20,6 @@ func (e *Engine) applyVideoAspect(raw json.RawMessage) bool {
 	e.videoAspect = aspect
 	newResX, _ := danmaku.PlayResForAspect(aspect)
 	return e.lastAssPlayResX > 0 && newResX != e.lastAssPlayResX
-}
-
-func (e *Engine) handleIPCEvent(ctx context.Context, ev mpvipc.Event) {
-	switch ev.Event {
-	case "end-file", "start-file":
-		e.onFileTransitionStart(ctx)
-	case "file-loaded":
-		e.fileTransitioning = false
-		if raw, err := e.ipc.GetPropertyRaw(ctx, "path"); err == nil {
-			var p string
-			if json.Unmarshal(raw, &p) == nil && p != "" {
-				e.onMediaLoaded(ctx, p)
-			}
-		}
-	case "seek", "playback-restart":
-		if raw, err := e.ipc.GetPropertyRaw(ctx, "time-pos"); err == nil {
-			var tp float64
-			if json.Unmarshal(raw, &tp) == nil {
-				e.anchorTimeSec = tp
-				e.anchorWall = time.Now()
-			}
-		}
-		if e.rawSid == "auto" {
-			if raw, err := e.ipc.GetPropertyRaw(ctx, "sid"); err == nil {
-				e.applySid(raw)
-			}
-			if raw, err := e.ipc.GetPropertyRaw(ctx, "secondary-sid"); err == nil {
-				e.applySecondarySid(raw)
-			}
-			if raw, err := e.ipc.GetPropertyRaw(ctx, "track-list"); err == nil {
-				e.applyTrackList(ctx, raw)
-			}
-			if e.rawSid == "auto" {
-				e.rawSid = "no"
-			}
-			e.refreshRenderMode(ctx)
-		} else if e.renderMode == RenderModeOSDPos {
-			e.renderDanmakuOSDFrame(ctx)
-		}
-		e.syncDebugState(ctx, true)
-	case "property-change":
-		switch ev.Name {
-		case "path":
-			// As soon as mpv changes path (or clears it during loadfile teardown), lock out
-			// refreshRenderMode immediately so transient sid=no/track-list=[] events before
-			// file-loaded can NEVER inject a stale sub-add select into the incoming file!
-			var nextPath string
-			_ = json.Unmarshal(ev.Data, &nextPath)
-			if e.currentPath != "" && nextPath != e.currentPath {
-				e.onFileTransitionStart(ctx)
-			}
-		case "media-title":
-			var mt string
-			if json.Unmarshal(ev.Data, &mt) == nil {
-				trimmed := strings.TrimSpace(mt)
-				if trimmed != "" && trimmed != e.mediaTitle {
-					e.mediaTitle = trimmed
-					// For opaque stream URLs (Emby/Jellyfin/Plex/yt-dlp) where media-title arrives
-					// after file-loaded and nothing matched yet, retry pipeline once with the rich title.
-					if e.currentPath != "" && !e.fileTransitioning && !e.mediaTitleRetried &&
-						strings.Contains(e.currentPath, "://") && len(e.entries) == 0 && e.manualDanmakuEpoch == 0 {
-						base := ExtractDisplayFileName(e.currentPath, DesensitizeLogicalPath(e.currentPath))
-						if isOpaqueStreamFilename(base) && !isOpaqueStreamFilename(trimmed) {
-							e.mediaTitleRetried = true
-							e.retryPipelineWithMediaTitle(ctx)
-						}
-					}
-				}
-			}
-		case "video-params/aspect":
-			if e.applyVideoAspect(ev.Data) && len(e.entries) > 0 &&
-				(e.renderMode == RenderModeSubAdd || e.renderMode == RenderModeSecondarySub) {
-				e.assDirty = true
-				e.refreshRenderMode(ctx)
-				e.syncDebugState(ctx, true)
-			}
-		case "pause":
-			var p bool
-			if json.Unmarshal(ev.Data, &p) == nil {
-				wasPaused := e.paused
-				e.paused = p
-				if !p {
-					e.pausedByCommentsHUD = false
-				}
-				if raw, err := e.ipc.GetPropertyRaw(ctx, "time-pos"); err == nil {
-					var tp float64
-					if json.Unmarshal(raw, &tp) == nil {
-						e.anchorTimeSec = tp
-					}
-				}
-				e.anchorWall = time.Now()
-				if e.renderMode == RenderModeOSDPos && !wasPaused && e.paused {
-					e.renderDanmakuOSDFrame(ctx)
-				}
-				e.syncDebugState(ctx, true)
-			}
-		case "time-pos":
-			var tp float64
-			if json.Unmarshal(ev.Data, &tp) == nil {
-				e.anchorTimeSec = tp
-				e.anchorWall = time.Now()
-				if e.renderMode == RenderModeOSDPos && e.paused {
-					e.renderDanmakuOSDFrame(ctx)
-				}
-			}
-		case "speed":
-			var sp float64
-			if json.Unmarshal(ev.Data, &sp) == nil && sp > 0 {
-				e.anchorTimeSec = e.currentVideoTime()
-				e.anchorWall = time.Now()
-				e.speed = sp
-			}
-		case "volume":
-			var vol float64
-			if json.Unmarshal(ev.Data, &vol) == nil && vol >= 0 {
-				e.volume = vol
-				e.notifyObserver("anime.state")
-			}
-		case "duration":
-			var dur float64
-			if json.Unmarshal(ev.Data, &dur) == nil && dur > 0 {
-				e.durationSec = dur
-			}
-		case "sid":
-			e.applySid(ev.Data)
-			e.refreshRenderMode(ctx)
-			e.syncDebugState(ctx, true)
-		case "secondary-sid":
-			e.applySecondarySid(ev.Data)
-			e.refreshRenderMode(ctx)
-			e.syncDebugState(ctx, true)
-		case "sub-visibility":
-			var vis bool
-			if json.Unmarshal(ev.Data, &vis) == nil {
-				e.subVisibility = vis
-				e.refreshRenderMode(ctx)
-				e.syncDebugState(ctx, true)
-			}
-		case "secondary-sub-visibility":
-			var vis bool
-			if json.Unmarshal(ev.Data, &vis) == nil {
-				e.secondarySubVisibility = vis
-				e.refreshRenderMode(ctx)
-				e.syncDebugState(ctx, true)
-			}
-		case "track-list":
-			prevHadMediaTrack := e.hasNonDanmakuMediaTrack()
-			if prevHadMediaTrack && isTrackListEmpty(ev.Data) {
-				// mpv emits track-list=[] BEFORE end-file and path=null during loadfile teardown.
-				// Run onFileTransitionStart BEFORE applyTrackList clears e.danmakuSid so secondary-sid="no"
-				// and sid="auto" are reliably restored before Episode N+1 opens!
-				e.onFileTransitionStart(ctx)
-				e.applyTrackList(ctx, ev.Data)
-				e.syncDebugState(ctx, true)
-				break
-			}
-			e.applyTrackList(ctx, ev.Data)
-			e.refreshRenderMode(ctx)
-			e.syncDebugState(ctx, true)
-		case "osd-dimensions":
-			e.applyOSDDimensions(ev.Data)
-			if e.renderMode == RenderModeOSDPos {
-				e.ensurePrepared()
-				e.renderDanmakuOSDFrame(ctx)
-			}
-			if e.hudMode != osd.HUDNone {
-				e.renderHUD(ctx)
-			}
-			e.syncDebugState(ctx, true)
-		case "user-data/uvu-locale":
-			var loc string
-			if json.Unmarshal(ev.Data, &loc) == nil {
-				trimmed := strings.TrimSpace(loc)
-				if trimmed != "" {
-					e.locale = trimmed
-					e.explicitUvuLocale = true
-					if e.hudMode != osd.HUDNone {
-						e.renderHUD(ctx)
-					}
-				}
-			}
-		case "user-data/mpvhub-locale":
-			if !e.explicitUvuLocale {
-				var loc string
-				if json.Unmarshal(ev.Data, &loc) == nil && strings.TrimSpace(loc) != "" {
-					e.locale = strings.TrimSpace(loc)
-					if e.hudMode != osd.HUDNone {
-						e.renderHUD(ctx)
-					}
-				}
-			}
-		case "user-data/uvu-cmd":
-			e.handleUserCmd(ctx, ev.Data)
-		}
-	}
 }
 
 func isTrackListEmpty(raw json.RawMessage) bool {
@@ -548,6 +254,61 @@ func (e *Engine) onFileTransitionStart(ctx context.Context) {
 	e.visibleDmCount = 0
 }
 
+func (e *Engine) clearDanmakuOSDOverlay(ctx context.Context) {
+	if e.lastOsdSentData != "" {
+		_ = e.ipc.RemoveOSDOverlay(ctx, osd.OverlayIDDanmaku)
+		e.lastOsdSentData = ""
+	}
+}
+
+func (e *Engine) applyRenderModeDisabled(ctx context.Context) {
+	e.restoreSubAssOverride(ctx)
+	e.removeDanmakuTrack(ctx)
+	e.cleanupTempAss()
+	e.clearDanmakuOSDOverlay(ctx)
+	e.visibleDmCount = 0
+}
+
+func (e *Engine) applyRenderModeSubAdd(ctx context.Context, prev RenderMode) {
+	e.clearDanmakuOSDOverlay(ctx)
+	if len(e.entries) == 0 {
+		return
+	}
+	if prev != RenderModeSubAdd || e.assDirty {
+		e.applySubAddASS(ctx)
+	} else if e.rawSid == "no" && e.danmakuSid > 0 {
+		e.ensureSubAssOverrideNo(ctx)
+		_ = e.ipc.SetProperty(ctx, "sid", e.danmakuSid)
+		e.rawSid = strconv.FormatInt(e.danmakuSid, 10)
+	}
+}
+
+func (e *Engine) applyRenderModeSecondarySub(ctx context.Context, prev RenderMode) {
+	e.clearDanmakuOSDOverlay(ctx)
+	if len(e.entries) == 0 {
+		return
+	}
+	attached := true
+	if prev != RenderModeSecondarySub || e.assDirty {
+		attached = e.applySecondarySubASS(ctx)
+	} else if e.rawSecondarySid == "no" && e.danmakuSid > 0 {
+		e.ensureSecondaryAssOverrideNo(ctx)
+		if err := e.ipc.SetProperty(ctx, "secondary-sid", e.danmakuSid); err == nil {
+			e.rawSecondarySid = strconv.FormatInt(e.danmakuSid, 10)
+		} else {
+			attached = false
+		}
+	}
+	if !attached {
+		e.restoreSecondaryAssOverride(ctx)
+		e.removeDanmakuTrack(ctx)
+		e.cleanupTempAss()
+		e.renderMode = RenderModeOSDPos
+		e.ensurePrepared()
+		e.renderDanmakuOSDFrame(ctx)
+	}
+}
+
 func (e *Engine) refreshRenderMode(ctx context.Context) {
 	if e.fileTransitioning || e.rawSid == "auto" {
 		// mpv is transitioning files or has not settled automatic subtitle selection yet; never inject sub-add early.
@@ -575,57 +336,11 @@ func (e *Engine) refreshRenderMode(ctx context.Context) {
 
 	switch target {
 	case RenderModeDisabled:
-		e.restoreSubAssOverride(ctx)
-		e.removeDanmakuTrack(ctx)
-		e.cleanupTempAss()
-		if e.lastOsdSentData != "" {
-			_ = e.ipc.RemoveOSDOverlay(ctx, osd.OverlayIDDanmaku)
-			e.lastOsdSentData = ""
-		}
-		e.visibleDmCount = 0
-
+		e.applyRenderModeDisabled(ctx)
 	case RenderModeSubAdd:
-		if e.lastOsdSentData != "" {
-			_ = e.ipc.RemoveOSDOverlay(ctx, osd.OverlayIDDanmaku)
-			e.lastOsdSentData = ""
-		}
-		if len(e.entries) > 0 {
-			if prev != RenderModeSubAdd || e.assDirty {
-				e.applySubAddASS(ctx)
-			} else if e.rawSid == "no" && e.danmakuSid > 0 {
-				e.ensureSubAssOverrideNo(ctx)
-				_ = e.ipc.SetProperty(ctx, "sid", e.danmakuSid)
-				e.rawSid = strconv.FormatInt(e.danmakuSid, 10)
-			}
-		}
-
+		e.applyRenderModeSubAdd(ctx, prev)
 	case RenderModeSecondarySub:
-		if e.lastOsdSentData != "" {
-			_ = e.ipc.RemoveOSDOverlay(ctx, osd.OverlayIDDanmaku)
-			e.lastOsdSentData = ""
-		}
-		if len(e.entries) > 0 {
-			attached := true
-			if prev != RenderModeSecondarySub || e.assDirty {
-				attached = e.applySecondarySubASS(ctx)
-			} else if e.rawSecondarySid == "no" && e.danmakuSid > 0 {
-				e.ensureSecondaryAssOverrideNo(ctx)
-				if err := e.ipc.SetProperty(ctx, "secondary-sid", e.danmakuSid); err == nil {
-					e.rawSecondarySid = strconv.FormatInt(e.danmakuSid, 10)
-				} else {
-					attached = false
-				}
-			}
-			if !attached {
-				e.restoreSecondaryAssOverride(ctx)
-				e.removeDanmakuTrack(ctx)
-				e.cleanupTempAss()
-				e.renderMode = RenderModeOSDPos
-				e.ensurePrepared()
-				e.renderDanmakuOSDFrame(ctx)
-			}
-		}
-
+		e.applyRenderModeSecondarySub(ctx, prev)
 	case RenderModeOSDPos:
 		// Never steal primary sid or user's secondary-sid! Remove only our own injected track if one existed.
 		e.removeDanmakuTrack(ctx)

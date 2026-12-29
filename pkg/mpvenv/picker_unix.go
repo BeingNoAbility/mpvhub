@@ -55,9 +55,9 @@ func PickPath(ctx context.Context, kind string) (selected string, cancelled bool
 		}
 	} else if _, kerr := exec.LookPath("kdialog"); kerr == nil {
 		if kind == "config-dir" {
-			cmd = exec.CommandContext(cctx, "kdialog", "--getexistingdirectory", os.Getenv("HOME"), "--title", "Select mpv config directory")
+			cmd = exec.CommandContext(cctx, "kdialog", "--getexistingdirectory", os.Getenv("HOME"), "--title", "Select mpv config directory") //nolint:gosec // G204: invokes kdialog with HOME as initial directory
 		} else {
-			cmd = exec.CommandContext(cctx, "kdialog", "--getopenfilename", os.Getenv("HOME"), "--title", "Select mpv executable")
+			cmd = exec.CommandContext(cctx, "kdialog", "--getopenfilename", os.Getenv("HOME"), "--title", "Select mpv executable") //nolint:gosec // G204: invokes kdialog with HOME as initial directory
 		}
 	} else {
 		return "", false, errors.New("neither zenity nor kdialog is installed")
@@ -65,7 +65,8 @@ func PickPath(ctx context.Context, kind string) (selected string, cancelled bool
 
 	out, runErr := cmd.Output()
 	if runErr != nil {
-		if ee, ok := runErr.(*exec.ExitError); ok && (ee.ExitCode() == 1 || ee.ExitCode() == 5) {
+		var ee *exec.ExitError
+		if errors.As(runErr, &ee) && (ee.ExitCode() == 1 || ee.ExitCode() == 5) {
 			return "", true, nil
 		}
 		return "", false, runErr
@@ -77,7 +78,7 @@ func PickPath(ctx context.Context, kind string) (selected string, cancelled bool
 	// If user selected mpv.app bundle on macOS, auto-resolve Contents/MacOS/mpv
 	if runtime.GOOS == "darwin" && kind == "mpv-bin" && strings.HasSuffix(strings.TrimRight(picked, "/"), ".app") {
 		inner := filepath.Join(picked, "Contents", "MacOS", "mpv")
-		if st, serr := os.Stat(inner); serr == nil && !st.IsDir() {
+		if st, serr := os.Stat(inner); serr == nil && !st.IsDir() { //nolint:gosec // G703: resolves Contents/MacOS/mpv inside user-picked .app bundle
 			picked = inner
 		}
 	}

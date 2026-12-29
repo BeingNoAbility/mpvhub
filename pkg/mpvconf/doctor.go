@@ -130,6 +130,45 @@ func RunDoctorWithOptions(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.
 		findings = append(findings, f)
 	}
 
+	checkDoctorEnvFindings(env, add)
+
+	mpvConfPath := filepath.Join(env.ConfigDir, "mpv.conf")
+	managedPath := filepath.Join(env.ConfigDir, filepath.FromSlash(ManagedRelPath))
+	userRaw, _, _ := ReadFileWithRevision(mpvConfPath)
+	managedRaw, _, _ := ReadFileWithRevision(managedPath)
+
+	userEntries, _ := ParseMpvConf(userRaw)
+	managedState := ParseManagedMpvConf(managedRaw)
+	eff, userLoc, managedEff, userAfter := buildEffectiveDoctorOptions(userEntries, managedState)
+
+	checkPostAnchorOverrides(userAfter, managedEff, add)
+
+	var hasCustomOSC string
+	rep.InstalledScripts, hasCustomOSC = scanDoctorInstalledScripts(env.ConfigDir)
+
+	checkDoctorOptionRules(eff, userLoc, userAfter, hasCustomOSC, opts, add)
+	checkDoctorSymlink(mpvConfPath, add)
+	rep.DryRun = checkDoctorDryRun(ctx, env, userRaw, managedRaw, add)
+	checkDoctorSystemDeps(env.ConfigDir, add)
+
+	for _, f := range findings {
+		if f.Ignored {
+			continue
+		}
+		switch f.Severity {
+		case "error":
+			rep.ErrorCount++
+		case "warning":
+			rep.WarningCount++
+		default:
+			rep.InfoCount++
+		}
+	}
+	rep.Findings = findings
+	return rep
+}
+
+func checkDoctorEnvFindings(env mpvenv.EnvInfo, add func(DoctorFinding)) {
 	if !env.MpvFound {
 		add(DoctorFinding{
 			ID:       "mpv-not-found",
@@ -167,21 +206,18 @@ func RunDoctorWithOptions(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.
 			DetailEN: "mpvhub automatically bridges introspection and Dry-run via flatpak run. If scripts/extensions need access to the host mpvhub runtime dir, run: flatpak override --user --filesystem=xdg-run/mh io.mpv.Mpv",
 		})
 	}
+}
 
-	mpvConfPath := filepath.Join(env.ConfigDir, "mpv.conf")
-	managedPath := filepath.Join(env.ConfigDir, filepath.FromSlash(ManagedRelPath))
-	userRaw, _, _ := ReadFileWithRevision(mpvConfPath)
-	managedRaw, _, _ := ReadFileWithRevision(managedPath)
-
-	userEntries, _ := ParseMpvConf(userRaw)
-	managedState := ParseManagedMpvConf(managedRaw)
-
+func buildEffectiveDoctorOptions(
+	userEntries []ParsedEntry,
+	managedState ManagedState,
+) (eff, userLoc, managedEff map[string]string, userAfter map[string]ParsedEntry) {
 	// Build effective top-level option map in true mpv top-to-bottom precedence:
 	//   user(before anchor) -> managed PluginPatches -> managed GlobalOptions -> user(after anchor)
-	eff := make(map[string]string)
-	userLoc := make(map[string]string)
-	managedEff := make(map[string]string)
-	userAfter := make(map[string]ParsedEntry)
+	eff = make(map[string]string)
+	userLoc = make(map[string]string)
+	managedEff = make(map[string]string)
+	userAfter = make(map[string]ParsedEntry)
 
 	for _, e := range userEntries {
 		if e.Profile != "" || e.InsideAnchor {
@@ -208,79 +244,95 @@ func RunDoctorWithOptions(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.
 		eff[k] = e.Value
 		userLoc[k] = fmt.Sprintf("mpv.conf:L%d", e.Line)
 	}
+	return eff, userLoc, managedEff, userAfter
+}
 
-	// Detect hand-written lines placed AFTER the managed include anchor that shadow managed options.
-	if len(userAfter) > 0 && len(managedEff) > 0 {
-		afterKeys := make([]string, 0, len(userAfter))
-		for k := range userAfter {
-			afterKeys = append(afterKeys, k)
+func checkPostAnchorOverrides(userAfter map[string]ParsedEntry, managedEff map[string]string, add func(DoctorFinding)) {
+	if len(userAfter) == 0 || len(managedEff) == 0 {
+		return
+	}
+	afterKeys := make([]string, 0, len(userAfter))
+	for k := range userAfter {
+		afterKeys = append(afterKeys, k)
+	}
+	sort.Strings(afterKeys)
+	for _, k := range afterKeys {
+		ue := userAfter[k]
+		mv, ok := managedEff[k]
+		if !ok || strings.TrimSpace(mv) == "" || strings.TrimSpace(ue.Value) == strings.TrimSpace(mv) {
+			continue
 		}
-		sort.Strings(afterKeys)
-		for _, k := range afterKeys {
-			ue := userAfter[k]
-			mv, ok := managedEff[k]
-			if !ok || strings.TrimSpace(mv) == "" || strings.TrimSpace(ue.Value) == strings.TrimSpace(mv) {
-				continue
+		add(DoctorFinding{
+			ID:       fmt.Sprintf("user-after-anchor-override-%s", k),
+			RuleCode: "user-after-anchor-override",
+			Severity: "warning",
+			Title:    fmt.Sprintf("mpv.conf 第 %d 行的 %s=%s 覆盖了托管配置", ue.Line, k, ue.Value),
+			TitleEN:  fmt.Sprintf("%s=%s at mpv.conf:L%d overrides managed config", k, ue.Value, ue.Line),
+			Detail:   fmt.Sprintf("该行位于 # <<< mpvhub-managed-end <<< 之后，mpv 按自上而下顺序加载配置，因此实际生效值为 %q，托管配置中的 %q 已被覆盖。若希望以 mpvhub 为准，请将该行移至托管区块上方或删除。", ue.Value, mv),
+			DetailEN: fmt.Sprintf("This line sits after # <<< mpvhub-managed-end <<<. Because mpv evaluates options top-to-bottom, %q takes effect and overrides the managed value %q. Move this line above the managed block or remove it if you want mpvhub to take precedence.", ue.Value, mv),
+			Source:   fmt.Sprintf("mpv.conf:L%d", ue.Line),
+		})
+	}
+}
+
+func shadowedByPostAnchor(userAfter map[string]ParsedEntry, opts map[string]string) (string, bool) {
+	keys := make([]string, 0, len(opts))
+	for k := range opts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if ue, ok := userAfter[k]; ok {
+			if !strings.EqualFold(strings.TrimSpace(ue.Value), strings.TrimSpace(opts[k])) {
+				return fmt.Sprintf("mpv.conf:L%d", ue.Line), true
 			}
-			add(DoctorFinding{
-				ID:       fmt.Sprintf("user-after-anchor-override-%s", k),
-				RuleCode: "user-after-anchor-override",
-				Severity: "warning",
-				Title:    fmt.Sprintf("mpv.conf 第 %d 行的 %s=%s 覆盖了托管配置", ue.Line, k, ue.Value),
-				TitleEN:  fmt.Sprintf("%s=%s at mpv.conf:L%d overrides managed config", k, ue.Value, ue.Line),
-				Detail:   fmt.Sprintf("该行位于 # <<< mpvhub-managed-end <<< 之后，mpv 按自上而下顺序加载配置，因此实际生效值为 %q，托管配置中的 %q 已被覆盖。若希望以 mpvhub 为准，请将该行移至托管区块上方或删除。", ue.Value, mv),
-				DetailEN: fmt.Sprintf("This line sits after # <<< mpvhub-managed-end <<<. Because mpv evaluates options top-to-bottom, %q takes effect and overrides the managed value %q. Move this line above the managed block or remove it if you want mpvhub to take precedence.", ue.Value, mv),
-				Source:   fmt.Sprintf("mpv.conf:L%d", ue.Line),
-			})
 		}
 	}
+	return "", false
+}
 
-	// Helper: avoid offering managed FixOptions when a post-anchor hand-written line would immediately override it.
-	shadowedByPostAnchor := func(opts map[string]string) (string, bool) {
-		keys := make([]string, 0, len(opts))
-		for k := range opts {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			if ue, ok := userAfter[k]; ok {
-				if !strings.EqualFold(strings.TrimSpace(ue.Value), strings.TrimSpace(opts[k])) {
-					return fmt.Sprintf("mpv.conf:L%d", ue.Line), true
-				}
-			}
-		}
-		return "", false
+func attachSafeDoctorFix(f *DoctorFinding, userAfter map[string]ParsedEntry, summaryZH, summaryEN string, opts map[string]string) {
+	if loc, shadowed := shadowedByPostAnchor(userAfter, opts); shadowed {
+		f.FixShadowedBy = loc
+		f.Detail += fmt.Sprintf("（注意：该项位于 %s 的托管区块下方，写入托管配置无法覆盖，请直接修改该行或移至托管区块上方。）", loc)
+		f.DetailEN += fmt.Sprintf(" (Note: %s sits below the managed anchor, so writing managed config cannot override it — edit or move that line above the anchor.)", loc)
+		return
 	}
-	attachSafeFix := func(f *DoctorFinding, summaryZH, summaryEN string, opts map[string]string) {
-		if loc, shadowed := shadowedByPostAnchor(opts); shadowed {
-			f.FixShadowedBy = loc
-			f.Detail += fmt.Sprintf("（注意：该项位于 %s 的托管区块下方，写入托管配置无法覆盖，请直接修改该行或移至托管区块上方。）", loc)
-			f.DetailEN += fmt.Sprintf(" (Note: %s sits below the managed anchor, so writing managed config cannot override it — edit or move that line above the anchor.)", loc)
-			return
-		}
-		f.FixSummary = summaryZH
-		f.FixSummaryEN = summaryEN
-		f.FixOptions = opts
-	}
+	f.FixSummary = summaryZH
+	f.FixSummaryEN = summaryEN
+	f.FixOptions = opts
+}
 
-	// Scan scripts/ for installed plugins (read-only)
-	scriptsDir := filepath.Join(env.ConfigDir, "scripts")
+func scanDoctorInstalledScripts(configDir string) ([]string, string) {
+	scriptsDir := filepath.Join(configDir, "scripts")
+	entries, err := os.ReadDir(scriptsDir)
+	if err != nil {
+		return nil, ""
+	}
+	var installed []string
 	hasCustomOSC := ""
-	if entries, err := os.ReadDir(scriptsDir); err == nil {
-		for _, e := range entries {
-			name := e.Name()
-			if strings.HasPrefix(name, ".") {
-				continue
-			}
-			rep.InstalledScripts = append(rep.InstalledScripts, name)
-			low := strings.ToLower(name)
-			if strings.Contains(low, "uosc") || strings.Contains(low, "modernz") || strings.Contains(low, "modernx") || strings.Contains(low, "osc_modern") {
-				hasCustomOSC = name
-			}
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
 		}
-		sort.Strings(rep.InstalledScripts)
+		installed = append(installed, name)
+		low := strings.ToLower(name)
+		if strings.Contains(low, "uosc") || strings.Contains(low, "modernz") || strings.Contains(low, "modernx") || strings.Contains(low, "osc_modern") {
+			hasCustomOSC = name
+		}
 	}
+	sort.Strings(installed)
+	return installed, hasCustomOSC
+}
 
+func checkDoctorOptionRules(
+	eff, userLoc map[string]string,
+	userAfter map[string]ParsedEntry,
+	hasCustomOSC string,
+	opts DoctorOptions,
+	add func(DoctorFinding),
+) {
 	// Rule 1: Deprecated profile=gpu-hq
 	if strings.EqualFold(eff["profile"], "gpu-hq") {
 		f := DoctorFinding{
@@ -293,7 +345,7 @@ func RunDoctorWithOptions(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.
 			DetailEN: "mpv 0.37+ replaced gpu-hq with high-quality; keeping the old name may emit warnings or miss quality defaults.",
 			Source:   userLoc["profile"],
 		}
-		attachSafeFix(&f, "在托管配置中切换为 profile=high-quality", "Switch managed config to profile=high-quality", map[string]string{"profile": "high-quality"})
+		attachSafeDoctorFix(&f, userAfter, "在托管配置中切换为 profile=high-quality", "Switch managed config to profile=high-quality", map[string]string{"profile": "high-quality"})
 		add(f)
 	}
 
@@ -309,7 +361,7 @@ func RunDoctorWithOptions(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.
 			DetailEN: "Running both the built-in OSC and a custom UI causes overlapping seekbars and pointer conflicts.",
 			Source:   userLoc["osc"],
 		}
-		attachSafeFix(&f, "设置 osc=no 与 osd-bar=no", "Set osc=no and osd-bar=no", map[string]string{"osc": "no", "osd-bar": "no"})
+		attachSafeDoctorFix(&f, userAfter, "设置 osc=no 与 osd-bar=no", "Set osc=no and osd-bar=no", map[string]string{"osc": "no", "osd-bar": "no"})
 		add(f)
 	}
 
@@ -326,7 +378,7 @@ func RunDoctorWithOptions(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.
 			DetailEN: "This setting strips positioning, colors, and animations from ASS subtitles and danmaku overlays; prefer yes or no.",
 			Source:   userLoc["sub-ass-override"],
 		}
-		attachSafeFix(&f, "改为 sub-ass-override=yes", "Set sub-ass-override=yes", map[string]string{"sub-ass-override": "yes"})
+		attachSafeDoctorFix(&f, userAfter, "改为 sub-ass-override=yes", "Set sub-ass-override=yes", map[string]string{"sub-ass-override": "yes"})
 		add(f)
 	}
 
@@ -357,7 +409,7 @@ func RunDoctorWithOptions(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.
 			DetailEN: "Many CPU video filters fail or silently fall back under zero-copy hwdec; switch to hwdec=auto-copy for filter compatibility.",
 			Source:   userLoc["hwdec"],
 		}
-		attachSafeFix(&f, "切换为 hwdec=auto-copy", "Switch to hwdec=auto-copy", map[string]string{"hwdec": "auto-copy"})
+		attachSafeDoctorFix(&f, userAfter, "切换为 hwdec=auto-copy", "Switch to hwdec=auto-copy", map[string]string{"hwdec": "auto-copy"})
 		add(f)
 	}
 
@@ -373,7 +425,7 @@ func RunDoctorWithOptions(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.
 			DetailEN: "Enabling hwdec=auto-safe significantly reduces CPU load, heat, and battery drain during 4K/HEVC/AV1 playback.",
 			Source:   userLoc["hwdec"],
 		}
-		attachSafeFix(&f, "开启 hwdec=auto-safe", "Enable hwdec=auto-safe", map[string]string{"hwdec": "auto-safe"})
+		attachSafeDoctorFix(&f, userAfter, "开启 hwdec=auto-safe", "Enable hwdec=auto-safe", map[string]string{"hwdec": "auto-safe"})
 		add(f)
 	}
 
@@ -389,7 +441,7 @@ func RunDoctorWithOptions(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.
 			DetailEN: "Plain-text SRT subtitles may fall back to legacy fonts on Windows; setting Microsoft YaHei UI improves clarity.",
 			Source:   userLoc["sub-font"],
 		}
-		attachSafeFix(&f, "设置 sub-font=\"Microsoft YaHei UI\"", "Set sub-font=\"Microsoft YaHei UI\"", map[string]string{"sub-font": "Microsoft YaHei UI"})
+		attachSafeDoctorFix(&f, userAfter, "设置 sub-font=\"Microsoft YaHei UI\"", "Set sub-font=\"Microsoft YaHei UI\"", map[string]string{"sub-font": "Microsoft YaHei UI"})
 		add(f)
 	}
 
@@ -405,107 +457,105 @@ func RunDoctorWithOptions(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.
 			DetailEN: "Upstream mpv exits immediately at end-of-file. Setting keep-open=yes pauses on the final frame so you can seek back or switch episodes.",
 			Source:   userLoc["keep-open"],
 		}
-		attachSafeFix(&f, "设置 keep-open=yes", "Set keep-open=yes", map[string]string{"keep-open": "yes"})
+		attachSafeDoctorFix(&f, userAfter, "设置 keep-open=yes", "Set keep-open=yes", map[string]string{"keep-open": "yes"})
 		add(f)
 	}
+}
 
-	// Rule 9: Check symlink target writability
-	if st, err := os.Lstat(mpvConfPath); err == nil && st.Mode()&os.ModeSymlink != 0 {
-		if realTarget, rerr := filepath.EvalSymlinks(mpvConfPath); rerr == nil {
-			if strings.HasPrefix(realTarget, "/nix/store/") {
-				add(DoctorFinding{
-					ID:       "readonly-nix-symlink",
-					RuleCode: "readonly-nix-symlink",
-					Severity: "warning",
-					Title:    "mpv.conf 指向只读的 /nix/store 符号链接",
-					TitleEN:  "mpv.conf points to a read-only /nix/store symlink",
-					Detail:   fmt.Sprintf("当前 mpv.conf -> %s 不可直接写入，请在 Home Manager 中手动添加 include=\"~~/.mpvhub/managed.mpv.conf\" 或转为可写副本。", realTarget),
-					DetailEN: fmt.Sprintf("mpv.conf -> %s is read-only. Add include=\"~~/.mpvhub/managed.mpv.conf\" in Home Manager or switch to a writable file.", realTarget),
-				})
-			}
-		}
+func checkDoctorSymlink(mpvConfPath string, add func(DoctorFinding)) {
+	st, err := os.Lstat(mpvConfPath)
+	if err != nil || st.Mode()&os.ModeSymlink == 0 {
+		return
 	}
-
-	// Rule 10: Real mpv Dry-run validation of current existing config (zero writes to user dir!)
-	if env.MpvFound && (len(userRaw) > 0 || len(managedRaw) > 0) {
-		if dr, err := mpvenv.DryRunConfig(ctx, env.MpvBin, env.ConfigDir, string(userRaw), string(managedRaw)); err == nil {
-			rep.DryRun = &dr
-			for idx, iss := range dr.Issues {
-				src := iss.File
-				if iss.Line > 0 {
-					src = fmt.Sprintf("%s:L%d", iss.File, iss.Line)
-				}
-				add(DoctorFinding{
-					ID:       fmt.Sprintf("dryrun-%s-%d", iss.Severity, idx+1),
-					RuleCode: "dryrun-issue",
-					Severity: iss.Severity,
-					Title:    "mpv 实机配置校验发现问题",
-					TitleEN:  "Real mpv config validation reported an issue",
-					Detail:   iss.Message,
-					DetailEN: iss.Message,
-					Source:   src,
-				})
-			}
-		}
+	realTarget, rerr := filepath.EvalSymlinks(mpvConfPath)
+	if rerr != nil || !strings.HasPrefix(realTarget, "/nix/store/") {
+		return
 	}
+	add(DoctorFinding{
+		ID:       "readonly-nix-symlink",
+		RuleCode: "readonly-nix-symlink",
+		Severity: "warning",
+		Title:    "mpv.conf 指向只读的 /nix/store 符号链接",
+		TitleEN:  "mpv.conf points to a read-only /nix/store symlink",
+		Detail:   fmt.Sprintf("当前 mpv.conf -> %s 不可直接写入，请在 Home Manager 中手动添加 include=\"~~/.mpvhub/managed.mpv.conf\" 或转为可写副本。", realTarget),
+		DetailEN: fmt.Sprintf("mpv.conf -> %s is read-only. Add include=\"~~/.mpvhub/managed.mpv.conf\" in Home Manager or switch to a writable file.", realTarget),
+	})
+}
 
-	// Rule 11: Check external CLI dependencies (systemDeps) declared by enabled installed packages (read-only PATH check)
-	if rawLF, err := os.ReadFile(filepath.Join(env.ConfigDir, ".mpvhub", "lockfile.json")); err == nil {
-		var lf struct {
-			Packages map[string]struct {
-				ID         string   `json:"id"`
-				Status     string   `json:"status"`
-				SystemDeps []string `json:"systemDeps"`
-			} `json:"packages"`
-		}
-		if json.Unmarshal(rawLF, &lf) == nil && len(lf.Packages) > 0 {
-			pkgIDs := make([]string, 0, len(lf.Packages))
-			for id := range lf.Packages {
-				pkgIDs = append(pkgIDs, id)
-			}
-			sort.Strings(pkgIDs)
-			for _, pid := range pkgIDs {
-				lp := lf.Packages[pid]
-				if lp.Status != "enabled" || len(lp.SystemDeps) == 0 {
-					continue
-				}
-				for _, dep := range lp.SystemDeps {
-					dep = strings.TrimSpace(dep)
-					if dep == "" {
-						continue
-					}
-					if !mpvenv.CheckSystemDep(dep) {
-						add(DoctorFinding{
-							ID:       fmt.Sprintf("missing-sysdep-%s-%s", strings.ReplaceAll(pid, "/", "_"), dep),
-							RuleCode: "missing-sysdep",
-							Severity: "warning",
-							Title:    fmt.Sprintf("插件 %s 依赖的外部命令 %q 未在 PATH 中找到", pid, dep),
-							TitleEN:  fmt.Sprintf("Missing system tool %q required by plugin %s", dep, pid),
-							Detail:   fmt.Sprintf("已启用插件 %s 声明需要系统命令 %q，但当前环境 PATH 无法定位该程序；请先安装对应软件或在插件配置中手动指定路径。", pid, dep),
-							DetailEN: fmt.Sprintf("Enabled plugin %s declares external tool %q, which was not found in PATH. Install it or configure its path in plugin options.", pid, dep),
-							Source:   ".mpvhub/lockfile.json",
-						})
-					}
-				}
-			}
-		}
+func checkDoctorDryRun(
+	ctx context.Context,
+	env mpvenv.EnvInfo,
+	userRaw, managedRaw []byte,
+	add func(DoctorFinding),
+) *mpvenv.DryRunResult {
+	if !env.MpvFound || (len(userRaw) == 0 && len(managedRaw) == 0) {
+		return nil
 	}
+	dr, err := mpvenv.DryRunConfig(ctx, env.MpvBin, env.ConfigDir, string(userRaw), string(managedRaw))
+	if err != nil {
+		return nil
+	}
+	for idx, iss := range dr.Issues {
+		src := iss.File
+		if iss.Line > 0 {
+			src = fmt.Sprintf("%s:L%d", iss.File, iss.Line)
+		}
+		add(DoctorFinding{
+			ID:       fmt.Sprintf("dryrun-%s-%d", iss.Severity, idx+1),
+			RuleCode: "dryrun-issue",
+			Severity: iss.Severity,
+			Title:    "mpv 实机配置校验发现问题",
+			TitleEN:  "Real mpv config validation reported an issue",
+			Detail:   iss.Message,
+			DetailEN: iss.Message,
+			Source:   src,
+		})
+	}
+	return &dr
+}
 
-	for _, f := range findings {
-		if f.Ignored {
+func checkDoctorSystemDeps(configDir string, add func(DoctorFinding)) {
+	rawLF, err := os.ReadFile(filepath.Join(configDir, ".mpvhub", "lockfile.json")) //nolint:gosec // G304: reads .mpvhub/lockfile.json inside mpv configDir
+	if err != nil {
+		return
+	}
+	var lf struct {
+		Packages map[string]struct {
+			ID         string   `json:"id"`
+			Status     string   `json:"status"`
+			SystemDeps []string `json:"systemDeps"`
+		} `json:"packages"`
+	}
+	if json.Unmarshal(rawLF, &lf) != nil || len(lf.Packages) == 0 {
+		return
+	}
+	pkgIDs := make([]string, 0, len(lf.Packages))
+	for id := range lf.Packages {
+		pkgIDs = append(pkgIDs, id)
+	}
+	sort.Strings(pkgIDs)
+	for _, pid := range pkgIDs {
+		lp := lf.Packages[pid]
+		if lp.Status != "enabled" || len(lp.SystemDeps) == 0 {
 			continue
 		}
-		switch f.Severity {
-		case "error":
-			rep.ErrorCount++
-		case "warning":
-			rep.WarningCount++
-		default:
-			rep.InfoCount++
+		for _, dep := range lp.SystemDeps {
+			dep = strings.TrimSpace(dep)
+			if dep == "" || mpvenv.CheckSystemDep(dep) {
+				continue
+			}
+			add(DoctorFinding{
+				ID:       fmt.Sprintf("missing-sysdep-%s-%s", strings.ReplaceAll(pid, "/", "_"), dep),
+				RuleCode: "missing-sysdep",
+				Severity: "warning",
+				Title:    fmt.Sprintf("插件 %s 依赖的外部命令 %q 未在 PATH 中找到", pid, dep),
+				TitleEN:  fmt.Sprintf("Missing system tool %q required by plugin %s", dep, pid),
+				Detail:   fmt.Sprintf("已启用插件 %s 声明需要系统命令 %q，但当前环境 PATH 无法定位该程序；请先安装对应软件或在插件配置中手动指定路径。", pid, dep),
+				DetailEN: fmt.Sprintf("Enabled plugin %s declares external tool %q, which was not found in PATH. Install it or configure its path in plugin options.", pid, dep),
+				Source:   ".mpvhub/lockfile.json",
+			})
 		}
 	}
-	rep.Findings = findings
-	return rep
 }
 
 // RedactDoctorReport returns a deep copy of rep with the user's home directory

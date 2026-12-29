@@ -4,6 +4,7 @@ package runtimehub
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,6 +16,14 @@ import (
 // to accommodate Unix sockets under macOS's 104-byte sockaddr_un.sun_path limit.
 func EnsureRuntimeDir() (string, error) {
 	uid := os.Getuid()
+	if uid < 0 {
+		return "", fmt.Errorf("runtimehub: invalid uid %d", uid)
+	}
+	uid64 := uint64(uid)
+	if uid64 > math.MaxUint32 {
+		return "", fmt.Errorf("runtimehub: uid %d exceeds uint32", uid)
+	}
+	uid32 := uint32(uid64)
 	var candidates []string
 	if env := strings.TrimSpace(os.Getenv("MPVHUB_RUNTIME_DIR")); env != "" && filepath.IsAbs(env) {
 		candidates = append(candidates, filepath.Clean(env))
@@ -39,11 +48,11 @@ func EnsureRuntimeDir() (string, error) {
 			lastErr = fmt.Errorf("runtimehub: candidate %s too long for unix sockets", dir)
 			continue
 		}
-		if err := ensureSecureUnixDir(dir, uint32(uid)); err != nil {
+		if err := ensureSecureUnixDir(dir, uid32); err != nil {
 			lastErr = err
 			continue
 		}
-		if err := ensureSecureUnixDir(filepath.Join(dir, "instances"), uint32(uid)); err != nil {
+		if err := ensureSecureUnixDir(filepath.Join(dir, "instances"), uid32); err != nil {
 			lastErr = err
 			continue
 		}
@@ -56,7 +65,7 @@ func EnsureRuntimeDir() (string, error) {
 }
 
 func ensureSecureUnixDir(dir string, uid uint32) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil { //nolint:gosec // G703: dir is validated as an absolute per-user runtime directory
 		return err
 	}
 	var st syscall.Stat_t
@@ -73,7 +82,7 @@ func ensureSecureUnixDir(dir string, uid uint32) error {
 		return fmt.Errorf("runtimehub: runtime dir %s owned by uid %d (want %d)", dir, st.Uid, uid)
 	}
 	if st.Mode&0o077 != 0 {
-		if err := os.Chmod(dir, 0o700); err != nil {
+		if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // G302: runtime directory requires 0o700 owner-only traverse permissions
 			return fmt.Errorf("runtimehub: insecure permissions on %s: %w", dir, err)
 		}
 		if err := syscall.Lstat(dir, &st); err != nil {

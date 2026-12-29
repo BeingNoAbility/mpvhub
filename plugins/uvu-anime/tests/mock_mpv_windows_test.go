@@ -17,32 +17,32 @@ import (
 )
 
 const (
-	winPipeAccessDuplex     = 0x00000003
-	winFileFlagOverlapped   = 0x40000000
-	winPipeTypeByte         = 0x00000000
-	winPipeReadmodeByte     = 0x00000000
-	winPipeWait             = 0x00000000
-	winWaitObject0          = 0x00000000
-	winWaitInfinite         = 0xFFFFFFFF
-	winErrIOPending         = syscall.Errno(997)
-	winErrPipeConnected     = syscall.Errno(535)
-	winErrBrokenPipe        = syscall.Errno(109)
-	winErrNoData            = syscall.Errno(232)
-	winErrPipeNotConnected  = syscall.Errno(233)
-	winErrOperationAborted  = syscall.Errno(995)
+	winPipeAccessDuplex    = 0x00000003
+	winFileFlagOverlapped  = 0x40000000
+	winPipeTypeByte        = 0x00000000
+	winPipeReadmodeByte    = 0x00000000
+	winPipeWait            = 0x00000000
+	winWaitObject0         = 0x00000000
+	winWaitInfinite        = 0xFFFFFFFF
+	winErrIOPending        = syscall.Errno(997)
+	winErrPipeConnected    = syscall.Errno(535)
+	winErrBrokenPipe       = syscall.Errno(109)
+	winErrNoData           = syscall.Errno(232)
+	winErrPipeNotConnected = syscall.Errno(233)
+	winErrOperationAborted = syscall.Errno(995)
 )
 
 var (
-	winKernel32                 = syscall.NewLazyDLL("kernel32.dll")
-	winProcCreateNamedPipeW     = winKernel32.NewProc("CreateNamedPipeW")
-	winProcConnectNamedPipe     = winKernel32.NewProc("ConnectNamedPipe")
-	winProcDisconnectNamedPipe  = winKernel32.NewProc("DisconnectNamedPipe")
-	winProcCreateEventW         = winKernel32.NewProc("CreateEventW")
-	winProcSetEvent             = winKernel32.NewProc("SetEvent")
-	winProcWaitForMultipleObjs  = winKernel32.NewProc("WaitForMultipleObjects")
-	winProcGetOverlappedResult  = winKernel32.NewProc("GetOverlappedResult")
-	winProcCancelIoEx           = winKernel32.NewProc("CancelIoEx")
-	mockPipeSeq                 atomic.Int64
+	winKernel32                = syscall.NewLazyDLL("kernel32.dll")
+	winProcCreateNamedPipeW    = winKernel32.NewProc("CreateNamedPipeW")
+	winProcConnectNamedPipe    = winKernel32.NewProc("ConnectNamedPipe")
+	winProcDisconnectNamedPipe = winKernel32.NewProc("DisconnectNamedPipe")
+	winProcCreateEventW        = winKernel32.NewProc("CreateEventW")
+	winProcSetEvent            = winKernel32.NewProc("SetEvent")
+	winProcWaitForMultipleObjs = winKernel32.NewProc("WaitForMultipleObjects")
+	winProcGetOverlappedResult = winKernel32.NewProc("GetOverlappedResult")
+	winProcCancelIoEx          = winKernel32.NewProc("CancelIoEx")
+	mockPipeSeq                atomic.Int64
 )
 
 type mockIPCListener interface {
@@ -66,7 +66,7 @@ func winWaitForOverlapped(h syscall.Handle, ov *syscall.Overlapped, closeEvt sys
 	handles := [2]syscall.Handle{ov.HEvent, closeEvt}
 	r1, _, err := winProcWaitForMultipleObjs.Call(
 		2,
-		uintptr(unsafe.Pointer(&handles[0])),
+		uintptr(unsafe.Pointer(&handles[0])), //nolint:gosec // G103: Win32 WaitForMultipleObjects syscall in Windows mock pipe
 		0,
 		winWaitInfinite,
 	)
@@ -75,8 +75,8 @@ func winWaitForOverlapped(h syscall.Handle, ov *syscall.Overlapped, closeEvt sys
 		var transferred uint32
 		ok, _, gerr := winProcGetOverlappedResult.Call(
 			uintptr(h),
-			uintptr(unsafe.Pointer(ov)),
-			uintptr(unsafe.Pointer(&transferred)),
+			uintptr(unsafe.Pointer(ov)),           //nolint:gosec // G103: Win32 GetOverlappedResult syscall in Windows mock pipe
+			uintptr(unsafe.Pointer(&transferred)), //nolint:gosec // G103: Win32 GetOverlappedResult syscall in Windows mock pipe
 			1,
 		)
 		if ok == 0 {
@@ -84,12 +84,12 @@ func winWaitForOverlapped(h syscall.Handle, ov *syscall.Overlapped, closeEvt sys
 		}
 		return transferred, nil
 	case winWaitObject0 + 1:
-		_, _, _ = winProcCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(ov)))
+		_, _, _ = winProcCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(ov))) //nolint:gosec // G103: Win32 CancelIoEx syscall in Windows mock pipe
 		var transferred uint32
 		_, _, _ = winProcGetOverlappedResult.Call(
 			uintptr(h),
-			uintptr(unsafe.Pointer(ov)),
-			uintptr(unsafe.Pointer(&transferred)),
+			uintptr(unsafe.Pointer(ov)),           //nolint:gosec // G103: Win32 GetOverlappedResult syscall in Windows mock pipe
+			uintptr(unsafe.Pointer(&transferred)), //nolint:gosec // G103: Win32 GetOverlappedResult syscall in Windows mock pipe
 			1,
 		)
 		return 0, io.EOF
@@ -149,7 +149,7 @@ func (p *mockOverlappedServerPipe) Read(b []byte) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer syscall.CloseHandle(ev)
+	defer func() { _ = syscall.CloseHandle(ev) }()
 
 	ov := &syscall.Overlapped{HEvent: ev}
 	var done uint32
@@ -197,7 +197,7 @@ func (p *mockOverlappedServerPipe) Write(b []byte) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer syscall.CloseHandle(ev)
+	defer func() { _ = syscall.CloseHandle(ev) }()
 
 	total := 0
 	for total < len(b) {
@@ -262,10 +262,10 @@ func (w *winMockIPCListener) Accept() (io.ReadWriteCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer syscall.CloseHandle(ev)
+	defer func() { _ = syscall.CloseHandle(ev) }()
 
 	ov := &syscall.Overlapped{HEvent: ev}
-	r1, _, cerr := winProcConnectNamedPipe.Call(uintptr(w.pipe.handle), uintptr(unsafe.Pointer(ov)))
+	r1, _, cerr := winProcConnectNamedPipe.Call(uintptr(w.pipe.handle), uintptr(unsafe.Pointer(ov))) //nolint:gosec // G103: Win32 ConnectNamedPipe syscall in Windows mock pipe
 	if r1 != 0 || errors.Is(cerr, winErrPipeConnected) {
 		return w.pipe, nil
 	}
@@ -290,7 +290,7 @@ func listenMockMpvIPC(t *testing.T, addr string) mockIPCListener {
 		t.Fatalf("UTF16PtrFromString(%q): %v", pipeName, err)
 	}
 	r1, _, cerr := winProcCreateNamedPipeW.Call(
-		uintptr(unsafe.Pointer(namePtr)),
+		uintptr(unsafe.Pointer(namePtr)), //nolint:gosec // G103: Win32 CreateNamedPipeW syscall in Windows mock pipe
 		uintptr(winPipeAccessDuplex|winFileFlagOverlapped),
 		uintptr(winPipeTypeByte|winPipeReadmodeByte|winPipeWait),
 		1,

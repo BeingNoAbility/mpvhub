@@ -57,9 +57,9 @@ func ReadCachedSignedIndex(source TapConfig, lastMaxSerial int64, now time.Time)
 		return VerifyResult{}, time.Time{}, false, false
 	}
 	dir := tapCacheDir(source)
-	sigRaw, serr := os.ReadFile(filepath.Join(dir, "index.v1.sig.json"))
-	gzRaw, gerr := os.ReadFile(filepath.Join(dir, "index.v1.json.gz"))
-	metaRaw, merr := os.ReadFile(filepath.Join(dir, "meta.json"))
+	sigRaw, serr := os.ReadFile(filepath.Join(dir, "index.v1.sig.json")) //nolint:gosec // G304: fixed filename inside hash-scoped local registry cache dir
+	gzRaw, gerr := os.ReadFile(filepath.Join(dir, "index.v1.json.gz"))   //nolint:gosec // G304: fixed filename inside hash-scoped local registry cache dir
+	metaRaw, merr := os.ReadFile(filepath.Join(dir, "meta.json"))        //nolint:gosec // G304: fixed filename inside hash-scoped local registry cache dir
 	if serr != nil || gerr != nil || merr != nil {
 		return VerifyResult{}, time.Time{}, false, false
 	}
@@ -140,7 +140,7 @@ func CacheSummary() (entries int, totalBytes int64, newestFetchedAt int64) {
 			continue
 		}
 		d := filepath.Join(root, sub.Name())
-		if raw, rerr := os.ReadFile(filepath.Join(d, "meta.json")); rerr == nil {
+		if raw, rerr := os.ReadFile(filepath.Join(d, "meta.json")); rerr == nil { //nolint:gosec // G304: fixed meta.json filename inside local registry cache dir
 			var meta cachedIndexMeta
 			if json.Unmarshal(raw, &meta) == nil && meta.FetchedAt > 0 {
 				entries++

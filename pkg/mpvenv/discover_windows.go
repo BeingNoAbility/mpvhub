@@ -35,11 +35,11 @@ func readRegistryString(root uintptr, subkey, valueName string) string {
 		return ""
 	}
 	var hKey uintptr
-	r0, _, _ := procRegOpenKeyEx.Call(root, uintptr(unsafe.Pointer(sk)), 0, keyQueryValue, uintptr(unsafe.Pointer(&hKey)))
+	r0, _, _ := procRegOpenKeyEx.Call(root, uintptr(unsafe.Pointer(sk)), 0, keyQueryValue, uintptr(unsafe.Pointer(&hKey))) //nolint:gosec // G103: Win32 RegOpenKeyExW requires UTF-16 subkey and HKEY pointers
 	if r0 != 0 {
 		return ""
 	}
-	defer procRegCloseKey.Call(hKey)
+	defer func() { _, _, _ = procRegCloseKey.Call(hKey) }()
 
 	var valPtr *uint16
 	if valueName != "" {
@@ -50,7 +50,7 @@ func readRegistryString(root uintptr, subkey, valueName string) string {
 	}
 	var typ uint32
 	var bufLen uint32
-	r1, _, _ := procRegQueryVal.Call(hKey, uintptr(unsafe.Pointer(valPtr)), 0, uintptr(unsafe.Pointer(&typ)), 0, uintptr(unsafe.Pointer(&bufLen)))
+	r1, _, _ := procRegQueryVal.Call(hKey, uintptr(unsafe.Pointer(valPtr)), 0, uintptr(unsafe.Pointer(&typ)), 0, uintptr(unsafe.Pointer(&bufLen))) //nolint:gosec // G103: Win32 RegQueryValueExW requires value/type/length pointers
 	if r1 != 0 || bufLen == 0 || bufLen > 65536 {
 		return ""
 	}
@@ -58,7 +58,7 @@ func readRegistryString(root uintptr, subkey, valueName string) string {
 		return ""
 	}
 	buf := make([]uint16, bufLen/2+1)
-	r2, _, _ := procRegQueryVal.Call(hKey, uintptr(unsafe.Pointer(valPtr)), 0, uintptr(unsafe.Pointer(&typ)), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&bufLen)))
+	r2, _, _ := procRegQueryVal.Call(hKey, uintptr(unsafe.Pointer(valPtr)), 0, uintptr(unsafe.Pointer(&typ)), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&bufLen))) //nolint:gosec // G103: Win32 RegQueryValueExW writes into UTF-16 buffer pointer
 	if r2 != 0 {
 		return ""
 	}
@@ -151,7 +151,7 @@ func discoverPlatformBinary(explicitConfigDir string) (string, string, bool) {
 		if cand == "" {
 			continue
 		}
-		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() { //nolint:gosec // G703: cand is constructed from standard Windows install paths and App Paths registry
 			return cand, "native", true
 		}
 	}
@@ -187,7 +187,7 @@ func RunGuidedMpvInstall(ctx context.Context) (string, error) {
 	}
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(
+	cmd := exec.CommandContext( //nolint:gosec // G204: invokes winget.exe with pinned upstream shinchiro.mpv package ID
 		cctx,
 		winget,
 		"install",

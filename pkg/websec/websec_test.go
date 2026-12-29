@@ -133,7 +133,7 @@ func TestAdminGuardSecurityBaseline(t *testing.T) {
 	{
 		rc := httptest.NewRequest(http.MethodGet, "http://"+hostPort+"/api/admin/ping", nil)
 		rc.Host = hostPort
-		rc.AddCookie(&http.Cookie{Name: websec.CompanionCookieName, Value: adminCookie.Value})
+		rc.AddCookie(&http.Cookie{Name: websec.CompanionCookieName, Value: adminCookie.Value}) //nolint:gosec // G124: synthetic test request cookie for loopback HTTP isolation test
 		wc := httptest.NewRecorder()
 		handler.ServeHTTP(wc, rc)
 		if wc.Code != http.StatusUnauthorized {
@@ -358,8 +358,8 @@ func TestExtraSessionFieldsAndForeignCookieIsolationOnLoopback(t *testing.T) {
 	{
 		r := httptest.NewRequest(http.MethodGet, "http://"+adminHost+"/api/auth/session", nil)
 		r.Host = adminHost
-		r.AddCookie(&http.Cookie{Name: "mpvhub_comp_prefs", Value: "locale=en&theme=light"})
-		r.AddCookie(&http.Cookie{Name: websec.CompanionCookieName, Value: adminCookie.Value})
+		r.AddCookie(&http.Cookie{Name: "mpvhub_comp_prefs", Value: "locale=en&theme=light"})  //nolint:gosec // G124: synthetic test request cookie for loopback HTTP isolation test
+		r.AddCookie(&http.Cookie{Name: websec.CompanionCookieName, Value: adminCookie.Value}) //nolint:gosec // G124: synthetic test request cookie for loopback HTTP isolation test
 		w := httptest.NewRecorder()
 		adminHandler.ServeHTTP(w, r)
 		if w.Code != http.StatusUnauthorized {
@@ -370,7 +370,7 @@ func TestExtraSessionFieldsAndForeignCookieIsolationOnLoopback(t *testing.T) {
 		// When valid mpvhub_admin is present alongside foreign cookies, AdminGuard succeeds & returns uiPrefs
 		r := httptest.NewRequest(http.MethodGet, "http://"+adminHost+"/api/auth/session", nil)
 		r.Host = adminHost
-		r.AddCookie(&http.Cookie{Name: "mpvhub_comp_prefs", Value: "locale=en&theme=light"})
+		r.AddCookie(&http.Cookie{Name: "mpvhub_comp_prefs", Value: "locale=en&theme=light"}) //nolint:gosec // G124: synthetic test request cookie for loopback HTTP isolation test
 		r.AddCookie(compCookie)
 		r.AddCookie(adminCookie)
 		w := httptest.NewRecorder()
@@ -389,8 +389,8 @@ func TestExtraSessionFieldsAndForeignCookieIsolationOnLoopback(t *testing.T) {
 	{
 		r := httptest.NewRequest(http.MethodGet, "http://"+compHost+"/api/companion/session", nil)
 		r.Host = compHost
-		r.AddCookie(&http.Cookie{Name: "mpvhub_comp_prefs", Value: "locale=en&theme=light"})
-		r.AddCookie(&http.Cookie{Name: websec.AdminCookieName, Value: compCookie.Value})
+		r.AddCookie(&http.Cookie{Name: "mpvhub_comp_prefs", Value: "locale=en&theme=light"}) //nolint:gosec // G124: synthetic test request cookie for loopback HTTP isolation test
+		r.AddCookie(&http.Cookie{Name: websec.AdminCookieName, Value: compCookie.Value})     //nolint:gosec // G124: synthetic test request cookie for loopback HTTP isolation test
 		w := httptest.NewRecorder()
 		compHandler.ServeHTTP(w, r)
 		if w.Code != http.StatusUnauthorized {
@@ -401,7 +401,7 @@ func TestExtraSessionFieldsAndForeignCookieIsolationOnLoopback(t *testing.T) {
 		// When valid mpvhub_companion is present alongside foreign cookies, CompanionGuard succeeds & returns defaultLocale/defaultTheme
 		r := httptest.NewRequest(http.MethodGet, "http://"+compHost+"/api/companion/session", nil)
 		r.Host = compHost
-		r.AddCookie(&http.Cookie{Name: "mpvhub_comp_prefs", Value: "locale=en&theme=light"})
+		r.AddCookie(&http.Cookie{Name: "mpvhub_comp_prefs", Value: "locale=en&theme=light"}) //nolint:gosec // G124: synthetic test request cookie for loopback HTTP isolation test
 		r.AddCookie(adminCookie)
 		r.AddCookie(compCookie)
 		w := httptest.NewRecorder()

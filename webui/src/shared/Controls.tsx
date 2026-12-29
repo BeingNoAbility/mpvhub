@@ -31,14 +31,37 @@ export function ToggleSwitch({
       <span class="toggle-track" aria-hidden="true">
         <span class="toggle-knob" />
       </span>
-      {(labelOn || labelOff) && (
-        <span class="toggle-label">{checked ? labelOn : labelOff}</span>
-      )}
+      {(labelOn || labelOff) && <span class="toggle-label">{checked ? labelOn : labelOff}</span>}
     </button>
   );
 }
 
-const FOCUSABLE_SEL = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE_SEL =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function handleDialogTabKey(e: KeyboardEvent, dialog: HTMLDivElement): void {
+  if (typeof dialog.querySelectorAll !== 'function') return;
+  const focusables = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SEL));
+  if (focusables.length === 0) {
+    e.preventDefault();
+    if (typeof dialog.focus === 'function') dialog.focus();
+    return;
+  }
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (!first || !last) return;
+  const active = document.activeElement;
+  const inside = typeof dialog.contains === 'function' ? dialog.contains(active) : true;
+  if (e.shiftKey) {
+    if (active === first || !inside) {
+      e.preventDefault();
+      last.focus();
+    }
+  } else if (active === last || !inside) {
+    e.preventDefault();
+    first.focus();
+  }
+}
 
 export function ModalDialog({
   labelledBy,
@@ -62,12 +85,12 @@ export function ModalDialog({
   canCloseRef.current = canClose;
 
   useEffect(() => {
-    const prevFocused = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+    const prevFocused =
+      typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
     const el = dialogRef.current;
     if (el) {
-      const firstFocusable = typeof el.querySelector === 'function'
-        ? el.querySelector<HTMLElement>(FOCUSABLE_SEL)
-        : null;
+      const firstFocusable =
+        typeof el.querySelector === 'function' ? el.querySelector<HTMLElement>(FOCUSABLE_SEL) : null;
       const target = firstFocusable || el;
       if (typeof target.focus === 'function') target.focus();
     }
@@ -81,26 +104,8 @@ export function ModalDialog({
         }
         return;
       }
-      if (e.key === 'Tab' && dialogRef.current && typeof dialogRef.current.querySelectorAll === 'function') {
-        const focusables = Array.from(dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SEL));
-        if (focusables.length === 0) {
-          e.preventDefault();
-          if (typeof dialogRef.current.focus === 'function') dialogRef.current.focus();
-          return;
-        }
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        const active = document.activeElement;
-        const inside = typeof dialogRef.current.contains === 'function' ? dialogRef.current.contains(active) : true;
-        if (e.shiftKey) {
-          if (active === first || !inside) {
-            e.preventDefault();
-            last.focus();
-          }
-        } else if (active === last || !inside) {
-          e.preventDefault();
-          first.focus();
-        }
+      if (e.key === 'Tab' && dialogRef.current) {
+        handleDialogTabKey(e, dialogRef.current);
       }
     };
 
@@ -114,12 +119,16 @@ export function ModalDialog({
   }, []);
 
   return (
-    <div
-      class="modal-backdrop"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && canClose) onClose();
-      }}
-    >
+    <div class="modal-backdrop">
+      <button
+        type="button"
+        class="modal-backdrop-scrim"
+        tabIndex={-1}
+        aria-hidden="true"
+        onClick={() => {
+          if (canClose) onClose();
+        }}
+      />
       <div
         ref={dialogRef}
         class="card modal-card stack"

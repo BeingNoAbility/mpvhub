@@ -13,12 +13,13 @@ import (
 	"time"
 )
 
-func discoverPlatformBinary(explicitConfigDir string) (string, string, bool) {
+func commonUnixMpvPaths(explicitConfigDir string) []string {
 	var common []string
 	if dir := strings.TrimSpace(explicitConfigDir); dir != "" {
+		clean := filepath.Clean(dir)
 		common = append(common,
-			filepath.Join(filepath.Dir(filepath.Clean(dir)), "mpv"),
-			filepath.Join(filepath.Clean(dir), "mpv"),
+			filepath.Join(filepath.Dir(clean), "mpv"),
+			filepath.Join(clean, "mpv"),
 		)
 	}
 
@@ -49,46 +50,65 @@ func discoverPlatformBinary(explicitConfigDir string) (string, string, bool) {
 			common = append(common, filepath.Join(home, ".nix-profile", "bin", "mpv"))
 		}
 	}
+	return common
+}
 
-	for _, cand := range common {
+func discoverDarwinSpotlightMpv() (string, bool) {
+	if runtime.GOOS != "darwin" {
+		return "", false
+	}
+	mdfind, err := exec.LookPath("mdfind")
+	if err != nil || mdfind == "" {
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	out, oerr := exec.CommandContext(ctx, mdfind, "kMDItemCFBundleIdentifier == 'io.mpv'").Output() //nolint:gosec // G204: invokes macOS mdfind with fixed bundle ID query
+	cancel()
+	if oerr != nil {
+		return "", false
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		appPath := strings.TrimSpace(line)
+		if appPath == "" {
+			continue
+		}
+		cand := filepath.Join(appPath, "Contents", "MacOS", "mpv")
+		if st, serr := os.Stat(cand); serr == nil && !st.IsDir() {
+			return cand, true
+		}
+	}
+	return "", false
+}
+
+func discoverLinuxFlatpakMpv() (string, bool) {
+	if runtime.GOOS != "linux" {
+		return "", false
+	}
+	fp, err := exec.LookPath("flatpak")
+	if err != nil || fp == "" {
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	err = exec.CommandContext(ctx, fp, "info", "io.mpv.Mpv").Run() //nolint:gosec // G204: invokes flatpak info for allowlisted io.mpv.Mpv app ID
+	cancel()
+	if err != nil {
+		return "", false
+	}
+	return FlatpakPrefix + "io.mpv.Mpv", true
+}
+
+func discoverPlatformBinary(explicitConfigDir string) (string, string, bool) {
+	for _, cand := range commonUnixMpvPaths(explicitConfigDir) {
 		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
 			return cand, "native", true
 		}
 	}
-
-	// macOS Spotlight fallback for custom-placed mpv.app bundles
-	if runtime.GOOS == "darwin" {
-		if mdfind, err := exec.LookPath("mdfind"); err == nil && mdfind != "" {
-			ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-			out, oerr := exec.CommandContext(ctx, mdfind, "kMDItemCFBundleIdentifier == 'io.mpv'").Output()
-			cancel()
-			if oerr == nil {
-				for _, line := range strings.Split(string(out), "\n") {
-					appPath := strings.TrimSpace(line)
-					if appPath == "" {
-						continue
-					}
-					cand := filepath.Join(appPath, "Contents", "MacOS", "mpv")
-					if st, serr := os.Stat(cand); serr == nil && !st.IsDir() {
-						return cand, "native", true
-					}
-				}
-			}
-		}
+	if cand, ok := discoverDarwinSpotlightMpv(); ok {
+		return cand, "native", true
 	}
-
-	// Linux Flatpak io.mpv.Mpv fallback (SteamOS / Fedora Silverblue / Flatpak-only distros)
-	if runtime.GOOS == "linux" {
-		if fp, err := exec.LookPath("flatpak"); err == nil && fp != "" {
-			ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-			err := exec.CommandContext(ctx, fp, "info", "io.mpv.Mpv").Run()
-			cancel()
-			if err == nil {
-				return FlatpakPrefix + "io.mpv.Mpv", "flatpak", true
-			}
-		}
+	if cand, ok := discoverLinuxFlatpakMpv(); ok {
+		return cand, "flatpak", true
 	}
-
 	return "", "", false
 }
 

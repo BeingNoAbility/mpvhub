@@ -12,9 +12,9 @@ import (
 )
 
 const (
-	FlatpakPrefix     = "flatpak:"
-	FlatpakMpvAppID   = "io.mpv.Mpv"
-	FlatpakMpvSpec    = FlatpakPrefix + FlatpakMpvAppID
+	FlatpakPrefix   = "flatpak:"
+	FlatpakMpvAppID = "io.mpv.Mpv"
+	FlatpakMpvSpec  = FlatpakPrefix + FlatpakMpvAppID
 )
 
 // IsFlatpakBinary reports whether mpvBin uses the flatpak: prefix.
@@ -74,7 +74,7 @@ func VerifyMpvExecutable(ctx context.Context, mpvBin string) (string, error) {
 		}
 	}
 	if err != nil && !strings.HasPrefix(strings.ToLower(firstLine), "mpv ") {
-		return "", fmt.Errorf("invalid_mpv_binary: failed to probe --version (%v)", err)
+		return "", fmt.Errorf("invalid_mpv_binary: failed to probe --version (%w)", err)
 	}
 	if !strings.HasPrefix(strings.ToLower(firstLine), "mpv ") {
 		return "", fmt.Errorf("invalid_mpv_binary: executable did not report an mpv version header (got %q)", firstLine)
@@ -94,7 +94,7 @@ func FlatpakCommit(ctx context.Context, appID string) string {
 	}
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, "flatpak", "info", "--show-commit", appID)
+	cmd := exec.CommandContext(cctx, "flatpak", "info", "--show-commit", appID) //nolint:gosec // G204: appID is strictly allowlisted to io.mpv.Mpv
 	applyHiddenWindow(cmd)
 	out, err := cmd.Output()
 	if err != nil {
@@ -132,9 +132,9 @@ func BuildMpvCommand(ctx context.Context, mpvBin string, extraFSRoots []string, 
 	}
 	var cmd *exec.Cmd
 	if ctx != nil {
-		cmd = exec.CommandContext(ctx, mpvBin, mpvArgs...)
+		cmd = exec.CommandContext(ctx, mpvBin, mpvArgs...) //nolint:gosec // G204: invokes validated mpv executable
 	} else {
-		cmd = exec.Command(mpvBin, mpvArgs...)
+		cmd = exec.Command(mpvBin, mpvArgs...) //nolint:gosec // G204: invokes validated mpv executable
 	}
 	applyHiddenWindow(cmd)
 	return cmd

@@ -141,18 +141,18 @@ func TestParityMediaIdentitySignals(t *testing.T) {
 			LogicalPath      string   `json:"logicalPath"`
 			SiblingFileNames []string `json:"siblingFileNames"`
 			Expected         struct {
-				CategoryHint          string  `json:"categoryHint"`
-				MediaFormHint         string  `json:"mediaFormHint"`
-				SeriesRoot            string  `json:"seriesRoot"`
-				ArcSubtitle           *string `json:"arcSubtitle"`
-				SeasonHint            *int    `json:"seasonHint"`
-				IsFinalSeason         bool    `json:"isFinalSeason"`
-				EpisodeHint           *int    `json:"episodeHint"`
-				RegularSiblingCount   int     `json:"regularSiblingCount"`
-				SiblingMinEpisode     *int    `json:"siblingMinEpisode"`
-				SiblingMaxEpisode     *int    `json:"siblingMaxEpisode"`
-				IsHeterogeneousFolder bool    `json:"isHeterogeneousFolder"`
-				IsGenericFolder       bool    `json:"isGenericFolder"`
+				CategoryHint          string   `json:"categoryHint"`
+				MediaFormHint         string   `json:"mediaFormHint"`
+				SeriesRoot            string   `json:"seriesRoot"`
+				ArcSubtitle           *string  `json:"arcSubtitle"`
+				SeasonHint            *int     `json:"seasonHint"`
+				IsFinalSeason         bool     `json:"isFinalSeason"`
+				EpisodeHint           *int     `json:"episodeHint"`
+				RegularSiblingCount   int      `json:"regularSiblingCount"`
+				SiblingMinEpisode     *int     `json:"siblingMinEpisode"`
+				SiblingMaxEpisode     *int     `json:"siblingMaxEpisode"`
+				IsHeterogeneousFolder bool     `json:"isHeterogeneousFolder"`
+				IsGenericFolder       bool     `json:"isGenericFolder"`
 				FirstQuery            string   `json:"firstQuery"`
 				QueryContains         *string  `json:"queryContains"`
 				PartHint              *int     `json:"partHint"`
@@ -285,11 +285,11 @@ func TestParityDanmakuMatchRules(t *testing.T) {
 				EpisodeNumber *string `json:"episodeNumber"`
 				EpisodeTitle  string  `json:"episodeTitle"`
 			} `json:"episodes"`
-			FileName              string `json:"fileName"`
-			EpisodeHint           *int   `json:"episodeHint"`
-			EpisodeOrdinalHint    *int   `json:"episodeOrdinalHint"`
-			BangumiEpisodeOffset  int64  `json:"bangumiEpisodeOffset"`
-			AllowReverseOffset    bool   `json:"allowReverseOffset"`
+			FileName              string   `json:"fileName"`
+			EpisodeHint           *int     `json:"episodeHint"`
+			EpisodeOrdinalHint    *int     `json:"episodeOrdinalHint"`
+			BangumiEpisodeOffset  int64    `json:"bangumiEpisodeOffset"`
+			AllowReverseOffset    bool     `json:"allowReverseOffset"`
 			AllowFileNameFallback bool     `json:"allowFileNameFallback"`
 			SiblingMinEpisode     *int     `json:"siblingMinEpisode"`
 			IsSpecial             bool     `json:"isSpecial"`

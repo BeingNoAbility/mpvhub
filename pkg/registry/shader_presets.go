@@ -214,44 +214,54 @@ func ResolveEffectiveOSManifest(pkg PackageManifest, goos string) (sysDeps []str
 		}
 	}
 	if len(ov.InputBindings) > 0 {
-		byNorm := make(map[string]int, len(bindings))
-		for i, b := range bindings {
-			byNorm[mpvconf.NormalizeBindingCommand(b.Command)] = i
-		}
-		dropped := make(map[int]bool)
-		var appended []mpvconf.InputBinding
-		for _, ob := range ov.InputBindings {
-			nc := mpvconf.NormalizeBindingCommand(ob.Command)
-			if idx, exists := byNorm[nc]; exists {
-				if ob.Disabled {
-					dropped[idx] = true
-					continue
-				}
-				cur := bindings[idx]
-				if strings.TrimSpace(ob.Key) != "" {
-					cur.Key = strings.TrimSpace(ob.Key)
-				}
-				if strings.TrimSpace(ob.Mode) != "" {
-					cur.Mode = strings.TrimSpace(ob.Mode)
-				}
-				if strings.TrimSpace(ob.Comment) != "" {
-					cur.Comment = ob.Comment
-				}
-				if len(ob.L10n) > 0 {
-					cur.L10n = ob.L10n
-				}
-				bindings[idx] = cur
-			} else if !ob.Disabled {
-				appended = append(appended, ob)
-			}
-		}
-		merged := make([]mpvconf.InputBinding, 0, len(bindings)+len(appended))
-		for i, b := range bindings {
-			if !dropped[i] {
-				merged = append(merged, b)
-			}
-		}
-		bindings = append(merged, appended...)
+		bindings = mergeOSInputBindings(bindings, ov.InputBindings)
 	}
 	return sysDeps, patches, bindings
+}
+
+func mergeOSInputBindings(base, overrides []mpvconf.InputBinding) []mpvconf.InputBinding {
+	byNorm := make(map[string]int, len(base))
+	for i, b := range base {
+		byNorm[mpvconf.NormalizeBindingCommand(b.Command)] = i
+	}
+	dropped := make(map[int]bool)
+	var appended []mpvconf.InputBinding
+	for _, ob := range overrides {
+		nc := mpvconf.NormalizeBindingCommand(ob.Command)
+		idx, exists := byNorm[nc]
+		if !exists {
+			if !ob.Disabled {
+				appended = append(appended, ob)
+			}
+			continue
+		}
+		if ob.Disabled {
+			dropped[idx] = true
+			continue
+		}
+		base[idx] = applyOSInputBindingOverride(base[idx], ob)
+	}
+	merged := make([]mpvconf.InputBinding, 0, len(base)+len(appended))
+	for i, b := range base {
+		if !dropped[i] {
+			merged = append(merged, b)
+		}
+	}
+	return append(merged, appended...)
+}
+
+func applyOSInputBindingOverride(cur, ob mpvconf.InputBinding) mpvconf.InputBinding {
+	if key := strings.TrimSpace(ob.Key); key != "" {
+		cur.Key = key
+	}
+	if mode := strings.TrimSpace(ob.Mode); mode != "" {
+		cur.Mode = mode
+	}
+	if strings.TrimSpace(ob.Comment) != "" {
+		cur.Comment = ob.Comment
+	}
+	if len(ob.L10n) > 0 {
+		cur.L10n = ob.L10n
+	}
+	return cur
 }

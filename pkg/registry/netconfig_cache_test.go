@@ -62,15 +62,15 @@ func TestDialSOCKS5MockHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer echoLn.Close()
+	defer func() { _ = echoLn.Close() }()
 	go func() {
 		for {
-			c, err := echoLn.Accept()
-			if err != nil {
+			c, aerr := echoLn.Accept()
+			if aerr != nil {
 				return
 			}
 			go func(conn net.Conn) {
-				defer conn.Close()
+				defer func() { _ = conn.Close() }()
 				_, _ = io.Copy(conn, conn)
 			}(c)
 		}
@@ -81,15 +81,15 @@ func TestDialSOCKS5MockHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer socksLn.Close()
+	defer func() { _ = socksLn.Close() }()
 	go func() {
-		c, err := socksLn.Accept()
-		if err != nil {
+		c, aerr := socksLn.Accept()
+		if aerr != nil {
 			return
 		}
-		defer c.Close()
+		defer func() { _ = c.Close() }()
 		var hdr [2]byte
-		if _, err := io.ReadFull(c, hdr[:]); err != nil {
+		if _, rerr := io.ReadFull(c, hdr[:]); rerr != nil {
 			return
 		}
 		methods := make([]byte, hdr[1])
@@ -131,14 +131,14 @@ func TestDialSOCKS5MockHandshake(t *testing.T) {
 		_, _ = io.ReadFull(c, portBytes[:])
 		port := binary.BigEndian.Uint16(portBytes[:])
 
-		up, err := net.Dial("tcp", net.JoinHostPort(targetHost, itoaPort(port)))
-		if err != nil {
+		up, derr := net.Dial("tcp", net.JoinHostPort(targetHost, itoaPort(port)))
+		if derr != nil {
 			_, _ = c.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 			return
 		}
-		defer up.Close()
+		defer func() { _ = up.Close() }()
 		_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0})
-		go io.Copy(up, c)
+		go func() { _, _ = io.Copy(up, c) }()
 		_, _ = io.Copy(c, up)
 	}()
 
@@ -149,7 +149,7 @@ func TestDialSOCKS5MockHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dialSOCKS5 failed: %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if _, err := conn.Write([]byte("hello-socks5")); err != nil {
 		t.Fatal(err)
 	}

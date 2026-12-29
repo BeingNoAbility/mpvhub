@@ -54,15 +54,18 @@ func DisambiguateCandidates(candidates []Candidate, query string, seasonHint *in
 	return DisambiguateCandidatesWithOptions(candidates, query, seasonHint, episodeHint, nil, []int{2})
 }
 
-// DisambiguateCandidatesWithOptions mirrors Kotlin StandaloneBangumiAttributionResolver.disambiguateCandidates.
-func DisambiguateCandidatesWithOptions(
-	candidates []Candidate,
+func singleCandidateResult(
+	chosen Candidate,
 	query string,
 	seasonHint *int,
 	episodeHint *int,
 	signals *extract.MediaIdentitySignals,
-	allowedTypes []int,
 ) DisambiguationResult {
+	s := scoreCandidate(chosen, query, seasonHint, episodeHint, signals)
+	return DisambiguationResult{Chosen: &chosen, Conflict: false, TopScore: s, Margin: s, RankedTopTwo: []Candidate{chosen}}
+}
+
+func filterAllowedCandidates(candidates []Candidate, allowedTypes []int) []Candidate {
 	if len(allowedTypes) == 0 {
 		allowedTypes = []int{2}
 	}
@@ -82,116 +85,157 @@ func DisambiguateCandidatesWithOptions(
 		}
 		valid = append(valid, c)
 	}
+	return valid
+}
+
+func filterPlausibleCandidates(
+	valid []Candidate,
+	query string,
+	seasonHint *int,
+	signals *extract.MediaIdentitySignals,
+) ([]Candidate, bool) {
+	var refs []string
+	trimmedQuery := strings.TrimSpace(query)
+	if trimmedQuery != "" {
+		refs = append(refs, trimmedQuery)
+	}
+	if signals != nil {
+		root := strings.TrimSpace(signals.SeriesRoot)
+		if root != "" && root != trimmedQuery {
+			refs = append(refs, root)
+		}
+	}
+	if len(refs) == 0 {
+		return valid, true
+	}
+	var filtered []Candidate
+	for _, c := range valid {
+		if isTitlePlausibleForReferences(c, refs) {
+			filtered = append(filtered, c)
+		}
+	}
+	if len(filtered) == 0 {
+		return nil, false
+	}
+	if signals != nil || (seasonHint != nil && *seasonHint > 0) {
+		return filtered, true
+	}
+	return valid, true
+}
+
+func narrowCandidatesBySeason(pool []Candidate, seasonHint *int) ([]Candidate, *Candidate) {
+	if seasonHint == nil || *seasonHint <= 0 {
+		return pool, nil
+	}
+	targetSeason := *seasonHint
+	if targetSeason == 1 {
+		var s1Pool []Candidate
+		for _, c := range pool {
+			s := explicitSeasonForCandidate(c)
+			if s == nil || *s == 1 {
+				s1Pool = append(s1Pool, c)
+			}
+		}
+		if len(s1Pool) == 1 {
+			return s1Pool, &s1Pool[0]
+		}
+		if len(s1Pool) > 0 {
+			return s1Pool, nil
+		}
+		return pool, nil
+	}
+	var exact []Candidate
+	for _, c := range pool {
+		if matchSeasonTitle(c, targetSeason) {
+			exact = append(exact, c)
+		}
+	}
+	if len(exact) == 1 {
+		return exact, &exact[0]
+	}
+	if len(exact) > 1 {
+		return exact, nil
+	}
+	return pool, nil
+}
+
+func narrowCandidatesByExactTitle(pool []Candidate, query string) ([]Candidate, *Candidate) {
+	normQuery := normalizeTitle(query)
+	if normQuery == "" {
+		return pool, nil
+	}
+	var exactTitles []Candidate
+	for _, c := range pool {
+		if normalizeTitle(c.Title) == normQuery || (c.OriginalTitle != nil && normalizeTitle(*c.OriginalTitle) == normQuery) {
+			exactTitles = append(exactTitles, c)
+		}
+	}
+	if len(exactTitles) == 1 {
+		return exactTitles, &exactTitles[0]
+	}
+	if len(exactTitles) > 1 {
+		return exactTitles, nil
+	}
+	return pool, nil
+}
+
+func narrowCandidatesByEpisodeCount(
+	pool []Candidate,
+	episodeHint *int,
+	signals *extract.MediaIdentitySignals,
+) ([]Candidate, *Candidate) {
+	isMovieForm := signals != nil && signals.MediaFormHint == extract.FormMovie
+	if episodeHint == nil || *episodeHint <= 1 || isMovieForm {
+		return pool, nil
+	}
+	var epFit []Candidate
+	for _, c := range pool {
+		if c.EpisodeCount == nil || *c.EpisodeCount == 0 || *c.EpisodeCount >= *episodeHint {
+			epFit = append(epFit, c)
+		}
+	}
+	if len(epFit) == 1 {
+		return epFit, &epFit[0]
+	}
+	if len(epFit) > 0 {
+		return epFit, nil
+	}
+	return pool, nil
+}
+
+// DisambiguateCandidatesWithOptions mirrors Kotlin StandaloneBangumiAttributionResolver.disambiguateCandidates.
+func DisambiguateCandidatesWithOptions(
+	candidates []Candidate,
+	query string,
+	seasonHint *int,
+	episodeHint *int,
+	signals *extract.MediaIdentitySignals,
+	allowedTypes []int,
+) DisambiguationResult {
+	valid := filterAllowedCandidates(candidates, allowedTypes)
 	if len(valid) == 0 {
 		return DisambiguationResult{}
 	}
-
-	var refs []string
-	if strings.TrimSpace(query) != "" {
-		refs = append(refs, strings.TrimSpace(query))
+	pool, ok := filterPlausibleCandidates(valid, query, seasonHint, signals)
+	if !ok {
+		return DisambiguationResult{}
 	}
-	if signals != nil && strings.TrimSpace(signals.SeriesRoot) != "" && strings.TrimSpace(signals.SeriesRoot) != strings.TrimSpace(query) {
-		refs = append(refs, strings.TrimSpace(signals.SeriesRoot))
-	}
-	plausible := valid
-	if len(refs) > 0 {
-		var filtered []Candidate
-		for _, c := range valid {
-			if isTitlePlausibleForReferences(c, refs) {
-				filtered = append(filtered, c)
-			}
-		}
-		if len(filtered) == 0 {
-			return DisambiguationResult{}
-		}
-		if signals != nil || (seasonHint != nil && *seasonHint > 0) {
-			plausible = filtered
-		}
-	}
-
-	if len(plausible) == 1 {
-		chosen := plausible[0]
-		s := scoreCandidate(chosen, query, seasonHint, episodeHint, signals)
-		return DisambiguationResult{Chosen: &chosen, Conflict: false, TopScore: s, Margin: s, RankedTopTwo: []Candidate{chosen}}
-	}
-
-	pool := plausible
-	if seasonHint != nil && *seasonHint > 0 {
-		targetSeason := *seasonHint
-		if targetSeason == 1 {
-			var s1Pool []Candidate
-			for _, c := range pool {
-				s := explicitSeasonForCandidate(c)
-				if s == nil || *s == 1 {
-					s1Pool = append(s1Pool, c)
-				}
-			}
-			if len(s1Pool) == 1 {
-				chosen := s1Pool[0]
-				s := scoreCandidate(chosen, query, seasonHint, episodeHint, signals)
-				return DisambiguationResult{Chosen: &chosen, Conflict: false, TopScore: s, Margin: s, RankedTopTwo: []Candidate{chosen}}
-			}
-			if len(s1Pool) > 0 {
-				pool = s1Pool
-			}
-		} else {
-			var exact []Candidate
-			for _, c := range pool {
-				if matchSeasonTitle(c, targetSeason) {
-					exact = append(exact, c)
-				}
-			}
-			if len(exact) == 1 {
-				chosen := exact[0]
-				s := scoreCandidate(chosen, query, seasonHint, episodeHint, signals)
-				return DisambiguationResult{Chosen: &chosen, Conflict: false, TopScore: s, Margin: s, RankedTopTwo: []Candidate{chosen}}
-			}
-			if len(exact) > 1 {
-				pool = exact
-			}
-		}
-	}
-
-	normQuery := normalizeTitle(query)
-	var exactTitles []Candidate
-	if normQuery != "" {
-		for _, c := range pool {
-			if normalizeTitle(c.Title) == normQuery || (c.OriginalTitle != nil && normalizeTitle(*c.OriginalTitle) == normQuery) {
-				exactTitles = append(exactTitles, c)
-			}
-		}
-		if len(exactTitles) == 1 {
-			chosen := exactTitles[0]
-			s := scoreCandidate(chosen, query, seasonHint, episodeHint, signals)
-			return DisambiguationResult{Chosen: &chosen, Conflict: false, TopScore: s, Margin: s, RankedTopTwo: []Candidate{chosen}}
-		}
-		if len(exactTitles) > 1 {
-			pool = exactTitles
-		}
-	}
-
-	isMovieForm := signals != nil && signals.MediaFormHint == extract.FormMovie
-	if episodeHint != nil && *episodeHint > 1 && !isMovieForm {
-		var epFit []Candidate
-		for _, c := range pool {
-			if c.EpisodeCount == nil || *c.EpisodeCount == 0 || *c.EpisodeCount >= *episodeHint {
-				epFit = append(epFit, c)
-			}
-		}
-		if len(epFit) == 1 {
-			chosen := epFit[0]
-			s := scoreCandidate(chosen, query, seasonHint, episodeHint, signals)
-			return DisambiguationResult{Chosen: &chosen, Conflict: false, TopScore: s, Margin: s, RankedTopTwo: []Candidate{chosen}}
-		}
-		if len(epFit) > 0 {
-			pool = epFit
-		}
-	}
-
 	if len(pool) == 1 {
-		chosen := pool[0]
-		s := scoreCandidate(chosen, query, seasonHint, episodeHint, signals)
-		return DisambiguationResult{Chosen: &chosen, Conflict: false, TopScore: s, Margin: s, RankedTopTwo: []Candidate{chosen}}
+		return singleCandidateResult(pool[0], query, seasonHint, episodeHint, signals)
+	}
+
+	var unique *Candidate
+	if pool, unique = narrowCandidatesBySeason(pool, seasonHint); unique != nil {
+		return singleCandidateResult(*unique, query, seasonHint, episodeHint, signals)
+	}
+	if pool, unique = narrowCandidatesByExactTitle(pool, query); unique != nil {
+		return singleCandidateResult(*unique, query, seasonHint, episodeHint, signals)
+	}
+	if pool, unique = narrowCandidatesByEpisodeCount(pool, episodeHint, signals); unique != nil {
+		return singleCandidateResult(*unique, query, seasonHint, episodeHint, signals)
+	}
+	if len(pool) == 1 {
+		return singleCandidateResult(pool[0], query, seasonHint, episodeHint, signals)
 	}
 
 	type scoredItem struct {
@@ -214,45 +258,38 @@ func DisambiguateCandidatesWithOptions(
 	chosen := top.cand
 	return DisambiguationResult{
 		Chosen:       &chosen,
-		Conflict:     !(hasRichMetadata && margin >= decisiveScoreMargin),
+		Conflict:     !hasRichMetadata || margin < decisiveScoreMargin,
 		TopScore:     top.score,
 		Margin:       margin,
 		RankedTopTwo: []Candidate{top.cand, second.cand},
 	}
 }
 
-func scoreCandidate(
-	c Candidate,
-	queryTitle string,
-	targetSeason *int,
-	episodeNumber *int,
-	signals *extract.MediaIdentitySignals,
-) int {
-	score := 0
-	normQuery := normalizeTitle(queryTitle)
-	titleNorm := normalizeTitle(c.Title)
-	origNorm := ""
-	if c.OriginalTitle != nil {
-		origNorm = normalizeTitle(*c.OriginalTitle)
-	}
-
+func scoreTitleMatch(normQuery, titleNorm, origNorm string) int {
 	if normQuery != "" && (titleNorm == normQuery || (origNorm != "" && origNorm == normQuery)) {
-		score += 100
-	} else if normQuery != "" && (strings.Contains(titleNorm, normQuery) || (origNorm != "" && strings.Contains(origNorm, normQuery))) {
-		score += 50
-	} else if normQuery != "" && len([]rune(titleNorm)) >= 2 && strings.Contains(normQuery, titleNorm) {
-		score += 35
-	} else {
-		score += int(math.Round(charOverlapRatio(normQuery, titleNorm) * 35.0))
+		return 100
 	}
+	if normQuery != "" && (strings.Contains(titleNorm, normQuery) || (origNorm != "" && strings.Contains(origNorm, normQuery))) {
+		return 50
+	}
+	if normQuery != "" && len([]rune(titleNorm)) >= 2 && strings.Contains(normQuery, titleNorm) {
+		return 35
+	}
+	return int(math.Round(charOverlapRatio(normQuery, titleNorm) * 35.0))
+}
 
-	if signals != nil && signals.ArcSubtitle != nil {
+func scoreArcAndFinalSeason(c Candidate, titleNorm, origNorm string, signals *extract.MediaIdentitySignals) int {
+	if signals == nil {
+		return 0
+	}
+	score := 0
+	if signals.ArcSubtitle != nil {
 		arc := normalizeTitle(*signals.ArcSubtitle)
 		if arc != "" && (strings.Contains(titleNorm, arc) || strings.Contains(origNorm, arc)) {
 			score += 65
 		}
 	}
-	if signals != nil && signals.IsFinalSeason {
+	if signals.IsFinalSeason {
 		origText := ""
 		if c.OriginalTitle != nil {
 			origText = *c.OriginalTitle
@@ -262,27 +299,37 @@ func scoreCandidate(
 			score += 75
 		}
 	}
+	return score
+}
+
+func scoreSeasonAndPart(c Candidate, targetSeason *int, signals *extract.MediaIdentitySignals) int {
+	score := 0
 	if targetSeason != nil {
 		explicit := explicitSeasonForCandidate(c)
-		if explicit != nil && *explicit == *targetSeason {
+		switch {
+		case explicit != nil && *explicit == *targetSeason:
 			score += 80
-		} else if *targetSeason == 1 && explicit == nil {
+		case *targetSeason == 1 && explicit == nil:
 			score += 30
-		} else if explicit != nil && *explicit != *targetSeason {
+		case explicit != nil && *explicit != *targetSeason:
 			score -= 45
 		}
 	}
 	if signals != nil && signals.PartHint != nil {
 		candPart := extractCandidatePart(c)
-		if candPart != nil && *candPart == *signals.PartHint {
+		switch {
+		case candPart != nil && *candPart == *signals.PartHint:
 			score += 65
-		} else if *signals.PartHint == 1 && candPart == nil {
+		case *signals.PartHint == 1 && candPart == nil:
 			score += 20
-		} else if candPart != nil && *candPart != *signals.PartHint {
+		case candPart != nil && *candPart != *signals.PartHint:
 			score -= 40
 		}
 	}
+	return score
+}
 
+func scoreMediaFormAndPlatform(c Candidate, episodeNumber *int, signals *extract.MediaIdentitySignals) int {
 	platform := ""
 	if c.Platform != nil {
 		platform = strings.TrimSpace(*c.Platform)
@@ -301,64 +348,109 @@ func scoreCandidate(
 	if platform != "" {
 		switch {
 		case wantMovie && isMoviePlatform(platform):
-			score += 50
+			return 50
 		case wantMovie && isTVSeriesPlatform(platform):
-			score -= 25
+			return -25
 		case wantOva && platform == "OVA":
-			score += 45
+			return 45
 		case wantTv && isTVSeriesPlatform(platform):
-			score += 25
+			return 25
 		case wantTv && isMoviePlatform(platform):
-			score -= 45
+			return -45
 		}
-	} else if wantMovie {
+		return 0
+	}
+	if wantMovie {
 		foldedTitle := extract.FoldCjkVariants(c.Title)
 		if strings.Contains(foldedTitle, "剧场版") || strings.Contains(strings.ToLower(foldedTitle), "movie") {
-			score += 35
+			return 35
 		}
 	}
+	return 0
+}
 
+func scoreEpisodeCount(c Candidate, episodeNumber *int, wantMovie bool) int {
 	epCount := 0
 	if c.EpisodeCount != nil {
 		epCount = *c.EpisodeCount
 	}
+	epVal := 0
+	if episodeNumber != nil {
+		epVal = *episodeNumber
+	}
 	if epCount > 1 {
-		score += 10
+		score := 10
 		if epVal > 1 && epCount >= epVal {
 			score += 10
 		}
-	} else if wantMovie && epCount == 1 {
-		score += 10
+		return score
 	}
+	if wantMovie && epCount == 1 {
+		return 10
+	}
+	return 0
+}
 
-	if signals != nil && signals.YearHint != nil && c.Date != nil && len(*c.Date) >= 4 {
-		if candYear, err := strconv.Atoi((*c.Date)[:4]); err == nil {
-			diff := *signals.YearHint - candYear
-			if diff < 0 {
-				diff = -diff
-			}
-			switch {
-			case diff == 0:
-				score += 25
-			case diff == 1:
-				score += 12
-			case diff > 3:
-				score -= 15
-			}
-		}
+func scoreYearHint(c Candidate, signals *extract.MediaIdentitySignals) int {
+	if signals == nil || signals.YearHint == nil || c.Date == nil || len(*c.Date) < 4 {
+		return 0
 	}
+	candYear, err := strconv.Atoi((*c.Date)[:4])
+	if err != nil {
+		return 0
+	}
+	diff := *signals.YearHint - candYear
+	if diff < 0 {
+		diff = -diff
+	}
+	switch {
+	case diff == 0:
+		return 25
+	case diff == 1:
+		return 12
+	case diff > 3:
+		return -15
+	default:
+		return 0
+	}
+}
 
-	if c.RatingTotal != nil && *c.RatingTotal > 0 {
-		bonus := int(math.Round(math.Log10(float64(*c.RatingTotal)+1.0) * 3.0))
-		if bonus < 0 {
-			bonus = 0
-		}
-		if bonus > 12 {
-			bonus = 12
-		}
-		score += bonus
+func scoreRatingBonus(ratingTotal *int) int {
+	if ratingTotal == nil || *ratingTotal <= 0 {
+		return 0
 	}
-	return score
+	bonus := int(math.Round(math.Log10(float64(*ratingTotal)+1.0) * 3.0))
+	if bonus < 0 {
+		return 0
+	}
+	if bonus > 12 {
+		return 12
+	}
+	return bonus
+}
+
+func scoreCandidate(
+	c Candidate,
+	queryTitle string,
+	targetSeason *int,
+	episodeNumber *int,
+	signals *extract.MediaIdentitySignals,
+) int {
+	normQuery := normalizeTitle(queryTitle)
+	titleNorm := normalizeTitle(c.Title)
+	origNorm := ""
+	if c.OriginalTitle != nil {
+		origNorm = normalizeTitle(*c.OriginalTitle)
+	}
+	wantMovie := signals != nil && signals.MediaFormHint == extract.FormMovie
+
+	return scoreTitleMatch(normQuery, titleNorm, origNorm) +
+		scoreArcAndFinalSeason(c, titleNorm, origNorm, signals) +
+		scoreSeasonAndPart(c, targetSeason, signals) +
+		scoreMediaFormAndPlatform(c, episodeNumber, signals) +
+		scoreEpisodeCount(c, episodeNumber, wantMovie) +
+		scoreYearHint(c, signals) +
+		scoreRatingBonus(c.RatingTotal)
 }
 
 func explicitSeasonForCandidate(c Candidate) *int {
@@ -458,7 +550,7 @@ func isTitlePlausibleForReferences(c Candidate, refs []string) bool {
 
 func isPureASCIILatinOrDigit(s string) bool {
 	for _, r := range s {
-		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')) {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') {
 			return false
 		}
 	}

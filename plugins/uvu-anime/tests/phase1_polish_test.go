@@ -13,13 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BeingNoAbility/mpvhub/pkg/mpvipc"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/app"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/bangumi"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/config"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/dandan"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/danmaku"
 	"github.com/BeingNoAbility/mpvhub/plugins/uvu-anime/internal/osd"
-	"github.com/BeingNoAbility/mpvhub/pkg/mpvipc"
 )
 
 func TestPhase1URLCredentialSanitization(t *testing.T) {
@@ -210,12 +210,12 @@ func TestPhase1SubAssOverrideProtectionAndOpaqueStreamMediaTitle(t *testing.T) {
 	streamURL := "https://emby.local:8096/Videos/998877/stream.mkv?api_key=TOPSECRET"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.URL.Path == "/api/v2/search/anime":
+		switch r.URL.Path {
+		case "/api/v2/search/anime":
 			_, _ = w.Write([]byte(`{"animes":[{"animeId":100,"animeTitle":"葬送的芙莉莲","type":"tvseries"}]}`))
-		case r.URL.Path == "/api/v2/bangumi/100":
+		case "/api/v2/bangumi/100":
 			_, _ = w.Write([]byte(`{"bangumi":{"animeId":100,"animeTitle":"葬送的芙莉莲","episodes":[{"episodeId":9005,"episodeNumber":"5","episodeTitle":"第5话"}]}}`))
-		case r.URL.Path == "/api/v2/comment/9005":
+		case "/api/v2/comment/9005":
 			_, _ = w.Write([]byte(`{"count":2,"comments":[{"cid":1,"p":"1.0,1,16777215,[BiliBili]u1","m":"弹幕1"},{"cid":2,"p":"2.0,1,16777215,[BiliBili]u2","m":"弹幕2"}]}`))
 		default:
 			http.NotFound(w, r)
@@ -318,8 +318,8 @@ func TestPhase1CommentsSortFullThreadDetailPaginationAutoPauseAndRichBBCode(t *t
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
 	videoPath := filepath.Join(t.TempDir(), "TestAnime S01E01.mkv")
-	if err := os.WriteFile(videoPath, []byte("test-data"), 0o644); err != nil {
-		t.Fatal(err)
+	if wErr := os.WriteFile(videoPath, []byte("test-data"), 0o644); wErr != nil {
+		t.Fatal(wErr)
 	}
 
 	var repliesJSON []string
@@ -330,24 +330,24 @@ func TestPhase1CommentsSortFullThreadDetailPaginationAutoPauseAndRichBBCode(t *t
 	var page2Requested atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.URL.Path == "/api/v2/match":
+		switch r.URL.Path {
+		case "/api/v2/match":
 			_, _ = w.Write([]byte(`{"isMatched":true,"matches":[{"episodeId":9001,"animeId":100,"animeTitle":"葬送的芙莉莲","episodeTitle":"第1话"}]}`))
-		case r.URL.Path == "/api/v2/comment/9001":
+		case "/api/v2/comment/9001":
 			_, _ = w.Write([]byte(`{"count":1,"comments":[{"cid":1,"p":"1.0,1,16777215","m":"ok"}]}`))
-		case r.URL.Path == "/api/v2/bangumi/100":
+		case "/api/v2/bangumi/100":
 			_, _ = w.Write([]byte(`{"bangumi":{"animeId":100,"animeTitle":"葬送的芙莉莲","bangumiUrl":"https://bgm.tv/subject/400602","episodes":[{"episodeId":9001,"episodeNumber":"1","episodeTitle":"第1话"}]}}`))
-		case r.URL.Path == "/v0/subjects/400602":
+		case "/v0/subjects/400602":
 			_, _ = w.Write([]byte(`{"id":400602,"type":2,"name":"Sousou no Frieren","name_cn":"葬送的芙莉莲","total_episodes":28}`))
-		case r.URL.Path == "/v0/episodes":
+		case "/v0/episodes":
 			_, _ = w.Write([]byte(`{"data":[{"id":901,"subject_id":400602,"type":0,"ep":1,"sort":1,"name":"Ep1","name_cn":"冒险的终点"}],"total":1}`))
-		case r.URL.Path == "/p1/episodes/901/comments":
+		case "/p1/episodes/901/comments":
 			_, _ = w.Write([]byte(`[` +
 				`{"id":1,"mainID":901,"createdAt":1700000100,"content":"最早楼","user":{"id":1,"nickname":"FirstUser"},"replies":[` + strings.Join(repliesJSON, ",") + `],"reactions":[]},` +
 				`{"id":2,"mainID":901,"createdAt":1700000200,"content":"高赞热评","user":{"id":2,"nickname":"HotUser"},"replies":[],"reactions":[{"users":[1,2,3,4,5]}]},` +
 				`{"id":3,"mainID":901,"createdAt":1700000900,"content":"最新评论","user":{"id":3,"nickname":"NewestUser"},"replies":[],"reactions":[]}` +
 				`]`))
-		case r.URL.Path == "/p1/subjects/400602/reviews":
+		case "/p1/subjects/400602/reviews":
 			off, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 			var items []string
 			if off == 0 {

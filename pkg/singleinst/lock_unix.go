@@ -20,7 +20,7 @@ type Lock struct {
 // TryAcquire acquires a non-blocking per-user exclusive flock on <runtimeDir>/studio.lock.
 func TryAcquire(runtimeDir string) (*Lock, bool, error) {
 	lockPath := filepath.Join(runtimeDir, "studio.lock")
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // G304: lockPath is scoped inside the per-user runtimeDir
 	if err != nil {
 		return nil, false, err
 	}

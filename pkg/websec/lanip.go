@@ -83,7 +83,7 @@ func DefaultEgressIPv4() string {
 	if err != nil {
 		return ""
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if addr, ok := conn.LocalAddr().(*net.UDPAddr); ok && addr.IP != nil {
 		if ip4 := addr.IP.To4(); ip4 != nil && !ip4.IsLoopback() {
 			return ip4.String()
