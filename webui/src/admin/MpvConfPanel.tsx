@@ -47,9 +47,11 @@ interface EnrichedOption {
   mpvDefault?: string;
   source: 'default' | 'user' | 'managed';
   sourceLocation?: string;
+  userLocation?: string;
   effectiveValue: string;
   userValue?: string;
   managedValue?: string;
+  userAfterAnchor?: boolean;
 }
 
 interface SnapshotMeta {
@@ -116,6 +118,7 @@ export default function MpvConfPanel({
   pendingFix,
   onClearPendingFix,
   onOpenStore,
+  onOpenDoctor,
 }: {
   instances: PublicInstance[];
   activeInstance?: PublicInstance | null;
@@ -123,6 +126,7 @@ export default function MpvConfPanel({
   pendingFix: { options: Record<string, string>; reason: string } | null;
   onClearPendingFix: () => void;
   onOpenStore?: () => void;
+  onOpenDoctor?: () => void;
 }) {
   const { t, locale } = useI18n();
   const { isSimple, isPro } = useUiMode();
@@ -146,6 +150,7 @@ export default function MpvConfPanel({
   }) | null>(null);
   const [showSnaps, setShowSnaps] = useState(false);
   const [showStoreNext, setShowStoreNext] = useState(false);
+  const [showDoctorReturn, setShowDoctorReturn] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -156,10 +161,16 @@ export default function MpvConfPanel({
   // Clamp tier to basic when switching to Simple mode so newcomers stay in the clean Top 20 view
   const effectiveTier = isSimple ? 'basic' : tier;
 
+  const closeStageModal = () => {
+    setStaged(null);
+    setCommitReason('mpvhub-config-commit');
+  };
+
   const loadConf = async () => {
     setLoading(true);
     setMsg(null);
     setConflict(null);
+    setCommitReason('mpvhub-config-commit');
     try {
       const resp = await adminGet<MpvConfResp>('/api/admin/mpvconf');
       setData(resp);
@@ -235,16 +246,19 @@ export default function MpvConfPanel({
     setMsg(null);
     setConflict(null);
     try {
+      const reason = commitReason;
       const next = await adminPost<MpvConfResp>('/api/admin/mpvconf/commit', {
         globalOptions: draft,
         expectedMpvConfRevision: overrideRevs?.mpvConf ?? data.mpvConfRevision,
         expectedManagedRevision: overrideRevs?.managed ?? data.managedRevision,
-        reason: commitReason,
+        reason,
       });
       setData(next);
       setDraft({ ...(next.managedState?.globalOptions || {}) });
       setStaged(null);
-      setShowStoreNext(commitReason.startsWith('wizard-'));
+      setShowStoreNext(reason.startsWith('wizard-'));
+      setShowDoctorReturn(reason.startsWith('doctor-fix'));
+      setCommitReason('mpvhub-config-commit');
       setMsg({ kind: 'ok', text: isPro ? t('mpvconf.commitOk') : t('mpvconf.simpleCommitOk') });
     } catch (e) {
       const err = e as Error & {
@@ -447,6 +461,22 @@ export default function MpvConfPanel({
         </div>
       )}
 
+      {showDoctorReturn && onOpenDoctor && (
+        <div class="card inset row between" style={{ padding: '10px 14px' }}>
+          <span class="small">{isPro ? t('mpvconf.doctorReturnHint') : t('mpvconf.simpleDoctorReturnHint')}</span>
+          <button
+            type="button"
+            class="primary small"
+            onClick={() => {
+              setShowDoctorReturn(false);
+              onOpenDoctor();
+            }}
+          >
+            {isPro ? t('mpvconf.doctorReturnBtn') : t('mpvconf.simpleDoctorReturnBtn')}
+          </button>
+        </div>
+      )}
+
       {/* Snapshot Rollback Drawer */}
       {isPro && showSnaps && (
         <div class="card stack">
@@ -591,19 +621,37 @@ export default function MpvConfPanel({
             const fallbackVal = opt.userValue || opt.mpvDefault || opt.default || '';
             const curVal = hasDraft ? draft[opt.key] : (opt.source === 'managed' ? fallbackVal : opt.effectiveValue);
             const hasUserVal = Boolean(opt.userValue);
-            const sourceLabel = hasDraft
-              ? (isPro ? t('mpvconf.srcManaged') : t('mpvconf.srcSimpleManaged'))
-              : hasUserVal
-                ? (isPro ? t('mpvconf.srcUser', { loc: opt.sourceLocation || '' }).trim() : t('mpvconf.srcSimpleUser'))
-                : t('mpvconf.srcDefault');
-            const sourceClass = hasDraft ? 'badge ok' : hasUserVal ? 'badge warn' : 'badge';
+            const shadowedByPostAnchor = Boolean(opt.userAfterAnchor && hasDraft && hasUserVal);
+            const postAnchorDiffers = Boolean(shadowedByPostAnchor && draft[opt.key] !== opt.userValue);
+            const userLoc = opt.userLocation || opt.sourceLocation || 'mpv.conf';
+            const sourceLabel = postAnchorDiffers
+              ? (isPro
+                ? t('mpvconf.srcUserOverride', { loc: userLoc })
+                : t('mpvconf.srcSimpleUserOverride'))
+              : shadowedByPostAnchor
+                ? (isPro ? t('mpvconf.srcUser', { loc: userLoc }).trim() : t('mpvconf.srcSimpleUser'))
+                : hasDraft
+                  ? (isPro ? t('mpvconf.srcManaged') : t('mpvconf.srcSimpleManaged'))
+                  : hasUserVal
+                    ? (isPro ? t('mpvconf.srcUser', { loc: userLoc }).trim() : t('mpvconf.srcSimpleUser'))
+                    : t('mpvconf.srcDefault');
+            const sourceClass = shadowedByPostAnchor ? 'badge warn' : hasDraft ? 'badge ok' : hasUserVal ? 'badge warn' : 'badge';
             const parsedNum = Number(curVal);
             const sliderVal = curVal !== '' && Number.isFinite(parsedNum) ? parsedNum : (opt.min ?? 0);
             const primaryLabel = locale === 'en' ? opt.labelEn : opt.labelZh;
             const desc = locale === 'en' ? (opt.descriptionEn || '') : opt.description;
 
             return (
-              <div key={opt.key} class="card stack" style={{ gap: '10px', justifyContent: 'space-between', opacity: opt.supportedByMpv ? 1 : 0.58 }}>
+              <div
+                key={opt.key}
+                class="card stack"
+                style={{
+                  gap: '10px',
+                  justifyContent: 'space-between',
+                  opacity: opt.supportedByMpv ? 1 : 0.58,
+                  ...(postAnchorDiffers ? { borderColor: 'var(--warn)' } : {}),
+                }}
+              >
                 <div class="stack" style={{ gap: '6px' }}>
                   <div class="row between" style={{ flexWrap: 'nowrap', alignItems: 'flex-start', gap: '8px' }}>
                     <div style={{ minWidth: 0, flex: 1 }}>
@@ -635,6 +683,11 @@ export default function MpvConfPanel({
                     </div>
                   </div>
                   {desc && <div class="small muted">{desc}</div>}
+                  {postAnchorDiffers && (
+                    <div class="small" style={{ color: 'var(--warn-text)' }}>
+                      {t('mpvconf.postAnchorWarn', { loc: userLoc, val: opt.userValue || '' })}
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -767,7 +820,7 @@ export default function MpvConfPanel({
                   </span>
                 )}
               </div>
-              <button class="ghost small" onClick={() => setStaged(null)}>{t('common.close')}</button>
+              <button class="ghost small" onClick={closeStageModal}>{t('common.close')}</button>
             </div>
 
             {staged.dryRun?.issues && staged.dryRun.issues.length > 0 && (
@@ -813,7 +866,7 @@ export default function MpvConfPanel({
             <div class="row between" style={{ paddingTop: '6px', borderTop: '1px solid var(--border)' }}>
               <span class="small muted">{isPro ? t('store.modalFooterHint') : t('mpvconf.simpleModalFooter')}</span>
               <div class="row">
-                <button disabled={busy} onClick={() => setStaged(null)}>{t('common.cancel')}</button>
+                <button disabled={busy} onClick={closeStageModal}>{t('common.cancel')}</button>
                 <button
                   class="primary"
                   disabled={busy || (staged.dryRun && !staged.dryRun.ok)}

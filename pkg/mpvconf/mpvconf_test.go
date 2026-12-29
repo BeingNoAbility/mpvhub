@@ -579,3 +579,228 @@ func TestFileRevisionCASJavaScriptSafeIntegerAndForceOverwrite(t *testing.T) {
 		t.Fatalf("expected force overwrite with conflict.ActualRevision to succeed, conflict=%+v err=%v", conflict3, err)
 	}
 }
+
+func TestPostAnchorUserLinesOverrideManagedInCatalogAndDoctor(t *testing.T) {
+	cfgDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(cfgDir, ".mpvhub"), 0o755)
+	_ = os.MkdirAll(filepath.Join(cfgDir, "scripts", "uosc"), 0o755)
+
+	// mpv.conf has:
+	//   L1: vo=gpu (BEFORE anchor -> overridden by managed vo=gpu-next)
+	//   L2: keep-open=no (BEFORE anchor -> overridden by managed keep-open=yes)
+	//   L4-L7: managed anchor block
+	//   L9: hwdec=no (AFTER anchor -> overrides managed hwdec=auto-safe!)
+	//   L10: osc=yes (AFTER anchor -> overrides uosc plugin patch osc=no!)
+	//   L11-L12: [custom-hdr] deband=no (profile block after anchor -> does NOT override top-level)
+	userConf := strings.Join([]string{
+		"vo=gpu",
+		"keep-open=no",
+		"",
+		mpvconf.ManagedAnchorBegin,
+		"[default]",
+		mpvconf.ManagedIncludeLine,
+		mpvconf.ManagedAnchorEnd,
+		"",
+		"hwdec=no",
+		"osc=yes",
+		"[custom-hdr]",
+		"deband=no",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(cfgDir, "mpv.conf"), []byte(userConf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	managedState := mpvconf.ManagedState{
+		GlobalOptions: map[string]string{
+			"vo":        "gpu-next",
+			"keep-open": "yes",
+			"hwdec":     "auto-safe",
+			"deband":    "yes",
+		},
+		PluginPatches: []mpvconf.PluginPatch{
+			{
+				PluginID: "tomasklaen/uosc",
+				Options:  map[string]string{"osc": "no", "osd-bar": "no"},
+			},
+		},
+	}
+	managedBytes, err := mpvconf.RenderManagedMpvConf(managedState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, ".mpvhub", "managed.mpv.conf"), managedBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, _ := mpvconf.ParseMpvConf([]byte(userConf))
+	byKey := map[string]mpvconf.ParsedEntry{}
+	for _, e := range entries {
+		if e.Profile == "" && !e.InsideAnchor {
+			byKey[e.Key] = e
+		}
+	}
+	if byKey["vo"].AfterAnchor || byKey["keep-open"].AfterAnchor {
+		t.Fatalf("pre-anchor entries must have AfterAnchor=false: %+v", byKey)
+	}
+	if !byKey["hwdec"].AfterAnchor || byKey["hwdec"].Line != 9 {
+		t.Fatalf("expected hwdec at L9 to have AfterAnchor=true, got %+v", byKey["hwdec"])
+	}
+	if !byKey["osc"].AfterAnchor || byKey["osc"].Line != 10 {
+		t.Fatalf("expected osc at L10 to have AfterAnchor=true, got %+v", byKey["osc"])
+	}
+
+	cat := mpvconf.BuildEnrichedCatalog(nil, entries, managedState)
+	catByKey := map[string]mpvconf.EnrichedOption{}
+	for _, opt := range cat {
+		catByKey[opt.Key] = opt
+	}
+	if opt := catByKey["vo"]; opt.Source != "managed" || opt.EffectiveValue != "gpu-next" || opt.UserAfterAnchor || opt.SourceLocation != mpvconf.ManagedRelPath || opt.UserLocation != "mpv.conf:L1" {
+		t.Fatalf("pre-anchor vo should be overridden by managed while preserving UserLocation: %+v", opt)
+	}
+	if opt := catByKey["hwdec"]; opt.Source != "user" || opt.EffectiveValue != "no" || opt.ManagedValue != "auto-safe" || !opt.UserAfterAnchor || opt.SourceLocation != "mpv.conf:L9" || opt.UserLocation != "mpv.conf:L9" {
+		t.Fatalf("post-anchor hwdec must override managed and preserve UserLocation: %+v", opt)
+	}
+	if opt := catByKey["deband"]; opt.Source != "managed" || opt.EffectiveValue != "yes" || opt.UserAfterAnchor || opt.UserLocation != "" {
+		t.Fatalf("profile-scoped deband after anchor must NOT override top-level managed option or set UserLocation: %+v", opt)
+	}
+
+	rep := mpvconf.RunDoctor(context.Background(), mpvenv.EnvInfo{ConfigDir: cfgDir, MpvFound: false}, nil)
+	found := map[string]mpvconf.DoctorFinding{}
+	for _, f := range rep.Findings {
+		found[f.ID] = f
+	}
+	if f, ok := found["user-after-anchor-override-hwdec"]; !ok || f.Severity != "warning" || f.Source != "mpv.conf:L9" {
+		t.Fatalf("expected user-after-anchor-override-hwdec warning at L9, got %+v", rep.Findings)
+	}
+	if f, ok := found["user-after-anchor-override-osc"]; !ok || f.Severity != "warning" || f.Source != "mpv.conf:L10" {
+		t.Fatalf("expected user-after-anchor-override-osc warning at L10, got %+v", rep.Findings)
+	}
+	// Because post-anchor osc=yes overrides uosc's osc=no, Doctor MUST detect dual-osc-conflict AND omit futile FixOptions with FixShadowedBy!
+	if f, ok := found["dual-osc-conflict"]; !ok || len(f.FixOptions) != 0 || f.FixShadowedBy != "mpv.conf:L10" {
+		t.Fatalf("expected dual-osc-conflict with empty FixOptions and FixShadowedBy=mpv.conf:L10, got %+v", f)
+	}
+	// Similarly hwdec-disabled fires because post-anchor hwdec=no wins, and omits futile FixOptions with FixShadowedBy!
+	if f, ok := found["hwdec-disabled"]; !ok || len(f.FixOptions) != 0 || f.FixShadowedBy != "mpv.conf:L9" {
+		t.Fatalf("expected hwdec-disabled with empty FixOptions and FixShadowedBy=mpv.conf:L9, got %+v", f)
+	}
+
+	// Also test manual Nix/Home Manager style include without anchor comments!
+	manualConf := "vo=gpu\ninclude=\"~~/.mpvhub/managed.mpv.conf\"\nvo=sdl\n"
+	mEntries, _ := mpvconf.ParseMpvConf([]byte(manualConf))
+	var preVO, postVO *mpvconf.ParsedEntry
+	for i := range mEntries {
+		if mEntries[i].Key == "vo" {
+			if mEntries[i].AfterAnchor {
+				postVO = &mEntries[i]
+			} else {
+				preVO = &mEntries[i]
+			}
+		}
+	}
+	if preVO == nil || preVO.Value != "gpu" || postVO == nil || postVO.Value != "sdl" || postVO.Line != 3 {
+		t.Fatalf("manual include without anchor comments failed AfterAnchor split: %+v", mEntries)
+	}
+}
+
+func TestDoctorFixShadowedByDeterminismValueEqualityRules7And8AndLocaleGating(t *testing.T) {
+	findByID := func(rep mpvconf.DoctorReport, id string) (mpvconf.DoctorFinding, bool) {
+		for _, f := range rep.Findings {
+			if f.ID == id {
+				return f, true
+			}
+		}
+		return mpvconf.DoctorFinding{}, false
+	}
+
+	// 1. Value-equality non-shadowing: post-anchor osd-bar=NO already matches desired "no" (case-insensitive),
+	//    so dual-osc-conflict MUST NOT be marked shadowed when osc is only set before the anchor!
+	cfgEq := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(cfgEq, "scripts", "uosc"), 0o755)
+	confEq := strings.Join([]string{
+		"osc=yes",
+		mpvconf.ManagedAnchorBegin,
+		"[default]",
+		mpvconf.ManagedIncludeLine,
+		mpvconf.ManagedAnchorEnd,
+		"osd-bar=NO",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(cfgEq, "mpv.conf"), []byte(confEq), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repEq := mpvconf.RunDoctorWithOptions(context.Background(), mpvenv.EnvInfo{ConfigDir: cfgEq, MpvFound: false}, nil, mpvconf.DoctorOptions{Locale: "en"})
+	fEq, ok := findByID(repEq, "dual-osc-conflict")
+	if !ok {
+		t.Fatalf("expected dual-osc-conflict finding, got %+v", repEq.Findings)
+	}
+	if fEq.FixShadowedBy != "" || fEq.FixOptions["osc"] != "no" || fEq.FixOptions["osd-bar"] != "no" {
+		t.Fatalf("matching post-anchor value osd-bar=NO must NOT shadow dual-osc-conflict fix: %+v", fEq)
+	}
+
+	// 2. Deterministic sorted-key shadowing: both osd-bar=yes (L6) and osc=yes (L7) sit after anchor;
+	//    "osc" sorts before "osd-bar", so FixShadowedBy MUST ALWAYS be mpv.conf:L7 across repeated runs!
+	cfgDet := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(cfgDet, "scripts", "uosc"), 0o755)
+	confDet := strings.Join([]string{
+		mpvconf.ManagedAnchorBegin,
+		"[default]",
+		mpvconf.ManagedIncludeLine,
+		mpvconf.ManagedAnchorEnd,
+		"",
+		"osd-bar=yes",
+		"osc=yes",
+		"keep-open=",
+		"sub-font=",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(cfgDet, "mpv.conf"), []byte(confDet), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 20; i++ {
+		repDet := mpvconf.RunDoctorWithOptions(context.Background(), mpvenv.EnvInfo{ConfigDir: cfgDet, MpvFound: false}, nil, mpvconf.DoctorOptions{Locale: "zh-CN"})
+		fDual, ok := findByID(repDet, "dual-osc-conflict")
+		if !ok || fDual.FixShadowedBy != "mpv.conf:L7" || len(fDual.FixOptions) != 0 {
+			t.Fatalf("run %d: expected deterministic FixShadowedBy=mpv.conf:L7 for dual-osc-conflict, got %+v", i, fDual)
+		}
+		// Rule 8 (tip-keep-open) post-anchor shadowing via empty keep-open= at L8
+		fKeep, ok := findByID(repDet, "tip-keep-open")
+		if !ok || fKeep.FixShadowedBy != "mpv.conf:L8" || len(fKeep.FixOptions) != 0 || fKeep.FixSummary != "" {
+			t.Fatalf("run %d: expected Rule 8 tip-keep-open shadowed by mpv.conf:L8, got %+v", i, fKeep)
+		}
+		// Rule 7 (windows-cjk-sub-font) post-anchor shadowing via empty sub-font= at L9 on Windows zh-CN
+		fFont, hasFont := findByID(repDet, "windows-cjk-sub-font")
+		if runtime.GOOS == "windows" {
+			if !hasFont || fFont.FixShadowedBy != "mpv.conf:L9" || len(fFont.FixOptions) != 0 || fFont.FixSummary != "" {
+				t.Fatalf("run %d: expected Rule 7 windows-cjk-sub-font shadowed by mpv.conf:L9, got %+v", i, fFont)
+			}
+		} else if hasFont {
+			t.Fatalf("Rule 7 must not fire on non-Windows: %+v", fFont)
+		}
+	}
+
+	// 3. Rule 7 locale gating: triggers strictly on Windows + zh* locales (NOT en, ja-JP, zha, or empty).
+	cfgLoc := t.TempDir()
+	for _, tc := range []struct {
+		locale   string
+		wantRule bool
+	}{
+		{"en", false},
+		{"en-US", false},
+		{"ja-JP", false},
+		{"zha", false},
+		{"", false},
+		{"zh", runtime.GOOS == "windows"},
+		{"zh-CN", runtime.GOOS == "windows"},
+		{"zh-TW", runtime.GOOS == "windows"},
+	} {
+		rep := mpvconf.RunDoctorWithOptions(context.Background(), mpvenv.EnvInfo{ConfigDir: cfgLoc, MpvFound: false}, nil, mpvconf.DoctorOptions{Locale: tc.locale})
+		f, found := findByID(rep, "windows-cjk-sub-font")
+		if found != tc.wantRule {
+			t.Fatalf("locale=%q (goos=%s): windows-cjk-sub-font found=%v want=%v", tc.locale, runtime.GOOS, found, tc.wantRule)
+		}
+		if tc.wantRule && (f.FixOptions["sub-font"] != "Microsoft YaHei UI" || f.FixShadowedBy != "") {
+			t.Fatalf("locale=%q: expected Microsoft YaHei UI fix without shadowing, got %+v", tc.locale, f)
+		}
+	}
+}

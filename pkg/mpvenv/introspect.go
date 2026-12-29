@@ -72,7 +72,7 @@ var (
 	reSubOptLine  = regexp.MustCompile(`^\s{2,}--([a-zA-Z0-9][a-zA-Z0-9_-]*)\s*$`)
 	reDefaultVal  = regexp.MustCompile(`\(default:\s*(.*?)\)\s*$`)
 	reAliasFor    = regexp.MustCompile(`alias(?:\s+\[deprecated\])?\s+for\s+([a-zA-Z0-9_-]+)`)
-	reSemver      = regexp.MustCompile(`mpv\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?[^\s]*)`)
+	reSemver      = regexp.MustCompile(`mpv\s+v?([0-9]+\.[0-9]+(?:\.[0-9]+)?[^\s]*)`)
 	reLogError    = regexp.MustCompile(`(?i)(Error parsing option|setting option .* failed|Error in |missing closing|unparsable|Failed to open|Option .* was removed|File not found|Cannot open file|unknown profile)`)
 	reLogWarning  = regexp.MustCompile(`(?i)(Warning:.*deprecated|is deprecated|was deprecated)`)
 	reFileLineRef  = regexp.MustCompile(`([^/\s:]+\.conf):(\d+)`)
@@ -216,6 +216,40 @@ func runQuickCmd(ctx context.Context, bin string, args ...string) string {
 	return string(out)
 }
 
+// ParseVersionOutput extracts the mpv version line, normalized semver/git tag (with optional
+// leading 'v' stripped, as emitted by mpv 0.42+ / shinchiro builds), libplacebo, and FFmpeg versions.
+// It scans all non-empty lines until the first mpv semver match (tolerating leading Flatpak/Mesa/Vulkan
+// stderr warnings) and falls back to the first non-empty line only when no semver line matches.
+func ParseVersionOutput(raw string) (versionLine, version, libplacebo, ffmpeg string) {
+	firstNonEmpty := ""
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if firstNonEmpty == "" {
+			firstNonEmpty = line
+		}
+		if version == "" {
+			if m := reSemver.FindStringSubmatch(line); m != nil {
+				versionLine = line
+				version = m[1]
+				continue
+			}
+		}
+		low := strings.ToLower(line)
+		if libplacebo == "" && strings.HasPrefix(low, "libplacebo version:") {
+			libplacebo = strings.TrimSpace(strings.SplitN(line, ":", 2)[1])
+		} else if ffmpeg == "" && strings.HasPrefix(low, "ffmpeg version:") {
+			ffmpeg = strings.TrimSpace(strings.SplitN(line, ":", 2)[1])
+		}
+	}
+	if versionLine == "" {
+		versionLine = firstNonEmpty
+	}
+	return versionLine, version, libplacebo, ffmpeg
+}
+
 // Introspect queries the local mpv binary (native or Flatpak) and caches results by binary identity.
 func Introspect(ctx context.Context, mpvBin string) (*Capabilities, error) {
 	if strings.TrimSpace(mpvBin) == "" {
@@ -257,22 +291,7 @@ func Introspect(ctx context.Context, mpvBin string) (*Capabilities, error) {
 	}
 	caps.OptionCount = len(caps.Options)
 
-	for i, line := range strings.Split(strings.ReplaceAll(verOut, "\r\n", "\n"), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		if i == 0 {
-			caps.VersionLine = line
-			if m := reSemver.FindStringSubmatch(line); m != nil {
-				caps.Version = m[1]
-			}
-		} else if strings.HasPrefix(strings.ToLower(line), "libplacebo version:") {
-			caps.Libplacebo = strings.TrimSpace(strings.SplitN(line, ":", 2)[1])
-		} else if strings.HasPrefix(strings.ToLower(line), "ffmpeg version:") {
-			caps.FFmpeg = strings.TrimSpace(strings.SplitN(line, ":", 2)[1])
-		}
-	}
+	caps.VersionLine, caps.Version, caps.Libplacebo, caps.FFmpeg = ParseVersionOutput(verOut)
 
 	capCacheMu.Lock()
 	capCache[key] = caps

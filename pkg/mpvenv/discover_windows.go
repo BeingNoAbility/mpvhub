@@ -108,10 +108,11 @@ func discoverPlatformBinary(explicitConfigDir string) (string, string, bool) {
 		common = append(common, filepath.Join(filepath.Dir(exe), "mpv.exe"))
 	}
 
-	// 3. WinGet Links & Scoop & standard install locations
+	// 3. WinGet Links & Scoop & standard install locations (including shinchiro.mpv "MPV Player")
 	if localApp := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localApp != "" {
 		common = append(common,
 			filepath.Join(localApp, "Microsoft", "WinGet", "Links", "mpv.exe"),
+			filepath.Join(localApp, "Programs", "MPV Player", "mpv.exe"),
 			filepath.Join(localApp, "Programs", "mpv", "mpv.exe"),
 		)
 	}
@@ -122,9 +123,19 @@ func discoverPlatformBinary(explicitConfigDir string) (string, string, bool) {
 		)
 	}
 	if pf := strings.TrimSpace(os.Getenv("ProgramFiles")); pf != "" {
-		common = append(common, filepath.Join(pf, "mpv", "mpv.exe"))
+		common = append(common,
+			filepath.Join(pf, "MPV Player", "mpv.exe"),
+			filepath.Join(pf, "mpv", "mpv.exe"),
+		)
+	}
+	if pf86 := strings.TrimSpace(os.Getenv("ProgramFiles(x86)")); pf86 != "" {
+		common = append(common,
+			filepath.Join(pf86, "MPV Player", "mpv.exe"),
+			filepath.Join(pf86, "mpv", "mpv.exe"),
+		)
 	}
 	common = append(common,
+		`C:\Program Files\MPV Player\mpv.exe`,
 		`C:\Program Files\mpv\mpv.exe`,
 		`C:\mpv\mpv.exe`,
 	)

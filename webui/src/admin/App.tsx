@@ -4,7 +4,7 @@ import { CompanionPanel, type CompanionStatus } from './CompanionPanel';
 import type { PreviewStatus } from './MpvConfPanel';
 import type { StoreProgress } from './StorePanel';
 import type { EnvInfo } from './SettingsPanel';
-import type { PublicInstance } from '../shared/types';
+import { pickExtDisplayName, type PublicInstance } from '../shared/types';
 import { getLocale, LocaleSwitcher, onLocaleChange, setLocale, translate, useI18n } from '../i18n';
 import { UiModeSwitcher, useUiMode } from './uiMode';
 import { ThemeSwitcher } from '../shared/theme';
@@ -54,7 +54,7 @@ interface AdminStatus {
 type NavKey = 'overview' | 'doctor' | 'mpvconf' | 'companion' | 'store' | 'settings' | `ext:${string}`;
 
 export function App() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { isSimple, isPro, onboardingDone } = useUiMode();
   const [authState, setAuthState] = useState<'loading' | 'ready' | 'unauth'>('loading');
   const [status, setStatus] = useState<AdminStatus | null>(null);
@@ -432,7 +432,7 @@ export function App() {
                       onClick={() => setActiveNav(`ext:${ext.pluginId}`)}
                     >
                       <IconPuzzle />
-                      <span>{ext.displayName}</span>
+                      <span>{pickExtDisplayName(ext, locale)}</span>
                       <span class="live-dot" style={{ marginLeft: 'auto' }} />
                     </button>
                   ))}
@@ -455,7 +455,7 @@ export function App() {
                       style={{ paddingLeft: '24px' }}
                       onClick={() => setActiveNav(`ext:${ext.pluginId}`)}
                     >
-                      <span>{ext.displayName}</span>
+                      <span>{pickExtDisplayName(ext, locale)}</span>
                       <span class="live-dot" style={{ marginLeft: 'auto' }} />
                     </button>
                   ))}
@@ -514,14 +514,21 @@ export function App() {
               <SetupWizard
                 env={status?.env}
                 mpvVersion={status?.capabilities?.version}
+                optionCount={status?.capabilities?.optionCount}
                 hasConfigDir={Boolean(status?.mpvConfigDir)}
                 bridgeInstalled={Boolean(status?.bridge?.installed)}
-                onEnvUpdated={(nextEnv, ver, nextBridge) => setStatus((prev) => prev ? {
+                onEnvUpdated={(nextEnv, ver, nextBridge, optCount) => setStatus((prev) => prev ? {
                   ...prev,
                   env: nextEnv,
                   mpvConfigDir: nextEnv.configDir || prev.mpvConfigDir,
                   bridge: (nextBridge as BridgeStatus | undefined) ?? prev.bridge,
-                  capabilities: ver ? { ...(prev.capabilities || {}), version: ver } : prev.capabilities,
+                  capabilities: (ver || optCount)
+                    ? {
+                      ...(prev.capabilities || {}),
+                      ...(ver ? { version: ver } : {}),
+                      ...(optCount ? { optionCount: optCount } : {}),
+                    }
+                    : prev.capabilities,
                 } : prev)}
                 onInstallBridge={(bk) => installBridge(bk)}
                 onApplyPreset={(opts, reason) => {
@@ -682,7 +689,7 @@ export function App() {
                               setActiveNav(`ext:${ext.pluginId}`);
                             }}
                           >
-                            {t('overview.tuneExt', { name: ext.displayName })}
+                            {t('overview.tuneExt', { name: pickExtDisplayName(ext, locale) })}
                           </button>
                         ))}
                       </div>
@@ -724,6 +731,7 @@ export function App() {
                 pendingFix={pendingFix}
                 onClearPendingFix={() => setPendingFix(null)}
                 onOpenStore={() => setActiveNav('store')}
+                onOpenDoctor={() => setActiveNav('doctor')}
               />
             )
             : <div class="card muted">{t('admin.loadingMpvConf')}</div>
@@ -754,12 +762,20 @@ export function App() {
             ? (
               <SettingsPanelComp
                 onQuitStudio={() => void quitStudio()}
-                onSettingsSaved={(nextEnv, ver, nextBridge) => setStatus((prev) => prev ? {
+                onSettingsSaved={(nextEnv, ver, nextBridge, optCount) => setStatus((prev) => prev ? {
                   ...prev,
                   env: nextEnv,
                   mpvConfigDir: nextEnv.configDir || prev.mpvConfigDir,
                   bridge: (nextBridge as BridgeStatus | undefined) ?? prev.bridge,
-                  capabilities: ver ? { ...(prev.capabilities || {}), version: ver } : prev.capabilities,
+                  capabilities: !nextEnv.mpvFound
+                    ? null
+                    : (ver || optCount)
+                      ? {
+                        ...(prev.capabilities || {}),
+                        ...(ver ? { version: ver } : {}),
+                        ...(optCount ? { optionCount: optCount } : {}),
+                      }
+                      : prev.capabilities,
                 } : prev)}
               />
             )

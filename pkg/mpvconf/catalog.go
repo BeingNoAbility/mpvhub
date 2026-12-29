@@ -44,11 +44,13 @@ type EnrichedOption struct {
 	SupportedByMpv bool   `json:"supportedByMpv"`
 	MpvDefault     string `json:"mpvDefault,omitempty"`
 	// 3-state provenance: "default" | "user" | "managed"
-	Source         string `json:"source"`
-	SourceLocation string `json:"sourceLocation,omitempty"` // e.g. "mpv.conf:L14"
-	EffectiveValue string `json:"effectiveValue"`
-	UserValue      string `json:"userValue,omitempty"`
-	ManagedValue   string `json:"managedValue,omitempty"`
+	Source          string `json:"source"`
+	SourceLocation  string `json:"sourceLocation,omitempty"` // e.g. "mpv.conf:L14"
+	UserLocation    string `json:"userLocation,omitempty"`   // e.g. "mpv.conf:L14" (never overwritten when managed wins)
+	EffectiveValue  string `json:"effectiveValue"`
+	UserValue       string `json:"userValue,omitempty"`
+	ManagedValue    string `json:"managedValue,omitempty"`
+	UserAfterAnchor bool   `json:"userAfterAnchor,omitempty"`
 }
 
 func fptr(v float64) *float64 { return &v }
@@ -678,10 +680,16 @@ func BuildEnrichedCatalog(caps *mpvenv.Capabilities, userEntries []ParsedEntry, 
 		}
 	}
 
-	userTop := make(map[string]ParsedEntry)
+	userBefore := make(map[string]ParsedEntry)
+	userAfter := make(map[string]ParsedEntry)
 	for _, e := range userEntries {
-		if e.Profile == "" && !e.InsideAnchor {
-			userTop[e.Key] = e
+		if e.Profile != "" || e.InsideAnchor {
+			continue
+		}
+		if e.AfterAnchor {
+			userAfter[e.Key] = e
+		} else {
+			userBefore[e.Key] = e
 		}
 	}
 
@@ -726,10 +734,16 @@ func BuildEnrichedCatalog(caps *mpvenv.Capabilities, userEntries []ParsedEntry, 
 			}
 		}
 
-		if ue, ok := userTop[item.Key]; ok {
+		// Evaluate in true mpv top-to-bottom precedence:
+		//   1. user entries before the managed include anchor
+		//   2. managed GlobalOptions (~~/.mpvhub/managed.mpv.conf)
+		//   3. user entries manually placed AFTER the managed include anchor (they override managed!)
+		if ue, ok := userBefore[item.Key]; ok {
+			loc := fmt.Sprintf("mpv.conf:L%d", ue.Line)
 			en.UserValue = ue.Value
+			en.UserLocation = loc
 			en.Source = "user"
-			en.SourceLocation = fmt.Sprintf("mpv.conf:L%d", ue.Line)
+			en.SourceLocation = loc
 			en.EffectiveValue = ue.Value
 		}
 		if mv, ok := managed.GlobalOptions[item.Key]; ok && strings.TrimSpace(mv) != "" {
@@ -737,6 +751,15 @@ func BuildEnrichedCatalog(caps *mpvenv.Capabilities, userEntries []ParsedEntry, 
 			en.Source = "managed"
 			en.SourceLocation = ManagedRelPath
 			en.EffectiveValue = mv
+		}
+		if ue, ok := userAfter[item.Key]; ok {
+			loc := fmt.Sprintf("mpv.conf:L%d", ue.Line)
+			en.UserValue = ue.Value
+			en.UserLocation = loc
+			en.Source = "user"
+			en.SourceLocation = loc
+			en.EffectiveValue = ue.Value
+			en.UserAfterAnchor = true
 		}
 		out = append(out, en)
 	}

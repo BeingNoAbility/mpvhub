@@ -56,7 +56,7 @@ export default function SettingsPanel({
   onSettingsSaved,
 }: {
   onQuitStudio: () => void;
-  onSettingsSaved?: (env: EnvInfo, version?: string, bridge?: unknown) => void;
+  onSettingsSaved?: (env: EnvInfo, version?: string, bridge?: unknown, optionCount?: number) => void;
 }) {
   const { t } = useI18n();
   const { isPro } = useUiMode();
@@ -117,7 +117,7 @@ export default function SettingsPanel({
         idleExitSec: resp.settings.idleExitSec || 30,
       });
       setMsg({ kind: 'ok', text: t('settings.savedOk', { path: resp.settingsPath || 'settings.json' }) });
-      onSettingsSaved?.(resp.env, resp.capabilities?.version, resp.bridge);
+      onSettingsSaved?.(resp.env, resp.capabilities?.version, resp.bridge, resp.capabilities?.optionCount);
     } catch (e) {
       setMsg({ kind: 'err', text: (e as Error).message });
     } finally {
@@ -196,12 +196,12 @@ export default function SettingsPanel({
     setInstallingMpv(true);
     setMsg(null);
     try {
-      const res = await adminPost<{ ok: boolean; env: EnvInfo; capabilities?: { version?: string }; bridge?: unknown }>(
+      const res = await adminPost<{ ok: boolean; env: EnvInfo; capabilities?: { version?: string; optionCount?: number }; bridge?: unknown }>(
         '/api/admin/env/install-mpv',
         {},
       );
       setData((prev) => (prev ? { ...prev, env: res.env, capabilities: res.capabilities, bridge: res.bridge } : prev));
-      onSettingsSaved?.(res.env, res.capabilities?.version, res.bridge);
+      onSettingsSaved?.(res.env, res.capabilities?.version, res.bridge, res.capabilities?.optionCount);
       setMsg({
         kind: 'ok',
         text: t('wizard.s0.detectedOk', { ver: res.capabilities?.version || 'mpv', path: res.env.mpvBin }),

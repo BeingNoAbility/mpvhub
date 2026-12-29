@@ -14,6 +14,7 @@ import {
   formatTime,
   formatUnixTs,
   normalizeOptionChoice,
+  pickExtDisplayName,
   type CompanionPublicInstance,
   type EmptyState,
   type OptionChoice,
@@ -922,7 +923,7 @@ export function App() {
               class={activeExt?.pluginId === ext.pluginId ? 'primary' : ''}
               onClick={() => setSelectedExtId(ext.pluginId)}
             >
-              {ext.displayName}
+              {pickExtDisplayName(ext, locale)}
             </button>
           ))}
         </div>

@@ -14,6 +14,7 @@ export interface ExtensionDecl {
   protocolVersion: string;
   pluginId: string;
   displayName: string;
+  displayNameL10n?: Record<string, string>;
   configFile?: string;
   configMode?: '0600' | '0644';
   capabilities: ExtensionCapabilities;
@@ -24,12 +25,34 @@ export interface CompanionExtensionDecl {
   protocolVersion: string;
   pluginId: string;
   displayName: string;
+  displayNameL10n?: Record<string, string>;
   companionManifest?: boolean;
   companionState?: boolean;
   companionTune?: boolean;
   companionAction?: boolean;
   events?: boolean;
   allowedCompanionRoutes?: string[];
+}
+
+export function pickExtDisplayName(
+  ext: { displayName: string; displayNameL10n?: Record<string, string> },
+  locale: string,
+): string {
+  const l10n = ext.displayNameL10n;
+  if (!l10n) return ext.displayName;
+  const exact = l10n[locale];
+  if (exact) return exact;
+  const lowerLocale = locale.toLowerCase();
+  for (const [k, v] of Object.entries(l10n)) {
+    if (k.toLowerCase() === lowerLocale && v) return v;
+  }
+  const base = locale.split('-')[0];
+  if (base && l10n[base]) return l10n[base];
+  const lowerBase = base.toLowerCase();
+  for (const [k, v] of Object.entries(l10n)) {
+    if (k.toLowerCase().split('-')[0] === lowerBase && v) return v;
+  }
+  return ext.displayName;
 }
 
 export interface PublicInstance {

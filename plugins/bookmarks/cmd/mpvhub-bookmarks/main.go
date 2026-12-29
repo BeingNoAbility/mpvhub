@@ -474,8 +474,12 @@ func buildHTTPHandler(app *App, instID string, startedAt int64, rpcSecret string
 		ProtocolVersion: runtimehub.ProtocolVersionV1,
 		PluginID:        pluginID,
 		DisplayName:     "Time Bookmarks & A-B Loop",
-		ConfigFile:      configRel,
-		ConfigMode:      "0600",
+		DisplayNameL10n: map[string]string{
+			"zh-CN": displayName,
+			"en":    "Time Bookmarks & A-B Loop",
+		},
+		ConfigFile: configRel,
+		ConfigMode: "0600",
 		Capabilities: runtimehub.ExtensionCapabilities{
 			AdminSchema:       true,
 			AdminTune:         !adminOnly,

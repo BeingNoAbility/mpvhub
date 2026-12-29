@@ -76,6 +76,13 @@
         "protocolVersion": { "const": "ext-v1" },
         "pluginId": { "$ref": "#/$defs/pluginId" },
         "displayName": { "type": "string", "minLength": 1 },
+        "displayNameL10n": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$"
+          },
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
         "configFile": {
           "type": "string",
           "pattern": "^script-opts/[A-Za-z0-9._/-]+$",

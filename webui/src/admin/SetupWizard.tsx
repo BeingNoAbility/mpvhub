@@ -78,6 +78,7 @@ const SCENARIOS: ScenarioDef[] = [
 export default function SetupWizard({
   env,
   mpvVersion,
+  optionCount,
   hasConfigDir,
   bridgeInstalled,
   onEnvUpdated,
@@ -87,9 +88,10 @@ export default function SetupWizard({
 }: {
   env?: EnvInfo | null;
   mpvVersion?: string;
+  optionCount?: number;
   hasConfigDir: boolean;
   bridgeInstalled: boolean;
-  onEnvUpdated?: (nextEnv: EnvInfo, ver?: string, bridge?: unknown) => void;
+  onEnvUpdated?: (nextEnv: EnvInfo, ver?: string, bridge?: unknown, optCount?: number) => void;
   onInstallBridge: (bindKey: boolean) => Promise<boolean>;
   onApplyPreset: (opts: Record<string, string>, reason: string) => void;
   onClose: () => void;
@@ -130,8 +132,8 @@ export default function SetupWizard({
     setBusy(true);
     setStep0Msg(null);
     try {
-      const res = await adminGet<{ env: EnvInfo; capabilities?: { version?: string } }>('/api/admin/env');
-      onEnvUpdated?.(res.env, res.capabilities?.version);
+      const res = await adminGet<{ env: EnvInfo; capabilities?: { version?: string; optionCount?: number } }>('/api/admin/env');
+      onEnvUpdated?.(res.env, res.capabilities?.version, undefined, res.capabilities?.optionCount);
       if (res.env.mpvFound) {
         setStep0Msg({
           kind: 'ok',
@@ -149,11 +151,11 @@ export default function SetupWizard({
     setBusy(true);
     setStep0Msg({ kind: 'info', text: t('wizard.s0.installing') });
     try {
-      const res = await adminPost<{ ok: boolean; env: EnvInfo; capabilities?: { version?: string }; bridge?: unknown }>(
+      const res = await adminPost<{ ok: boolean; env: EnvInfo; capabilities?: { version?: string; optionCount?: number }; bridge?: unknown }>(
         '/api/admin/env/install-mpv',
         {},
       );
-      onEnvUpdated?.(res.env, res.capabilities?.version, res.bridge);
+      onEnvUpdated?.(res.env, res.capabilities?.version, res.bridge, res.capabilities?.optionCount);
       if (res.env.mpvFound) {
         setStep0Msg({
           kind: 'ok',
@@ -179,11 +181,11 @@ export default function SetupWizard({
         mpvBin: clean,
         mpvConfigDir: suggestedConfigDir || cur.settings.mpvConfigDir || '',
       };
-      const saved = await adminPost<{ env: EnvInfo; capabilities?: { version?: string }; bridge?: unknown }>(
+      const saved = await adminPost<{ env: EnvInfo; capabilities?: { version?: string; optionCount?: number }; bridge?: unknown }>(
         '/api/admin/settings',
         nextSettings,
       );
-      onEnvUpdated?.(saved.env, saved.capabilities?.version, saved.bridge);
+      onEnvUpdated?.(saved.env, saved.capabilities?.version, saved.bridge, saved.capabilities?.optionCount);
       if (suggestedConfigDir) {
         setStep0Msg({ kind: 'ok', text: t('wizard.s0.portableBound', { dir: suggestedConfigDir }) });
       } else if (saved.env.mpvFound) {
@@ -364,7 +366,11 @@ export default function SetupWizard({
               onClick={skipToPro}
             >
               <strong>{t('wizard.s1.proTitle')}</strong>
-              <span class="small muted">{t('wizard.s1.proDesc')}</span>
+              <span class="small muted">
+                {optionCount && optionCount > 0
+                  ? t('wizard.s1.proDescCount', { count: optionCount })
+                  : t('wizard.s1.proDesc')}
+              </span>
             </button>
           </div>
         </div>

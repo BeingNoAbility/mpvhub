@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { adminGet, adminPost } from './api';
 import { useI18n, type MessageKey } from '../i18n';
 import { useUiMode } from './uiMode';
@@ -41,7 +41,14 @@ interface DoctorFinding {
   fixSummary?: string;
   fixSummaryEn?: string;
   fixOptions?: Record<string, string>;
+  fixShadowedBy?: string;
 }
+
+const SEVERITY_ORDER: Record<DoctorFinding['severity'], number> = {
+  info: 0,
+  warning: 1,
+  error: 2,
+};
 
 interface DoctorReport {
   configDir: string;
@@ -65,22 +72,27 @@ export default function DoctorPanel({
   const [showIgnored, setShowIgnored] = useState(false);
   const [err, setErr] = useState('');
 
+  const reqSeqRef = useRef(0);
+
   const refresh = async () => {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setErr('');
     try {
       const data = await adminGet<DoctorReport>('/api/admin/doctor');
+      if (seq !== reqSeqRef.current) return;
       setReport(data);
     } catch (e) {
+      if (seq !== reqSeqRef.current) return;
       setErr((e as Error).message);
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
   };
 
   useEffect(() => {
     void refresh();
-  }, []);
+  }, [locale]);
 
   const toggleIgnore = async (id: string, ignored: boolean) => {
     try {
@@ -97,6 +109,14 @@ export default function DoctorPanel({
 
   const visible = (report.findings || []).filter((f) => (isPro && showIgnored) || !f.ignored);
   const ignoredCount = (report.findings || []).filter((f) => f.ignored).length;
+  const fixableFindings = visible.filter((f) => !f.ignored && f.fixOptions && Object.keys(f.fixOptions).length > 0);
+  const mergedFixOptions: Record<string, string> = {};
+  const sortedFixable = [...fixableFindings].sort(
+    (a, b) => (SEVERITY_ORDER[a.severity] ?? 0) - (SEVERITY_ORDER[b.severity] ?? 0),
+  );
+  for (const f of sortedFixable) {
+    Object.assign(mergedFixOptions, f.fixOptions);
+  }
 
   return (
     <div class="stack">
@@ -126,18 +146,31 @@ export default function DoctorPanel({
         </div>
       )}
 
-      <div class="row between small">
+      <div class="row between small" style={{ flexWrap: 'wrap', gap: '8px' }}>
         <span class="muted">
           {isPro
             ? t('doctor.summaryCount', { count: visible.length })
             : t('doctor.simpleSummaryCount', { count: visible.length })}
         </span>
-        {isPro && ignoredCount > 0 && (
-          <label class="row">
-            <input type="checkbox" checked={showIgnored} onChange={(e) => setShowIgnored((e.target as HTMLInputElement).checked)} />
-            <span>{t('doctor.showIgnored', { count: ignoredCount })}</span>
-          </label>
-        )}
+        <div class="row" style={{ gap: '8px' }}>
+          {isPro && ignoredCount > 0 && (
+            <label class="row">
+              <input type="checkbox" checked={showIgnored} onChange={(e) => setShowIgnored((e.target as HTMLInputElement).checked)} />
+              <span>{t('doctor.showIgnored', { count: ignoredCount })}</span>
+            </label>
+          )}
+          {fixableFindings.length >= 2 && (
+            <button
+              type="button"
+              class="primary"
+              onClick={() => onProposeFix(mergedFixOptions, 'doctor-fix-all')}
+            >
+              {isPro
+                ? t('doctor.fixAllBtn', { count: fixableFindings.length })
+                : t('doctor.simpleFixAllBtn', { count: fixableFindings.length })}
+            </button>
+          )}
+        </div>
       </div>
 
       {visible.length === 0 ? (
@@ -154,9 +187,14 @@ export default function DoctorPanel({
           const detail = useFriendlyRule
             ? t(`doctor.rule.${code}.detail` as MessageKey)
             : (locale === 'en' ? (f.detailEn || f.detail) : f.detail);
-          const fixSummary = (!isPro && SIMPLE_RULE_FIX_CODES.has(code))
-            ? t(`doctor.rule.${code}.fix` as MessageKey)
-            : (locale === 'en' ? (f.fixSummaryEn || f.fixSummary) : f.fixSummary);
+          const hasFix = Boolean(
+            (f.fixOptions && Object.keys(f.fixOptions).length > 0) || f.fixSummary || f.fixSummaryEn,
+          );
+          const fixSummary = !hasFix
+            ? undefined
+            : (!isPro && SIMPLE_RULE_FIX_CODES.has(code))
+              ? t(`doctor.rule.${code}.fix` as MessageKey)
+              : (locale === 'en' ? (f.fixSummaryEn || f.fixSummary) : f.fixSummary);
           return (
             <div key={f.id} class="card stack" style={{ gap: '8px', opacity: f.ignored ? 0.65 : 1 }}>
               <div class="row between">
@@ -183,6 +221,11 @@ export default function DoctorPanel({
                 </div>
               </div>
               <div class="small muted">{detail}</div>
+              {useFriendlyRule && f.fixShadowedBy && (
+                <div class="small" style={{ color: 'var(--warn-text)' }}>
+                  {t('doctor.simpleShadowedHint', { loc: f.fixShadowedBy })}
+                </div>
+              )}
               {fixSummary && (
                 <div class="small">
                   <span class="muted">{isPro ? t('doctor.fixPlan') : t('doctor.simpleFixPlan')}</span>{' '}

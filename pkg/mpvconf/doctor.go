@@ -16,18 +16,24 @@ import (
 
 // DoctorFinding is one read-only diagnostic check item produced by Config Doctor.
 type DoctorFinding struct {
-	ID           string            `json:"id"`
-	RuleCode     string            `json:"ruleCode,omitempty"`
-	Severity     string            `json:"severity"` // error | warning | info
-	Title        string            `json:"title"`
-	TitleEN      string            `json:"titleEn,omitempty"`
-	Detail       string            `json:"detail"`
-	DetailEN     string            `json:"detailEn,omitempty"`
-	Source       string            `json:"source,omitempty"` // e.g. "mpv.conf:L12"
-	Ignored      bool              `json:"ignored,omitempty"`
-	FixSummary   string            `json:"fixSummary,omitempty"`
-	FixSummaryEN string            `json:"fixSummaryEn,omitempty"`
-	FixOptions   map[string]string `json:"fixOptions,omitempty"`
+	ID            string            `json:"id"`
+	RuleCode      string            `json:"ruleCode,omitempty"`
+	Severity      string            `json:"severity"` // error | warning | info
+	Title         string            `json:"title"`
+	TitleEN       string            `json:"titleEn,omitempty"`
+	Detail        string            `json:"detail"`
+	DetailEN      string            `json:"detailEn,omitempty"`
+	Source        string            `json:"source,omitempty"` // e.g. "mpv.conf:L12"
+	Ignored       bool              `json:"ignored,omitempty"`
+	FixSummary    string            `json:"fixSummary,omitempty"`
+	FixSummaryEN  string            `json:"fixSummaryEn,omitempty"`
+	FixOptions    map[string]string `json:"fixOptions,omitempty"`
+	FixShadowedBy string            `json:"fixShadowedBy,omitempty"`
+}
+
+// DoctorOptions configures optional read-only diagnostic behavior for RunDoctorWithOptions.
+type DoctorOptions struct {
+	Locale string // BCP-47 tag (e.g. "zh-CN", "en"); gates locale-specific hints like Rule 7
 }
 
 // DoctorReport is the complete zero-write Config Doctor result.
@@ -91,9 +97,20 @@ func SaveDoctorIgnores(mpvConfigDir string, ids []string) error {
 	return err
 }
 
+func isZhLocale(loc string) bool {
+	l := strings.ToLower(strings.TrimSpace(loc))
+	return l == "zh" || strings.HasPrefix(l, "zh-") || strings.HasPrefix(l, "zh_")
+}
+
 // RunDoctor performs a 100% read-only health check on mpvConfigDir and local mpv capabilities.
 // It NEVER modifies any user configuration file.
 func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilities) DoctorReport {
+	return RunDoctorWithOptions(ctx, env, caps, DoctorOptions{})
+}
+
+// RunDoctorWithOptions performs a 100% read-only health check on mpvConfigDir and local mpv
+// capabilities with explicit options (such as active UI/CLI locale). It NEVER modifies user files.
+func RunDoctorWithOptions(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilities, opts DoctorOptions) DoctorReport {
 	rep := DoctorReport{
 		ConfigDir: env.ConfigDir,
 	}
@@ -158,11 +175,20 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 	userEntries, _ := ParseMpvConf(userRaw)
 	managedState := ParseManagedMpvConf(managedRaw)
 
-	// Build effective top-level option map (PluginPatches -> GlobalOptions, so user managed choices always win!)
+	// Build effective top-level option map in true mpv top-to-bottom precedence:
+	//   user(before anchor) -> managed PluginPatches -> managed GlobalOptions -> user(after anchor)
 	eff := make(map[string]string)
 	userLoc := make(map[string]string)
+	managedEff := make(map[string]string)
+	userAfter := make(map[string]ParsedEntry)
+
 	for _, e := range userEntries {
-		if e.Profile == "" && !e.InsideAnchor {
+		if e.Profile != "" || e.InsideAnchor {
+			continue
+		}
+		if e.AfterAnchor {
+			userAfter[e.Key] = e
+		} else {
 			eff[e.Key] = e.Value
 			userLoc[e.Key] = fmt.Sprintf("mpv.conf:L%d", e.Line)
 		}
@@ -170,10 +196,70 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 	for _, pp := range managedState.PluginPatches {
 		for k, v := range pp.Options {
 			eff[k] = v
+			managedEff[k] = v
 		}
 	}
 	for k, v := range managedState.GlobalOptions {
 		eff[k] = v
+		managedEff[k] = v
+	}
+	for k, e := range userAfter {
+		eff[k] = e.Value
+		userLoc[k] = fmt.Sprintf("mpv.conf:L%d", e.Line)
+	}
+
+	// Detect hand-written lines placed AFTER the managed include anchor that shadow managed options.
+	if len(userAfter) > 0 && len(managedEff) > 0 {
+		afterKeys := make([]string, 0, len(userAfter))
+		for k := range userAfter {
+			afterKeys = append(afterKeys, k)
+		}
+		sort.Strings(afterKeys)
+		for _, k := range afterKeys {
+			ue := userAfter[k]
+			mv, ok := managedEff[k]
+			if !ok || strings.TrimSpace(mv) == "" || strings.TrimSpace(ue.Value) == strings.TrimSpace(mv) {
+				continue
+			}
+			add(DoctorFinding{
+				ID:       fmt.Sprintf("user-after-anchor-override-%s", k),
+				RuleCode: "user-after-anchor-override",
+				Severity: "warning",
+				Title:    fmt.Sprintf("mpv.conf 第 %d 行的 %s=%s 覆盖了托管配置", ue.Line, k, ue.Value),
+				TitleEN:  fmt.Sprintf("%s=%s at mpv.conf:L%d overrides managed config", k, ue.Value, ue.Line),
+				Detail:   fmt.Sprintf("该行位于 # <<< mpvhub-managed-end <<< 之后，mpv 按自上而下顺序加载配置，因此实际生效值为 %q，托管配置中的 %q 已被覆盖。若希望以 mpvhub 为准，请将该行移至托管区块上方或删除。", ue.Value, mv),
+				DetailEN: fmt.Sprintf("This line sits after # <<< mpvhub-managed-end <<<. Because mpv evaluates options top-to-bottom, %q takes effect and overrides the managed value %q. Move this line above the managed block or remove it if you want mpvhub to take precedence.", ue.Value, mv),
+				Source:   fmt.Sprintf("mpv.conf:L%d", ue.Line),
+			})
+		}
+	}
+
+	// Helper: avoid offering managed FixOptions when a post-anchor hand-written line would immediately override it.
+	shadowedByPostAnchor := func(opts map[string]string) (string, bool) {
+		keys := make([]string, 0, len(opts))
+		for k := range opts {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if ue, ok := userAfter[k]; ok {
+				if !strings.EqualFold(strings.TrimSpace(ue.Value), strings.TrimSpace(opts[k])) {
+					return fmt.Sprintf("mpv.conf:L%d", ue.Line), true
+				}
+			}
+		}
+		return "", false
+	}
+	attachSafeFix := func(f *DoctorFinding, summaryZH, summaryEN string, opts map[string]string) {
+		if loc, shadowed := shadowedByPostAnchor(opts); shadowed {
+			f.FixShadowedBy = loc
+			f.Detail += fmt.Sprintf("（注意：该项位于 %s 的托管区块下方，写入托管配置无法覆盖，请直接修改该行或移至托管区块上方。）", loc)
+			f.DetailEN += fmt.Sprintf(" (Note: %s sits below the managed anchor, so writing managed config cannot override it — edit or move that line above the anchor.)", loc)
+			return
+		}
+		f.FixSummary = summaryZH
+		f.FixSummaryEN = summaryEN
+		f.FixOptions = opts
 	}
 
 	// Scan scripts/ for installed plugins (read-only)
@@ -196,53 +282,51 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 
 	// Rule 1: Deprecated profile=gpu-hq
 	if strings.EqualFold(eff["profile"], "gpu-hq") {
-		add(DoctorFinding{
-			ID:           "deprecated-gpu-hq",
-			RuleCode:     "deprecated-gpu-hq",
-			Severity:     "warning",
-			Title:        "使用了已弃用的 profile=gpu-hq",
-			TitleEN:      "Deprecated profile=gpu-hq detected",
-			Detail:       "mpv 0.37+ 已将 gpu-hq 替换为 high-quality，继续使用旧名称将在后续版本报错或失去优化。",
-			DetailEN:     "mpv 0.37+ replaced gpu-hq with high-quality; keeping the old name may emit warnings or miss quality defaults.",
-			Source:       userLoc["profile"],
-			FixSummary:   "在托管配置中切换为 profile=high-quality",
-			FixSummaryEN: "Switch managed config to profile=high-quality",
-			FixOptions:   map[string]string{"profile": "high-quality"},
-		})
+		f := DoctorFinding{
+			ID:       "deprecated-gpu-hq",
+			RuleCode: "deprecated-gpu-hq",
+			Severity: "warning",
+			Title:    "使用了已弃用的 profile=gpu-hq",
+			TitleEN:  "Deprecated profile=gpu-hq detected",
+			Detail:   "mpv 0.37+ 已将 gpu-hq 替换为 high-quality，继续使用旧名称将在后续版本报错或失去优化。",
+			DetailEN: "mpv 0.37+ replaced gpu-hq with high-quality; keeping the old name may emit warnings or miss quality defaults.",
+			Source:   userLoc["profile"],
+		}
+		attachSafeFix(&f, "在托管配置中切换为 profile=high-quality", "Switch managed config to profile=high-quality", map[string]string{"profile": "high-quality"})
+		add(f)
 	}
 
 	// Rule 2: Custom OSC installed without osc=no
 	if hasCustomOSC != "" && !strings.EqualFold(eff["osc"], "no") {
-		add(DoctorFinding{
-			ID:           "dual-osc-conflict",
-			RuleCode:     "dual-osc-conflict",
-			Severity:     "warning",
-			Title:        fmt.Sprintf("已安装第三方界面 %s，但未关闭内置 OSC", hasCustomOSC),
-			TitleEN:      fmt.Sprintf("Custom UI %s installed while built-in OSC is still enabled", hasCustomOSC),
-			Detail:       "同时开启原版 OSC 与第三方界面会导致底部控制栏重叠与点击冲突。",
-			DetailEN:     "Running both the built-in OSC and a custom UI causes overlapping seekbars and pointer conflicts.",
-			FixSummary:   "设置 osc=no 与 osd-bar=no",
-			FixSummaryEN: "Set osc=no and osd-bar=no",
-			FixOptions:   map[string]string{"osc": "no", "osd-bar": "no"},
-		})
+		f := DoctorFinding{
+			ID:       "dual-osc-conflict",
+			RuleCode: "dual-osc-conflict",
+			Severity: "warning",
+			Title:    fmt.Sprintf("已安装第三方界面 %s，但未关闭内置 OSC", hasCustomOSC),
+			TitleEN:  fmt.Sprintf("Custom UI %s installed while built-in OSC is still enabled", hasCustomOSC),
+			Detail:   "同时开启原版 OSC 与第三方界面会导致底部控制栏重叠与点击冲突。",
+			DetailEN: "Running both the built-in OSC and a custom UI causes overlapping seekbars and pointer conflicts.",
+			Source:   userLoc["osc"],
+		}
+		attachSafeFix(&f, "设置 osc=no 与 osd-bar=no", "Set osc=no and osd-bar=no", map[string]string{"osc": "no", "osd-bar": "no"})
+		add(f)
 	}
 
 	// Rule 3: sub-ass-override=force/strip hurts ASS/Danmaku
 	ov := strings.ToLower(strings.TrimSpace(eff["sub-ass-override"]))
 	if ov == "force" || ov == "strip" {
-		add(DoctorFinding{
-			ID:           "sub-ass-override-destructive",
-			RuleCode:     "sub-ass-override-destructive",
-			Severity:     "warning",
-			Title:        fmt.Sprintf("sub-ass-override=%s 会破坏特效字幕排版", ov),
-			TitleEN:      fmt.Sprintf("sub-ass-override=%s breaks styled ASS subtitles", ov),
-			Detail:       "该选项会剥离精排 ASS 字幕的定位、渐变与特效标签；如无特殊需求建议改为 yes 或 no。",
-			DetailEN:     "This setting strips positioning, colors, and animations from ASS subtitles and danmaku overlays; prefer yes or no.",
-			Source:       userLoc["sub-ass-override"],
-			FixSummary:   "改为 sub-ass-override=yes",
-			FixSummaryEN: "Set sub-ass-override=yes",
-			FixOptions:   map[string]string{"sub-ass-override": "yes"},
-		})
+		f := DoctorFinding{
+			ID:       "sub-ass-override-destructive",
+			RuleCode: "sub-ass-override-destructive",
+			Severity: "warning",
+			Title:    fmt.Sprintf("sub-ass-override=%s 会破坏特效字幕排版", ov),
+			TitleEN:  fmt.Sprintf("sub-ass-override=%s breaks styled ASS subtitles", ov),
+			Detail:   "该选项会剥离精排 ASS 字幕的定位、渐变与特效标签；如无特殊需求建议改为 yes 或 no。",
+			DetailEN: "This setting strips positioning, colors, and animations from ASS subtitles and danmaku overlays; prefer yes or no.",
+			Source:   userLoc["sub-ass-override"],
+		}
+		attachSafeFix(&f, "改为 sub-ass-override=yes", "Set sub-ass-override=yes", map[string]string{"sub-ass-override": "yes"})
+		add(f)
 	}
 
 	// Rule 4: vo=gpu-next + opengl-pbo / incompatible options
@@ -262,67 +346,66 @@ func RunDoctor(ctx context.Context, env mpvenv.EnvInfo, caps *mpvenv.Capabilitie
 	// Rule 5: hwdec zero-copy + vf video filter hint
 	hw := strings.ToLower(strings.TrimSpace(eff["hwdec"]))
 	if eff["vf"] != "" && (hw == "auto" || hw == "auto-safe" || hw == "d3d11va" || hw == "nvdec" || hw == "vaapi") {
-		add(DoctorFinding{
-			ID:           "hwdec-vf-copy-needed",
-			RuleCode:     "hwdec-vf-copy-needed",
-			Severity:     "warning",
-			Title:        "存在视频滤镜（vf=）但硬解未启用 copy 模式",
-			TitleEN:      "Video filters (vf=) active with zero-copy hardware decoding",
-			Detail:       "零拷贝硬解模式下许多 CPU 视频滤镜会自动失效或触发回退，建议改用 hwdec=auto-copy。",
-			DetailEN:     "Many CPU video filters fail or silently fall back under zero-copy hwdec; switch to hwdec=auto-copy for filter compatibility.",
-			Source:       userLoc["hwdec"],
-			FixSummary:   "切换为 hwdec=auto-copy",
-			FixSummaryEN: "Switch to hwdec=auto-copy",
-			FixOptions:   map[string]string{"hwdec": "auto-copy"},
-		})
+		f := DoctorFinding{
+			ID:       "hwdec-vf-copy-needed",
+			RuleCode: "hwdec-vf-copy-needed",
+			Severity: "warning",
+			Title:    "存在视频滤镜（vf=）但硬解未启用 copy 模式",
+			TitleEN:  "Video filters (vf=) active with zero-copy hardware decoding",
+			Detail:   "零拷贝硬解模式下许多 CPU 视频滤镜会自动失效或触发回退，建议改用 hwdec=auto-copy。",
+			DetailEN: "Many CPU video filters fail or silently fall back under zero-copy hwdec; switch to hwdec=auto-copy for filter compatibility.",
+			Source:   userLoc["hwdec"],
+		}
+		attachSafeFix(&f, "切换为 hwdec=auto-copy", "Switch to hwdec=auto-copy", map[string]string{"hwdec": "auto-copy"})
+		add(f)
 	}
 
 	// Rule 6: Hardware decoding not enabled
 	if hw == "" || hw == "no" {
-		add(DoctorFinding{
-			ID:           "hwdec-disabled",
-			RuleCode:     "hwdec-disabled",
-			Severity:     "info",
-			Title:        "尚未显式启用硬件解码",
-			TitleEN:      "Hardware video decoding is not enabled",
-			Detail:       "播放 4K/HEVC/AV1 视频时开启 hwdec=auto-safe 可显著降低 CPU 占用与发热。",
-			DetailEN:     "Enabling hwdec=auto-safe significantly reduces CPU load, heat, and battery drain during 4K/HEVC/AV1 playback.",
-			FixSummary:   "开启 hwdec=auto-safe",
-			FixSummaryEN: "Enable hwdec=auto-safe",
-			FixOptions:   map[string]string{"hwdec": "auto-safe"},
-		})
+		f := DoctorFinding{
+			ID:       "hwdec-disabled",
+			RuleCode: "hwdec-disabled",
+			Severity: "info",
+			Title:    "尚未显式启用硬件解码",
+			TitleEN:  "Hardware video decoding is not enabled",
+			Detail:   "播放 4K/HEVC/AV1 视频时开启 hwdec=auto-safe 可显著降低 CPU 占用与发热。",
+			DetailEN: "Enabling hwdec=auto-safe significantly reduces CPU load, heat, and battery drain during 4K/HEVC/AV1 playback.",
+			Source:   userLoc["hwdec"],
+		}
+		attachSafeFix(&f, "开启 hwdec=auto-safe", "Enable hwdec=auto-safe", map[string]string{"hwdec": "auto-safe"})
+		add(f)
 	}
 
-	// Rule 7: Windows missing CJK sub-font
-	if runtime.GOOS == "windows" && strings.TrimSpace(eff["sub-font"]) == "" {
-		add(DoctorFinding{
-			ID:           "windows-cjk-sub-font",
-			RuleCode:     "windows-cjk-sub-font",
-			Severity:     "info",
-			Title:        "Windows 未指定中文字幕字体",
-			TitleEN:      "No explicit subtitle font set on Windows",
-			Detail:       "纯文本 SRT 字幕在 Windows 上可能回落至 SimSun/Arial，建议指定 Microsoft YaHei UI。",
-			DetailEN:     "Plain-text SRT subtitles may fall back to legacy fonts on Windows; setting Microsoft YaHei UI improves clarity.",
-			FixSummary:   "设置 sub-font=\"Microsoft YaHei UI\"",
-			FixSummaryEN: "Set sub-font=\"Microsoft YaHei UI\"",
-			FixOptions:   map[string]string{"sub-font": "Microsoft YaHei UI"},
-		})
+	// Rule 7: Windows missing CJK sub-font (strictly gated to zh* locales so English Windows users are never forced onto CJK font)
+	if runtime.GOOS == "windows" && isZhLocale(opts.Locale) && strings.TrimSpace(eff["sub-font"]) == "" {
+		f := DoctorFinding{
+			ID:       "windows-cjk-sub-font",
+			RuleCode: "windows-cjk-sub-font",
+			Severity: "info",
+			Title:    "Windows 未指定中文字幕字体",
+			TitleEN:  "No explicit subtitle font set on Windows",
+			Detail:   "纯文本 SRT 字幕在 Windows 上可能回落至 SimSun/Arial，建议指定 Microsoft YaHei UI。",
+			DetailEN: "Plain-text SRT subtitles may fall back to legacy fonts on Windows; setting Microsoft YaHei UI improves clarity.",
+			Source:   userLoc["sub-font"],
+		}
+		attachSafeFix(&f, "设置 sub-font=\"Microsoft YaHei UI\"", "Set sub-font=\"Microsoft YaHei UI\"", map[string]string{"sub-font": "Microsoft YaHei UI"})
+		add(f)
 	}
 
 	// Rule 8: Missing keep-open usability tip
 	if eff["keep-open"] == "" {
-		add(DoctorFinding{
-			ID:           "tip-keep-open",
-			RuleCode:     "tip-keep-open",
-			Severity:     "info",
-			Title:        "建议开启播完不自动关闭（keep-open=yes）",
-			TitleEN:      "Keep window open when playback finishes (keep-open=yes)",
-			Detail:       "原版 mpv 播放至最后一帧会立即退出窗口，设为 yes 可停留在末帧方便回看或切集。",
-			DetailEN:     "Upstream mpv exits immediately at end-of-file. Setting keep-open=yes pauses on the final frame so you can seek back or switch episodes.",
-			FixSummary:   "设置 keep-open=yes",
-			FixSummaryEN: "Set keep-open=yes",
-			FixOptions:   map[string]string{"keep-open": "yes"},
-		})
+		f := DoctorFinding{
+			ID:       "tip-keep-open",
+			RuleCode: "tip-keep-open",
+			Severity: "info",
+			Title:    "建议开启播完不自动关闭（keep-open=yes）",
+			TitleEN:  "Keep window open when playback finishes (keep-open=yes)",
+			Detail:   "原版 mpv 播放至最后一帧会立即退出窗口，设为 yes 可停留在末帧方便回看或切集。",
+			DetailEN: "Upstream mpv exits immediately at end-of-file. Setting keep-open=yes pauses on the final frame so you can seek back or switch episodes.",
+			Source:   userLoc["keep-open"],
+		}
+		attachSafeFix(&f, "设置 keep-open=yes", "Set keep-open=yes", map[string]string{"keep-open": "yes"})
+		add(f)
 	}
 
 	// Rule 9: Check symlink target writability
@@ -479,6 +562,7 @@ func redactDoctorReportWithHome(rep DoctorReport, home string) DoctorReport {
 			f.Source = clean(f.Source)
 			f.FixSummary = clean(f.FixSummary)
 			f.FixSummaryEN = clean(f.FixSummaryEN)
+			f.FixShadowedBy = clean(f.FixShadowedBy)
 			out.Findings[i] = f
 		}
 	}

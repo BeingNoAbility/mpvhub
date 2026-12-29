@@ -434,6 +434,10 @@ def make_handler(app: FileRemoteApp, instance_id: str = INSTANCE_ID, started_at:
                     "protocolVersion": "ext-v1",
                     "pluginId": PLUGIN_ID,
                     "displayName": "File Remote",
+                    "displayNameL10n": {
+                        "zh-CN": "手机远程选片",
+                        "en": "File Remote",
+                    },
                     "configFile": CONFIG_REL,
                     "configMode": "0644",
                     "capabilities": caps,

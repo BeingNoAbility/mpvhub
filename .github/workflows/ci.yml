@@ -103,22 +103,78 @@ jobs:
           npm run typecheck
           npm run build
           python3 - <<'PY'
-          import glob, gzip, os
+          import collections, glob, gzip, html.parser, os, re
           for src in glob.glob("src/**/*", recursive=True):
               if os.path.isfile(src):
                   txt = open(src, encoding="utf-8").read()
                   assert "dangerouslySetInnerHTML" not in txt, f"Forbidden dangerouslySetInnerHTML in {src}"
           dist = os.path.abspath("dist")
-          total_gz, comp_gz = 0, 0
+          gz_by_rel = {}
           for f in sorted(glob.glob(os.path.join(dist, "**", "*.*"), recursive=True)):
               if not f.endswith((".js", ".css", ".html")):
                   continue
-              gz = len(gzip.compress(open(f, "rb").read(), compresslevel=9))
-              rel = os.path.relpath(f, dist)
-              total_gz += gz
-              if rel == "companion.html" or any(k in rel for k in ("companion", "styles", "types", "preact", "hooks")):
-                  comp_gz += gz
-          print(f"WebUI gzip total={total_gz/1024:.2f} KiB, companion={comp_gz/1024:.2f} KiB")
+              rel = os.path.relpath(f, dist).replace(os.sep, "/")
+              gz_by_rel[rel] = len(gzip.compress(open(f, "rb").read(), compresslevel=9))
+
+          class AssetParser(html.parser.HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.refs = []
+              def handle_starttag(self, tag, attrs):
+                  a = dict(attrs)
+                  if tag == "script" and a.get("src"):
+                      self.refs.append(a["src"])
+                  elif tag == "link" and a.get("href"):
+                      rel_attr = (a.get("rel") or "").lower().split()
+                      if any(r in ("stylesheet", "modulepreload", "preload") for r in rel_attr):
+                          self.refs.append(a["href"])
+
+          def resolve_local(base_rel, ref):
+              ref = ref.split("?", 1)[0].split("#", 1)[0].strip()
+              if not ref or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", ref) or ref.startswith("//"):
+                  return None
+              if ref.startswith("/"):
+                  cand = os.path.normpath(os.path.join(dist, ref.lstrip("/")))
+              else:
+                  cand = os.path.normpath(os.path.join(dist, os.path.dirname(base_rel), ref))
+              if not (cand == dist or cand.startswith(dist + os.sep)):
+                  return None
+              rel = os.path.relpath(cand, dist).replace(os.sep, "/")
+              return rel if rel in gz_by_rel else None
+
+          assert "companion.html" in gz_by_rel, "dist/companion.html missing"
+          comp_assets = []
+          visited = set()
+          queue = collections.deque(["companion.html"])
+          while queue:
+              cur = queue.popleft()
+              if cur in visited or cur not in gz_by_rel:
+                  continue
+              visited.add(cur)
+              comp_assets.append(cur)
+              full = os.path.join(dist, cur)
+              txt = open(full, encoding="utf-8", errors="ignore").read()
+              refs = []
+              if cur.endswith(".html"):
+                  p = AssetParser()
+                  p.feed(txt)
+                  refs.extend(p.refs)
+              elif cur.endswith(".js"):
+                  refs.extend(re.findall(r"""\b(?:from|import)\s*\(?\s*['"]([^'"]+\.(?:js|css))['"]""", txt))
+              elif cur.endswith(".css"):
+                  refs.extend(re.findall(r"""@import\s+(?:url\(\s*)?['"]([^'"]+\.css)['"]""", txt))
+              for r in refs:
+                  nxt = resolve_local(cur, r)
+                  if nxt and nxt not in visited:
+                      queue.append(nxt)
+
+          assert len(comp_assets) >= 2 and any(a.endswith(".js") for a in comp_assets), (
+              f"Unexpected companion.html asset graph: {comp_assets}"
+          )
+          total_gz = sum(gz_by_rel.values())
+          comp_gz = sum(gz_by_rel[a] for a in comp_assets)
+          graph_desc = ", ".join(f"{a}={gz_by_rel[a]/1024:.2f} KiB" for a in comp_assets)
+          print(f"WebUI gzip total={total_gz/1024:.2f} KiB, companion={comp_gz/1024:.2f} KiB [{graph_desc}]")
           assert total_gz <= 150 * 1024, f"Total WebUI gzip {total_gz} exceeds 150 KiB"
           assert comp_gz <= 40 * 1024, f"Companion WebUI gzip {comp_gz} exceeds 40 KiB"
           PY

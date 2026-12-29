@@ -25,6 +25,7 @@ type BridgeStatus struct {
 	ConfPath   string `json:"confPath"`
 	MpvhubBin  string `json:"mpvhubBin,omitempty"`
 	OpenKey    string `json:"openKey,omitempty"`
+	Locale     string `json:"locale,omitempty"`
 }
 
 // InspectBridge performs a zero-write check of scripts/mpvhub.lua and script-opts/mpvhub.conf.
@@ -48,6 +49,7 @@ func InspectBridge(configDir string, expectedLua []byte) BridgeStatus {
 		kv, _ := ParseScriptOpts(rawConf)
 		st.MpvhubBin = strings.TrimSpace(kv["mpvhub_bin"])
 		st.OpenKey = strings.TrimSpace(kv["open_key"])
+		st.Locale = strings.TrimSpace(kv["locale"])
 	}
 	return st
 }

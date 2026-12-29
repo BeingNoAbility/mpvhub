@@ -2,9 +2,29 @@ import { useEffect, useState } from 'preact/hooks';
 import en from './locales/en';
 import zhCN from './locales/zh-CN';
 import type { OptionChoice } from '../shared/types';
-import type { LocaleMeta, MessageCatalog, MessageKey, TemplateVars } from './types';
+import type {
+  AdminMessageCatalog,
+  AdminMessageKey,
+  LocaleMeta,
+  MessageCatalog,
+  MessageKey,
+  PartialMessageCatalog,
+  SharedMessageCatalog,
+  SharedMessageKey,
+  TemplateVars,
+} from './types';
 
-export type { LocaleMeta, MessageCatalog, MessageKey, TemplateVars };
+export type {
+  AdminMessageCatalog,
+  AdminMessageKey,
+  LocaleMeta,
+  MessageCatalog,
+  MessageKey,
+  PartialMessageCatalog,
+  SharedMessageCatalog,
+  SharedMessageKey,
+  TemplateVars,
+};
 
 const STORAGE_KEY = 'mpvhub_locale';
 
@@ -19,10 +39,12 @@ export const LOCALES: LocaleMeta[] = [
   { code: 'en', nativeLabel: 'English', load: () => en },
 ];
 
-const loadedCatalogs: Record<string, MessageCatalog> = {
-  en,
-  'zh-CN': zhCN,
+const loadedCatalogs: Record<string, PartialMessageCatalog> = {
+  en: { ...en },
+  'zh-CN': { ...zhCN },
 };
+
+const extraCatalogs: Record<string, PartialMessageCatalog> = {};
 
 function matchSupportedLocale(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -68,12 +90,21 @@ export function registerLocale(meta: LocaleMeta): void {
   }
 }
 
+export function registerLocaleMessages(code: string, messages: PartialMessageCatalog): void {
+  extraCatalogs[code] = { ...(extraCatalogs[code] || {}), ...messages };
+  if (loadedCatalogs[code]) {
+    loadedCatalogs[code] = { ...loadedCatalogs[code], ...messages };
+  }
+  listeners.forEach((fn) => fn());
+}
+
 export async function setLocale(code: string, opts?: { silent?: boolean }): Promise<void> {
   const matched = matchSupportedLocale(code) || 'en';
   if (!loadedCatalogs[matched]) {
     const meta = LOCALES.find((l) => l.code === matched);
     if (meta) {
-      loadedCatalogs[matched] = await meta.load();
+      const base = await meta.load();
+      loadedCatalogs[matched] = { ...base, ...(extraCatalogs[matched] || {}) };
     }
   }
   currentLocale = matched;
@@ -97,8 +128,8 @@ export function getLocale(): string {
 }
 
 export function translate(key: MessageKey, vars?: TemplateVars, locale = currentLocale): string {
-  const cat = loadedCatalogs[locale] || en;
-  let tpl = cat[key] ?? en[key] ?? key;
+  const cat = loadedCatalogs[locale] || loadedCatalogs.en;
+  let tpl = cat?.[key] ?? loadedCatalogs.en?.[key] ?? key;
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {
       tpl = tpl.replaceAll(`{${k}}`, String(v));

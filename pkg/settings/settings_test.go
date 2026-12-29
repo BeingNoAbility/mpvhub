@@ -96,3 +96,43 @@ func TestSettingsLoadSaveAndValidation(t *testing.T) {
 		t.Fatalf("expected unchanged redacted proxyUrl to preserve original secret, got %q", merged.ProxyURL)
 	}
 }
+
+func TestLocaleDetectionAndNormalization(t *testing.T) {
+	cases := map[string]string{
+		"":              "",
+		"C":             "",
+		"POSIX":         "",
+		"zh":            "zh-CN",
+		"zh_CN.UTF-8":   "zh-CN",
+		"zh-Hans-CN":    "zh-CN",
+		"zh-TW":         "zh-CN",
+		"en":            "en",
+		"en_US.UTF-8":   "en",
+		"en-GB@euro":    "en",
+		"ja_JP.UTF-8":   "ja-JP",
+		"zha":           "zha", // valid 3-letter BCP-47 code; must NOT normalize to zh-CN
+		"eng":           "eng", // valid 3-letter BCP-47 code; must NOT normalize to en
+		"zh!!bad":       "",
+		"english!\n":    "",
+		"zh_CN!!":       "",
+		"en_US!":        "",
+		"zh-123456789":  "",
+		"bad locale!\n": "",
+	}
+	for in, want := range cases {
+		if got := NormalizeSystemLocale(in); got != want {
+			t.Fatalf("NormalizeSystemLocale(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	t.Setenv("MPVHUB_LOCALE", "zh_CN.UTF-8")
+	if got := DetectSystemLocale(); got != "zh-CN" {
+		t.Fatalf("DetectSystemLocale env override = %q, want zh-CN", got)
+	}
+	if got := EffectiveLocale("en"); got != "en" {
+		t.Fatalf("EffectiveLocale explicit en = %q, want en", got)
+	}
+	if got := EffectiveLocale(""); got != "zh-CN" {
+		t.Fatalf("EffectiveLocale fallback = %q, want zh-CN", got)
+	}
+}

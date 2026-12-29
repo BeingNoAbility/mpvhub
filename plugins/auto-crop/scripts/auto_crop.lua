@@ -40,14 +40,18 @@ local state = {
     src_w = 0,
     src_h = 0,
     silent_scan = false,
+    saved_hwdec = nil,
+    temp_hwdec_swapped = false,
 }
 
 local MESSAGES = {
     ["zh-CN"] = {
         no_video = "当前没有可裁切的视频画面",
+        paused = "播放已暂停，请恢复播放后再检测黑边",
         scanning = "正在检测黑边...",
         cancelled = "已取消黑边检测",
         no_bars = "未检测到明显黑边，保持原画面",
+        hwdec_zero_copy = "零拷贝硬解模式下滤镜未收到帧，建议切换 hwdec=auto-copy 后重试",
         unsafe_crop = "画面偏暗或裁切过大，已跳过以防误裁",
         applied = "已去除黑边：%s（再按一次还原）",
         restored = "已还原原始无损画面",
@@ -56,9 +60,11 @@ local MESSAGES = {
     },
     ["en"] = {
         no_video = "No video track available to crop",
+        paused = "Playback is paused — unpause to detect black bars",
         scanning = "Detecting black bars...",
         cancelled = "Black-bar scan cancelled",
         no_bars = "No noticeable black bars found",
+        hwdec_zero_copy = "No frames reached cropdetect under zero-copy hwdec; try hwdec=auto-copy",
         unsafe_crop = "Scene too dark or crop too aggressive; skipped safely",
         applied = "Black bars cropped: %s (press again to restore)",
         restored = "Restored original uncropped picture",
@@ -140,6 +146,26 @@ local function remove_detect_filter()
     end
 end
 
+local function is_zero_copy_hwdec(cur)
+    if type(cur) ~= "string" then return false end
+    local low = cur:gsub("^%s+", ""):gsub("%s+$", ""):lower()
+    if low == "" or low == "no" then return false end
+    if low:sub(-5) == "-copy" then return false end
+    return true
+end
+
+local function restore_temp_hwdec()
+    if not state.temp_hwdec_swapped then
+        return
+    end
+    local prev = state.saved_hwdec
+    state.temp_hwdec_swapped = false
+    state.saved_hwdec = nil
+    if type(prev) == "string" and prev ~= "" and mp.get_property("hwdec", "") == "auto-copy" then
+        pcall(mp.set_property, "hwdec", prev)
+    end
+end
+
 local function stop_timers()
     if state.sample_timer then
         state.sample_timer:kill()
@@ -169,14 +195,19 @@ local function is_crop_currently_active()
     return cur == state.applied_crop
 end
 
-local function align_even(val, step)
+local function align_even(val, step, round_up)
     step = math.max(2, math.floor(tonumber(step) or 2))
+    if round_up then
+        return math.ceil(val / step) * step
+    end
     return math.floor(val / step) * step
 end
 
 local function finish_scan(cancelled)
+    local still_zero_copy = is_zero_copy_hwdec(mp.get_property("hwdec-current", ""))
     stop_timers()
     remove_detect_filter()
+    restore_temp_hwdec()
 
     if cancelled then
         state.status = is_crop_currently_active() and "cropped" or "idle"
@@ -193,7 +224,11 @@ local function finish_scan(cancelled)
         state.status = "idle"
         publish_state()
         if not state.silent_scan then
-            osd_colored(tr("no_bars"), 2.0)
+            if state.sample_count == 0 and still_zero_copy then
+                osd_colored(tr("hwdec_zero_copy"), 2.8)
+            else
+                osd_colored(tr("no_bars"), 2.0)
+            end
         end
         return
     end
@@ -204,11 +239,11 @@ local function finish_scan(cancelled)
     local x2 = clamp(math.ceil(state.union_x2), x1 + 2, src_w)
     local y2 = clamp(math.ceil(state.union_y2), y1 + 2, src_h)
 
-    -- Round outward slightly to avoid clipping active pixels, then align dimensions cleanly
-    x1 = align_even(x1, step)
-    y1 = align_even(y1, step)
-    local w = align_even(math.min(src_w - x1, x2 - x1), step)
-    local h = align_even(math.min(src_h - y1, y2 - y1), step)
+    -- Round outward so active pixels are never clipped inward, then clamp to frame bounds
+    x1 = align_even(x1, step, false)
+    y1 = align_even(y1, step, false)
+    local w = math.min(src_w - x1, align_even(x2 - x1, step, true))
+    local h = math.min(src_h - y1, align_even(y2 - y1, step, true))
 
     if w <= 0 or h <= 0 or x1 + w > src_w or y1 + h > src_h then
         state.status = "idle"
@@ -244,9 +279,9 @@ local function finish_scan(cancelled)
     end
 
     local geom = string.format("%dx%d+%d+%d", w, h, x1, y1)
-    state.previous_crop = mp.get_property("video-crop", "") or ""
-    local ok = pcall(mp.set_property, "video-crop", geom)
-    if not ok then
+    local prior_crop = mp.get_property("video-crop", "") or ""
+    local call_ok, set_ok = pcall(mp.set_property, "video-crop", geom)
+    if not (call_ok and set_ok) then
         state.status = "idle"
         publish_state()
         if not state.silent_scan then
@@ -255,6 +290,7 @@ local function finish_scan(cancelled)
         return
     end
 
+    state.previous_crop = prior_crop
     state.applied_crop = geom
     state.status = "cropped"
     publish_state()
@@ -296,7 +332,18 @@ local function start_scan(silent)
     stop_timers()
     remove_detect_filter()
 
+    if mp.get_property_bool("pause", false) then
+        restore_temp_hwdec()
+        state.status = is_crop_currently_active() and "cropped" or "idle"
+        publish_state()
+        if not silent then
+            osd_colored(tr("paused"), 2.2)
+        end
+        return
+    end
+
     if not has_real_video() then
+        restore_temp_hwdec()
         state.status = "idle"
         publish_state()
         if not silent then
@@ -306,18 +353,40 @@ local function start_scan(silent)
     end
 
     -- Reset any crop we previously applied before measuring fresh frame dimensions
-    if state.applied_crop ~= "" and mp.get_property("video-crop", "") == state.applied_crop then
-        mp.set_property("video-crop", state.previous_crop or "")
+    if state.applied_crop ~= "" then
+        if mp.get_property("video-crop", "") == state.applied_crop then
+            pcall(mp.set_property, "video-crop", state.previous_crop or "")
+        end
         state.applied_crop = ""
+        state.previous_crop = ""
     end
 
     state.src_w = mp.get_property_number("video-params/w", 0)
     state.src_h = mp.get_property_number("video-params/h", 0)
     if state.src_w <= 0 or state.src_h <= 0 then
+        restore_temp_hwdec()
         if not silent then
             osd_colored(tr("no_video"), 2.0)
         end
         return
+    end
+
+    -- lavfi=[cropdetect] is a CPU filter and receives 0 frames under zero-copy hwdec (e.g. hwdec=auto-safe / d3d11va).
+    -- Temporarily switch to hwdec=auto-copy for the short scan window and restore the user's original hwdec right after.
+    local extra_margin = 0
+    if not state.temp_hwdec_swapped and is_zero_copy_hwdec(mp.get_property("hwdec-current", "")) then
+        local orig_hwdec = mp.get_property("hwdec")
+        if type(orig_hwdec) == "string" and orig_hwdec ~= "" and orig_hwdec ~= "auto-copy" then
+            state.saved_hwdec = orig_hwdec
+            state.temp_hwdec_swapped = true
+            local call_ok, set_ok = pcall(mp.set_property, "hwdec", "auto-copy")
+            if call_ok and set_ok then
+                extra_margin = 0.45
+            else
+                state.temp_hwdec_swapped = false
+                state.saved_hwdec = nil
+            end
+        end
     end
 
     local limit = clamp(math.floor(tonumber(opts.black_limit) or 24), 1, 128)
@@ -327,9 +396,10 @@ local function start_scan(silent)
         DETECT_LABEL, limit, round_px
     )
 
-    local ok = pcall(mp.commandv, "vf", "add", filter_spec)
-    if not ok or not has_detect_filter() then
+    local vf_call_ok, vf_ok = pcall(mp.commandv, "vf", "add", filter_spec)
+    if not (vf_call_ok and vf_ok) or not has_detect_filter() then
         remove_detect_filter()
+        restore_temp_hwdec()
         state.status = "idle"
         publish_state()
         if not silent then
@@ -343,11 +413,11 @@ local function start_scan(silent)
     state.union_x1, state.union_y1, state.union_x2, state.union_y2 = nil, nil, nil, nil
     state.sample_count = 0
     local scan_sec = clamp(tonumber(opts.detect_seconds) or 1.5, 0.3, 10.0)
-    state.scan_deadline = mp.get_time() + scan_sec
+    state.scan_deadline = mp.get_time() + scan_sec + extra_margin
     publish_state()
 
     if not silent then
-        osd_colored(tr("scanning"), scan_sec + 0.3)
+        osd_colored(tr("scanning"), scan_sec + extra_margin + 0.3)
     end
 
     state.sample_timer = mp.add_periodic_timer(SAMPLE_INTERVAL_SEC, sample_cropdetect)
@@ -356,11 +426,12 @@ end
 local function reset_crop(show_osd)
     stop_timers()
     remove_detect_filter()
+    restore_temp_hwdec()
     local cur = mp.get_property("video-crop", "") or ""
-    local had_crop = (state.applied_crop ~= "" or cur ~= "")
+    local had_crop = (cur ~= "")
     if had_crop then
-        local target = (cur == state.applied_crop) and (state.previous_crop or "") or ""
-        mp.set_property("video-crop", target)
+        local target = (state.applied_crop ~= "" and cur == state.applied_crop) and (state.previous_crop or "") or ""
+        pcall(mp.set_property, "video-crop", target)
     end
     state.applied_crop = ""
     state.previous_crop = ""
@@ -420,9 +491,11 @@ on_opts_update()
 mp.register_event("start-file", function()
     stop_timers()
     remove_detect_filter()
+    restore_temp_hwdec()
     if opts.reset_on_file_change then
-        if state.applied_crop ~= "" or (mp.get_property("video-crop", "") or "") ~= "" then
-            mp.set_property("video-crop", "")
+        local cur = mp.get_property("video-crop", "") or ""
+        if state.applied_crop ~= "" and cur == state.applied_crop then
+            pcall(mp.set_property, "video-crop", state.previous_crop or "")
         end
         state.applied_crop = ""
         state.previous_crop = ""
@@ -455,6 +528,7 @@ end)
 mp.register_event("end-file", function()
     stop_timers()
     remove_detect_filter()
+    restore_temp_hwdec()
     if state.status == "scanning" then
         state.status = "idle"
         publish_state()
@@ -464,6 +538,7 @@ end)
 mp.register_event("shutdown", function()
     stop_timers()
     remove_detect_filter()
+    restore_temp_hwdec()
 end)
 
 mp.register_script_message("mpvhub-auto-crop-toggle", toggle_crop)

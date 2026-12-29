@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
@@ -40,6 +42,143 @@ func TestParseListOptionsHandlesModifiersAndCompoundChoices(t *testing.T) {
 	lf, ok := opts["loop-file"]
 	if !ok || lf.Type != "choices" || len(lf.Choices) != 3 || lf.Choices[1] != "inf" || lf.Default != "no" {
 		t.Fatalf("compound Choices parsing failed: %+v", lf)
+	}
+}
+
+func TestParseVersionOutputHandlesOptionalVPrefix(t *testing.T) {
+	cases := []struct {
+		name           string
+		raw            string
+		wantVersion    string
+		wantLibplacebo string
+		wantFFmpeg     string
+	}{
+		{
+			name:           "classic_without_v",
+			raw:            "mpv 0.38.0 Copyright © 2000-2024 mpv/MPlayer/mplayer2 projects\nlibplacebo version: v6.338.2\nFFmpeg version: 6.1.1\n",
+			wantVersion:    "0.38.0",
+			wantLibplacebo: "v6.338.2",
+			wantFFmpeg:     "6.1.1",
+		},
+		{
+			name:           "shinchiro_042_with_v_prefix",
+			raw:            "mpv v0.42.0-3-g902818753 Copyright © 2000-2026 mpv/MPlayer/mplayer2 projects\r\nlibplacebo version: v7.360.0-11-g82e8e263\r\nFFmpeg version: N-124455-g3f894b8cc6\r\n",
+			wantVersion:    "0.42.0-3-g902818753",
+			wantLibplacebo: "v7.360.0-11-g82e8e263",
+			wantFFmpeg:     "N-124455-g3f894b8cc6",
+		},
+		{
+			name: "leading_flatpak_mesa_vulkan_warnings",
+			raw: strings.Join([]string{
+				"",
+				"MESA-INTEL: warning: Haswell Vulkan support is incomplete",
+				"(flatpak:1234): Gtk-WARNING **: 09:15:01.234: cannot open display",
+				"mpv v0.42.0-3-g902818753 Copyright © 2000-2026 mpv/MPlayer/mplayer2 projects",
+				"libplacebo version: v7.387.0",
+				"FFmpeg version: N-124455-g3f894b8cc6",
+			}, "\n"),
+			wantVersion:    "0.42.0-3-g902818753",
+			wantLibplacebo: "v7.387.0",
+			wantFFmpeg:     "N-124455-g3f894b8cc6",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			vl, ver, lp, ff := mpvenv.ParseVersionOutput(tc.raw)
+			if vl == "" || ver != tc.wantVersion || lp != tc.wantLibplacebo || ff != tc.wantFFmpeg {
+				t.Fatalf("ParseVersionOutput mismatch: line=%q ver=%q lp=%q ff=%q", vl, ver, lp, ff)
+			}
+			if !strings.HasPrefix(vl, "mpv ") {
+				t.Fatalf("expected versionLine to be matched mpv version line, got %q", vl)
+			}
+		})
+	}
+
+	// Fallback when no semver line exists: versionLine uses first non-empty line, version stays empty.
+	vl, ver, lp, ff := mpvenv.ParseVersionOutput("\n  custom-mpv-dev-build  \nlibplacebo version: v7.0.0\n")
+	if vl != "custom-mpv-dev-build" || ver != "" || lp != "v7.0.0" || ff != "" {
+		t.Fatalf("ParseVersionOutput fallback mismatch: line=%q ver=%q lp=%q ff=%q", vl, ver, lp, ff)
+	}
+}
+
+func TestDiscoverWindowsConfigDirFallbackAndShims(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows-specific Discover configDir fallback test")
+	}
+	tmp := t.TempDir()
+	fakeAppData := filepath.Join(tmp, "AppData", "Roaming")
+	wantStandard := filepath.Join(fakeAppData, "mpv")
+	t.Setenv("MPV_HOME", "")
+	t.Setenv("APPDATA", fakeAppData)
+
+	mkFakeMpv := func(dir string) string {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, "mpv.exe")
+		if err := os.WriteFile(p, []byte("MZ"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	// 1. Fresh Windows machine (Program Files install, neither portable_config nor %APPDATA%\mpv exists):
+	//    MUST resolve to %APPDATA%\mpv with ConfigSource="standard", IsPortable=false.
+	pfMpv := mkFakeMpv(filepath.Join(tmp, "Program Files", "MPV Player"))
+	envPF := mpvenv.Discover("", pfMpv)
+	if envPF.ConfigDir != wantStandard || envPF.ConfigSource != "standard" || envPF.IsPortable {
+		t.Fatalf("fresh Windows Program Files fallback wrong: dir=%q src=%q portable=%v (want %q, standard, false)",
+			envPF.ConfigDir, envPF.ConfigSource, envPF.IsPortable, wantStandard)
+	}
+
+	// 2. WinGet Links shim directory (even if a decoy portable_config folder exists there):
+	//    MUST skip shim directory and select %APPDATA%\mpv.
+	wingetDir := filepath.Join(tmp, "LocalAppData", "Microsoft", "WinGet", "Links")
+	wingetMpv := mkFakeMpv(wingetDir)
+	if err := os.MkdirAll(filepath.Join(wingetDir, "portable_config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	envWG := mpvenv.Discover("", wingetMpv)
+	if envWG.ConfigDir != wantStandard || envWG.ConfigSource != "standard" || envWG.IsPortable {
+		t.Fatalf("WinGet Links shim must be skipped for portable_config: dir=%q src=%q portable=%v",
+			envWG.ConfigDir, envWG.ConfigSource, envWG.IsPortable)
+	}
+	if sug := mpvenv.SuggestPortableConfigDir(wingetMpv); sug != "" {
+		t.Fatalf("SuggestPortableConfigDir must skip WinGet Links shim, got %q", sug)
+	}
+
+	// 3. Scoop Shims directory (mixed-case, even with a decoy portable_config folder):
+	//    MUST skip shim directory and select %APPDATA%\mpv.
+	scoopDir := filepath.Join(tmp, "Users", "me", "Scoop", "Shims")
+	scoopMpv := mkFakeMpv(scoopDir)
+	if err := os.MkdirAll(filepath.Join(scoopDir, "portable_config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	envScoop := mpvenv.Discover("", scoopMpv)
+	if envScoop.ConfigDir != wantStandard || envScoop.ConfigSource != "standard" || envScoop.IsPortable {
+		t.Fatalf("Scoop Shims must be skipped for portable_config: dir=%q src=%q portable=%v",
+			envScoop.ConfigDir, envScoop.ConfigSource, envScoop.IsPortable)
+	}
+	if sug := mpvenv.SuggestPortableConfigDir(scoopMpv); sug != "" {
+		t.Fatalf("SuggestPortableConfigDir must skip Scoop Shims, got %q", sug)
+	}
+
+	// 4. Genuine portable mpv installation where portable_config ALREADY exists on disk:
+	//    MUST pick portable_config with ConfigSource="portable", IsPortable=true.
+	portDir := filepath.Join(tmp, "PortableMpv")
+	portMpv := mkFakeMpv(portDir)
+	wantPortCfg := filepath.Join(portDir, "portable_config")
+	if err := os.MkdirAll(wantPortCfg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	envPort := mpvenv.Discover("", portMpv)
+	if envPort.ConfigDir != wantPortCfg || envPort.ConfigSource != "portable" || !envPort.IsPortable {
+		t.Fatalf("existing portable_config should be selected: dir=%q src=%q portable=%v",
+			envPort.ConfigDir, envPort.ConfigSource, envPort.IsPortable)
+	}
+	if sug := mpvenv.SuggestPortableConfigDir(portMpv); sug != wantPortCfg {
+		t.Fatalf("SuggestPortableConfigDir expected %q, got %q", wantPortCfg, sug)
 	}
 }
 

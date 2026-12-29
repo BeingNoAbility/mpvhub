@@ -4,13 +4,14 @@ import { DiffView } from './DiffView';
 import { useI18n } from '../i18n';
 import { useUiMode } from './uiMode';
 import { FormRenderer } from '../shared/FormRenderer';
-import type {
-  CASConflictPayload,
-  ExtensionDecl,
-  FieldGroupSpec,
-  FileRevision,
-  SecretFieldState,
-  UnifiedFieldSpec,
+import {
+  pickExtDisplayName,
+  type CASConflictPayload,
+  type ExtensionDecl,
+  type FieldGroupSpec,
+  type FileRevision,
+  type SecretFieldState,
+  type UnifiedFieldSpec,
 } from '../shared/types';
 
 interface StatusItemSpec {
@@ -419,9 +420,10 @@ export default function ExtPanel({
   };
 
   if (loading) {
+    const extName = pickExtDisplayName(ext, locale);
     return (
       <div class={embedded ? 'small muted' : 'card muted'}>
-        {isOffline ? t('ext.offlineLoading', { name: ext.displayName }) : t('ext.loading', { name: ext.displayName })}
+        {isOffline ? t('ext.offlineLoading', { name: extName }) : t('ext.loading', { name: extName })}
       </div>
     );
   }

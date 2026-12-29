@@ -106,8 +106,16 @@ func main() {
 			fmt.Fprintf(os.Stderr, "mpvhub init failed: %v\n", err)
 			os.Exit(1)
 		}
+		if loc := strings.TrimSpace(loadedSettings.Locale); loc != "" {
+			_ = mpvconf.SetBridgeLocale(env.ConfigDir, loc)
+		} else if st.Locale == "" {
+			if osLoc := settings.DetectSystemLocale(); osLoc != "" {
+				_ = mpvconf.SetBridgeLocale(env.ConfigDir, osLoc)
+			}
+		}
+		st = mpvconf.InspectBridge(env.ConfigDir, luabridge.MpvhubLua)
 		fmt.Printf("OK: installed mpvhub.lua -> %s\n", st.ScriptPath)
-		fmt.Printf("    configured %s (mpvhub_bin=%s, open_key=%q)\n", st.ConfPath, st.MpvhubBin, st.OpenKey)
+		fmt.Printf("    configured %s (mpvhub_bin=%s, open_key=%q, locale=%q)\n", st.ConfPath, st.MpvhubBin, st.OpenKey, st.Locale)
 		return
 
 	case "upgrade":
@@ -218,7 +226,9 @@ func main() {
 		if env.MpvFound {
 			caps, _ = mpvenv.Introspect(ctx, env.MpvBin)
 		}
-		rep := mpvconf.RunDoctor(ctx, env, caps)
+		rep := mpvconf.RunDoctorWithOptions(ctx, env, caps, mpvconf.DoctorOptions{
+			Locale: settings.EffectiveLocale(loadedSettings.Locale),
+		})
 		if *redact {
 			rep = mpvconf.RedactDoctorReport(rep)
 		}

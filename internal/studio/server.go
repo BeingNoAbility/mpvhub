@@ -551,6 +551,12 @@ func (s *Server) buildAdminMux() http.Handler {
 		if err == nil {
 			if loc := strings.TrimSpace(s.getSettings().Locale); loc != "" {
 				_ = mpvconf.SetBridgeLocale(env.ConfigDir, loc)
+				st = mpvconf.InspectBridge(env.ConfigDir, luabridge.MpvhubLua)
+			} else if st.Locale == "" {
+				if osLoc := settings.DetectSystemLocale(); osLoc != "" {
+					_ = mpvconf.SetBridgeLocale(env.ConfigDir, osLoc)
+					st = mpvconf.InspectBridge(env.ConfigDir, luabridge.MpvhubLua)
+				}
 			}
 		}
 		s.writeMu.Unlock()

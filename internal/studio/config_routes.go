@@ -10,6 +10,7 @@ import (
 
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvconf"
 	"github.com/BeingNoAbility/mpvhub/pkg/mpvenv"
+	"github.com/BeingNoAbility/mpvhub/pkg/registry"
 )
 
 func (s *Server) resolveEnvAndCaps(ctx context.Context) (mpvenv.EnvInfo, *mpvenv.Capabilities) {
@@ -97,7 +98,9 @@ func (s *Server) handleAdminDoctor(w http.ResponseWriter, r *http.Request) {
 	}
 
 	env, caps := s.resolveEnvAndCaps(r.Context())
-	rep := mpvconf.RunDoctor(r.Context(), env, caps)
+	rep := mpvconf.RunDoctorWithOptions(r.Context(), env, caps, mpvconf.DoctorOptions{
+		Locale: s.requestLocale(r),
+	})
 	writeJSONResp(w, http.StatusOK, rep)
 }
 
@@ -132,7 +135,9 @@ func (s *Server) handleAdminDoctorIgnore(w http.ResponseWriter, r *http.Request)
 		writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	rep := mpvconf.RunDoctor(r.Context(), env, caps)
+	rep := mpvconf.RunDoctorWithOptions(r.Context(), env, caps, mpvconf.DoctorOptions{
+		Locale: s.requestLocale(r),
+	})
 	s.adminSSE.Publish("doctor.updated", rep)
 	writeJSONResp(w, http.StatusOK, rep)
 }
@@ -193,6 +198,15 @@ func cleanOptionsMap(in map[string]string) map[string]string {
 	return out
 }
 
+func resolveManagedPluginPatches(configDir string, existing []mpvconf.PluginPatch) []mpvconf.PluginPatch {
+	lf := registry.LoadLockfile(configDir)
+	if len(lf.Packages) > 0 {
+		sp := registry.LoadShaderPresets(configDir)
+		return registry.BuildPluginPatches(lf, sp)
+	}
+	return existing
+}
+
 func (s *Server) handleAdminMpvConfStage(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSONResp(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
@@ -215,7 +229,7 @@ func (s *Server) handleAdminMpvConfStage(w http.ResponseWriter, r *http.Request)
 
 	nextManagedState := mpvconf.ManagedState{
 		GlobalOptions: cleanOptionsMap(req.GlobalOptions),
-		PluginPatches: existingManaged.PluginPatches,
+		PluginPatches: resolveManagedPluginPatches(env.ConfigDir, existingManaged.PluginPatches),
 		Profiles:      existingManaged.Profiles,
 	}
 	nextMpvConf := mpvconf.MountManagedAnchor(userRaw)
@@ -280,7 +294,7 @@ func (s *Server) handleAdminMpvConfCommit(w http.ResponseWriter, r *http.Request
 	existingManaged := mpvconf.ParseManagedMpvConf(managedRaw)
 	nextManagedState := mpvconf.ManagedState{
 		GlobalOptions: cleanOptionsMap(req.GlobalOptions),
-		PluginPatches: existingManaged.PluginPatches,
+		PluginPatches: resolveManagedPluginPatches(env.ConfigDir, existingManaged.PluginPatches),
 		Profiles:      existingManaged.Profiles,
 	}
 	nextMpvConf := mpvconf.MountManagedAnchor(userRaw)
@@ -457,7 +471,7 @@ func (s *Server) handlePreviewSandbox(w http.ResponseWriter, r *http.Request) {
 	nextMpvConf := mpvconf.MountManagedAnchor(userRaw)
 	nextManaged, rerr := mpvconf.RenderManagedMpvConf(mpvconf.ManagedState{
 		GlobalOptions: cleanOptionsMap(req.GlobalOptions),
-		PluginPatches: existingManaged.PluginPatches,
+		PluginPatches: resolveManagedPluginPatches(env.ConfigDir, existingManaged.PluginPatches),
 		Profiles:      existingManaged.Profiles,
 	})
 	if rerr != nil {

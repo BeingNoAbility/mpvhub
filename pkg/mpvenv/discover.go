@@ -103,6 +103,16 @@ func DiscoverBinary(explicit string) (string, bool) {
 	return bin, found
 }
 
+func isWindowsShimDir(dir string) bool {
+	norm := strings.ToLower(filepath.ToSlash(filepath.Clean(dir)))
+	for _, shim := range []string{"/winget/links", "/scoop/shims"} {
+		if strings.HasSuffix(norm, shim) || strings.Contains(norm, shim+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // SuggestPortableConfigDir returns the sibling portable_config directory if mpvBin is a
 // Windows portable mpv.exe with an existing portable_config folder beside it.
 func SuggestPortableConfigDir(mpvBin string) string {
@@ -110,7 +120,11 @@ func SuggestPortableConfigDir(mpvBin string) string {
 	if b == "" || IsFlatpakBinary(b) {
 		return ""
 	}
-	cand := filepath.Join(filepath.Dir(filepath.Clean(b)), "portable_config")
+	binDir := filepath.Dir(filepath.Clean(b))
+	if runtime.GOOS == "windows" && isWindowsShimDir(binDir) {
+		return ""
+	}
+	cand := filepath.Join(binDir, "portable_config")
 	if st, err := os.Stat(cand); err == nil && st.IsDir() {
 		return cand
 	}
@@ -165,8 +179,13 @@ func Discover(explicitConfigDir, explicitMpvBin string) EnvInfo {
 
 	if runtime.GOOS == "windows" {
 		if bin != "" && !IsFlatpakBinary(bin) {
-			pDir := filepath.Join(filepath.Dir(bin), "portable_config")
-			cands = append(cands, cand{dir: pDir, source: "portable", portable: true})
+			binDir := filepath.Dir(filepath.Clean(bin))
+			if !isWindowsShimDir(binDir) {
+				pDir := filepath.Join(binDir, "portable_config")
+				if st, err := os.Stat(pDir); err == nil && st.IsDir() {
+					cands = append(cands, cand{dir: pDir, source: "portable", portable: true})
+				}
+			}
 		}
 		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
 			cands = append(cands, cand{dir: filepath.Join(appData, "mpv"), source: "standard"})
@@ -214,9 +233,20 @@ func Discover(explicitConfigDir, explicitMpvBin string) EnvInfo {
 		}
 	}
 	if len(cands) > 0 {
-		info.ConfigDir = cands[0].dir
-		info.ConfigSource = "fallback"
-		info.IsPortable = cands[0].portable
+		fallback := cands[0]
+		for _, c := range cands {
+			if !c.portable {
+				fallback = c
+				break
+			}
+		}
+		info.ConfigDir = fallback.dir
+		if runtime.GOOS == "windows" && !fallback.portable && fallback.source != "" {
+			info.ConfigSource = fallback.source
+		} else {
+			info.ConfigSource = "fallback"
+		}
+		info.IsPortable = fallback.portable
 	}
 	return info
 }

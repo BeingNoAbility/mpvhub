@@ -28,11 +28,12 @@ const (
 
 // ParsedEntry represents one key=value option line parsed from an mpv.conf file.
 type ParsedEntry struct {
-	Key     string `json:"key"`
-	Value   string `json:"value"`
-	Line    int    `json:"line"`    // 1-based line number
-	Profile string `json:"profile"` // "" or "default" for top-level
-	InsideAnchor bool `json:"insideAnchor,omitempty"`
+	Key          string `json:"key"`
+	Value        string `json:"value"`
+	Line         int    `json:"line"`    // 1-based line number
+	Profile      string `json:"profile"` // "" or "default" for top-level
+	InsideAnchor bool   `json:"insideAnchor,omitempty"`
+	AfterAnchor  bool   `json:"afterAnchor,omitempty"`
 }
 
 // ProfileBlock represents a conditional [profile] block inside managed.mpv.conf.
@@ -104,14 +105,21 @@ type ManagedState struct {
 	Profiles      []ProfileBlock    `json:"profiles,omitempty"`
 }
 
-// ParseMpvConf parses user or managed mpv.conf lines cleanly, tracking active [profile] sections
-// and 1-based line numbers (stripping optional UTF-8 BOM before parsing line 1).
+func isManagedIncludeValue(val string) bool {
+	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(val), `\`, "/"))
+	return norm == ManagedRelPath || strings.HasSuffix(norm, "/"+ManagedRelPath)
+}
+
+// ParseMpvConf parses user or managed mpv.conf lines cleanly, tracking active [profile] sections,
+// whether each option sits inside or after the mpvhub managed include anchor, and 1-based line numbers
+// (stripping optional UTF-8 BOM before parsing line 1).
 func ParseMpvConf(raw []byte) ([]ParsedEntry, FileFormat) {
 	norm, fmtInfo := DetectFormat(raw)
 	lines := strings.Split(norm, "\n")
 	var out []ParsedEntry
 	curProfile := ""
 	inAnchor := false
+	seenManagedInclude := false
 
 	for idx, line := range lines {
 		trim := strings.TrimSpace(line)
@@ -121,6 +129,7 @@ func ParseMpvConf(raw []byte) ([]ParsedEntry, FileFormat) {
 		}
 		if trim == ManagedAnchorEnd {
 			inAnchor = false
+			seenManagedInclude = true
 			continue
 		}
 		if trim == "" || strings.HasPrefix(trim, "#") {
@@ -141,13 +150,18 @@ func ParseMpvConf(raw []byte) ([]ParsedEntry, FileFormat) {
 		if key == "" {
 			continue
 		}
+		isManualManagedInc := !inAnchor && curProfile == "" && strings.EqualFold(key, "include") && isManagedIncludeValue(val)
 		out = append(out, ParsedEntry{
 			Key:          key,
 			Value:        val,
 			Line:         idx + 1,
 			Profile:      curProfile,
 			InsideAnchor: inAnchor,
+			AfterAnchor:  !inAnchor && seenManagedInclude && !isManualManagedInc,
 		})
+		if isManualManagedInc {
+			seenManagedInclude = true
+		}
 	}
 	return out, fmtInfo
 }

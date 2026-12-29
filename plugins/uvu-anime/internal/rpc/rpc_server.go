@@ -237,11 +237,16 @@ func (s *RPCServer) RPCNetwork() string { return s.rpcNetwork }
 func (s *RPCServer) RPCAddr() string    { return s.rpcAddr }
 
 func (s *RPCServer) extensionDecl() runtimehub.ExtensionDecl {
+	l10n := map[string]string{
+		"zh-CN": "UvU 弹幕与评论",
+		"en":    "UvU Anime",
+	}
 	if s.adminOnly {
 		return runtimehub.ExtensionDecl{
 			ProtocolVersion: runtimehub.ProtocolVersionV1,
 			PluginID:        PluginID,
 			DisplayName:     "UvU Anime",
+			DisplayNameL10n: l10n,
 			ConfigFile:      "script-opts/uvu_plugin.json",
 			ConfigMode:      "0600",
 			Capabilities: runtimehub.ExtensionCapabilities{
@@ -256,6 +261,7 @@ func (s *RPCServer) extensionDecl() runtimehub.ExtensionDecl {
 		ProtocolVersion: runtimehub.ProtocolVersionV1,
 		PluginID:        PluginID,
 		DisplayName:     "UvU Anime",
+		DisplayNameL10n: l10n,
 		ConfigFile:      "script-opts/uvu_plugin.json",
 		ConfigMode:      "0600",
 		Capabilities: runtimehub.ExtensionCapabilities{

@@ -183,6 +183,43 @@ func RecomputeManagedConfigsWithKeybindings(mpvConfigDir string, lf Lockfile, ex
 	return RecomputeManagedConfigsWithState(mpvConfigDir, lf, extraGlobalOpts, kb, LoadShaderPresets(mpvConfigDir))
 }
 
+// BuildPluginPatches deterministically derives mpv.conf plugin patches and effective stage-ordered
+// (including conditional height-tier) shaders for all enabled packages in lf using sp.
+func BuildPluginPatches(lf Lockfile, sp ShaderPresetsStore) []mpvconf.PluginPatch {
+	if len(lf.Packages) == 0 {
+		return nil
+	}
+	pkgIDs := make([]string, 0, len(lf.Packages))
+	for id := range lf.Packages {
+		pkgIDs = append(pkgIDs, id)
+	}
+	sort.Strings(pkgIDs)
+
+	var patches []mpvconf.PluginPatch
+	for _, id := range pkgIDs {
+		lp := lf.Packages[id]
+		if lp.Status != "enabled" {
+			continue
+		}
+		effShaders, _ := EffectiveShadersForPackage(lp, sp)
+		if len(lp.MpvConfPatches) > 0 || len(effShaders) > 0 {
+			var opts map[string]string
+			if len(lp.MpvConfPatches) > 0 {
+				opts = make(map[string]string, len(lp.MpvConfPatches))
+				for k, v := range lp.MpvConfPatches {
+					opts[k] = v
+				}
+			}
+			patches = append(patches, mpvconf.PluginPatch{
+				PluginID: lp.ID,
+				Options:  opts,
+				Shaders:  effShaders,
+			})
+		}
+	}
+	return patches
+}
+
 // RecomputeManagedConfigsWithState regenerates managed configs using explicit KeybindingsStore and ShaderPresetsStore.
 func RecomputeManagedConfigsWithState(mpvConfigDir string, lf Lockfile, extraGlobalOpts map[string]string, kb KeybindingsStore, sp ShaderPresetsStore) (mpvConfBytes, managedBytes, inputConfBytes []byte, err error) {
 	mpvConfPath := filepath.Join(mpvConfigDir, "mpv.conf")
@@ -206,7 +243,7 @@ func RecomputeManagedConfigsWithState(mpvConfigDir string, lf Lockfile, extraGlo
 		}
 	}
 
-	var patches []mpvconf.PluginPatch
+	patches := BuildPluginPatches(lf, sp)
 	var bindings []mpvconf.InputBinding
 	pkgIDs := make([]string, 0, len(lf.Packages))
 	for id := range lf.Packages {
@@ -218,14 +255,6 @@ func RecomputeManagedConfigsWithState(mpvConfigDir string, lf Lockfile, extraGlo
 		lp := lf.Packages[id]
 		if lp.Status != "enabled" {
 			continue
-		}
-		effShaders, _ := EffectiveShadersForPackage(lp, sp)
-		if len(lp.MpvConfPatches) > 0 || len(effShaders) > 0 {
-			patches = append(patches, mpvconf.PluginPatch{
-				PluginID: lp.ID,
-				Options:  lp.MpvConfPatches,
-				Shaders:  effShaders,
-			})
 		}
 		bindings = append(bindings, EffectiveBindingsForPackage(lp.ID, lp.InputBindings, kb)...)
 	}

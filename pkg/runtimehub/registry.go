@@ -27,6 +27,7 @@ var (
 	reValidPluginID       = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9_-]{0,63}$`)
 	reValidCompanionRoute = regexp.MustCompile(`^(GET|POST) /ext/v1/companion/[a-z0-9][a-z0-9_-]{0,63}$`)
 	reValidConfigFile     = regexp.MustCompile(`^script-opts/[A-Za-z0-9._/-]+$`)
+	reValidLocaleKey      = regexp.MustCompile(`^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$`)
 )
 
 // ExtensionCapabilities declares which canonical /ext/v1/* endpoints an L3 extension serves.
@@ -47,6 +48,7 @@ type ExtensionDecl struct {
 	ProtocolVersion        string                `json:"protocolVersion"` // must be "ext-v1"
 	PluginID               string                `json:"pluginId"`        // "<ns>/<slug>"
 	DisplayName            string                `json:"displayName"`
+	DisplayNameL10n        map[string]string     `json:"displayNameL10n,omitempty"`
 	ConfigFile             string                `json:"configFile,omitempty"` // relative under script-opts/
 	ConfigMode             string                `json:"configMode,omitempty"` // "0600" | "0644"
 	Capabilities           ExtensionCapabilities `json:"capabilities"`
@@ -56,22 +58,31 @@ type ExtensionDecl struct {
 // CompanionExtensionDecl strips all Admin-only fields (configFile, configMode, admin capabilities)
 // before exposing extension metadata over the physically isolated LAN Companion plane.
 type CompanionExtensionDecl struct {
-	ProtocolVersion        string   `json:"protocolVersion"`
-	PluginID               string   `json:"pluginId"`
-	DisplayName            string   `json:"displayName"`
-	CompanionManifest      bool     `json:"companionManifest,omitempty"`
-	CompanionState         bool     `json:"companionState,omitempty"`
-	CompanionTune          bool     `json:"companionTune,omitempty"`
-	CompanionAction        bool     `json:"companionAction,omitempty"`
-	Events                 bool     `json:"events,omitempty"`
-	AllowedCompanionRoutes []string `json:"allowedCompanionRoutes,omitempty"`
+	ProtocolVersion        string            `json:"protocolVersion"`
+	PluginID               string            `json:"pluginId"`
+	DisplayName            string            `json:"displayName"`
+	DisplayNameL10n        map[string]string `json:"displayNameL10n,omitempty"`
+	CompanionManifest      bool              `json:"companionManifest,omitempty"`
+	CompanionState         bool              `json:"companionState,omitempty"`
+	CompanionTune          bool              `json:"companionTune,omitempty"`
+	CompanionAction        bool              `json:"companionAction,omitempty"`
+	Events                 bool              `json:"events,omitempty"`
+	AllowedCompanionRoutes []string          `json:"allowedCompanionRoutes,omitempty"`
 }
 
 func (e ExtensionDecl) ToCompanion() CompanionExtensionDecl {
+	var l10n map[string]string
+	if len(e.DisplayNameL10n) > 0 {
+		l10n = make(map[string]string, len(e.DisplayNameL10n))
+		for k, v := range e.DisplayNameL10n {
+			l10n[k] = v
+		}
+	}
 	return CompanionExtensionDecl{
 		ProtocolVersion:        e.ProtocolVersion,
 		PluginID:               e.PluginID,
 		DisplayName:            e.DisplayName,
+		DisplayNameL10n:        l10n,
 		CompanionManifest:      e.Capabilities.CompanionManifest,
 		CompanionState:         e.Capabilities.CompanionState,
 		CompanionTune:          e.Capabilities.CompanionTune,
@@ -216,6 +227,11 @@ func ValidateExtensionDecl(ext ExtensionDecl) error {
 	}
 	if strings.TrimSpace(ext.DisplayName) == "" {
 		return fmt.Errorf("runtimehub: extension %s missing displayName", ext.PluginID)
+	}
+	for loc, label := range ext.DisplayNameL10n {
+		if !reValidLocaleKey.MatchString(loc) || strings.TrimSpace(label) == "" {
+			return fmt.Errorf("runtimehub: extension %s has invalid displayNameL10n entry %q=%q", ext.PluginID, loc, label)
+		}
 	}
 	if ext.ConfigFile != "" {
 		cf := strings.TrimSpace(ext.ConfigFile)

@@ -246,18 +246,41 @@ func TestValidateRPCTransportAndUnixSecurityGuards(t *testing.T) {
 		}
 	}
 
-	// ValidateExtensionDecl rejects dots in pluginId, bad protocolVersion, /* wildcard routes, and /admin/ companion routes
+	// ValidateExtensionDecl rejects dots in pluginId, bad protocolVersion, /* wildcard routes, /admin/ companion routes, and bad displayNameL10n
 	badDecls := []runtimehub.ExtensionDecl{
 		{ProtocolVersion: "v0", PluginID: "dev/ok", DisplayName: "Ok"},
 		{ProtocolVersion: "ext-v1", PluginID: "dev/bad.dot", DisplayName: "Bad"},
 		{ProtocolVersion: "ext-v1", PluginID: "dev/ok", DisplayName: "Ok", ConfigMode: "0777"},
 		{ProtocolVersion: "ext-v1", PluginID: "dev/ok", DisplayName: "Ok", AllowedCompanionRoutes: []string{"GET /ext/v1/companion/reviews/*"}},
 		{ProtocolVersion: "ext-v1", PluginID: "dev/ok", DisplayName: "Ok", AllowedCompanionRoutes: []string{"POST /ext/v1/admin/reload"}},
+		{ProtocolVersion: "ext-v1", PluginID: "dev/ok", DisplayName: "Ok", DisplayNameL10n: map[string]string{"bad locale!": "X"}},
+		{ProtocolVersion: "ext-v1", PluginID: "dev/ok", DisplayName: "Ok", DisplayNameL10n: map[string]string{" zh-CN ": "演示"}},
+		{ProtocolVersion: "ext-v1", PluginID: "dev/ok", DisplayName: "Ok", DisplayNameL10n: map[string]string{"en ": "Demo"}},
+		{ProtocolVersion: "ext-v1", PluginID: "dev/ok", DisplayName: "Ok", DisplayNameL10n: map[string]string{"\tzh": "演示"}},
+		{ProtocolVersion: "ext-v1", PluginID: "dev/ok", DisplayName: "Ok", DisplayNameL10n: map[string]string{"zh-CN": "   "}},
 	}
 	for i, d := range badDecls {
 		if err := runtimehub.ValidateExtensionDecl(d); err == nil {
 			t.Fatalf("bad ExtensionDecl #%d MUST be rejected: %+v", i, d)
 		}
+	}
+
+	goodL10n := runtimehub.ExtensionDecl{
+		ProtocolVersion: "ext-v1",
+		PluginID:        "dev/ok",
+		DisplayName:     "Demo Ext",
+		DisplayNameL10n: map[string]string{"zh-CN": "演示扩展", "en": "Demo Ext"},
+	}
+	if err := runtimehub.ValidateExtensionDecl(goodL10n); err != nil {
+		t.Fatalf("valid DisplayNameL10n rejected: %v", err)
+	}
+	comp := goodL10n.ToCompanion()
+	if comp.DisplayNameL10n["zh-CN"] != "演示扩展" {
+		t.Fatalf("ToCompanion lost DisplayNameL10n: %+v", comp)
+	}
+	comp.DisplayNameL10n["zh-CN"] = "mutated"
+	if goodL10n.DisplayNameL10n["zh-CN"] != "演示扩展" {
+		t.Fatal("ToCompanion did not clone DisplayNameL10n map")
 	}
 }
 
