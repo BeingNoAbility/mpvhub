@@ -7,7 +7,7 @@ l10n:
     name: 长按倍速播放
     summary: 长按快捷键临时开启 2x/3x 倍速快进，松手瞬间恢复原倍速，追剧刷片更顺手
 category: script
-version: 1.0.2
+version: 1.0.3
 minMpvVersion: 0.37.0
 minMpvhubVersion: 0.2.0
 homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/hold-speed

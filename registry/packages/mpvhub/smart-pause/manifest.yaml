@@ -7,7 +7,7 @@ l10n:
     name: 最小化自动暂停
     summary: 窗口最小化或失焦时自动暂停视频、还原后无缝续播；纯音频听歌不打断，也不误恢复手动暂停的画面
 category: script
-version: 1.0.2
+version: 1.0.3
 minMpvVersion: 0.37.0
 minMpvhubVersion: 0.2.0
 homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/smart-pause

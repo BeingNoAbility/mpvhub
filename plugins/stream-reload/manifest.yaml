@@ -7,7 +7,7 @@ l10n:
     name: 断流自动重连
     summary: 看 NAS、WebDAV 或网络流媒体卡顿断流时自动记进度并退避重连续播，不影响本地文件正常播完
 category: script
-version: 1.0.2
+version: 1.0.3
 minMpvVersion: 0.37.0
 minMpvhubVersion: 0.2.0
 homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/stream-reload

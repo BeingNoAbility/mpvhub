@@ -7,7 +7,7 @@ l10n:
     name: 轻度画面锐化
     summary: 极低显卡占用的柔和锐化滤镜，让偏糊的老片和网盘视频线条更清晰自然
 category: shader
-version: 1.0.1
+version: 1.0.2
 minMpvVersion: 0.37.0
 minMpvhubVersion: 0.2.0
 homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/sharpen-lite

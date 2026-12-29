@@ -7,7 +7,7 @@ l10n:
     name: 睡前定时与渐弱暂停
     summary: 支持 15/30/45/60 分钟睡前倒计时与播完当前集自动停止，到期前渐弱音量再暂停，取消或续播自动恢复原音量
 category: script
-version: 1.0.2
+version: 1.0.3
 minMpvVersion: 0.37.0
 minMpvhubVersion: 0.2.0
 homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/sleep-timer

@@ -24,7 +24,7 @@ var (
 	OfficialGatewayAPIKey = ""
 
 	// Space-free plugin version injected at build time to avoid -ldflags quoting issues.
-	OfficialPluginVersion = "0.2.4"
+	OfficialPluginVersion = "0.2.5"
 )
 
 func trimURL(s string) string {
@@ -66,7 +66,7 @@ func GatewayAPIKey() string {
 func UserAgent() string {
 	ver := strings.TrimSpace(OfficialPluginVersion)
 	if ver == "" {
-		ver = "0.2.4"
+		ver = "0.2.5"
 	}
 	return "mpvhub-uvu-anime/" + ver + " (+https://github.com/BeingNoAbility/mpvhub)"
 }

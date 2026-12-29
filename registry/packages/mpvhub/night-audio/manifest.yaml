@@ -7,7 +7,7 @@ l10n:
     name: 深夜护耳与人声增强
     summary: 一键切换深夜护耳（柔和压缩防爆炸震耳）与清晰人声（提升对白），采用独立命名滤镜不覆盖你原有的音频滤镜
 category: script
-version: 1.0.2
+version: 1.0.3
 minMpvVersion: 0.37.0
 minMpvhubVersion: 0.2.0
 homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/night-audio
