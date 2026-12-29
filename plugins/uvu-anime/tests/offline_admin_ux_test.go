@@ -720,7 +720,7 @@ func TestManifestLuaConsistencyAndZeroDeprecatedGateway(t *testing.T) {
 	}
 	ms := string(pluginManifest)
 	for _, want := range []string{
-		"version: 0.2.3",
+		"version: 0.2.4",
 		"minMpvhubVersion: 0.2.0",
 		"adminEntry:",
 		"kind: binary",

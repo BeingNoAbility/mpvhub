@@ -7,7 +7,7 @@ l10n:
     name: 时间书签与片段循环
     summary: 一键收藏精彩画面时间点、随时回跳，并支持手机与快捷键设置 A-B 片段循环
 category: extension
-version: 1.0.2
+version: 1.0.3
 minMpvVersion: 0.37.0
 minMpvhubVersion: 0.2.0
 homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/bookmarks

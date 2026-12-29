@@ -7,7 +7,7 @@ l10n:
     name: 外语精听学习助手
     summary: 支持每句字幕自动暂停、一键复读当前或上一句台词，以及盲听隐藏字幕与临时偷看字幕
 category: script
-version: 1.1.1
+version: 1.1.2
 minMpvVersion: 0.37.0
 minMpvhubVersion: 0.2.0
 homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/sub-pause

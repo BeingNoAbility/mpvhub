@@ -7,7 +7,7 @@ l10n:
     name: 超宽屏自动去黑边
     summary: 一键识别并裁掉影片自带的上下或左右黑边，适配带鱼屏与超宽屏，再按一次无损还原
 category: script
-version: 1.0.1
+version: 1.0.2
 minMpvVersion: 0.37.0
 minMpvhubVersion: 0.2.0
 homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/auto-crop

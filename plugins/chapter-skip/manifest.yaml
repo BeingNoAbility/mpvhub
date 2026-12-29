@@ -7,7 +7,7 @@ l10n:
     name: 片头片尾自动跳过
     summary: 自动识别并跳过 MKV 剧集的片头、片尾与预告章节，支持一键撤销回到原位置
 category: script
-version: 1.0.1
+version: 1.0.2
 minMpvVersion: 0.37.0
 minMpvhubVersion: 0.2.0
 homepage: https://github.com/BeingNoAbility/mpvhub/tree/main/plugins/chapter-skip
