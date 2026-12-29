@@ -1,3 +1,5 @@
+English | [简体中文](release-runbook.zh-CN.md)
+
 # Dual-Repo Release Runbook (`mpvhub` + `mpvhub-registry`)
 
 This runbook defines the authoritative, zero-drift release workflow across both repositories:
@@ -8,7 +10,7 @@ This runbook defines the authoritative, zero-drift release workflow across both 
 
 ## 1. Exact 3-Path Version Bump Rule (Official Plugins)
 
-Whenever **any** first-party plugin source changes before cutting a new release tag (`vX.Y.Z` > `v1.2.3`), bump `version:` identically across **ALL THREE** files (**never** create a `<new-ver>` subdirectory — manifests always live directly under `<ns>/<name>/manifest.yaml`):
+Whenever **any** first-party plugin source changes before cutting a new release tag (`vX.Y.Z` > `v1.3.0`), bump `version:` identically across **ALL THREE** files (**never** create a `<new-ver>` subdirectory — manifests always live directly under `<ns>/<name>/manifest.yaml`):
 
 1. `mpvhub/plugins/<name>/manifest.yaml`
 2. `mpvhub/registry/packages/<ns>/<name>/manifest.yaml`
@@ -18,8 +20,8 @@ Whenever **any** first-party plugin source changes before cutting a new release 
 
 Also verify dual-repo parity for shared metadata whenever recipes, manifests, or validator logic change:
 - **Offline preview metadata**: `mpvhub/pkg/registry/builtin.go`
-- **Starter Recipes (100% byte parity)**: `mpvhub/registry/recipes/*.yaml` ↔ `mpvhub-registry/recipes/*.yaml`
-- **Index compiler & 3-OS hotkey gate (100% byte parity)**: `mpvhub/registry/scripts/build-index.py` ↔ `mpvhub-registry/scripts/build-index.py`
+- **Starter Recipes (100% byte parity)**: `mpvhub/registry/recipes/*.yaml` <-> `mpvhub-registry/recipes/*.yaml`
+- **Index compiler & 3-OS hotkey gate (100% byte parity)**: `mpvhub/registry/scripts/build-index.py` <-> `mpvhub-registry/scripts/build-index.py`
 
 > **Why version bumps are deferred until release time**: `mpvhub-registry/scripts/merge-index.py` fails fast if a first-party `packages/<ns>/<name>/manifest.yaml` version differs from the published release tarball's `index.v1.json.gz` version (`ERROR: version drift for first-party ...`). Keep manifest versions aligned with the currently published release until cutting the new release tag.
 
@@ -34,10 +36,10 @@ Because `pkg/registry/installer.go` enforces `CapabilitiesSubset` on install (re
    - Run `mpvhub-regtool scan` across all 12 first-party plugins and verify community builds via `mpvhub-registry/scripts/build-community.py --regtool ...` and `merge-index.py --regtool ...` to confirm every newly detected capability is expected and non-regressive.
 2. **Merge `scanner.go` + `merge-index.py` updates**:
    - Merge the `pkg/registry/scanner.go` changes to `BeingNoAbility/mpvhub` `main`.
-   - Ensure `mpvhub-registry/scripts/merge-index.py` §2 re-scans and unions first-party tarballs via `--regtool` (already passed by `publish-registry.yml`).
+   - Ensure `mpvhub-registry/scripts/merge-index.py` re-scans and unions first-party tarballs via `--regtool` (already passed by `publish-registry.yml`).
 3. **Publish `mpvhub-registry` index FIRST**:
    - Trigger `BeingNoAbility/mpvhub-registry` workflow `publish-registry.yml` (`workflow_dispatch` with `mpvhub_ref=main`, or push to `mpvhub-registry` `main`).
-   - This publishes a newly signed `index.v1.json.gz` containing the **superset** `capabilities[]`. It is 100% backward-compatible with older clients (e.g., `v1.2.3`) because `oldClientScan ⊆ newIndexCapabilities`.
+   - This publishes a newly signed `index.v1.json.gz` containing the **superset** `capabilities[]`. It is 100% backward-compatible with older clients (e.g., `v1.3.0`) because `oldClientScan <= newIndexCapabilities` (subset invariant).
 4. **Cut & tag the new `mpvhub` client release (`vX.Y.Z`)**:
    - Only after the updated signed registry index is live on `gh-pages` and `registry-blobs-v1`, push the new `mpvhub` git tag `vX.Y.Z`.
 

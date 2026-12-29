@@ -1,5 +1,7 @@
 # Night Audio & Clear Voice (`mpvhub/night-audio`)
 
+English | [简体中文](README.zh-CN.md)
+
 [mpvhub](../../README.md) · [All Official Plugins](../README.md)
 
 Tame sudden loud explosions for late-night viewing or boost dialogue clarity without touching your other audio filters.

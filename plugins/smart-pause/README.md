@@ -1,5 +1,7 @@
 # Smart Pause on Minimize (`mpvhub/smart-pause`)
 
+English | [简体中文](README.zh-CN.md)
+
 [mpvhub](../../README.md) · [All Official Plugins](../README.md)
 
 Automatically pause video playback when minimized and resume when restored, without interrupting audio-only listening.

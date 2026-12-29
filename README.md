@@ -1,13 +1,13 @@
 # mpvhub
 
-English | [简体中文](./README.zh-CN.md)
+English | [简体中文](README.zh-CN.md)
 
-**A friendly visual control center, one-click plugin store, and phone remote for stock [mpv](https://mpv.io/).**
+**A friendly visual control center, signed plugin store, and phone remote for stock [mpv](https://mpv.io/).**
 
-`mpvhub` makes `mpv` easy to enjoy without editing config files by hand or hunting down scripts across GitHub. It works alongside official, unmodified `mpv` (Linux, Windows, and macOS Beta) — so whenever `mpv` updates, everything keeps working seamlessly.
+`mpvhub` makes `mpv` effortless to configure and extend without hand-editing config files or hunting for scripts across GitHub. It works alongside official, unmodified `mpv >= 0.37` on Linux (native & Flatpak), Windows, and macOS (Beta) — so whenever `mpv` updates, your setup keeps working seamlessly.
 
 <p align="center">
-  <img src="docs/assets/studio-store-en.png" alt="mpvhub Studio — Plugin Store & Curated Starter Packs" width="960" />
+  <img src="docs/assets/studio-store-en.png" alt="mpvhub Studio — Plugin Store & Curated Starter Recipes" width="960" />
 </p>
 
 | Visual `mpv.conf` + Live Diff & Dry-Run (Dark Theme) | Phone Companion Remote (Local Wi-Fi) |
@@ -18,47 +18,49 @@ English | [简体中文](./README.zh-CN.md)
 
 ## Why mpvhub?
 
-- **Visual settings instead of editing `mpv.conf`**: Tune video quality, hardware decoding, audio, and subtitles with clean sliders and switches, preview changes safely with real `mpv` Dry-run, and undo any time. Your existing `mpv.conf` comments and hand-written tweaks stay untouched.
-- **One-click Plugin Store & 7 Starter Packs**: Browse **[32 ready-to-install plugins, shaders, and free subtitle fonts](https://beingnoability.github.io/mpvhub-registry/)**, or apply a curated Starter Pack in one click (Essentials, Minimal Modern, Anime & Danmaku, Cinema HDR, Language Learning, Bedtime Cozy, Laptop Battery).
-- **Phone remote via QR code**: Scan a QR code on your trusted home Wi-Fi to control playback, switch episodes, manage bookmarks, or adjust plugins right from your phone or tablet.
-- **Gentle guided setup & health check**: Start in **Simple Mode** with a skippable 3-step wizard that helps locate or install `mpv`, checks for common configuration issues, and lets you switch to **Pro Mode** whenever you want full control.
-- **Zero lock-in, works with stock `mpv`**: `mpvhub` never forks or patches `mpv`. You can pause, disable, or uninstall any plugin cleanly, or exit `mpvhub` with one click from the web panel.
+- **Visual settings instead of hand-editing `mpv.conf`**: Tune video quality, hardware decoding, audio, and subtitles with clean sliders and switches, validate changes safely with real `mpv` Dry-run, and roll back any time. Existing comments, custom profiles, custom shaders, and hand-written tweaks stay intact.
+- **12 Official Plugins, 32 Curated Packages & 7 Starter Recipes**: Browse **[32 signed, checksum-verified plugins, GLSL shaders, and free subtitle fonts](https://beingnoability.github.io/mpvhub-registry/)** (12 official first-party plugins + 20 community packages), or apply a curated Starter Recipe in one click.
+- **Phone Companion remote over local Wi-Fi**: Scan a QR code or enter a 6-digit PIN on your trusted home network to switch between active `mpv` windows from a compact 2-row header, scrub playback and adjust volume, hot-switch localized shader presets (`Mode A/B/C` / `Default` / `Off`), and drive L3 runtime extensions (`file-remote`, `bookmarks`, `uvu-anime`).
+- **Guided setup, Config Doctor & accessible UI**: Start in **Simple Mode** with a skippable 3-step welcome wizard, diagnose common pitfalls with zero-write **Config Doctor** (including one-click privacy-redacted report copy for bug reports), switch to **Pro Mode** anytime, and navigate comfortably with WCAG 2.1 AA keyboard and screen-reader support in Light or Dark themes.
+- **Zero lock-in, works with stock `mpv`**: `mpvhub` never forks or patches `mpv`. Pause, disable, or remove any plugin cleanly, or stop the background server from the web panel or via `mpvhub stop`.
 
 ---
 
 ## Quick FAQ: How Is `mpvhub` Different?
 
-- **vs. IINA / mpv.net / Celluloid (mpv wrappers & forks)**: `mpvhub` never forks or replaces `mpv`. You keep stock upstream `mpv` (and all its latest releases) while getting a visual control center, signed plugin marketplace, and phone remote on the side.
-- **vs. Hand-written `mpv.conf` & Dotfiles (GNU Stow / Nix / chezmoi)**: `mpvhub` adds just one managed include line to your `mpv.conf` (safely isolated from your custom profiles), preserves comments, formatting, and symlinks, tests changes with real `mpv` before saving, and keeps 30 automatic rollback snapshots.
-- **vs. Manually installing `uosc` / `Anime4K` / scripts**: Every download is cryptographically signed and checksum-verified, shaders are stacked in the right order automatically with one-click preset switching (`Mode A/B/C` + `Off`), conflicting UI bars swap cleanly without clashing, and default hotkeys are checked automatically for zero conflicts.
-- **vs. Electron desktop wrappers**: `mpvhub` is a single lightweight native binary with a tiny built-in web UI (`< 80 KiB` gzip) — instant startup, minimal footprint, and zero leftover files when removed.
+- **vs. IINA / mpv.net / Celluloid (mpv wrappers & forks)**: `mpvhub` never forks or replaces `mpv`. You keep stock upstream `mpv` (and every new release) while getting a visual control center, signed plugin marketplace, and phone remote on the side.
+- **vs. Hand-written `mpv.conf` & Dotfiles (GNU Stow / Nix / chezmoi)**: `mpvhub` appends just one managed `include` line with a `[default]` scope reset to your `mpv.conf`, preserves comments, formatting, custom shaders, and symlinks, validates changes with real `mpv` before saving, and keeps 30 automatic rollback snapshots.
+- **vs. Manually installing `uosc` / `Anime4K` / scripts**: Every download is Ed25519-signed and SHA-256 verified, shaders stack in deterministic 5-stage order with one-click preset switching, conflicting UI bars swap cleanly via virtual slots, and default hotkeys pass a 3-OS dual-track zero-conflict gate.
+- **vs. Electron desktop wrappers**: `mpvhub` is a single lightweight native binary (`CGO_ENABLED=0`, zero external Go dependencies) with a tiny embedded Preact WebUI (`~103 KiB` gzip total, `~30 KiB` Companion) — instant startup, minimal footprint, and zero leftover files when removed.
 
 ---
 
 ## Get Started in 2 Minutes
 
-1. **Download `mpvhub`** for your system from [GitHub Releases](https://github.com/BeingNoAbility/mpvhub/releases/latest) (each release includes a quick platform & architecture table at the top):
-   - **Windows** (`x64` / `ARM64`): Unzip and double-click **`mpvhub.exe`** — your browser opens directly with no black console window (`mpvhub.com` in the same folder is only for terminal CLI use).
-     - *SmartScreen note*: Because binaries are currently unsigned open-source builds, Windows Defender SmartScreen may show a warning on first run — verify the archive against `SHA256SUMS.txt` if desired, then click **More info → Run anyway**.
-     - *No `mpv` installed yet?* You can still launch `mpvhub.exe` first — the welcome wizard includes a one-click `winget` installer and a portable `mpv` folder picker.
-   - **macOS (Beta)** (`Apple Silicon` / `Intel`): Unzip and run `./mpvhub`. If downloaded via browser, clear macOS quarantine once before launching:
+1. **Download `mpvhub`** for your platform from [GitHub Releases](https://github.com/BeingNoAbility/mpvhub/releases/latest) (each release includes a quick OS & architecture download table at the top):
+   - **Windows** (`x64` / `ARM64`): Unzip and double-click **`mpvhub.exe`** — your browser opens directly with zero black console window flicker. The sibling **`mpvhub.com`** executable provides a native terminal CLI experience (`mpvhub doctor`, `mpvhub install`, `mpvhub stop`, etc.) and automatically delegates interactive `mpvhub studio` launches to `mpvhub.exe` (use `--no-browser` to stay inline in the terminal).
+     - *SmartScreen note*: Because binaries are currently unsigned open-source builds, Windows Defender SmartScreen may prompt on first launch — verify the archive against `SHA256SUMS.txt` if desired, then click **More info -> Run anyway**.
+     - *No `mpv` installed yet?* Launch `mpvhub.exe` first — the welcome wizard includes a one-click `winget` installer and a portable `mpv` folder picker.
+   - **Linux** (`x64` / `ARM64`): Extract the tarball and run `./mpvhub`. Works with both native upstream `mpv >= 0.37` and Flatpak (`io.mpv.Mpv`) — the embedded `mpvhub.lua` bridge automatically detects Flatpak (`/.flatpak-info`) and invokes the host binary via `flatpak-spawn --host` (falling back gracefully if `mpvhub` is placed inside the sandboxed config directory).
+   - **macOS (Beta)** (`Apple Silicon` / `Intel`): Extract the archive and run `./mpvhub`. If downloaded via a browser, clear macOS quarantine once before first launch:
      ```bash
      xattr -dr com.apple.quarantine /path/to/mpvhub
      ```
-     - *Right-Option (`Alt+...`) shortcuts*: By default, `mpv` on macOS treats the Right Option key as `AltGr` (for typing special characters) rather than an `Alt` modifier. If you want Right Option to trigger `Alt+...` plugin shortcuts just like Left Option, add `input-right-alt-gr=no` to your `mpv.conf`.
-   - **Linux** (`x64` / `ARM64`): Extract the tarball and run `./mpvhub` (requires upstream `mpv >= 0.37` or Flatpak `io.mpv.Mpv`).
-2. **Follow the 3-step welcome wizard** in your browser (switches freely between **English** and **简体中文**, **Light** and **Dark** themes).
-3. **Optional shortcut inside `mpv`**: Click **Connect to mpv** in the panel (or run `mpvhub init`) so you can press `Ctrl+,` inside any `mpv` window to pop open `mpvhub` anytime.
+     - *Graphics backend*: Starter Recipes automatically configure `gpu-api=auto` on macOS for smooth compatibility across stock builds.
+     - *Right Option (`Alt+...`) shortcuts*: By default, `mpv` on macOS treats the Right Option key as `AltGr` (for typing special characters) rather than an `Alt` modifier. If you want Right Option to trigger `Alt+...` plugin shortcuts just like Left Option, add `input-right-alt-gr=no` to your `mpv.conf`.
+   - *Need a faster GitHub mirror?* Configure any mirror or proxy under **Settings -> Network & Mirrors** — `mpvhub` always enforces local Ed25519 signature and SHA-256 verification so mirrors remain untrusted transports.
+2. **Follow the 3-step welcome wizard** in your browser (switch freely between **English** and **Simplified Chinese**, **Light** and **Dark** themes, and **Simple** or **Pro** mode).
+3. **Optional shortcut inside `mpv`**: Click **Connect to mpv** in Studio (or run `mpvhub init`) so you can press `Ctrl+,` inside any `mpv` window to open `mpvhub` anytime.
 
 > Prefer browsing plugins before installing? Visit the live **[mpvhub Plugin Store](https://beingnoability.github.io/mpvhub-registry/)**.
 
 ---
 
-## Curated Starter Packs
+## 7 Curated Starter Recipes
 
-Apply a complete, hotkey-conflict-free setup in one click (checked for compatibility and zero hotkey conflicts across Linux, Windows, and macOS on `x64` & `ARM64`; runtime-verified on Linux & Windows, with native macOS builds in **Beta**):
+Apply a complete, hotkey-conflict-free setup in one click. Every Starter Recipe is verified across Linux (`gpu-api=vulkan`), Windows (`gpu-api=d3d11`), and macOS (`gpu-api=auto`) on both `x64` and `ARM64` (runtime-verified on Linux & Windows; native macOS builds in public **Beta**):
 
-| Starter Pack | Best For | Included Plugins & Highlights |
+| Starter Recipe | Best For | Included Packages & Highlights |
 | --- | --- | --- |
 | **mpvhub Official Essentials** | Everyday first-party starter | `hold-speed`, `night-audio`, `chapter-skip`, `sub-pause`, `sharpen-lite`, `file-remote`, `bookmarks` (official plugins only) |
 | **Minimal Modern** | Clean, all-purpose upgrade | `uosc` modern UI, `thumbfast` thumbnails, `autoload`, `memo` watch history, `hold-speed`, `smart-pause`, `stream-reload` |
@@ -70,72 +72,76 @@ Apply a complete, hotkey-conflict-free setup in one click (checked for compatibi
 
 ---
 
-## Official Plugins
+## 12 Official Plugins (`v1.3.0`)
 
-All 12 first-party plugins are maintained independently under [`plugins/`](plugins/README.md), each with its own guide, license, and zero default hotkey conflicts:
+All 12 first-party plugins are maintained independently under [`plugins/`](plugins/README.md), each with its own guide, open-source license, and zero default hotkey conflicts:
 
-| Plugin | Guide | What It Does |
-| --- | --- | --- |
-| **All Official Plugins** | [plugins/README.md](plugins/README.md) | Full bilingual directory of all 12 official plugins |
-| **`uvu-anime`** | [plugins/uvu-anime/README.md](plugins/uvu-anime/README.md) | Bangumi episode comments & reviews (direct official API by default, optional `cfdanban` gateway fallback), offline `.xml` danmaku, and Dandanplay online danmaku (via read-only `cfdanban` relay, self-hosted gateway, or your own API credentials; no tracking/storage, no SLA on shared free tier) with phone remote controls |
-| **`hold-speed`** | [plugins/hold-speed/README.md](plugins/hold-speed/README.md) | Hold a key for temporary 2×/3× fast-forward, release to return to normal speed |
-| **`smart-pause`** | [plugins/smart-pause/README.md](plugins/smart-pause/README.md) | Automatically pauses when minimized and resumes when restored (skips audio-only playback) |
-| **`stream-reload`** | [plugins/stream-reload/README.md](plugins/stream-reload/README.md) | Automatically reconnects stalled NAS / WebDAV / online streams and resumes at the same spot |
-| **`auto-crop`** | [plugins/auto-crop/README.md](plugins/auto-crop/README.md) | Detects and crops 21:9 letterbox black bars with one keystroke and restores cleanly |
-| **`night-audio`** | [plugins/night-audio/README.md](plugins/night-audio/README.md) | Late-night loudness leveling (no sudden explosions) and clear dialogue boost |
-| **`sleep-timer`** | [plugins/sleep-timer/README.md](plugins/sleep-timer/README.md) | Countdown or end-of-episode sleep timer with smooth 15-second volume fade-out |
-| **`sub-pause`** | [plugins/sub-pause/README.md](plugins/sub-pause/README.md) | Language learning assistant: pause at every subtitle, replay sentences, or hide & peek subtitles |
-| **`chapter-skip`** | [plugins/chapter-skip/README.md](plugins/chapter-skip/README.md) | Automatically skips openings, endings, and sponsor chapters with instant undo |
-| **`sharpen-lite`** | [plugins/sharpen-lite/README.md](plugins/sharpen-lite/README.md) | Lightweight picture sharpening shader |
-| **`file-remote`** | [plugins/file-remote/README.md](plugins/file-remote/README.md) | Browse your media folder (`~/Videos` / `~/Movies` by default) and launch videos from your phone |
-| **`bookmarks`** | [plugins/bookmarks/README.md](plugins/bookmarks/README.md) | Save timestamp bookmarks, loop favorite clips, and jump from desktop or phone |
+| Plugin | Package ID & Version | Guide | What It Does |
+| --- | --- | --- | --- |
+| **All Official Plugins** | 12 official packages | [plugins/README.md](plugins/README.md) | Complete catalog with versions, categories, CLI installs, and developer notes |
+| **Auto Black-Bar Crop** | `mpvhub/auto-crop` `1.0.2` | [auto-crop](plugins/auto-crop/README.md) | Detects and crops 21:9 letterbox black bars with one keystroke and restores cleanly |
+| **Bookmarks & A-B Loop** | `mpvhub/bookmarks` `1.0.3` | [bookmarks](plugins/bookmarks/README.md) | Save timestamp bookmarks, loop favorite A-B clips, and jump from desktop or phone |
+| **Chapter Auto-Skip** | `mpvhub/chapter-skip` `1.0.2` | [chapter-skip](plugins/chapter-skip/README.md) | Automatically skips openings, endings, and sponsor chapters with instant undo |
+| **Remote Media Browser** | `mpvhub/file-remote` `1.0.3` | [file-remote](plugins/file-remote/README.md) | Browse local video folders (`~/Videos` / `~/Movies` by default) and launch videos from your phone |
+| **Hold to Fast-Forward** | `mpvhub/hold-speed` `1.0.2` | [hold-speed](plugins/hold-speed/README.md) | Hold a key for temporary 2x/3x fast-forward and release to snap back to normal speed |
+| **Night Audio & Clear Voice** | `mpvhub/night-audio` `1.0.2` | [night-audio](plugins/night-audio/README.md) | Late-night loudness leveling (no sudden explosions) and clear dialogue boost |
+| **Sharpen Lite** | `mpvhub/sharpen-lite` `1.0.1` | [sharpen-lite](plugins/sharpen-lite/README.md) | Ultra-lightweight contrast sharpening GLSL shader |
+| **Sleep Timer & Gentle Fade** | `mpvhub/sleep-timer` `1.0.2` | [sleep-timer](plugins/sleep-timer/README.md) | Countdown or end-of-episode sleep timer with smooth 15-second volume fade-out |
+| **Smart Pause on Minimize** | `mpvhub/smart-pause` `1.0.2` | [smart-pause](plugins/smart-pause/README.md) | Automatically pauses video when minimized and resumes when restored (skips audio-only playback) |
+| **Auto Stream Reconnect** | `mpvhub/stream-reload` `1.0.2` | [stream-reload](plugins/stream-reload/README.md) | Automatically reconnects stalled NAS, WebDAV, or HTTP streams and resumes at the same spot |
+| **Language Listening Assistant** | `mpvhub/sub-pause` `1.1.2` | [sub-pause](plugins/sub-pause/README.md) | Pause at every subtitle line, replay sentences, or hide and peek subtitles while studying |
+| **UvU Anime** | `uvu/uvu-anime` `0.2.4` | [uvu-anime](plugins/uvu-anime/README.md) | Bangumi episode comments & reviews (direct official API by default, optional `cfdanban` gateway fallback), offline `.xml` danmaku, and optional online Dandanplay danmaku (read-only `cfdanban` relay, self-hosted gateway, or own API credentials; zero tracking/storage, no SLA on shared free tier) with Phone Companion controls |
 
-> Community scripts, GLSL shaders, and SIL OFL-1.1 subtitle font packs are curated and verified in **[BeingNoAbility/mpvhub-registry](https://github.com/BeingNoAbility/mpvhub-registry)**.
+> The 20 curated community packages (18 scripts/UIs/shaders + 2 SIL OFL-1.1 subtitle font packs) are verified and published in **[BeingNoAbility/mpvhub-registry](https://github.com/BeingNoAbility/mpvhub-registry)**.
 
 ---
 
 ## Technical Details
 
 <details>
-<summary><strong>Architecture & Security Guarantees</strong></summary>
+<summary><strong>Architecture, Accessibility & Security Guarantees</strong></summary>
 
 ### Lossless `mpv.conf` Engine & Config Doctor
-- **Zero-write first scan (Config Doctor)**: Inspects your local mpv config directory, installed scripts, external CLI dependencies (`systemDeps`), and live `mpv` capabilities (`--list-options`, `--vo=help`, `--hwdec=help`, `--audio-device=help`, cached by `(mpvBin, mtime, size)`). Supports `mpvhub doctor --redact` for privacy-safe bug reports.
-- **Lossless `[default]` anchor**: Mounts a single `include="~~/.mpvhub/managed.mpv.conf"` anchor with a `[default]` scope reset so user profiles never swallow managed settings. Preserves comments, blank lines, custom profiles, `uosc` `#menu:` annotations, UTF-8 BOM, CRLF, and dotfiles symlinks (GNU Stow / Nix / chezmoi).
+- **Zero-write first scan & redacted reports (Config Doctor)**: Inspects your local `mpv` config directory, installed scripts, external CLI dependencies (`systemDeps`), and live `mpv` capabilities (`--list-options`, `--vo=help`, `--hwdec=help`, `--audio-device=help`, cached by `(mpvBin, mtime, size)`). Copy a privacy-safe diagnostic report in one click inside the Studio WebUI (or run `mpvhub doctor --redact`) with home directory paths and usernames stripped automatically.
+- **Lossless `[default]` anchor & custom shader preservation**: Mounts a single `include="~~/.mpvhub/managed.mpv.conf"` anchor with a `[default]` scope reset so user profiles never swallow managed settings. Preserves comments, blank lines, custom profiles, hand-written conditional/unconditional shaders across tiers, `uosc` `#menu:` annotations, UTF-8 BOM, CRLF, and dotfiles symlinks (GNU Stow / Nix / chezmoi).
 - **CAS optimistic locking + real-mpv Dry-run + 30 snapshots**: Uses JS-safe millisecond revision + SHA-256 matching to prevent concurrent overwrites, validates configs in an isolated temporary directory with real `mpv` before saving, and keeps 30 atomic rollback snapshots.
 - **Dual-mode live preview**: Attaching to a running `mpv` window only touches `PropertyGuard`-protected hot-reloadable properties (atomically restored on cancel); restart-required options launch an isolated sandbox preview window.
 
 ### Signed Marketplace & Supply-Chain Security
 - **Detached Ed25519 signatures with anti-rollback & anti-freeze**: Built-in official public key (`official-2026`), signed `index.v1.sig.json` (domain prefix `mpvhub-index-v1\n`), multi-key rotation, streaming `<= 16 MiB` anti-gzip-bomb decompression, local monotonic `maxSerial` enforcement, 90-day `expiresAt` anti-freeze warning, zero-trust signed disk cache, mirror/proxy fallback, and optional third-party Taps (TOFU key pinning).
 - **Deterministic packaging, static capability auditing & provenance**: `mpvhub-regtool` produces byte-identical `.tar.gz` archives, audits 5 capability flags (`native-binary`, `subprocess`, `network`, `fs-write`, `dynamic-code`) automatically during packaging and install, and records full `provenance` (`sourceRepo` / `sourceCommit` / `builtBy`) for all 32 packages. Extraction strictly blocks Zip-Slip and symlinks/hardlinks.
-- **Virtual slots, `osOverrides` & single-file ownership**: Mutual exclusion via `provides: ["slot:*"]` moves displaced scripts safely to `~~/.mpvhub/disabled/` while keeping user `script-opts`. Supports per-OS `osOverrides`, rejects silent overwrites of unmanaged files, and protects user-modified files via per-file SHA-256 tracking.
-- **5-stage GLSL shader pipeline, `shaderPresets` & progressive L1/L2/L3 forms**: Deterministic shader ordering (`pre-scale` → `chroma-upscale` → `luma-upscale` → `post-scale` → `sharpen`) with one-click preset + `Off` switching (`shaderPresets`), L1 static Lua/MuJS `read_options` form discovery, L2 manifest `optionsSchema` (including write-only `0600` secrets & `l10n`), and L3 `ext-v1` live extensions managed by `mpvhub ext-serve`.
+- **Virtual slots, `osOverrides`, 3-OS hotkey gate & single-file ownership**: Mutual exclusion via `provides: ["slot:*"]` moves displaced scripts safely to `~~/.mpvhub/disabled/` while keeping user `script-opts`. Supports per-OS `osOverrides`, rejects silent overwrites of unmanaged files, protects user-modified files via per-file SHA-256 tracking, and validates all packages and recipes against a 3-OS dual-track zero-hotkey-conflict gate.
+- **5-stage GLSL shader pipeline, `shaderPresets` & progressive L1/L2/L3 forms**: Deterministic shader ordering (`pre-scale` -> `chroma-upscale` -> `luma-upscale` -> `post-scale` -> `sharpen`) with one-click preset + `Off` switching (`shaderPresets`), L1 static Lua/MuJS `read_options` form discovery, L2 manifest `optionsSchema` (including write-only `0600` secrets & `l10n`), and L3 `ext-v1` live extensions managed by `mpvhub ext-serve`.
 - **Live locale, `script-opts` IPC & managed keybindings**: Syncs `user-data/mpvhub-locale` live to active `mpv` windows, hot-pushes non-secret `script-opts` updates via IPC, isolates per-plugin keybinding overrides (including `mode: "hold"`) in `~~/.mpvhub/keybindings.json`, and supports non-destructive `recipe.scriptOptsDefaults`.
 
-### Dual Security Planes & Core Neutrality
+### Dual Security Planes, Accessibility & Core Neutrality
 - **Admin Plane (`127.0.0.1:<port>`)**: Strict `Host` validation (anti-DNS-rebinding), one-time 30s `#token=` bootstrap to `HttpOnly` cookie, `X-CSRF-Token`, zero CORS, strict CSP, and optional auto-idle exit.
-- **Opt-in Companion Plane (separate LAN port)**: Physically isolated `ServeMux` (all admin/write/install routes return `404`), pure-Go inline SVG QR code + 60s 6-digit pairing PIN (invalidated after 5 failed attempts), multi-window switcher, and 3 orthogonal data-driven extension primitives (`controls`, `browser`, `feed`) + optional SSE event stream. *(Plaintext HTTP on local Wi-Fi — see [SECURITY.md](SECURITY.md).)*
-- **100% plugin-neutral core**: Enforced by `TestMPVHubPurityGate`; zero external Go dependencies (`CGO_ENABLED=0` pure stdlib); embedded Preact WebUI `< 100 KiB` gzip.
+- **Opt-in Companion Plane (separate LAN port)**: Physically isolated `ServeMux` (all admin/write/install routes return `404`), pure-Go inline SVG QR code + 60s 6-digit pairing PIN (invalidated after 5 failed attempts), compact 2-row mobile header with multi-window switcher, live seek & volume controls, localized shader preset switching, and 3 orthogonal data-driven L3 extension primitives (`controls`, `browser`, `feed`) + optional SSE event stream. *(Plaintext HTTP on local Wi-Fi — see [SECURITY.md](SECURITY.md).)*
+- **WCAG 2.1 AA WebUI Accessibility**: Complete ARIA landmarks, live status announcements, roving keyboard navigation for tabs and dialogs, and high-contrast Light & Dark themes across Studio and Companion.
+- **100% plugin-neutral core**: Enforced by `TestMPVHubPurityGate`; zero external Go dependencies (`CGO_ENABLED=0` pure stdlib); embedded Preact WebUI `~103 KiB` gzip total / `~30 KiB` Companion (CI budget `<= 150 KiB` total / `<= 40 KiB` Companion).
 
 </details>
 
 <details>
 <summary><strong>CLI Reference</strong></summary>
 
+On Windows terminals, run `mpvhub.com` (or `mpvhub` when `mpvhub.com` is on `PATH`). On Linux and macOS, run `mpvhub`:
+
 ```bash
 # Connect mpvhub to mpv (writes embedded mpvhub.lua & absolute binary path; --no-key for zero hotkeys)
 mpvhub init [--mpv-config-dir=<dir>] [--bind-key="Ctrl+,"] [--no-key]
 
-# Launch visual Studio control center (single-instance, opens browser by default)
+# Launch or stop the visual Studio control center (single-instance; opens browser by default)
 mpvhub studio [--mpv-config-dir=<dir>] [--no-browser] [--no-idle-exit]
+mpvhub stop
 
 # Launch LAN phone Companion standalone
 mpvhub companion [--lan=true] [--addr=0.0.0.0:18765]
 
-# Zero-write configuration & dependency health check (--redact strips home path/username for issues)
+# Zero-write configuration & dependency health check (--redact strips home path & username)
 mpvhub doctor [--mpv-config-dir=<dir>] [--json] [--redact]
 
-# Package management, upgrades & 2KB recipe share codes
+# Package management, upgrades & 2 KiB recipe share codes
 mpvhub list [--mpv-config-dir=<dir>] [--json]
 mpvhub install [--recipe=mpvhub-essentials] [--share-code=mpvhub1:...] [namespace/slug ...]
 mpvhub install --local [--artifact-meta=pack.json] [--mpv-config-dir=<dir>] <manifest.yaml|json> <archive.tar.gz|zip>
@@ -173,12 +179,12 @@ mpvhub print-runtime-dir
 │   └── mpvhub-regtool/     # Deterministic packager, static risk scanner & Ed25519 index signer
 ├── internal/studio/        # 100% plugin-neutral Admin + Companion HTTP/SSE server
 ├── pkg/                    # Core stdlib packages (mpvenv, mpvconf, mpvipc, mpvguard, registry, runtimehub, websec, ...)
-├── lua/mpvhub.lua          # Lightweight zero-hijack mpv bridge script
+├── lua/mpvhub.lua          # Lightweight zero-hijack mpv bridge script (incl. Flatpak host bridging)
 ├── webui/                  # Preact + TypeScript dual-entry frontend & Go embed bridge
 ├── registry/               # JSON Schemas, build/validation scripts, 32 manifests & 7 starter recipes
 ├── packaging/homebrew/     # Homebrew Formula template (for upcoming tap)
-├── docs/                   # Plugin authoring guide, ext-v1 & mpv-pkg specs, JSON Schemas, screenshots
-├── examples/               # Zero-dependency ext-v1 Python reference extension
+├── docs/                   # Plugin authoring guide, ext-v1 & mpv-pkg specs, release runbook, JSON Schemas, screenshots
+├── examples/               # Zero-dependency Python ext-v1 reference extension
 ├── scripts/                # Real vanilla mpv end-to-end integration test suites
 └── plugins/                # 12 independent first-party plugins (each with its own README & license)
 ```
@@ -194,7 +200,10 @@ cd webui && npm ci && npm run build && cd ..
 # 2. Build mpvhub with embedded WebUI (or omit `-tags embed_webui` for pure-Go fallback)
 CGO_ENABLED=0 go build -trimpath -tags embed_webui -ldflags="-s -w" -o mpvhub ./cmd/mpvhub
 
-# 3. (Optional) Build registry packaging & signing tool
+# 3. (Optional) Build Windows console CLI shim (mpvhub.com)
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -tags "cui_shim embed_webui" -ldflags="-s -w" -o mpvhub.com ./cmd/mpvhub
+
+# 4. (Optional) Build registry packaging & signing tool
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o mpvhub-regtool ./cmd/mpvhub-regtool
 ```
 
@@ -202,16 +211,16 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o mpvhub-regtool ./cmd/mpvhub
 
 ```bash
 # Go vet, purity gate & race tests
-go vet ./...
+go vet -tags embed_webui ./...
 go test -count=1 -v -race -tags embed_webui ./...
 
-# Registry manifests, recipes & zero-conflict default hotkey gate
+# Registry manifests, recipes & 3-OS dual-track zero-conflict hotkey gate
 python3 registry/scripts/build-index.py --registry-dir registry --validate-schema --draft --out /tmp/mpvhub-index.json
 
-# Frontend typecheck & production build
-cd webui && npm run typecheck && npm run build && cd ..
+# Frontend typecheck, unit tests & production build
+cd webui && npm run typecheck && npm run test && npm run build && cd ..
 
-# Real vanilla mpv integration & plugin E2E proof suites (requires mpv + ffmpeg)
+# Real vanilla mpv integration & plugin E2E suites (requires mpv + ffmpeg)
 python3 scripts/test-mpv-integration.py
 python3 scripts/test-v1-plugins-e2e.py
 ```
@@ -223,11 +232,12 @@ python3 scripts/test-v1-plugins-e2e.py
 
 | Document / Asset | Path | Description |
 | --- | --- | --- |
-| **Plugin Authoring Guide** | [docs/plugin-dev-guide.md](docs/plugin-dev-guide.md) *(Chinese)* | Progressive L1/L2/L3 authoring guide, `ext-serve`, IPC & filter conventions, and 5-step local test loop (`lint` / `pack` / `scan` / `install --local` / `ext-check`) |
-| **`ext-v1` Protocol Spec** | [docs/ext-v1-spec.md](docs/ext-v1-spec.md) *(Chinese)* | Runtime extension protocol: `ext-serve`, multi-plugin concurrency, write-only `secret` fields, 3 Companion primitives (`controls` / `browser` / `feed`), optional SSE |
+| **Plugin Authoring Guide** | [docs/plugin-dev-guide.md](docs/plugin-dev-guide.md) | Progressive L1/L2/L3 authoring guide, `ext-serve`, IPC & filter conventions, and 5-step local test loop (`lint` / `pack` / `scan` / `install --local` / `ext-check`) |
+| **`ext-v1` Protocol Spec** | [docs/ext-v1-spec.md](docs/ext-v1-spec.md) | Runtime extension protocol: `ext-serve`, multi-plugin concurrency, write-only `secret` fields, 3 Companion primitives (`controls` / `browser` / `feed`), optional SSE |
 | **`ext-v1` JSON Schema** | [docs/schemas/ext-v1.schema.json](docs/schemas/ext-v1.schema.json) | Language-agnostic JSON Schema (Draft 2020-12) for validation & code generation |
-| **`mpv-pkg` Package Spec** | [docs/mpv-pkg-spec.md](docs/mpv-pkg-spec.md) *(Chinese)* | `manifest.yaml`, SemVer 2.0.0, virtual slots, 5-stage shader pipeline, `shaderPresets`, `osOverrides`, `capabilities` & `mpvhub-regtool` reference |
-| **Minimal Python `ext-v1` Example** | [examples/minimal-ext-py/](examples/minimal-ext-py/) | ~165-line full Admin + Companion zero-dependency example (minimal single-plane ~45 lines) verified with `mpvhub ext-check` |
+| **`mpv-pkg` Package Spec** | [docs/mpv-pkg-spec.md](docs/mpv-pkg-spec.md) | `manifest.yaml`, SemVer 2.0.0, virtual slots, 5-stage shader pipeline, `shaderPresets`, `osOverrides`, `capabilities` & `mpvhub-regtool` reference |
+| **Dual-Repo Release Runbook** | [docs/release-runbook.md](docs/release-runbook.md) | Authoritative dual-repo version-bump, `scanner.go` rollout, signing, and publishing workflow |
+| **Minimal Python `ext-v1` Example** | [examples/minimal-ext-py/README.md](examples/minimal-ext-py/README.md) | Zero-dependency Python 3 Admin + Companion reference extension (`example/lyrics-demo`) hosted by `mpvhub ext-serve` and verified with `mpvhub ext-check` |
 
 </details>
 
@@ -235,10 +245,10 @@ python3 scripts/test-v1-plugins-e2e.py
 
 ## Security & Support
 
-- **Privacy & Security Policy**: `mpvhub` core performs **zero telemetry** and makes no network requests unless you browse/install plugins. Optional `uvu-anime` online danmaku relay details (`cfdanban`, zero tracking/storage, one-click disable) and private vulnerability reporting are documented in [SECURITY.md](SECURITY.md) and [plugins/uvu-anime/README.md](plugins/uvu-anime/README.md).
+- **Privacy & Security Policy**: `mpvhub` core performs **zero telemetry** and makes no network requests unless you browse or install plugins. Optional `uvu-anime` online danmaku relay details (`cfdanban`, zero tracking/storage, one-click disable) and private vulnerability reporting are documented in [SECURITY.md](SECURITY.md) and [plugins/uvu-anime/README.md](plugins/uvu-anime/README.md).
 - If `mpvhub` makes watching with `mpv` more enjoyable, consider buying me a coffee or supporting ongoing maintenance:
   - **Ko-fi**: [ko-fi.com/beingnoability](https://ko-fi.com/beingnoability)
-  - **爱发电 (Afdian)**: [afdian.com/a/BeingNoAbility](https://afdian.com/a/BeingNoAbility)
+  - **Afdian**: [afdian.com/a/BeingNoAbility](https://afdian.com/a/BeingNoAbility)
 
 ---
 

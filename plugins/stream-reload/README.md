@@ -1,5 +1,7 @@
 # Auto Stream Reconnect (`mpvhub/stream-reload`)
 
+English | [简体中文](README.zh-CN.md)
+
 [mpvhub](../../README.md) · [All Official Plugins](../README.md)
 
 Automatically reconnect and resume playback when NAS, WebDAV, or HTTP streams stall or drop.

@@ -1,5 +1,7 @@
 # Sleep Timer & Gentle Fade (`mpvhub/sleep-timer`)
 
+English | [简体中文](README.zh-CN.md)
+
 [mpvhub](../../README.md) · [All Official Plugins](../README.md)
 
 Set a bedtime countdown or stop after the current episode, smoothly fading out volume before pausing.

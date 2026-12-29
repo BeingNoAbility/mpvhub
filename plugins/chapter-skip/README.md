@@ -1,5 +1,7 @@
 # Chapter Auto-Skip (`mpvhub/chapter-skip`)
 
+English | [简体中文](README.zh-CN.md)
+
 [mpvhub](../../README.md) · [All Official Plugins](../README.md)
 
 Automatically skip anime openings, endings, credits, and sponsor chapters with one-key undo.

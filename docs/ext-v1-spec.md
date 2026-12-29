@@ -1,68 +1,107 @@
-# `mpvhub` `ext-v1` 运行时扩展协议规范
+English | [简体中文](ext-v1-spec.zh-CN.md)
 
-> **协议版本**：`ext-v1` · **UI Schema 版本**：`schemaVersion: 1` · **配套 JSON Schema**：[`docs/schemas/ext-v1.schema.json`](schemas/ext-v1.schema.json)
+# `mpvhub` `ext-v1` Runtime Extension Protocol Specification
+
+> **Protocol Version**: `ext-v1` | **UI Schema Version**: `schemaVersion: 1` | **Authoritative JSON Schema**: [`docs/schemas/ext-v1.schema.json`](schemas/ext-v1.schema.json)
 >
-> 本协议基于零依赖的本地 **HTTP/1.1 + UTF-8 JSON**（可选 SSE 事件流），完全领域中立，支持任何编程语言（Go / Python / Rust / Node.js 等）接入 `mpvhub Studio`（桌面端控制面）与 `Companion`（局域网手机副屏）。
+> `ext-v1` is a zero-dependency, domain-neutral local **HTTP/1.1 + UTF-8 JSON** protocol (with optional Server-Sent Events) that allows extensions written in any language (Go, Python, Rust, Node.js, etc.) to integrate cleanly with both `mpvhub Studio` (desktop Admin control plane) and `Companion` (LAN mobile remote).
 
 ---
 
-## 1. 设计原则、进程模型与单一真相注册
+## 1. Design Principles, Process Model & Single-Source Discovery
 
-1. **窗口与扩展物理分离**：
-   - `role: "mpv"` 表示一个活跃的 `mpv` 窗口（仅含 `mpvPid` + `mpvSocket`）。
-   - `role: "extension"` 表示一个独立的 L3 扩展进程，通过相同的 `mpvPid` 自动聚合到对应的 `WindowGroup` 下。
-   - **单窗口支持 N 个扩展、单进程亦支持多扩展**：Studio 通过 `(windowId, pluginId)` 精确寻址，且在所有业务 RPC 请求头强制透传 `X-Mpvhub-Plugin-Id`。
-2. **窗口播控归 Studio**：窗口播放控制（`/api/companion/instances/{winId}/playback`）与基础播放状态永远由 Studio 直连 `mpvSocket` 负责，插件仅维护自己的领域状态。
-3. **插件零磁盘写权**：插件不得直接写入用户的 `script-opts/` 配置文件；落盘由 Studio 统一经 CAS 乐观锁 + 快照 + `0600` 权限兜底完成。
-4. **纯传输注册文件 + `/health` 单一真相**：
-   - `<runtimeDir>/instances/<instanceId>.json`（`0600` 原子写入）**仅存传输与身份信息**，不再重复写入 `extensions[]`；坚持**启动写一次、退出删一次**。
-   - **`GET /ext/v1/health`** 是 `extensions[]` 声明的**唯一真相源**：Studio 内存 `RuntimeIndex` 仅在首次按 `(instanceId, startedAt)` 登记时读取、校验并缓存 `extensions[]`，后续后台轻探活仅验 HTTP `200` 与身份匹配。
-5. **去中心化与可脱离运行**：支持两种对等接入方式——原生直连 HTTP（Go/Rust 重插件）或可选托管包装器 **`mpvhub ext-serve`**（跨语言零样板）。即便用户卸载 `mpvhub`，扩展的核心播放能力仍可在原版 `mpv` 下独立运行。
+1. **Physical separation of `mpv` windows and extension processes**:
+   - `role: "mpv"` represents a live `mpv` window (`mpvPid` + `mpvSocket`, no extension RPC server).
+   - `role: "extension"` represents an independent L3 extension service process that automatically aggregates into the matching `WindowGroup` via its shared `mpvPid`.
+   - **N extensions per window and multi-extension hosting per process**: Studio routes strictly by `(windowId, pluginId)` and injects `X-Mpvhub-Plugin-Id` on every non-health RPC request.
+2. **Studio owns core playback controls**: Window playback controls (`/api/companion/instances/{winId}/playback`) and core player state are always driven directly by Studio over `mpvSocket`. Extensions own only their own domain state.
+3. **Zero direct disk writes by extensions**: Extensions must never directly write user configuration files under `script-opts/`. Studio owns all disk writes through `POST /ext/v1/admin/validate` -> CAS optimistic locking -> transactional snapshot -> atomic write with `0600` non-downgrade protection.
+4. **Transport-only registration file + `/ext/v1/health` single source of truth**:
+   - `<runtimeDir>/instances/<instanceId>.json` (`0600` atomic write) stores **transport and identity metadata only** (never `extensions[]`) and follows a strict **write once on startup, remove once on exit** lifecycle.
+   - **`GET /ext/v1/health`** is the sole authoritative source for `extensions[]`. Studio's in-memory `RuntimeIndex` validates and caches `extensions[]` per `(instanceId, startedAt)` on first registration; subsequent lightweight background probes verify HTTP `200` and identity match.
+5. **Strict wire schema (`additionalProperties: false`)**: Every protocol object defined in [`docs/schemas/ext-v1.schema.json`](schemas/ext-v1.schema.json) enforces `additionalProperties: false` (except free-form key/value payload maps such as `tuneRequest`, `values`, `state`, `patch`, `draftValues`, `normalizedValues`, and `errorEnvelope`). Unknown fields must not be emitted.
+6. **Decoupled standalone operation**: Extensions may bind HTTP/Unix sockets natively (typical for Go/Rust) or use the optional cross-language supervisor **`mpvhub ext-serve`**. Even if a user uninstalls `mpvhub`, the extension's core `mpv` playback features continue working standalone in upstream `mpv`.
 
 ---
 
-## 2. 传输层、安全门禁与 `mpvhub ext-serve`
+## 2. Transport Security, `mpvhub ext-serve` & Offline `--admin-only` Mode
 
-### 2.1 传输安全铁律（`ValidateRPCTransport` 强制执行）
+### 2.1 Transport Security Rules (Enforced by `ValidateRPCTransport`)
 
-| 传输 (`rpcNetwork`) | 适用平台 | 强制安全要求 |
-| --- | --- | --- |
-| **`"unix"`** | Linux / macOS | 路径长度 **`<= 100` 字节**，规范化后严格位于 `0700` `<runtimeDir>` 内（无 `..` / 符号链接逃逸），连接前验证 `ModeSocket` 且权限 `0600`；可选携带 `rpcSecret` |
-| **`"tcp"`** | 全平台（跨语言首选，Windows 必选） | `rpcAddr` **必须为回环 IP 字面量**（`127.0.0.1:<port>` 或 `[::1]:<port>`，拒绝 `localhost` / 非回环），且 `rpcSecret` **必填 `>= 64` 位十六进制字符串**（>= 32 字节随机数） |
+| Transport (`rpcNetwork`) | Supported Platforms | Mandatory Security Requirements |
+| :--- | :--- | :--- |
+| **`"unix"`** | Linux / macOS | Path length **`<= 100` bytes**, normalized strictly inside a `0700` `<runtimeDir>` (no `..` or symlink escape), verified as `ModeSocket` with `0600` permissions; optional `rpcSecret` (`""` or `>= 64` hex chars) |
+| **`"tcp"`** | All platforms (cross-language default; mandatory on Windows) | `rpcAddr` **must be a loopback IP literal** (`127.0.0.1:<port>` or `[::1]:<port>`; `localhost` and non-loopback addresses are rejected), and `rpcSecret` **must be `>= 64` hexadecimal characters** (`>= 32` random bytes) |
 
-- **恒定时间鉴权**：`rpcSecret` 非空时，Studio 每次请求均携带 `Authorization: Bearer <rpcSecret>`；插件须以恒定时间比较校验，失败返回 `HTTP 401`。
-- **禁止重定向**：Studio RPC 客户端强制禁止跟随任何 `3xx` 重定向。
-- **内存热索引与 Keep-Alive**：Studio 通过 `RuntimeIndex`（目录 mtime + 2s 后台轻探活 + 每实例 Keep-Alive 连接池）提供 O(1) 内存路由，请求路径零全量扫盘与 Ping 风暴；仅在 OS 确认进程已死亡或 JSON 损坏时才清理注册文件。
+- **Constant-time authentication**: Whenever `rpcSecret` is non-empty, Studio attaches `Authorization: Bearer <rpcSecret>` to every RPC and SSE request. Extensions must compare using constant-time comparison and fail closed with `HTTP 401` on mismatch or missing secret.
+- **Redirects forbidden**: Studio's RPC and SSE clients never follow `3xx` redirects.
+- **In-memory hot index & connection pooling**: Studio's `RuntimeIndex` uses directory mtime checks, lightweight background probing, and per-instance Keep-Alive pools for O(1) routing without scan storms, removing stale descriptor files only when the OS confirms the owning PID has exited or the JSON is corrupt.
 
-### 2.2 一等可选跨语言托管器：`mpvhub ext-serve`
-为消除 Python / Node.js / Rust 开发者在 Windows Named Pipe、进程看门狗与 `0600` 原子注册上的跨平台样板负担，宿主提供可选包装命令：
+### 2.2 First-Class Cross-Language Supervisor: `mpvhub ext-serve`
+
+To eliminate cross-platform boilerplate (Windows Named Pipe EOF monitoring, Job Objects, Unix process-group cleanup, and `0600` atomic registration) for Python, Node.js, Rust, and other language runtimes, `mpvhub` ships an optional supervisor command:
 
 ```bash
 mpvhub ext-serve \
+  [--runtime-dir=<dir>] \
+  [--ready-timeout=10s] \
   --mpv-pid <pid> \
   --mpv-socket <sock> \
-  --mpv-config-dir <dir> \
+  [--mpv-config-dir <dir>] \
   -- <cmd> [args...]
 ```
 
-- **二进制发现顺序（解决 Windows 非 `PATH` 场景）**：Studio 启动 `mpv` 时注入环境变量 `MPVHUB_BIN`，并在 `~~/.mpvhub/host.json` 写入 `mpvhub` 二进制绝对路径；Lua 桥按 **`MPVHUB_BIN` → `~~/.mpvhub/host.json` → `PATH("mpvhub")`** 查找 `mpvhub`。若未命中（用户未装或已卸载 `mpvhub`），Lua 桥直接拉起 `<cmd>`（`shutdown` 时以 `mp.abort_async_command` 回收）；子进程检测到无 `MPVHUB_EXT_READY_FILE` 即以无头模式运行核心播放功能（仅 Studio 专有扩展弹出一次性双语 OSD 提示）。
-- **零端口竞态 / 零 stdout 污染握手**：
-  1. `ext-serve` 生成 64-hex `rpcSecret` 与 `0600` 临时就绪文件，向子进程注入环境变量：
-     `MPVHUB_EXT_PROTOCOL=ext-v1`、`MPVHUB_EXT_SECRET`、`MPVHUB_EXT_READY_FILE`、`MPVHUB_INSTANCE_ID`、`MPVHUB_STARTED_AT`（Unix 毫秒时间戳）、`MPVHUB_RUNTIME_DIR`、`MPVHUB_MPV_PID`、`MPVHUB_MPV_SOCKET`（已归一化 Windows `\\.\pipe\`）、`MPVHUB_MPV_CONFIG_DIR`。子进程须在 `GET /ext/v1/health` 中原样回显 `MPVHUB_INSTANCE_ID` 与 `MPVHUB_STARTED_AT`（若自生成启动时间戳，须一并写入就绪文件的可选 `startedAt` 字段）。
-  2. 子进程自行 `bind 127.0.0.1:0`，随后向 `MPVHUB_EXT_READY_FILE` 原子写入：
+- **Binary discovery order (works on Windows without `PATH`)**: When Studio launches `mpv`, it injects `MPVHUB_BIN` and writes `mpvhubBin` to `~~/.mpvhub/host.json`. Extension Lua bridges locate `mpvhub` in order: **`MPVHUB_BIN` -> `~~/.mpvhub/host.json` -> `PATH("mpvhub")`**. If not found, the Lua bridge launches `<cmd>` directly (cleaning up with `mp.abort_async_command` on `shutdown`); the child detects the absence of `MPVHUB_EXT_READY_FILE` and runs its core `mpv` features headless.
+- **Automatic Python isolation**: When `<cmd>` is a bare `python`, `python3`, or `py` command invoking a `.py` script, `ext-serve` resolves a real Python 3 interpreter (skipping WindowsApps store stubs) and automatically injects `-I -B` (unless already provided) plus `PYTHONDONTWRITEBYTECODE=1`.
+- **Zero-port-race / zero-stdout-pollution handshake**:
+  1. `ext-serve` generates a 64-hex `rpcSecret` and ready-file path (never pre-creating an empty file on Windows to avoid `ERROR_ACCESS_DENIED` during `os.replace`) and injects environment variables:
+     - `MPVHUB_EXT_PROTOCOL=ext-v1`
+     - `MPVHUB_EXT_SECRET`
+     - `MPVHUB_EXT_READY_FILE`
+     - `MPVHUB_INSTANCE_ID`
+     - `MPVHUB_STARTED_AT` (Unix milliseconds)
+     - `MPVHUB_RUNTIME_DIR`
+     - `MPVHUB_MPV_PID`
+     - `MPVHUB_MPV_SOCKET` (normalized to `\\.\pipe\...` on Windows)
+     - `MPVHUB_MPV_CONFIG_DIR`
+     - `PYTHONDONTWRITEBYTECODE=1`
+  2. The child binds `127.0.0.1:0` (or a `0600` Unix socket under `MPVHUB_RUNTIME_DIR`) and atomically writes `readyFilePayload` (`0600`, `additionalProperties: false`) to `MPVHUB_EXT_READY_FILE`:
      ```json
-     { "rpcNetwork": "tcp", "rpcAddr": "127.0.0.1:45678" }
+     {
+       "rpcNetwork": "tcp",
+       "rpcAddr": "127.0.0.1:45678",
+       "startedAt": 1734912000000
+     }
      ```
-     （可选附带 `"startedAt": <unix-ms>` 覆盖宿主生成的 `MPVHUB_STARTED_AT`）。
-  3. `ext-serve` 调用 `GET /ext/v1/health` 验证身份（`instanceId`、`startedAt`）与 `extensions[]` 合法后，原子落盘 `0600` 注册文件 `<runtimeDir>/instances/<instanceId>.json`。
-- **离线管理模式（`MPVHUB_EXT_MODE=admin-only`，可选）**：若包清单声明了 `extension.adminEntry: { kind: "binary" | "python", path: "scripts/..." }`（无 `args`），用户未启动 `mpv` 而在 Studio 点击该插件设置时，Studio 经 4 重安全校验（已启用、归属 `lp.Files`、`EvalSymlinks` 位于 `scripts/` 内、非 `local-dev` 校验 SHA-256）后按需拉起子进程并传入 `MPVHUB_EXT_MODE=admin-only` 与 `--admin-only`（Python 强制 `-I -B`）。离线模式复用同一套 `MPVHUB_EXT_SECRET` + `MPVHUB_EXT_READY_FILE` 握手与 `/ext/v1/health` + `/ext/v1/admin/{schema,validate,reload,action}` 路由，**绝不写入 `instances/<id>.json`**、物理禁用 `/tune` 与全部 Companion 路由、由宿主按 LRU 上限与空闲时间自动回收，并在升级/停用/卸载或切换配置目录前强制回收。
-  4. `ext-serve` 统一托管跨平台 **`mpv` IPC 冷启动重试（5s）+ 长连接 EOF 监听 + 父进程存活兜底**；Lua 桥拉起 `ext-serve` 时应使用 `detach = true`（让 `mpv` 退出时不强杀守护器，由 `ext-serve` 有序删注册文件并回收子进程树）；即便遭遇强杀，Linux 通过 `Pdeathsig: SIGTERM`、Windows 通过 Job Object（`KILL_ON_JOB_CLOSE`）、macOS 通过进程组与 `stdin` 管道 EOF 彻底杜绝僵尸进程。
+     (`startedAt` is optional; if omitted, `ext-serve` uses the `MPVHUB_STARTED_AT` it passed, which the child must echo verbatim in `GET /ext/v1/health`.)
+  3. `ext-serve` probes `GET /ext/v1/health`, verifies `instanceId`, `startedAt`, and `extensions[]`, and atomically writes the `0600` descriptor `<runtimeDir>/instances/<instanceId>.json`.
+  4. `ext-serve` runs a 5-second `mpv` IPC cold-start retry loop, monitors IPC EOF and parent PID liveness, and performs ordered teardown (unregister descriptor first, close the dedicated `stdin` EOF pipe, and terminate the child tree via Linux `Pdeathsig`, Windows Job Object `KILL_ON_JOB_CLOSE`, or macOS process-group signaling). Lua bridges should launch `ext-serve` with `detach = true` so `mpv` exit does not `SIGKILL` the supervisor before clean unregistration.
+
+### 2.3 Optional Offline Admin-Only Helper Lifecycle (`--admin-only`)
+
+When a package manifest declares `extension.adminEntry: { kind: "binary" | "python", path: "scripts/..." }` (intentionally with **no `args` field**), Studio can configure the extension even when no `mpv` window is running:
+
+1. **Four pre-exec security gates**: Before launching or reusing an offline helper, Studio verifies:
+   - The package exists in `lockfile.json`, has `status == "enabled"`, and declares `extension.adminEntry`.
+   - `adminEntry.path` matches an owned file in `lp.Files` (`Executable == true` for `binary`, auto-matching `.exe` on Windows; `.py` suffix for `python`).
+   - `filepath.EvalSymlinks` proves the target is a regular file strictly inside `<mpvConfigDir>/scripts/`.
+   - For all non-`local-dev` packages, the on-disk SHA-256 matches the lockfile hash.
+2. **Isolated launch & handshake**:
+   - Studio launches `<binary> --admin-only` or `<python3> -I -B <script.py> --admin-only` with `MPVHUB_EXT_MODE=admin-only`, `MPVHUB_MPV_PID=0`, `MPVHUB_MPV_SOCKET=""`, `MPVHUB_MPV_CONFIG_DIR`, `MPVHUB_EXT_SECRET`, `MPVHUB_EXT_READY_FILE`, `MPVHUB_INSTANCE_ID` (`offline-...`), and `MPVHUB_STARTED_AT`.
+   - The helper performs the exact same ready-file and `GET /ext/v1/health` handshake. Studio cross-checks the runtime `configFile` and `configMode` against the signed lockfile (refusing mismatches and preventing `0600` downgrades).
+3. **Strict isolation & lifecycle management**:
+   - Offline helpers **never** write `<runtimeDir>/instances/<id>.json` and are completely invisible to Companion LAN discovery, `WindowGroup` aggregation, and `mpvhub ext-check`.
+   - Studio routes `/api/admin/ext/offline/{ns}/{slug}/{schema,action,save}` to `/ext/v1/admin/{schema,action,validate,reload}` (injecting `offlineMode: true` and `capabilities` into `schema`), physically rejects `/tune` (`HTTP 400 offline_tune_unsupported`), and disables all Companion endpoints.
+   - Studio manages offline helpers with a concurrency cap (default 3, LRU eviction of idle entries), idle reaping (default 150s), and immediate pause/teardown before package upgrades, disables, removals, or config-directory changes (preventing Windows file locks).
 
 ---
 
-## 3. 注册文件与统一代理请求头
+## 3. Registration File & Unified Proxy Headers
 
-### 3.1 纯传输注册文件（`<runtimeDir>/instances/<instanceId>.json`，`0600`）
+### 3.1 Transport-Only Instance Record (`instanceRecord`, `0600`)
+
+Written atomically to `<runtimeDir>/instances/<instanceId>.json` (`additionalProperties: false`):
+
 ```json
 {
   "instanceId": "a1b2c3d4",
@@ -78,49 +117,59 @@ mpvhub ext-serve \
 }
 ```
 
-### 3.2 统一代理请求头（Studio → Extension）
-除 `GET /ext/v1/health`（服务级）外，Studio 向扩展发起的全部 `/ext/v1/admin/*`、`/ext/v1/companion/*` 与 `/ext/v1/events` 请求均强制携带：
-- **`X-Mpvhub-Plugin-Id: <pluginId>`**：单进程托管多扩展时的权威路由标识；
-- **`X-Mpvhub-Locale: <BCP-47>`**（如 `zh-CN` / `en`）：扩展据此直接返回本地化文案；Studio 缓存键自动包含 locale，用户在 WebUI 切换语言时自动刷新。
+- Required fields: `instanceId` (1-64 chars), `role` (`"mpv"` | `"extension"`), `pid` (`>= 1`), `mpvPid` (`>= 1`), `startedAt` (`>= 1`).
+- Optional fields: `mpvSocket`, `mpvConfigDir`, `rpcNetwork`, `rpcAddr`, `rpcSecret`, `mediaTitle`, `sanitizedPath`.
+- Conditional requirements: `role: "extension"` requires `rpcNetwork` and `rpcAddr`; `rpcNetwork: "tcp"` requires `rpcSecret` matching `^[0-9a-fA-F]{64,}$`; `rpcNetwork: "unix"` enforces `rpcAddr` length `<= 100` and optional `rpcSecret` matching `^(|[0-9a-fA-F]{64,})$`.
+
+### 3.2 Unified Studio -> Extension Request Headers
+
+For every request to `/ext/v1/admin/*`, `/ext/v1/companion/*`, and `/ext/v1/events`, Studio always sends:
+
+- **`X-Mpvhub-Plugin-Id: <pluginId>`**: Authoritative target extension ID (required for multi-extension services).
+- **`X-Mpvhub-Locale: <BCP-47>`** (e.g., `en`, `zh-CN`): Active UI locale so the extension can localize labels, descriptions, status items, empty states, and validation errors directly. Studio re-fetches schemas and manifests automatically when the user switches UI language.
 
 ---
 
-## 4. 固定规范路由总表与错误信封
+## 4. Canonical Route Table & Unified Error Envelope
 
-### 4.1 统一错误信封（非 2xx 或校验失败）
+### 4.1 Unified Error Envelope (`errorEnvelope`)
+
+Non-2xx responses and validation errors return JSON with required `error` and optional structured detail:
+
 ```json
 {
   "code": "validation_failed",
-  "error": "人类可读错误摘要",
-  "fieldErrors": { "proxyUrl": "必须为 http:// 或 socks5:// 地址" },
-  "errors": ["可选详细错误列表"]
+  "error": "Human-readable error summary",
+  "fieldErrors": { "proxyUrl": "Must start with http:// or socks5://" },
+  "errors": ["Optional detailed error messages"]
 }
 ```
 
-### 4.2 固定规范路由总表
+### 4.2 Fixed Canonical Routes
 
-| 方法与固定路径 | 所需 Capability | 所属平面 | 说明 |
-| --- | --- | --- | --- |
-| `GET /ext/v1/health` | 必填（全部扩展） | 探活与发现 | 返回 `{ ok: true, protocolVersion: "ext-v1", instanceId, startedAt, extensions: [...] }` |
-| `GET /ext/v1/events` | `events`（可选） | 双向推送 | 可选 SSE 事件流（单事件 `<= 16 KiB`），由 Studio 合流进单一前端总线 |
-| `GET /ext/v1/admin/schema` | `adminSchema` | 仅 Admin | 返回扁平 `fields[]` + 可选 `groups[]`、实时状态项、动作按钮、非敏感值与 `secretState` |
-| `POST /ext/v1/admin/tune` | `adminTune` | 仅 Admin | 扁平 JSON 内存调参，严格 `clientSeq` 单调丢弃（绝不写盘） |
-| `POST /ext/v1/admin/action` | `adminAction` | 仅 Admin | 执行扩展动作（如测试连接、清理缓存） |
-| `POST /ext/v1/admin/validate` | `adminSave` | 仅 Admin | 接收 `currentDiskText` 校验并渲染任意 UTF-8 配置全文 `renderedText` |
-| `POST /ext/v1/admin/reload` | `adminSave` | 仅 Admin | Studio 落盘后向同规范路径（`EvalSymlinks`）全部活跃扩展广播热重载 |
-| `GET /ext/v1/companion/manifest` | `companionManifest` | Companion | 声明副屏 3 原语 Tab、状态指标与快捷动作 |
-| `GET /ext/v1/companion/state` | `companionState` | Companion | 返回 `{ revision, state }`（单调 `revision` 防慢轮询回写） |
-| `POST /ext/v1/companion/tune` | `companionTune` | Companion | 副屏调参（严格 `clientSeq` 单调丢弃） |
-| `POST /ext/v1/companion/action` | `companionAction` | Companion | 副屏动作/步进器/行内动作触发 |
-| `GET\|POST /ext/v1/companion/<name>` | 白名单精确匹配 | Companion | 供 `browser` / `feed` 使用的数据端点（精确匹配 `^(GET\|POST) /ext/v1/companion/[a-z0-9][a-z0-9_-]{0,63}$`） |
+| Method & Path | Required Capability | Plane | Purpose |
+| :--- | :--- | :--- | :--- |
+| `GET /ext/v1/health` | Required (all extensions) | Health & discovery | Returns `{ ok: true, protocolVersion: "ext-v1", instanceId, startedAt, extensions: [...] }` |
+| `GET /ext/v1/events` | `events` (optional) | Push (SSE) | Optional SSE stream (max `16 KiB` per event), multiplexed onto Studio's `/api/events` & `/api/companion/events` |
+| `GET /ext/v1/admin/schema` | `adminSchema` | Admin only | Returns flat `fields[]`, optional `groups[]`, `statusItems`, `actions`, non-secret `values`, and `secretState` |
+| `POST /ext/v1/admin/tune` | `adminTune` | Admin only | Flat JSON live in-memory tuning with monotonic `clientSeq` drop (never writes disk) |
+| `POST /ext/v1/admin/action` | `adminAction` | Admin only | Runs an extension admin action (e.g., test connection, reset offset, clear cache) |
+| `POST /ext/v1/admin/validate` | `adminSave` | Admin only | Validates values against `currentDiskText` and returns rendered UTF-8 config text (`renderedText`) |
+| `POST /ext/v1/admin/reload` | `adminSave` | Admin only | Broadcast by Studio after atomic disk commit to all active extensions sharing the canonical config path |
+| `GET /ext/v1/companion/manifest` | `companionManifest` | Companion | Declares Companion tabs (3 primitives), optional `statusMetric`, and `quickActions` |
+| `GET /ext/v1/companion/state` | `companionState` | Companion | Returns `{ revision, state }` (monotonic `revision` prevents stale poll overwrites) |
+| `POST /ext/v1/companion/tune` | `companionTune` | Companion | Companion live tuning with monotonic `clientSeq` drop |
+| `POST /ext/v1/companion/action` | `companionAction` | Companion | Companion action / quick action / stepper / inline entry action |
+| `GET\|POST /ext/v1/companion/<name>` | Exact allowlist match | Companion | Custom data endpoints for `browser` / `feed`, matching `^(GET\|POST) /ext/v1/companion/[a-z0-9][a-z0-9_-]{0,63}$` |
 
-> Companion 代理层物理拒绝 `/admin/` 与 `/config/`，并在 LAN 发现响应中自动剥离本地路径、密钥与 `admin*` 能力。
+> The Companion proxy physically blocks `/admin/` and `/config/` paths and strips local paths, secrets, `configFile`, `configMode`, and all `admin*` capabilities from LAN discovery responses.
 
 ---
 
-## 5. `GET /ext/v1/health` 与 `GET /ext/v1/events`（反向推送）
+## 5. `GET /ext/v1/health` & `GET /ext/v1/events` (Multiplexed SSE)
 
-### 5.1 `GET /ext/v1/health`
+### 5.1 `GET /ext/v1/health` (`healthResponse` & `extensionDecl`)
+
 ```json
 {
   "ok": true,
@@ -132,12 +181,22 @@ mpvhub ext-serve \
       "protocolVersion": "ext-v1",
       "pluginId": "acme/my-plugin",
       "displayName": "My Plugin",
+      "displayNameL10n": {
+        "en": "My Plugin",
+        "zh-CN": "My Plugin (Localized)"
+      },
       "configFile": "script-opts/my_plugin.json",
       "configMode": "0600",
       "capabilities": {
-        "adminSchema": true, "adminTune": true, "adminSave": true, "adminAction": true,
-        "companionManifest": true, "companionState": true, "companionTune": true,
-        "companionAction": true, "events": true
+        "adminSchema": true,
+        "adminTune": true,
+        "adminSave": true,
+        "adminAction": true,
+        "companionManifest": true,
+        "companionState": true,
+        "companionTune": true,
+        "companionAction": true,
+        "events": true
       },
       "allowedCompanionRoutes": [
         "GET /ext/v1/companion/browse",
@@ -147,22 +206,36 @@ mpvhub ext-serve \
   ]
 }
 ```
-- `configFile` 须匹配 `^script-opts/[A-Za-z0-9._/-]+$` 且严禁包含 `..`。
 
-### 5.2 可选反向事件流 `GET /ext/v1/events`（SSE）
-- 声明 `capabilities.events: true` 时启用；`Content-Type: text/event-stream`，单事件载荷上限 `16 KiB`，建议 25s 发送 `: ping` 心跳。
-- 仅允许 3 种轻量通知事件：
-  - `event: state.changed` → `{"pluginId":"acme/my-plugin","revision":12,"patch":{"opacity":0.75}}`
-  - `event: view.invalidated` → `{"pluginId":"acme/my-plugin","viewIds":["feed_main"]}`
-  - `event: schema.invalidated` → `{"pluginId":"acme/my-plugin"}`
-- **宿主合流架构**：Studio 仅在存在活跃前端订阅时按需为每个扩展维持 **1 条**上游 SSE，并合流转推至现有单条 `/api/events` 与 `/api/companion/events` 总线，绝不让浏览器直连扩展；未启用 `events` 的简单扩展零成本回退轮询 + `refreshView: true`。
+- `extensions` must contain at least 1 `extensionDecl` (`additionalProperties: false`).
+- `pluginId` must match `^[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9_-]{0,63}$` and must match the package manifest `id`.
+- `displayNameL10n` (optional) maps BCP-47 locale keys (`^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$`) to non-empty localized display names so Studio and Companion can render localized extension names immediately at discovery time.
+- `configFile` (optional) must match `^script-opts/[A-Za-z0-9._/-]+$` and must not contain `..`.
+- `configMode` (optional) must be `"0600"` or `"0644"`.
+
+### 5.2 Optional Server-Sent Events Stream: `GET /ext/v1/events`
+
+- Enabled when `capabilities.events: true`. Responses must use `Content-Type: text/event-stream`, cap each event payload at **`16 KiB`**, and should emit periodic comment keepalives (e.g., `: ping` every ~25s).
+- Exactly 3 event names are defined (all payloads enforce `additionalProperties: false`):
+  - `event: state.changed` -> `{"pluginId": "acme/my-plugin", "revision": 12, "patch": {"opacity": 0.75}}` (`patch` optional; `revision >= 0`)
+  - `event: view.invalidated` -> `{"pluginId": "acme/my-plugin", "viewIds": ["feed_main"]}` (`viewIds` non-empty array of non-empty strings)
+  - `event: schema.invalidated` -> `{"pluginId": "acme/my-plugin"}`
+- **Host multiplexing onto `GET /api/events` and `GET /api/companion/events`**:
+  - Browsers never connect directly to extension sockets. Studio maintains at most **one** upstream `GET /ext/v1/events` stream per live extension only while at least one Admin or Companion frontend SSE subscriber is connected.
+  - Studio stamps the authoritative `windowId` and `pluginId` onto every forwarded frame and publishes:
+    - `state.changed` -> `ext.state` on **`GET /api/events`** (Admin) and, for Companion-capable extensions only, on **`GET /api/companion/events`** (Companion).
+    - `view.invalidated` -> `ext.invalidate` on **`GET /api/events`** and (for Companion-capable extensions) **`GET /api/companion/events`**.
+    - `schema.invalidated` -> `ext.schema` strictly on **`GET /api/events`** (never broadcast to Companion LAN clients).
+  - Extensions without `capabilities.events` work cleanly with polling plus `refreshView: true` on Companion mutations.
 
 ---
 
-## 6. Admin 端点详述（L2/L3 统一扁平 `FieldSpec`）
+## 6. Admin Plane Endpoints (Unified Flat `FieldSpec`)
 
-### 6.1 `GET /ext/v1/admin/schema`
-采用与 L2 `optionsSchema` **完全同构的扁平 `fields[]` + 可选 `groups[]`**（前端 `StorePanel` 与 `ExtPanel` 共享同一 `FormRenderer`）：
+### 6.1 `GET /ext/v1/admin/schema` (`adminSchemaResponse`)
+
+Uses the exact same flat `fields[]` + optional `groups[]` structure as L2 `optionsSchema` so Studio's `StorePanel` and `ExtPanel` share one `FormRenderer`:
+
 ```json
 {
   "protocolVersion": "ext-v1",
@@ -173,11 +246,17 @@ mpvhub ext-serve \
   "configMode": "0600",
   "statusItems": [{ "label": "Status", "value": "Connected" }],
   "actions": [
-    { "id": "test_conn", "label": "Test Connection", "variant": "default", "passDraftValues": true }
+    {
+      "id": "test_conn",
+      "label": "Test Connection",
+      "description": "Verify remote credentials",
+      "variant": "default",
+      "passDraftValues": true
+    }
   ],
   "values": { "enabled": true, "opacity": 0.85, "apiKey": "" },
   "secretState": {
-    "apiKey": { "configured": true, "source": "file", "maskedHint": "••••1234" }
+    "apiKey": { "configured": true, "source": "file", "maskedHint": "****1234" }
   },
   "groups": [
     { "id": "general", "label": "General" },
@@ -190,78 +269,147 @@ mpvhub ext-serve \
   ]
 }
 ```
-- **9 种统一控件类型**：`bool`、`number`、`range`、`string`、`secret`、`color`、`select`、`tags`、`keybinding`。
-- Studio Admin 代理层自动注入 `fileRevision` 与 `resolvedConfigPath` 供前端 CAS 保存使用。
 
-### 6.2 `POST /ext/v1/admin/tune` & `POST /ext/v1/companion/tune`（严格 `clientSeq` 单调丢弃）
-- 请求体为扁平 JSON，可携带单调递增整数 `clientSeq >= 1`：`{ "opacity": 0.65, "clientSeq": 14 }`。
-- **单调防乱序铁律**：插件维护 `lastAppliedSeq`；若收到 `clientSeq > 0 && clientSeq <= lastAppliedSeq`，**严禁修改运行状态**，返回 `HTTP 200 {"ok":true,"stale":true,"clientSeq":<lastAppliedSeq>,"revision":<rev>,"state":{...}}`。
+- **9 unified `fieldSpec.type` values**: `bool`, `number`, `range`, `string`, `secret`, `color`, `select`, `tags`, `keybinding`.
+- `fieldSpec` optional properties: `group` (must reference a declared `groups[].id`), `description`, `placeholder`, `default`, `min`, `max`, `step`, `unit`, `live`, `readonly`, `options` (array of strings or `{ "value": string|number, "label": string }`).
+- `secretState[key]` (`secretFieldState`): `{ "configured": bool, "source"?: "file" | "env", "maskedHint"?: string }`. Plaintext secrets must **never** appear in `values`.
+- Studio's Admin proxy injects `fileRevision` and `resolvedConfigPath` (and `offlineMode: true` + `capabilities` in offline mode) before returning the response to the browser.
 
-### 6.3 `POST /ext/v1/admin/validate`、`reload` 与 `action`
-- **`validate`（零写盘委托渲染 + `secret` 写只三态）**：Studio 锁外读取磁盘原文 `currentDiskText` 随 `{ values, currentDiskText, clearSecrets? }` 发往插件；插件以 `currentDiskText` 为基线保留全部未暴露高级字段与注释，对 `secret` 执行三态（`clearSecrets` 清空 / 非空覆写 / 空串保留原盘值，严禁落盘环境变量密钥），返回 `{ valid: true, renderedText, hasSecrets }`。
-- **`0600` 永不降权兜底**：只要命中 `configMode == "0600"`、`hasSecrets`、`clearSecrets` 非空、Schema 含 `secret` 字段、原磁盘文件已是 `0600` 或敏感键名之一，Studio 强制以 `0600` 原子落盘且 CAS 409 自动脱敏。
-- **`reload` 全量广播**：落盘后 Studio 向所有规范路径（`EvalSymlinks`）匹配同一配置文件的活跃扩展（不限 `pluginId`）广播 `{ "configPath": "..." }`。扩展返回 `{ "ok": true }`，并可附带可选字段 `"message"`（字符串）、`"revision"`（`>= 0` 的单调整数）与 `"state"`（对象）；**强制安全铁律：可选的 `"state"` 对象严禁包含任何明文密钥或敏感凭据（零密钥原则，且 Studio 代理层绝不向浏览器透传 `/admin/reload` 响应体）**。
+### 6.2 `POST /ext/v1/admin/tune` & `POST /ext/v1/companion/tune`
+
+- Request (`tuneRequest`): flat JSON patch with optional monotonic integer `clientSeq >= 1`, e.g. `{"opacity": 0.65, "clientSeq": 14}`.
+- **Strict monotonic drop rule**: The extension tracks `lastAppliedSeq`. If `clientSeq > 0 && clientSeq <= lastAppliedSeq`, the extension **must not mutate state** and must return `HTTP 200` with `tuneResponse` (`additionalProperties: false`):
+  ```json
+  { "ok": true, "stale": true, "clientSeq": 14, "revision": 8, "state": { "opacity": 0.65 } }
+  ```
+- Otherwise apply the patch in memory (never touching disk), advance `lastAppliedSeq` and `revision`, and return `stale: false`.
+
+### 6.3 `POST /ext/v1/admin/action`
+
+- Request (`adminActionRequest`): `{ "actionId": "<id>", "draftValues"?: { ... } }`.
+- Response (`adminActionResponse`): `{ "ok": true, "message": "...", "fieldErrors"?: { ... }, "refreshSchema"?: true }`.
+
+### 6.4 `POST /ext/v1/admin/validate` & `POST /ext/v1/admin/reload`
+
+- **`POST /ext/v1/admin/validate`** (zero-disk-write delegated rendering + write-only tri-state secrets):
+  - Request (`adminValidateRequest`): `{ "values": { ... }, "currentDiskText": "<raw UTF-8 file text>", "clearSecrets"?: ["apiKey"] }`.
+  - Studio reads `currentDiskText` and its CAS revision before invoking `/validate` (avoiding holding Studio's write lock during RPC).
+  - The extension validates `values`, merges changes onto `currentDiskText` while preserving all unexposed keys and comments, applies tri-state secret rules (`clearSecrets` clears; non-empty overwrites; empty string keeps the existing disk secret; environment-injected secrets are never written to disk), and returns `adminValidateResponse`:
+    ```json
+    { "valid": true, "renderedText": "...", "hasSecrets": true, "normalizedValues": { ... } }
+    ```
+    (On failure, return `{ "valid": false, "code": "validation_failed", "error": "...", "fieldErrors": { ... }, "errors": [...] }` with HTTP 400 or 200.)
+  - **`0600` non-downgrade safeguard**: Studio commits `renderedText` atomically with `0600` permissions (on POSIX) and automatic CAS `409` redaction if **any** signal triggers (`configMode == "0600"`, `hasSecrets`, non-empty `clearSecrets`, schema contains a `secret` field, existing file is `0600`, or `values` contains a sensitive key name).
+- **`POST /ext/v1/admin/reload`** (canonical-path broadcast & zero-secrets mandate):
+  - Request (`adminReloadRequest`): `{ "configPath": "<resolved path>" }`.
+  - After atomic commit, Studio broadcasts `POST /ext/v1/admin/reload` to **all** live extensions whose resolved `configFile` matches the committed file's canonical `EvalSymlinks` path (regardless of `pluginId`), and also reloads the active offline helper when saved in offline mode.
+  - Response (`adminReloadResponse`, `additionalProperties: false`): requires `{ "ok": true }` and allows optional `"message"` (string), `"revision"` (integer `>= 0`), and `"state"` (JSON object):
+    ```json
+    { "ok": true, "message": "Reloaded", "revision": 9, "state": { "enabled": true } }
+    ```
+  - **Mandatory zero-secrets rule**: The optional `"state"` object **must never contain any plaintext secret, API key, token, or credential** (zero-secrets mandate). Studio's proxy also never forwards `/ext/v1/admin/reload` response bodies to browsers.
 
 ---
 
-## 7. Companion 手机副屏协议与 3 个正交中立原语
+## 7. Companion Protocol & Three Orthogonal Neutral Primitives
 
-### 7.1 共享底座与防竞态契约
-1. **统一状态键 `key`**：`statusMetric`、`quickActions`、`controls.*` 全线统一使用 `key` 指向 `state[key]`。
-2. **防竞态状态信封**：`GET /ext/v1/companion/state` 必须返回 `{ "revision": 12, "state": { ... } }`，`revision` 与 `state.changed` SSE 事件同单调序，前端自动丢弃更旧 `revision`。
-3. **动态 `EmptyState`**（`browser` 与 `feed` 共享）：
+### 7.1 Shared Contracts & Race-Free State
+
+1. **Uniform state key `key`**: `statusMetric`, `quickActions`, and all `controls.*` widgets reference `state[key]` via `key` (never legacy `stateKey`).
+2. **Race-free state envelope**: `GET /ext/v1/companion/state` (`companionStateResponse`) must return `{ "revision": <int >= 0>, "state": { ... } }`. `revision` shares the same monotonic sequence as `state.changed` SSE events so the UI discards stale poll responses.
+3. **Companion mutations**:
+   - `POST /ext/v1/companion/action` (`companionActionRequest`): `{ "actionId": "<id>", "value"?: <any>, "itemId"?: "<id>", "target"?: "<id>" }`.
+   - `POST <selectEndpoint>` (`companionSelectRequest`): `{ "id": "<id>", "target"?: "...", "parentId"?: "...", "parentTitle"?: "...", "title"?: "...", "badge"?: "..." }`.
+   - Both return `companionMutationResponse`: `{ "ok": true, "message"?: "...", "refreshView"?: true, "revision"?: <int >= 0>, "state"?: { ... } }`.
+4. **Shared `emptyState`** (used by `browser` and `feed`):
    ```json
    {
-     "kind": "empty | unlinked | ambiguous",
-     "title": "可选标题",
-     "message": "提示文案",
-     "action": { "label": "去选择", "switchToTabId": "browse", "targetId": "remote" }
+     "kind": "empty",
+     "title": "Optional title",
+     "message": "Nothing matched yet.",
+     "action": { "label": "Browse", "switchToTabId": "browse", "targetId": "remote" }
    }
    ```
-   `action` 仅允许 `switchToTabId`（可选 `targetId`）或 `actionId`，**严禁包含任意 URL**。
-4. **类型化小写 `RichText`**（零 `dangerouslySetInnerHTML`）：
-   - `nodes`: `kind` 为 `"text"` | `"link"`（`url` 必须 `^https?://`，渲染强加 `rel="noopener noreferrer"`）| `"image"`（`url` 必须 `^https?://`，`referrerPolicy="no-referrer"`）| `"styled"`（`style` 仅允许小写 `"bold" | "italic" | "underline" | "strike" | "code" | "quote" | "masked" | "muted" | "color" | "size"`；`color` 仅允许 hex/安全具名色，`size` 限 `10–32`）。
-5. **未知原语降级**：遇到超出 3 原语的 `primitive` 时，前端渲染「请升级 Studio」占位卡，绝不白屏。
+   - `kind`: `"empty" | "unlinked" | "ambiguous"`.
+   - `action` uses `oneOf`: either `switchToTabId` (with optional `targetId`) or `actionId` — **arbitrary URLs are forbidden**.
+5. **Typed lowercase `richText`** (zero `dangerouslySetInnerHTML`):
+   - `{ "nodes": RichTextNode[] }` where each node's `kind` is one of:
+     - `"text"`: `{ "kind": "text", "text": "..." }`
+     - `"link"`: `{ "kind": "link", "url": "https://...", "text"?: "...", "children"?: [...] }` (`url` must match `^https?://`; rendered with `rel="noopener noreferrer"`)
+     - `"image"`: `{ "kind": "image", "url": "https://...", "alt"?: "..." }` (`url` must match `^https?://`; rendered with `referrerPolicy="no-referrer"`)
+     - `"styled"`: `{ "kind": "styled", "style": "bold"|"italic"|"underline"|"strike"|"code"|"quote"|"masked"|"muted"|"color"|"size", "value"?: "...", "children": [...] }` (safe hex/named colors only; `size` clamped to `10..32`)
+6. **Unknown primitive fallback**: If an extension returns a `primitive` outside the 3 frozen primitives, Companion renders a graceful "Upgrade Studio" placeholder card instead of crashing.
 
-### 7.2 三大正交原语（冻结 3 原语，永不开 WebView）
+### 7.2 Companion Manifest & The Three Frozen Primitives
 
-#### 原语 1：`controls`（实时状态仪与调参面板）
-- 全部可选数组均使用统一 `key`：`metrics`（`{ key, label, unit? }`）、`toggles`（`{ key, label?, onLabel, offLabel }`）、`sliders`（`{ key, label, min, max, step, format?: "percent"|"number", unit? }`）、`selects`（`{ key, label, options }`）、`steppers`（`{ key, label, actionId, step, unit? }`）、`actions`（`{ actionId, label, value?, variant? }`）。
+`GET /ext/v1/companion/manifest` (`companionManifestResponse`) returns:
+- Required: `protocolVersion: "ext-v1"`, `schemaVersion: 1`, `pluginId`, `displayName`, `tabs[]`.
+- Optional: `statusMetric` (`{ key, label, unit? }`), `quickActions[]` (`{ actionId, key?, value?, onLabel, offLabel? }`).
 
-#### 原语 2：`browser`（可搜索、可分页、可钻取的通用树与列表）
-- Tab 配置：`browseEndpoint`、`selectEndpoint`、可选 `targets[]`（或顶层 `searchable`/`initialLoad`/`placeholder`/`switchToTabId`）。
-- 拉取：`GET <browseEndpoint>?target=<t>&q=<kw>&parentId=<id>&cursor=<c>` → `{ status: "loading|ready|empty|error", header?, nextCursor?, emptyState?, error?, items: BrowseNode[] }`。
-- `BrowseNode`：`{ id, title, subtitle?, badge?, expandable?, active?, actions?: EntryAction[] }`（每行最多 2 个动作）。
-- 选中叶子触发 `POST <selectEndpoint>`；行内动作触发 `POST /ext/v1/companion/action`。
+Each tab in `tabs[]` (`companionTab`) declares `id`, `label`, and one of 3 orthogonal primitives (no arbitrary WebView):
 
-#### 原语 3：`feed`（富文本信息流 + 可选主从详情阅读器）
-统一承载评论/讨论、长文/Show Notes、时间戳笔记、歌词批注、动态流等全部富文本场景：
-- Tab 配置：`endpoint`、可选 `detailEndpoint`（声明即开启主从详情抽屉与离线只读保活）、可选 `sortOptions[]`、可选 `maskedToggle?: boolean`（控制 `styled(style="masked")` 遮罩全局显隐）。
-- 列表响应（`GET <endpoint>?sort=...&cursor=...&refresh=1`）：
-  `{ status: "loading|ready|empty|error", header?, sortMode?, total?, nextCursor?, emptyState?, error?, items: FeedEntry[] }`
-- `FeedEntry`：
+#### Primitive 1: `controls` (Live Status & Tuning Panel)
+Optional widget arrays (all bound by `key`):
+- `metrics[]`: `{ key, label, unit? }`
+- `toggles[]`: `{ key, label?, onLabel, offLabel }`
+- `sliders[]`: `{ key, label, min, max, step (> 0), format?: "percent"|"number", unit? }`
+- `selects[]`: `{ key, label, options: optionChoice[] }`
+- `steppers[]`: `{ key, label, actionId, step (> 0), unit? }`
+- `actions[]`: `{ actionId, label, value?, variant?: "default"|"primary"|"danger" }`
+
+#### Primitive 2: `browser` (Searchable, Paginated, Drill-Down Tree & List)
+- Tab fields: `browseEndpoint`, `selectEndpoint`, optional `targets[]` (`{ id, label, searchable?, initialLoad?, placeholder?, switchToTabId? }`), or top-level `title`, `searchable`, `initialLoad`, `placeholder`, `switchToTabId`.
+- Fetch: `GET <browseEndpoint>?target=<t>&q=<kw>&parentId=<id>&cursor=<c>` returns `browseResponse`:
+  `{ status: "loading"|"ready"|"empty"|"error", header?, nextCursor?, emptyState?, error?, items: BrowseNode[] }`.
+- `BrowseNode`: `{ id, title, subtitle?, badge?, expandable?, active?, actions?: EntryAction[] }` (`actions` max 2 items; each `EntryAction` has `{ actionId, label, variant?, confirmText? }`).
+- Selecting a leaf posts `companionSelectRequest` to `selectEndpoint`; clicking an inline row action posts `companionActionRequest` (with `itemId`) to `/ext/v1/companion/action`.
+
+#### Primitive 3: `feed` (Rich-Text Stream + Optional Master-Detail Reader)
+Handles comments, long-form articles/show notes, timestamped notes, lyric annotations, and activity streams:
+- Tab fields: `endpoint`, optional `detailEndpoint` (enables master-detail reader drawer), optional `sortOptions[]` (`{ value, label }`), optional `maskedToggle?: boolean` (toggles global visibility of `styled(style="masked")` spans).
+- List fetch (`GET <endpoint>?sort=...&cursor=...&refresh=1`) returns `feedResponse`:
+  `{ status: "loading"|"ready"|"empty"|"error", header?, sortMode?, total?, nextCursor?, emptyState?, error?, items: FeedEntry[] }`.
+- `FeedEntry`:
   ```json
   {
     "id": "entry-1",
-    "title": "可选标题（长文/笔记）",
-    "subtitle": "可选元信息（作者/来源）",
+    "title": "Optional title",
+    "subtitle": "Optional author / source",
     "timestamp": 1734912000,
     "badge": "00:45",
-    "metrics": ["♥ 42", "12 replies"],
-    "summary": "列表态纯文本摘要",
+    "metrics": ["42 likes", "12 replies"],
+    "summary": "Plain-text preview snippet",
     "body": { "nodes": [{ "kind": "text", "text": "..." }] },
     "hasDetail": true,
     "children": [
-      { "id": "child-1", "subtitle": "回复者", "timestamp": 1734912010, "body": { "nodes": [] } }
+      { "id": "child-1", "subtitle": "Reply author", "timestamp": 1734912010, "body": { "nodes": [] } }
     ],
-    "actions": [{ "actionId": "jump", "label": "跳转", "variant": "default" }]
+    "actions": [{ "actionId": "jump", "label": "Jump", "variant": "default" }]
   }
   ```
-  - `children` 为非递归 `FeedChildEntry[]`（Schema 严格限深 `<= 1`）。
-- 详情响应（`GET <detailEndpoint>?id=<stringId>`）：`{ status: "ready|error", entry?: FeedEntry, error?: string }`。
+  - `children` uses non-recursive `FeedChildEntry[]` (strictly depth `<= 1`); `actions` max 2 items on both parent and child entries.
+- Detail fetch (`GET <detailEndpoint>?id=<id>`) returns `feedDetailResponse`:
+  `{ status: "ready"|"error", entry?: FeedEntry, error?: string }`.
 
 ---
 
-## 8. 契约合规自检（`mpvhub ext-check`）
+## 8. Contract Verification (`mpvhub ext-check`)
 
-运行 `mpvhub ext-check [--runtime-dir=<dir>] [--json] [windowId|pluginId]` 一键校验：`0600` 传输注册文件、无鉴权 `401`、`GET /ext/v1/health` 扩展声明、`X-Mpvhub-Plugin-Id`/`X-Mpvhub-Locale` 响应、扁平 `AdminSchema`、`clientSeq` 乱序回 `stale: true`、`validate` 保留 `currentDiskText` 未知键、`{revision, state}` 与 3 原语 Schema 合规性。
+Run `mpvhub ext-check` against any live extension (strictly read-only; never deletes runtime descriptors):
+
+```bash
+mpvhub ext-check [--runtime-dir=<dir>] [--json] [windowId|pluginId|serviceId]
+```
+
+`ext-check` automatically verifies:
+1. `<runtimeDir>/instances/<id>.json` is transport-only (no legacy `extensions[]`) with `0600` permissions (on POSIX).
+2. `ValidateRPCTransport` security invariants pass.
+3. Unauthenticated `GET /ext/v1/health` returns `HTTP 401` when `rpcSecret` is configured.
+4. `GET /ext/v1/health` returns valid `protocolVersion: "ext-v1"`, matching `instanceId`/`startedAt`, `extensions[]`, and valid BCP-47 `displayNameL10n` entries.
+5. `GET /ext/v1/admin/schema` returns flat `fields[]` (rejecting legacy nested `groups[].fields[]`), valid unified field types, non-dangling `group` references, and accepts `X-Mpvhub-Locale: zh-CN`.
+6. `POST /ext/v1/admin/tune` returns `HTTP 200` with `stale: true` when given a duplicate/out-of-order `clientSeq`.
+7. `POST /ext/v1/admin/validate` preserves an injected unknown sentinel key from `currentDiskText` in `renderedText`.
+8. `POST /ext/v1/admin/reload` returns `HTTP 200` conforming strictly to `adminReloadResponse` (`ok` boolean, optional `message`/`revision`/`state`, zero unexpected fields).
+9. `GET /ext/v1/companion/manifest` uses only the 3 neutral primitives (`controls`, `browser`, `feed`) and contains no legacy keys (`stateKey`, `spoilerToggle`, `hasSpoiler`, `thread-list`, `article-list`).
+10. `GET /ext/v1/companion/state` returns `{ revision, state }`.
+11. `GET /ext/v1/events` returns `HTTP 200` with `Content-Type: text/event-stream` when `capabilities.events` is true.

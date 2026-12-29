@@ -1,5 +1,7 @@
 # Auto Black-Bar Crop (`mpvhub/auto-crop`)
 
+English | [简体中文](README.zh-CN.md)
+
 [mpvhub](../../README.md) · [All Official Plugins](../README.md)
 
 One-key black bar detection and lossless cropping for ultrawide screens, with instant restore to your original picture.

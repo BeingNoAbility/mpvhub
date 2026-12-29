@@ -1,82 +1,128 @@
-# mpvhub 插件开发指南
+English | [简体中文](plugin-dev-guide.zh-CN.md)
 
-> 本文档面向所有为原版 **`mpv >= 0.37`**（Linux / macOS / Windows）编写 Lua/JS 脚本、GLSL 着色器、字体包或独立进程扩展（Go / Python / Rust / Node.js 等）的开发者。
+# mpvhub Plugin Developer Guide
+
+> This guide is for developers building GLSL shaders, font packs, Lua/MuJS scripts, or standalone process extensions (Go, Python, Rust, Node.js, etc.) for unmodified upstream **`mpv >= 0.37`** on Linux, macOS, and Windows.
 >
-> 完整规范与权威 JSON Schema：
-> - [`mpv-pkg` 打包、清单与生态治理规范](mpv-pkg-spec.md) · [`mpv-pkg.schema.json`](../registry/schema/mpv-pkg.schema.json) · [`recipe.schema.json`](../registry/schema/recipe.schema.json)
-> - [`ext-v1` 运行时扩展协议规范](ext-v1-spec.md) · [`ext-v1.schema.json`](schemas/ext-v1.schema.json)
-> - [~160 行零依赖 Python `ext-serve` 完整双端示例（最小单端仅 ~45 行）](../examples/minimal-ext-py/) · [第一方 Go 参考实现 `uvu-anime`](../plugins/uvu-anime/)
+> Specifications & Reference Examples:
+> - [`mpv-pkg` Packaging, Manifest & Governance Spec](mpv-pkg-spec.md) | [`mpv-pkg.schema.json`](../registry/schema/mpv-pkg.schema.json) | [`recipe.schema.json`](../registry/schema/recipe.schema.json)
+> - [`ext-v1` Runtime Extension Protocol Spec](ext-v1-spec.md) | [`ext-v1.schema.json`](schemas/ext-v1.schema.json)
+> - [Security Policy & Threat Model](../SECURITY.md)
+> - [Minimal Zero-Dependency Python `ext-v1` Example (`example/lyrics-demo`)](../examples/minimal-ext-py/) | [First-Party Go Reference Plugin (`uvu-anime`)](../plugins/uvu-anime/)
 
 ---
 
-## 1. 架构铁律：为什么选择 mpvhub 生态？
+## 1. Core Architectural Guarantees
 
-1. **绝不魔改 `mpv` 二进制**：全部能力通过原版 `mpv` 的 `scripts/`、`shaders/`、`script-opts/`、JSON IPC 与 `include` 锚点实现，躺赢上游 `mpv` 更新。
-2. **去中心化与可脱离运行**：即便用户卸载 `mpvhub`，已安装脚本与扩展的核心播放功能仍可在原版 `mpv` 中独立运行；L3 跨语言扩展可选用 **`mpvhub ext-serve`** 一键托管全平台生命周期，未找到 `mpvhub` 时自动无头降级。
-3. **单窗口多插件并发共存**：单窗口支持任意数量 L1/L2 脚本与 L3 扩展，按 `mpvPid` 聚合、按 `(windowId, pluginId)` + `X-Mpvhub-Plugin-Id` 精确路由，互不抢占 IPC 或端口。
-4. **插件零写盘 + 诚实安全边界**：L3 扩展永不直接写盘，由 Studio 统一经 `validate -> renderedText`、CAS、快照与 `0600` 兜底落盘；包能力声明由静态扫描器自动审计产出并直白披露「mpv 脚本以当前用户权限无沙箱运行」。
-
----
-
-## 2. 渐进式三级接入模型（L1 / L2 / L3）
-
-| 层级 | 适用插件 | 你需要做的事 | 用户获得的体验 |
-| --- | --- | --- | --- |
-| **L1（零改动即接入）** | 上游 Lua/JS 脚本、GLSL 着色器、字体包 | 零代码改动！按目录白名单打包 + 1 份极简 `manifest.yaml`（仅填 `id`、无需手填 `namespace`/`slug`/`riskBadges`） | 一键安装/停用/卸载、5 阶段着色器管线（含多档 `shaderPresets` + `off` 旁路）、静态扫描 `read_options` 自动生成配置表单 |
-| **L2（精细化双语表单与热键）** | 需要双语标签、分组、范围滑块、热键录制或密钥保护的脚本 | 在 `manifest.yaml` 补充扁平 `optionsSchema`（9 种统一 `FieldSpec`）+ 可选 `optionGroups`、`inputBindings` 与 `osOverrides` | 与 L3 完全一致的声明序双语表单、`secret` 写只脱敏 + `0600` 落盘、三平台全局热键冲突保护、`script-opts` 免重启热推 |
-| **L3（`ext-v1` 动态扩展）** | 带本地守护进程/服务的高级插件（媒体库、字幕检索、歌词、弹幕、笔记、远控等） | 借助 `mpvhub ext-serve` 最小单端仅需 ~45 行纯 HTTP/JSON（完整双端示例约 160 行，或 Go/Rust 原生直连），在 `GET /ext/v1/health` 声明 `extensions[]` 并实现所需端点 | Studio 专属实时调参面板（共享同一 `FormRenderer`，80ms 滑块零抖动）+ 手机副屏 3 正交原语（`controls`/`browser`/`feed`）+ 可选合流 SSE 实时推送 |
+1. **Zero forks of `mpv`**: Everything integrates through upstream `mpv`'s `scripts/`, `shaders/`, `script-opts/`, `fonts/`, JSON IPC, and `include` anchors so users keep receiving stock `mpv` updates cleanly.
+2. **Decoupled standalone operation**: Even if a user uninstalls `mpvhub`, installed scripts and extensions keep working in vanilla `mpv`. Cross-language L3 extensions can use **`mpvhub ext-serve`** for managed lifecycle supervision and fall back cleanly to headless mode when `mpvhub` is absent.
+3. **Multi-plugin concurrency per window**: Any number of L0/L1/L2 packages and L3 extensions can coexist in the same `mpv` window. L3 services group by `mpvPid` and route cleanly by `(windowId, pluginId)` + `X-Mpvhub-Plugin-Id`.
+4. **Zero direct disk writes + transparent security**: L3 extensions never write user `script-opts/` files directly — Studio handles `validate -> renderedText`, CAS locking, snapshots, and `0600` secret protection. Capabilities are derived automatically by static analysis (`mpvhub-regtool scan`) and verified again at install time.
 
 ---
 
-## 3. 跨平台 `mpv` 集成与运行期约定
+## 2. Progressive Four-Tier Integration Model (L0 / L1 / L2 / L3)
 
-### 3.1 唯一 `input-ipc-server` 命名与复用
-启动时**必须优先读取并复用**已存在的 `mp.get_property("input-ipc-server")`（经 `expand-path` 展开）；仅当为空时才按规范设置：
-- **Linux / macOS**：`<runtimeDir>/m-<mpvPid>.sock`
-- **Windows**：`\\.\pipe\mpvhub-<mpvPid>`
+Choose the lightest tier that fits your plugin — you can always upgrade later without breaking users:
 
-### 3.2 `mpvhub` 二进制发现与 `ext-serve` 极简拉起（推荐所有非 Go L3 插件）
-跨语言 L3 扩展无需手写 Windows Named Pipe 看门狗、Job Object 回收或 `0600` 注册逻辑——直接通过 Lua 桥拉起 `mpvhub ext-serve`：
-1. **二进制查找顺序**：`MPVHUB_BIN` 环境变量 → `~~/.mpvhub/host.json` 中的 `mpvhubBin` → `PATH` 中的 `mpvhub`（解决 Windows 双击运行不在 `PATH` 的问题）。
-2. **命中时**：使用 `detach = true` 异步启动 `mpvhub ext-serve --mpv-pid <pid> --mpv-socket <sock> --mpv-config-dir <dir> -- <your-cmd> [args...]`（避免 `mpv` 退出时 `SIGKILL` 强杀导致跳过有序反注册；由 `ext-serve` 监听 IPC EOF 与父进程存活并在三平台彻底回收子进程树）。
-3. **未命中时（脱离 `mpvhub` 降级）**：直接异步拉起 `<your-cmd>` 并在 `mp.register_event("shutdown", ...)` 中调用 `mp.abort_async_command` 清理；子进程见环境变量 `MPVHUB_EXT_READY_FILE` 为空即以无头模式运行核心播放能力。
-4. **子进程仅需 3 步**（完整示例见 [`examples/minimal-ext-py/ext_demo.py`](../examples/minimal-ext-py/ext_demo.py)）：
-   - 绑定 `127.0.0.1:0`，将 `{"rpcNetwork":"tcp","rpcAddr":"127.0.0.1:<port>"}` 原子写入 `MPVHUB_EXT_READY_FILE`；
-   - 严格 fail-closed 校验 `Authorization: Bearer $MPVHUB_EXT_SECRET`（恒定时间比较，严禁在密钥为空时放行），在 `GET /ext/v1/health` 回显 `MPVHUB_INSTANCE_ID` 与 `MPVHUB_STARTED_AT`，读取 `X-Mpvhub-Plugin-Id` 与 `X-Mpvhub-Locale`；
-   - 实现 `GET /ext/v1/health`（返回 `ok: true` 与 `extensions[]`）及声明的 Admin / Companion / SSE 端点。
-
-### 3.3 统一语言透传、命名滤镜与 `script-opts` 热推
-- **OSD 语言透传**：使用 `mp.get_property_native("user-data/mpvhub-locale")` 与 `mp.observe_property("user-data/mpvhub-locale", "native", fn)`（**务必用 `"native"`**，避免 `"string"` 附带 JSON 双引号）；L3 扩展通过 HTTP 请求头 `X-Mpvhub-Locale` 获取同一 BCP-47 语言标签。
-- **动态滤镜防踩踏**：挂载 `vf`/`af` 必须使用命名标签 `@<ns>_<slug>[_<role>]` 配合 `vf add`/`vf remove`，严禁全量 `mp.set_property("vf"/"af", ...)`。
-- **热键规范**：第一方与新建脚本一律声明 `inputBindings`（`mode: "press" | "hold"`，长按复合键配 `script-binding <script>/<name>`）；严禁默认抢占 `Ctrl+,`。
-- **`script-opts` 实时热推**：向 `options.read_options(opts, name, on_update)` 传入回调即可在 Studio 保存后免重启生效（`secret` 密钥永不经 IPC 推送）。
-- **跨版本 `mpv` 注意事项**：`loadfile` 重连请用 2 参 `mp.commandv("loadfile", path, "replace")` 并在 `file-loaded` 回调中恢复 `time-pos`（兼容 `0.37` 与 `0.38+`）；`keep-open=yes` 异常断流重连后显式恢复先前的 `pause` 状态。
+| Tier | Best Fit | What You Author | What Users Get |
+| :--- | :--- | :--- | :--- |
+| **L0 (Pure Assets & Config-Free Packs)** | GLSL shaders, font packs, or zero-config scripts | Allowlisted directory layout (`shaders/`, `fonts/`, `scripts/`) + minimal `manifest.yaml` (`id`, `version`, `shaders[]` or `shaderPresets[]`) | One-click install/enable/disable/remove, deterministic 5-stage shader pipeline with `shaderPresets` + `Off` bypass, conditional height tiers that preserve user custom shaders |
+| **L1 (Zero-Code Auto-Discovered Script Forms)** | Upstream Lua or MuJS scripts with `read_options` | Zero code changes — pack the script (and optional `script-opts/*.conf` template) with a minimal `manifest.yaml` (no `optionsSchema` required) | Studio automatically discovers options via non-executing static scan + template + disk values (`Preexisting` user configs preserved), e.g., `mpvhub/sub-pause` |
+| **L2 (Declarative Bilingual Forms & Managed Keys)** | Scripts needing localized forms, sliders, grouped settings, write-only secrets, or OS-aware hotkeys | Add flat `optionsSchema` (9 unified `FieldSpec` types), optional `optionGroups`, `l10n`, `inputBindings` (`press`/`hold`), and `osOverrides` to `manifest.yaml` | Bilingual Studio forms identical to L3, write-only `0600` secret protection, 3-OS zero-hotkey-conflict gating, and live `script-opts` hot-push without restarting `mpv` |
+| **L3 (`ext-v1` Runtime Extensions)** | Stateful daemons/services (media browsers, bookmarks, subtitle/lyric tools, danmaku, remote control) | Local HTTP/1.1 + JSON service (supervised via `mpvhub ext-serve` or native HTTP/Unix RPC), optional `extension.adminEntry` for offline `--admin-only` config | Live Studio tuning panel (`80ms` smooth sliders), delegated config rendering, optional multiplexed SSE push, and 3-primitive Phone Companion UI (`controls`, `browser`, `feed`) |
 
 ---
 
-## 4. 本地开发与验证闭环（5 条命令）
+## 3. Cross-Platform `mpv` Integration Conventions
+
+### 3.1 Reusing `input-ipc-server`
+
+On startup, scripts **must** read and reuse an existing `mp.get_property("input-ipc-server")` (expanded via `expand-path`). Only assign a new path if it is empty:
+- **Linux / macOS**: `<runtimeDir>/m-<mpvPid>.sock`
+- **Windows**: `\\.\pipe\mpvhub-<mpvPid>`
+
+### 3.2 Discovering `mpvhub` & Supervising L3 Extensions with `mpvhub ext-serve`
+
+Non-Go L3 extensions should avoid re-implementing Windows Named Pipe watchdogs, Job Objects, or `0600` registration files by launching through `mpvhub ext-serve`:
+
+1. **Locate `mpvhub`** in order: `MPVHUB_BIN` env var -> `mpvhubBin` in `~~/.mpvhub/host.json` -> `mpvhub` on `PATH` (ensuring Windows users who double-click `mpvhub.exe` without modifying `PATH` are handled seamlessly).
+2. **When found**: Launch with `detach = true` so `mpv` shutdown does not `SIGKILL` the supervisor before clean unregistration:
+   ```bash
+   mpvhub ext-serve \
+     --mpv-pid <pid> \
+     --mpv-socket <sock> \
+     --mpv-config-dir <dir> \
+     -- <your-cmd> [args...]
+   ```
+   For bare `python` / `python3` / `py` commands targeting a `.py` file, `ext-serve` automatically locates a real Python 3 interpreter (skipping WindowsApps store stubs) and adds `-I -B`.
+3. **When not found (standalone fallback)**: Launch `<your-cmd>` directly and abort it in `mp.register_event("shutdown", ...)` via `mp.abort_async_command`. When `MPVHUB_EXT_READY_FILE` is empty, the child runs headless or exits cleanly if it is Studio-only.
+
+### 3.3 Walkthrough of `examples/minimal-ext-py/`
+
+See [`examples/minimal-ext-py/ext_demo.py`](../examples/minimal-ext-py/ext_demo.py) and [`examples/minimal-ext-py/manifest.yaml`](../examples/minimal-ext-py/manifest.yaml) (`example/lyrics-demo`) for a complete zero-dependency Python 3 reference implementation covering:
+
+1. **Startup & ready-file handshake**: Binds `127.0.0.1:0`, loads existing `script-opts/lyrics_demo.conf` if present, and atomically writes `{"rpcNetwork": "tcp", "rpcAddr": "127.0.0.1:<port>", "startedAt": <ms>}` (`0600`, with Windows `PermissionError` retry) to `MPVHUB_EXT_READY_FILE`.
+2. **Fail-closed Bearer auth**: Verifies `Authorization: Bearer $MPVHUB_EXT_SECRET` via `hmac.compare_digest` on every endpoint and returns `HTTP 401` if missing, empty, or mismatched.
+3. **Discovery & localization**: Serves `GET /ext/v1/health` echoing `MPVHUB_INSTANCE_ID` and `MPVHUB_STARTED_AT` with `displayName` + `displayNameL10n`, and adapts Admin/Companion UI text to `X-Mpvhub-Locale`.
+4. **Admin form, live tuning & comment-preserving save**:
+   - `GET /ext/v1/admin/schema` exposes flat `fields[]` + `groups[]`.
+   - `POST /ext/v1/admin/tune` and `/ext/v1/companion/tune` enforce monotonic `clientSeq` (returning `stale: true` on out-of-order requests).
+   - `POST /ext/v1/admin/validate` merges validated updates into `currentDiskText` while preserving comments and unknown keys.
+   - `POST /ext/v1/admin/reload` reloads from `configPath` and returns `{ ok: true, revision, state }` (strictly zero secrets).
+5. **Companion UI**: Declares a `browser` tab (`GET /ext/v1/companion/browse`, `POST /ext/v1/companion/select`), a `controls` tab (toggle, slider, stepper), `quickActions`, and `{ revision, state }` at `GET /ext/v1/companion/state`.
+
+*(Optional)* To let users edit L3 extension settings in Studio even when `mpv` is not running, declare `extension.adminEntry: { kind: "binary" | "python", path: "scripts/..." }` in `manifest.yaml` and handle the `--admin-only` flag (`MPVHUB_EXT_MODE=admin-only`). See [Section 2.3 of `ext-v1-spec.md`](ext-v1-spec.md#23-optional-offline-admin-only-helper-lifecycle---admin-only).
+
+### 3.4 Runtime Best Practices (`mpv` Scripts)
+
+- **OSD locale propagation**: Read `mp.get_property_native("user-data/mpvhub-locale")` and observe with `mp.observe_property("user-data/mpvhub-locale", "native", fn)` — always use `"native"` rather than `"string"` so values are not wrapped in JSON quotes. L3 extensions read the `X-Mpvhub-Locale` HTTP header.
+- **Named video/audio filters**: Always add and remove `vf`/`af` filters using named labels (`@<ns>_<slug>[_<role>]`) via `vf add` / `vf remove` (`af add` / `af remove`). Never overwrite the entire filter chain with `mp.set_property("vf", ...)` (flagged as a warning by `mpvhub-regtool scan`).
+- **Managed hotkeys**: Declare shortcuts in `inputBindings` (`mode: "press"` or `mode: "hold"` using `script-binding <script>/<name>` with `{ complex = true }`), and never steal `Ctrl+,` (reserved for opening Studio).
+- **Live `script-opts` hot-push**: Pass an `on_update` callback to `options.read_options(opts, name, on_update)` so Studio saves apply immediately without restarting `mpv` (secrets are never pushed over IPC).
+- **Cross-version `mpv` compatibility (`0.37` / `0.38+`)**: Use the 2-argument form `mp.commandv("loadfile", path, "replace")` and restore `time-pos` in a `file-loaded` handler; restore prior `pause` state after reconnecting when `keep-open=yes`.
+
+---
+
+## 4. Local Development & Verification Loop (5 Commands)
 
 ```bash
-# 1. 静态校验包清单与目录（自动读取 .mpvhubignore，输出 5 枚举能力审计与 warnings）
+# 1. Lint manifest, directory allowlist, L1 preview, and capability scan
 mpvhub-regtool lint --draft ./my-plugin
 
-# 2. 单独查看机器自动审计的 5 项能力（native-binary / subprocess / network / fs-write / dynamic-code）
+# 2. Inspect machine-audited capabilities (native-binary, subprocess, network, fs-write, dynamic-code)
 mpvhub-regtool scan ./my-plugin
 
-# 3. 确定性可复现打包并生成 artifact JSON 片段
+# 3. Pack a deterministic .tar.gz archive and emit the artifact JSON snippet
 mpvhub-regtool pack --src ./my-plugin --out dist/my-plugin-1.0.0.tar.gz --os=any --arch=any > dist/pack.json
 
-# 4. 本地真实 mpv 配置目录联调安装（自动复扫 capabilities 并校验 Dry-run）
-mpvhub install --local --artifact-meta dist/pack.json my-plugin/manifest.yaml dist/my-plugin-1.0.0.tar.gz
+# 4. Install locally into your real mpv config directory (runs live capability scan + dry-run checks)
+mpvhub install --local --artifact-meta dist/pack.json ./my-plugin/manifest.yaml dist/my-plugin-1.0.0.tar.gz
 
-# 5. L3 扩展运行期契约全项自检（鉴权、/health、locale、clientSeq 单调性、currentDiskText 保留、3 原语 Schema）
+# 5. For L3 extensions: verify live protocol compliance (auth, /health, locale, clientSeq, validate/reload, 3 primitives)
 mpvhub ext-check [--json] your-ns/your-slug
 ```
 
+During active L3 development without launching `mpv`, you can also test your server directly with `mpvhub ext-serve --mpv-pid 0 --mpv-socket "" -- python3 ./examples/minimal-ext-py/ext_demo.py` and run `mpvhub ext-check example/lyrics-demo` in another terminal.
+
 ---
 
-## 5. 发布到官方市场或第三方 Tap
+## 5. Publishing to `mpvhub-registry` or Hosting a Custom Tap
 
-1. **包清单极简要求**：仅填写唯一 `id: <namespace>/<slug>`（直连上游作者名，禁止 `.`）、合法 SemVer（无 Tag 快照统一 **`0.0.YYYYMMDD[+<shortsha>]`**，硬拒 `0.0.0+...`）、`artifacts[].format` 必填；**不要**填写 `namespace`、`slug`、`riskBadges` 或 `capabilities`。
-2. **多档着色器与跨平台适配**：单链着色器写 `shaders[]`，多档画质包（如 `Anime4K`）写 `shaderPresets[]`（可选 1D 高度区间 `when: { minHeight?, maxHeight? }`）；平台差异化依赖、配置与热键通过 `osOverrides.<linux|darwin|windows>` 声明。
-3. **官方 PR 与自建 Tap**：向 `mpvhub-registry` 提交 PR 后，CI 自动运行 Schema 校验、Go `regtool lint/scan`、三平台热键零冲突门禁、自动填充 `capabilities` 与 `provenance` 溯源并 Ed25519 签发 `index.v1.json`。自建 Tap 使用 `mpvhub-regtool keygen` + `build-index` 签发静态站点即可。
+### 5.1 Submitting to `BeingNoAbility/mpvhub-registry`
+
+1. Place your package manifest at **`packages/<namespace>/<slug>/manifest.yaml`** (matching `id: <namespace>/<slug>`, using the upstream owner namespace and no `.` in `<slug>`).
+2. Follow strict manifest rules:
+   - Use strict SemVer 2.0.0 (or `0.0.YYYYMMDD[+<shortsha>]` for tagless upstream repos; `0.0.0+...` is rejected).
+   - Always specify `artifacts[].format` (`tar.gz`, `tgz`, or `zip`).
+   - **Never** include `namespace`, `slug`, `riskBadges`, `capabilities`, or `scanFindings` in your source `manifest.yaml`.
+   - Use `shaders[]` OR `shaderPresets[]` (never both) with optional 1D height `when: { minHeight?, maxHeight? }`, and use `osOverrides.<linux|darwin|windows>` for OS-specific `systemDeps`, `mpvConfPatches`, or `inputBindings`.
+3. Open a pull request against `BeingNoAbility/mpvhub-registry`. CI automatically runs JSON Schema validation, `mpvhub-regtool lint` and `scan`, the 3-OS dual-track zero-hotkey-conflict gate, automatic `capabilities` and `provenance` population, and Ed25519 index signing.
+
+### 5.2 Hosting a Third-Party Signed Tap
+
+Organizations or power users can host a static HTTPS Tap using `mpvhub-regtool`:
+
+1. Generate a signing keypair with `mpvhub-regtool keygen --key-id my-tap-2026 --out-dir ./keys`.
+2. Compile manifests with `registry/scripts/build-index.py --validate-schema --out raw-index.json` (plus `mpvhub-regtool scan` capabilities on each package).
+3. Sign and publish `index.v1.json.gz` + `index.v1.sig.json` with `mpvhub-regtool build-index --input raw-index.json --out-dir ./dist/v1 --serial 1 --ttl-days 30 --key my-tap-2026:./keys/my-tap-2026.key.hex`, and verify offline with `mpvhub-regtool verify`.

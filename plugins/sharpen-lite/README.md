@@ -1,5 +1,7 @@
 # Sharpen Lite (`mpvhub/sharpen-lite`)
 
+English | [简体中文](README.zh-CN.md)
+
 [mpvhub](../../README.md) · [All Official Plugins](../README.md)
 
 Ultra-lightweight contrast-adaptive sharpening filter that crisps up soft videos with minimal GPU load.

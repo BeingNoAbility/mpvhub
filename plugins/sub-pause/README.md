@@ -1,5 +1,7 @@
 # Language Listening Assistant (`mpvhub/sub-pause`)
 
+English | [简体中文](README.zh-CN.md)
+
 [mpvhub](../../README.md) · [All Official Plugins](../README.md)
 
 Auto-pause at each subtitle line, replay sentences with one key, and practice blind listening with quick subtitle peek.

@@ -1,30 +1,46 @@
-# `mpvhub` `mpv-pkg` 插件打包、清单与生态治理规范
+English | [简体中文](mpv-pkg-spec.zh-CN.md)
 
-> **清单版本**：`schemaVersion: 1` · **权威 JSON Schema**：[`registry/schema/mpv-pkg.schema.json`](../registry/schema/mpv-pkg.schema.json) & [`registry/schema/recipe.schema.json`](../registry/schema/recipe.schema.json)
+# `mpvhub` `mpv-pkg` Packaging, Manifest & Ecosystem Governance Specification
+
+> **Manifest Version**: `schemaVersion: 1` | **Authoritative JSON Schemas**: [`registry/schema/mpv-pkg.schema.json`](../registry/schema/mpv-pkg.schema.json) & [`registry/schema/recipe.schema.json`](../registry/schema/recipe.schema.json)
 >
-> 本规范同时适用于官方注册表、第三方 Tap 源以及本地开发包（`mpvhub install --local`）。纯 Go 校验器（`pkg/registry/validate.go` 与 `mpvhub-regtool lint`）与 JSON Schema 通过单源自动化契约测试保持 100% 同步。
+> This specification governs the official `mpvhub-registry`, third-party Tap registries, and local developer packages (`mpvhub install --local`). The zero-dependency Go validator (`pkg/registry/validate.go`, `mpvhub-regtool lint`) and JSON Schemas are kept 100% synchronized via automated contract tests.
 
 ---
 
-## 1. 唯一标识符与 Namespace 归属规范
+## 1. Sharded Registry Layout, Package IDs & Namespace Policy
 
-全系统（包清单、`lockfile.json`、`runtimehub`、`ext-v1`）共享唯一标识符 **`id`**（`<namespace>/<slug>`）；清单不再重复声明 `namespace` 与 `slug` 字段，由宿主与工具链从 `id` 推导：
+### 1.1 Sharded Directory Layout
 
-| 组成部分 | 正则约束 | 说明 |
-| --- | --- | --- |
-| `<namespace>` | `^[a-z0-9][a-z0-9-]{0,31}$` | 仅小写字母、数字与连字符 `-` |
-| `<slug>` | `^[a-z0-9][a-z0-9_-]{0,63}$` | 允许 `_` 贴合上游脚本名，**严禁 `.`**（根除路径歧义） |
-| `id` | `^[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9_-]{0,63}$` | L3 插件的 `ext-v1` `pluginId` 必须与 `id` 完全一致 |
+Registry repositories store package manifests and curated Starter Recipes in a flat sharded layout (never nested under version subdirectories):
 
-### Namespace 归属政策
-- **直连上游作者/组织**：`<namespace>` 必须取自上游仓库所有者（如 `tomasklaen/uosc`、`observeroftime/clipshot`、`bloc97/anime4k`、`igv/fsrcnnx`），禁止使用搬运者个人代号。
-- **官方保留命名空间**：`mpv-org/*` 仅用于 `mpv-player/mpv` 官方仓库脚本；`mpvhub/*` 保留给 `mpvhub` 核心组件与官方第一方插件。
+```text
+packages/<namespace>/<slug>/manifest.yaml
+recipes/<recipe-id>.yaml
+```
+
+The directory path `<namespace>/<slug>` **must** match the manifest's `id` field verbatim (`registry/scripts/build-index.py` fails fast on any mismatch or duplicate ID).
+
+### 1.2 Unique Identifier (`id`)
+
+Every subsystem (manifests, `lockfile.json`, `runtimehub`, and `ext-v1`) shares one canonical identifier **`id`** (`<namespace>/<slug>`). Source manifests must **not** declare redundant `namespace` or `slug` keys — the host and toolchain derive both from `id`:
+
+| Component | Regex Constraint | Notes |
+| :--- | :--- | :--- |
+| `<namespace>` | `^[a-z0-9][a-z0-9-]{0,31}$` | Lowercase ASCII letters, digits, and hyphens `-` |
+| `<slug>` | `^[a-z0-9][a-z0-9_-]{0,63}$` | Allows `_` to match upstream script names; **forbids `.`** to eliminate path ambiguity |
+| `id` | `^[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9_-]{0,63}$` | For L3 extensions, `ext-v1` `pluginId` must equal `id` exactly |
+
+### 1.3 Namespace Ownership Policy
+
+- **Upstream owner first**: `<namespace>` must match the upstream repository owner/organization (e.g., `tomasklaen/uosc`, `observeroftime/clipshot`, `bloc97/anime4k`, `igv/fsrcnnx`), never a repackager's personal handle.
+- **Reserved namespaces**: `mpv-org/*` is reserved for scripts from `mpv-player/mpv`; `mpvhub/*` is reserved for core components and official first-party plugins.
 
 ---
 
-## 2. 包清单 `manifest.yaml` 与开箱配方 `recipe.yaml`（`schemaVersion: 1`）
+## 2. Package Manifest (`manifest.yaml`) & Starter Recipes (`recipes/*.yaml`)
 
-所有对象均执行 `additionalProperties: false`（`mpvhub-regtool lint` 启用 `DisallowUnknownFields()` 严禁拼写错误与未定义字段；源 `manifest.yaml` **严禁**填写 `riskBadges` 或 `capabilities`，能力声明一律由构建期与安装期静态审计自动生成）：
+All schema objects enforce `additionalProperties: false` (`mpvhub-regtool lint` decodes with `DisallowUnknownFields()`). **Author source manifests must never declare `namespace`, `slug`, `riskBadges`, `capabilities`, or `scanFindings`** — capabilities are computed exclusively by `mpvhub-regtool scan` during index compilation and re-verified on install.
 
 ```yaml
 schemaVersion: 1
@@ -33,86 +49,79 @@ name: Smart Subtitles
 summary: Automatic subtitle search and dual-language sync for mpv
 l10n:
   zh-CN:
-    name: 智能字幕检索
-    summary: 自动匹配并同步双语外挂字幕
+    name: Smart Subtitles (Localized)
+    summary: Localized summary text
 category: script          # ui | script | shader | font | extension
-version: 1.2.0            # 严格 SemVer 2.0.0；无 Tag 快照统一 0.0.YYYYMMDD[+<shortsha>]
-minMpvVersion: 0.37.0     # 可选：最低 mpv 版本要求
-minMpvhubVersion: 0.2.0   # 可选：最低 mpvhub 版本要求
+version: 1.2.0            # Strict SemVer 2.0.0; tagless snapshots MUST use 0.0.YYYYMMDD[+<shortsha>]
+minMpvVersion: 0.37.0     # Optional minimum mpv version
+minMpvhubVersion: 1.0.0   # Optional minimum mpvhub version
 homepage: https://github.com/acme/smart-subs
 license: MIT
 provides:
   - slot:subtitle-search
 requires:
-  - po5/thumbfast >=1.0.0 <2.0.0   # 支持完整 SemVer 范围（^/~/>=/<=/>/</=）或抽象虚拟槽 slot:<name>（槽位禁附版本）
+  - po5/thumbfast >=1.0.0 <2.0.0   # SemVer ranges (^ ~ >= <= > < =) or virtual slot:<name> (no version on slots)
 conflicts:
-  - legacy/old-subs <2.0.0         # 可选：不共享 slot:* 时的点对点互斥约束
+  - legacy/old-subs <2.0.0         # Optional point-to-point mutual exclusion when not sharing slot:*
 recommends:
-  - tomasklaen/uosc                # 软推荐：仅在变更计划提示，不强制安装
-systemDeps:                        # 可选：外部系统 CLI 依赖（只读探测提醒，不自动安装）
+  - tomasklaen/uosc                # Soft recommendation shown in install plan (never forced)
+systemDeps:                        # Optional external CLI tools checked read-only via PATH
   - python3
-scriptOptsName: smart_subs         # 单值配置名（对应 script-opts/smart_subs.conf）
-extension:                         # 仅 L3 ext-v1 插件填写（可选）
+scriptOptsName: smart_subs         # Maps to script-opts/smart_subs.conf
+extension:                         # Optional; L3 ext-v1 packages only
   protocol: ext-v1
   configFile: script-opts/smart_subs.json
   configMode: "0600"
-  adminEntry:                      # 可选：允许 Studio 在未启动 mpv 时按需拉起离线管理界面（严禁声明 args）
-    kind: binary                   # 严格枚举：binary（自动匹配 Windows .exe）| python（宿主强制 -I -B）
+  adminEntry:                      # Optional offline --admin-only helper (no args field allowed)
+    kind: binary                   # binary (extensionless portable path; Windows .exe matched auto) | python (.py)
     path: scripts/smart_subs/smart-subs
 mpvConfPatches:
   sub-auto: fuzzy
-# 着色器包二选一：简单单链写 shaders，多档位写 shaderPresets（严格互斥，不可同时非空）
+# Shader packages declare EITHER shaders[] OR shaderPresets[] (strictly mutually exclusive)
 shaders:
   - path: ~~/shaders/example.glsl
     stage: luma-upscale            # pre-scale | chroma-upscale | luma-upscale | post-scale | sharpen
     order: 10
-    when:                          # 可选：纯 1D 高度区间白名单（禁任意 profile-cond）
+    when:                          # Optional declarative 1D height interval (no arbitrary profile-cond)
       maxHeight: 1080
 inputBindings:
   - key: Alt+s
     command: script-message smart-subs-search
-    mode: press                    # 可选：press（默认）| hold（长按/松手复合键）
+    mode: press                    # Optional: press (default) | hold (must use script-binding <script>/<name>)
     comment: '! Subtitles > Smart Search'
     l10n:
       zh-CN:
-        comment: 智能检索并同步字幕
-osOverrides:                       # 可选：仅允许 linux | darwin | windows 覆盖以下 3 项
+        comment: Localized action description
+osOverrides:                       # Optional: linux | darwin | windows overriding only these 3 fields
   windows:
-    systemDeps: ["python"]         # 整表替换（[] 表示无依赖）
+    systemDeps: ["python"]         # Full replacement ([] clears inherited systemDeps)
   darwin:
-    inputBindings:                 # 按 normalizedCommand 精确合并（继承 comment/mode/l10n，支持 disabled: true）
+    inputBindings:                 # Merged by normalizedCommand (inherits comment/mode/l10n; supports disabled: true)
       - key: Meta+s
         command: script-message smart-subs-search
-optionGroups:                      # 可选：L2 表单分组元数据（与 L3 Admin Schema 同构）
+optionGroups:                      # Optional L2 section metadata (isomorphic with L3 Admin Schema groups[])
   - id: auth
     label: Provider & Credentials
+    collapsible: true
     l10n:
       zh-CN:
-        label: 服务与凭证
-optionsSchema:                     # L2 扁平字段列表（严格按声明顺序渲染，禁止悬空 group）
+        label: Localized group label
+optionsSchema:                     # L2 flat FieldSpec list (rendered in declaration order; dangling group rejected)
   - key: api_key
     group: auth
     label: Provider API Key
     description: Saved with 0600 permissions; write-only protected
     placeholder: Paste API token
     type: secret                   # bool | number | range | string | secret | color | select | tags | keybinding
-    l10n:
-      zh-CN:
-        label: 接口密钥
-        description: 以 0600 权限落盘，写只保护不回显明文
-        placeholder: 粘贴接口令牌
   - key: lang
     label: Preferred Language
     type: select
-    default: zh
+    default: en
     options:
-      - value: zh
-        label: Simplified Chinese (zh)
-        l10n:
-          zh-CN:
-            label: 简体中文 (zh)
       - value: en
         label: English (en)
+      - value: ja
+        label: Japanese (ja)
 artifacts:
   - os: any                        # any | linux | darwin | windows
     arch: any                      # any | amd64 | arm64
@@ -120,155 +129,223 @@ artifacts:
     mirrorPath: blobs/smart-subs-1.2.0.tar.gz
     sha256: "<64 lowercase hex chars>"
     size: 12345
-    format: tar.gz                 # 必填：tar.gz | tgz | zip
-    executables: []                # 需要 +x 权限的原生可执行文件相对路径
-    nativeLibs: []                 # 原生动态库 (.so/.dylib/.dll)，声明审核但不加 +x
+    format: tar.gz                 # Required: tar.gz | tgz | zip
+    executables: []                # Relative paths requiring +x permission
+    nativeLibs: []                 # Native shared libraries (.so/.dylib/.dll); audited without +x
 ```
 
-### 2.1 版本、依赖、分平台覆盖与表单规则
-- **严格 SemVer 2.0.0 与快照规则**：支持 `X.Y.Z`、预发布 `-alpha.1` 与展示元数据 `+build`；对上游无 Git Tag 的脚本仓库，**强制采用可比较的单调版号 `0.0.YYYYMMDD`**（可选附加 `+<shortsha>` 仅作展示，如 `0.0.20261223+a1b2c3d`）。校验器与 Schema **硬拒绝 `0.0.0+...`**（因 SemVer 忽略 `+build` 排序）。
-- **禁止隐式降级 & 跨 Tap 隔离**：升级时新版本 SemVer 必须 `>=` 已安装版本；已在 `lockfile.json` 记录 `sourceId` 的包禁止被其他 Tap 静默劫持升级。
-- **`requires` 与 `conflicts`**：
-  - `requires` 支持 `<ns>/<slug>`、完整 SemVer 比较范围（`>=` / `>` / `<=` / `<` / `=` / `^` / `~`，空格或逗号分隔多条件，如 `>=1.0.0 <2.0.0`）以及抽象虚拟槽 `slot:<name>`（**禁止**对 `slot:*` 附加版本号）。
-  - `conflicts` 支持 `<ns>/<slug>` 或 `<ns>/<slug> <semver-range>`，用于不共用 `slot:*` 时的点对点互斥。
-- **`osOverrides.<linux|darwin|windows>`**：仅允许覆盖 `systemDeps`（整表替换）、`mpvConfPatches`（浅合并并走同一黑名单校验）与 `inputBindings`（按 `normalizedCommand` 精确合并，自动继承顶层 `comment`/`mode`/`l10n`，支持 `disabled: true` 在特定 OS 关闭该绑定，新命令追加）；服务端完成合并，CI 对三平台分别跑零热键冲突门禁。
-- **统一 `FieldSpec` 与保序表单（L2/L3 同构）**：
-  - `optionsSchema` 与 L3 `ext-v1` `/admin/schema` 共享同一扁平 `FieldSpec` 词汇：`bool | number | range | string | secret | color | select | tags | keybinding`。
-  - 严格按 `optionsSchema` 数组声明顺序渲染（按 `optionGroups` 分组，校验器与 CI 拒绝悬空 `group` ID；未分组字段置于顶部默认区）；L1 额外发现键附后按字母序置于折叠区。
-  - **热键双轨统一**：所有第一方与新建脚本强制走 `inputBindings`（`mode: "press" | "hold"`）；无法改源码的上游 `script-opts` 脚本可将热键项声明为 `type: "keybinding"`，由 Studio 复用统一 `KeyRecorder` 并双向纳入 `/api/admin/keybindings` 与三平台 CI 冲突门禁。
-  - **YAML 1.1 字符串引号**：涉及 `yes` / `no` / `on` / `off` 的默认值与选项值须加引号（如 `'off'`）。
+### 2.1 Versioning, Dependencies, `osOverrides` & Unified Forms
 
-### 2.2 开箱配方清单（`recipes/*.yaml`）
-开箱配方遵循 [`recipe.schema.json`](../registry/schema/recipe.schema.json)（`schemaVersion: 1`）：
-- **核心字段**：`id`、`name`、`description`、`l10n`、`packages`（至少 1 个包 ID）、`options`（全局 `mpv.conf` 托管项）、`osOptions.<linux|darwin|windows>`。
-- **`shaderPresets?: Record<pkgId, presetId | "off">`**（可选）：按包预设初始着色器档位（含 `"off"` 旁路态）；目标 `pkgId` 必须在 `recipe.packages` 中且预设 ID 必须合法。
-- **`scriptOptsDefaults?: Record<pkgId, Record<optKey, string>>`**（可选）：按包预设 `script-opts` 默认值，受三道门禁约束：(1) 目标包在 `recipe.packages` 中且声明了 `scriptOptsName`；(2) 严禁任何 `type: "secret"` 字段或敏感词键名；(3) 若有 `optionsSchema`，`optKey` 必须存在其中。应用时仅写入缺失或等于默认模板值的键，用户手改项自动保留。
+- **Strict SemVer 2.0.0 & snapshot rule**: Supports `X.Y.Z`, pre-release tags (`-alpha.1`), and build metadata (`+build`). Upstream repositories without Git tags **must** use a monotonically comparable date version `0.0.YYYYMMDD` (with optional `+<shortsha>` display suffix, e.g., `0.0.20261223+a1b2c3d`). Both JSON Schema and `validate.go` **hard-reject `0.0.0+...`** because SemVer ignores `+build` during precedence comparison.
+- **No implicit downgrade & cross-Tap isolation**: Upgrades require new SemVer `>=` installed version, and a package pinned to a `sourceId` in `lockfile.json` cannot be silently hijacked by another Tap.
+- **`requires` & `conflicts`**:
+  - `requires` accepts `<ns>/<slug>`, compound SemVer range constraints (`>=`, `<=`, `>`, `<`, `=`, `^`, `~` separated by spaces or commas, e.g., `>=1.0.0 <2.0.0`), or a virtual slot `slot:<name>` (version ranges are forbidden on `slot:*`).
+  - `conflicts` accepts `<ns>/<slug>` or `<ns>/<slug> <semver-range>`.
+- **`systemDeps`**: Declares optional external CLI dependencies checked read-only against `PATH` by Config Doctor (Rule 11) and Store UI; `mpvhub` never installs OS packages automatically.
+- **`osOverrides.<linux|darwin|windows>`**: May override only:
+  1. `systemDeps`: full replacement (an explicit `[]` clears inherited dependencies).
+  2. `mpvConfPatches`: shallow merge validated through the same directive/filter security guard.
+  3. `inputBindings`: merged by `normalizedCommand` (whitespace-collapsed command), inheriting top-level `comment`, `mode`, and `l10n`, appending new commands, or disabling a binding on that OS via `disabled: true` (top-level bindings may not set `disabled: true`).
+- **Unified L2/L3 `FieldSpec` & declaration ordering**:
+  - `optionsSchema` shares the exact 9 field types of `ext-v1` `/ext/v1/admin/schema`: `bool`, `number`, `range`, `string`, `secret`, `color`, `select`, `tags`, `keybinding`.
+  - Fields render in declared array order grouped by `optionGroups` (dangling `group` IDs are rejected by `lint` and `build-index.py`; ungrouped fields appear at the top). Extra L1 auto-discovered keys append alphabetically in a secondary section.
+  - Because YAML 1.1 treats unquoted `yes`/`no`/`on`/`off` as booleans, quote string defaults and select values (e.g., `'off'`, `'yes'`).
 
----
+### 2.2 Curated Starter Recipes (`recipes/*.yaml`)
 
-## 3. 虚拟槽位词表（`provides` 互斥与抽象依赖）
+Starter Recipes follow [`recipe.schema.json`](../registry/schema/recipe.schema.json) (`schemaVersion: 1`, `additionalProperties: false`):
 
-声明相同槽位的包同一时间仅允许 1 个处于 `enabled` 状态；安装或启用竞争包时原子停用旧包（同时校验 `RequiredBy` 与 `slot:*` 依赖守卫）。
-
-### 3.1 官方保留槽位（8 个）
-| 槽位 | 职责 |
-| --- | --- |
-| `slot:osc` | 播放器主控制栏 / OSC 界面（如 `uosc`、`ModernZ`） |
-| `slot:thumbnailer` | 进度条预览缩略图引擎（如 `thumbfast`） |
-| `slot:subtitle-search` | 在线字幕搜索与下载插件 |
-| `slot:danmaku` | 实时弹幕渲染引擎 |
-| `slot:playlist` | 播放列表管理界面 |
-| `slot:media-browser` | 本地/网络文件浏览器 |
-| `slot:sponsor-skip` | 片头/广告自动跳过插件 |
-| `slot:lyrics` | 同步歌词显示插件 |
-
-### 3.2 第三方自定义槽位
-格式为 **`slot:<namespace>.<name>`**（正则 `^slot:[a-z0-9][a-z0-9-]{0,31}\.[a-z0-9][a-z0-9-]{0,31}$`）。
+- **Core fields**: `id`, `name`, `description`, optional `l10n`, `packages` (`>= 1` package ID), `options` (global managed `mpv.conf` options), and `osOptions.<linux|darwin|windows>` (all validated by the same `mpv.conf` security guard).
+- **`shaderPresets?: Record<pkgId, presetId | "off">`**: Pre-selects a shader preset for a package in `recipe.packages`. Multi-preset `shaderPresets[]` packages accept any declared preset ID or `"off"`; single-chain `shaders[]` packages accept `"default"` or `"off"`.
+- **`scriptOptsDefaults?: Record<pkgId, Record<optKey, string>>`**: Seeds default `script-opts` values subject to three hard gates:
+  1. Target `pkgId` must be listed in `recipe.packages` and declare `scriptOptsName`.
+  2. Refuses any `type: "secret"` field or secret-like key name (`secret`, `token`, `password`, `passwd`, `apikey`, `api_key`, `cookie`, `auth_key`, `private_key`).
+  3. If the package declares `optionsSchema`, `optKey` must exist in `optionsSchema`.
+  On application, only missing or template-default keys are populated — existing user edits are never overwritten.
 
 ---
 
-## 4. 配置优先级、着色器多档预设管线与安全红线
+## 3. Virtual Slots (`provides` Mutual Exclusion & Abstract Dependencies)
 
-### 4.1 `managed.mpv.conf` 与独立持久化状态
-`mpvhub` 按以下**不可颠倒的顺序**生成 `~~/.mpvhub/managed.mpv.conf`：
-1. `# --- Plugin: <id> ---`（按当前 OS 合并后的插件 `mpvConfPatches`）
-2. `# --- Shader Pipeline ---`（跨包统一 5 阶段排序后的全局基线着色器与离散高度区间 `[mpvhub-shaders-tier-N]`；若输出过条件区间 Profile，紧随其后强制重置 `[default]` 作用域）
-3. `# --- Global Managed Options ---`（用户在 Studio 配置的全局托管项，**永远处于 `[default]` 作用域并覆盖插件基线**）
-4. `[profile]` 块（仅用户级条件 Profile；插件不可注入任意 `[profile]` 或 `profile-cond`；只要文件内出现过任意 `[profile]`，末尾强制补 `[default]` 以免吞噬 `mpv.conf` 锚点之后的用户选项）
+At most one package providing a given virtual slot may be `enabled` at a time. Installing or enabling a competing package atomically disables the previous holder while honoring `RequiredBy` and `slot:*` dependency guards.
 
-- **用户热键覆盖（`~~/.mpvhub/keybindings.json`）**：按 `(pkgId, normalizedCommand)` 锚定，升级/停启用保留，卸载清理，纳入快照。
-- **用户着色器预设（`~~/.mpvhub/shader-presets.json`）**：按 `pkgId -> presetId | "off"` 持久化（与 `keybindings.json` 同构：升级保留、卸载清理、纳入快照、不污染 `lockfile.json`），支持 mpv IPC 实时热切 `glsl-shaders`。
+### 3.1 Official Reserved Slots (8)
 
-### 4.2 5 阶段确定性着色器管线（`shaders` XOR `shaderPresets`）
-- **严格互斥**：单模式着色器包声明 `shaders[]`；多档位包（如 `bloc97/anime4k`）声明 `shaderPresets[]`（校验有且仅有 1 个 `default: true`，`id` 禁止保留字 `"off"`）。宿主为所有着色器包统一提供内置 `"off"` 旁路态（看真人电影一键关闭无需卸载）。
-- **纯 1D 高度区间守卫 `when: { minHeight?, maxHeight? }`**（闭区间 `minHeight <= maxHeight`，正整数）：可同时声明在 `ShaderPreset` 与 `ShaderEntry` 上（二者取交集，空交集在 `lint` 阶段硬拒绝）。
-- **离散区间编译保证**：`mpvconf.go` 收集所有启用着色器的高度断点切分为互不重叠的离散区间，每个与全局基线不同的区间生成 1 个安全固定 Profile：
+| Virtual Slot | Responsibility |
+| :--- | :--- |
+| `slot:osc` | Main on-screen controller / UI (e.g., `uosc`, `ModernZ`) |
+| `slot:thumbnailer` | Seekbar preview thumbnail engine (e.g., `thumbfast`) |
+| `slot:subtitle-search` | Online subtitle search and download |
+| `slot:danmaku` | Real-time danmaku overlay renderer |
+| `slot:playlist` | Playlist management interface |
+| `slot:media-browser` | Local or network media browser |
+| `slot:sponsor-skip` | Intro / sponsor segment auto-skip |
+| `slot:lyrics` | Synchronized lyrics display |
+
+### 3.2 Third-Party Custom Slots
+
+Third-party slots must be namespaced as **`slot:<namespace>.<name>`** (`^slot:[a-z0-9][a-z0-9-]{0,31}\.[a-z0-9][a-z0-9-]{0,31}$`).
+
+---
+
+## 4. Config Precedence, 5-Stage Shader Pipeline, 3-OS Hotkey Gate & Security Guards
+
+### 4.1 Deterministic `managed.mpv.conf` Precedence & Separate State Files
+
+`RenderManagedMpvConf` (`pkg/mpvconf/mpvconf.go`) regenerates `~~/.mpvhub/managed.mpv.conf` from scratch in strict, fixed precedence order:
+
+1. `# --- Plugin: <id> ---`: OS-merged `mpvConfPatches` from enabled plugins (sorted by `pluginId`).
+2. `# --- Shader Pipeline ---`: Unconditional baseline shaders sorted across all enabled plugins in 5-stage order, followed by any disjoint conditional height-tier profiles (`[mpvhub-shaders-tier-N]`) and — whenever conditional tiers are emitted — an immediate `[default]` scope reset.
+3. `# --- Global Managed Options ---`: User-configured Studio global options (always in `[default]` scope, always winning over plugin baselines).
+4. `[profile]` blocks: User-defined conditional profiles only (plugins cannot inject arbitrary `[profile]` or `profile-cond`), followed by a trailing `[default]` reset whenever any user profile is emitted so lines after the `mpv.conf` include anchor are never swallowed.
+
+User-owned preference files live outside `lockfile.json`, survive upgrades/toggles, clean up on package removal, and are included in snapshots:
+- `~~/.mpvhub/keybindings.json`: User keybinding overrides keyed by `(pkgId, normalizedCommand)`.
+- `~~/.mpvhub/shader-presets.json`: Active shader preset per package (`pkgId -> presetId | "off"`), supporting live `glsl-shaders` hot-switching over `mpv` IPC.
+
+### 4.2 5-Stage Deterministic Shader Pipeline & Conditional Height Tiers
+
+- **`shaders` XOR `shaderPresets`**: Single-chain shader packages declare `shaders[]`; multi-tier packs (e.g., `bloc97/anime4k`) declare `shaderPresets[]` with **exactly one** `default: true` and no preset ID equal to reserved `"off"`. Every shader package automatically gets a built-in `"off"` bypass state.
+- **Declarative 1D height intervals (`when: { minHeight?, maxHeight? }`)**: Closed positive integer intervals (`minHeight <= maxHeight`) may be placed on `ShaderPreset` and/or individual `ShaderEntry` items. Both bounds are intersected, and empty intersections are hard-rejected by `validate.go` and `build-index.py`.
+- **Canonical 5-stage sort order** (`stage rank -> order -> pluginId -> path`):
+
+| Stage (`stage`) | Rank | Typical Role |
+| :--- | :--- | :--- |
+| `pre-scale` | `10` | Denoise, deband, deblur, pre-processing |
+| `chroma-upscale` | `20` | Chroma upscaling (e.g., `KrigBilateral`) |
+| `luma-upscale` | `30` | Luma super-resolution / neural upscaling (e.g., `FSRCNNX`, `RAVU`, `Anime4K`) |
+| `post-scale` | `40` | Post-upscale refinement / downscale restoration (e.g., `SSimSuperRes`) |
+| `sharpen` | `50` | Final sharpening pass (e.g., `adaptive-sharpen`) |
+
+- **User-custom-shader preservation in conditional height tiers**:
+  When any enabled shader carries a `when` guard, `RenderManagedMpvConf` partitions the positive height axis into strictly disjoint contiguous intervals and emits `[mpvhub-shaders-tier-N]` profiles (`profile-cond=...`, `profile-restore=copy`) for intervals differing from the unconditional baseline.
+  **Crucially, generated tier profiles never emit bare `glsl-shaders=""` or `glsl-shaders=...`**, which would wipe custom `glsl-shaders-append` entries from a user's `mpv.conf`. Instead, each tier emits targeted `glsl-shaders-remove` directives for baseline unconditional managed shaders and `glsl-shaders-append` directives in exact 5-stage order:
   ```ini
   [mpvhub-shaders-tier-1]
   profile-cond=height > 0 and height <= 1080
   profile-restore=copy
-  glsl-shaders=~~/shaders/...:~~/shaders/...
+  # shader: igv/fsrcnnx [luma-upscale:10]
+  glsl-shaders-append=~~/shaders/FSRCNNX_x2_8-0-4-1.glsl
+  # shader: mpvhub/sharpen-lite [sharpen:10]
+  glsl-shaders-remove=~~/shaders/mpvhub_sharpen_lite.glsl
+  glsl-shaders-append=~~/shaders/mpvhub_sharpen_lite.glsl
+
+  [default]
   ```
-  每个区间内部均按 `stage rank -> order -> pluginId -> path` 全量重排，数学保证**零重叠、零顺序错乱、零 Lua 注入**：
+  Entering and leaving height tiers via `profile-restore=copy` therefore preserves all user custom shaders cleanly without duplicating unconditional managed shaders or breaking 5-stage ordering.
 
-| 阶段 (`stage`) | 顺序权重 | 典型用途 |
-| --- | --- | --- |
-| `pre-scale` | `10` | 降噪、去色带、去模糊、预处理 |
-| `chroma-upscale` | `20` | 色度升采样（如 `KrigBilateral`） |
-| `luma-upscale` | `30` | 亮度超分 / 神经网络放大（如 `FSRCNNX`、`RAVU`、`Anime4K`） |
-| `post-scale` | `40` | 超分后重建 / 降采样修复（如 `SSimSuperRes`） |
-| `sharpen` | `50` | 末端锐化（如 `adaptive-sharpen`） |
+### 4.3 3-OS Dual-Track Zero-Hotkey-Conflict Gate
 
-### 4.3 禁止注入的高危指令（硬拒绝）
-- `mpvConfPatches`、`osOverrides.*.mpvConfPatches` 与配方 `options`/`osOptions` 严禁写入 `include`、`scripts*`、`load-scripts`、`input-conf`、`input-commands`、`input-ipc-*`、`ytdl-raw-options`、`log-file`、`watch-later-directory` 等执行/路径重定向类选项，且所有键值严禁含换行与控制字符。
-- `inputBindings` 严禁包含 `run`、`subprocess` 或通过 `set`/`change-list` 修改上述禁用选项。
+`registry/scripts/build-index.py` enforces a strict zero-hotkey-conflict CI gate independently across all three operating systems (`linux`, `darwin`, `windows`) covering **both hotkey tracks**:
 
----
+- **Track A (`inputBindings`)**: Root `inputBindings` merged with `osOverrides[os].inputBindings` by `normalizedCommand` (honoring `disabled: true`).
+- **Track B (`optionsSchema`)**: Any `optionsSchema` field with `type: "keybinding"` and a non-empty `default` (for upstream scripts whose keys live in `script-opts`).
 
-## 5. 归档目录白名单、所有权与 L1/L2 配置闭环
+Key tokens are canonicalized identically in Go (`NormalizeKeyToken`) and Python (`norm_key`): modifiers are lowercased and sorted, and a single uppercase ASCII letter `A-Z` implies `shift+<lower>`. On every OS, three invariants must hold:
+1. **Intra-package**: No single package may declare two colliding default hotkeys across Track A and Track B.
+2. **All first-party packages**: Every `mpvhub/*` package **and** `uvu/uvu-anime` must have zero default hotkey collisions with one another.
+3. **Every Starter Recipe**: All packages within the same Starter Recipe must have zero default hotkey collisions with one another.
 
-### 5.1 允许的归档文件路径白名单
-压缩包内每个相对路径必须落在以下白名单内（禁止符号链接、硬链接、Zip-Slip `..` 与大小写冲突）：
+Additionally, `mode: "hold"` bindings must invoke a single `script-binding <script>/<name>` command (optional `mpv` command prefixes like `no-osd` are allowed; `;` chaining is rejected).
 
-| 归档内路径 | 安装落点 | 停用 (`disable`) 行为 |
-| --- | --- | --- |
-| `scripts/**` | `~~/scripts/**` | 移入 `~~/.mpvhub/disabled/<ns>__<slug>/` |
-| `script-modules/**` | `~~/script-modules/**` | 同步移入 `disabled/` 彻底隔离 |
-| `fonts/**` | `~~/fonts/**` | 同步移入 `disabled/` 彻底隔离 |
-| `shaders/**` | `~~/shaders/**` | 保留文件但从 `managed.mpv.conf` 移出 |
-| `script-opts/**` | `~~/script-opts/**` + 模板存档至 `~~/.mpvhub/templates/<ns>__<slug>/` | **永久保留用户配置** |
-| 顶层 `LICENSE*` / `THIRD-PARTY-LICENSES*` / `README*` | 归档至 `~~/.mpvhub/docs/<ns>__<slug>/` | 保留直至卸载 |
+### 4.4 `mpvConfPatches` & `inputBindings` Security Guards
 
-- **已有用户 `script-opts` 保护（`Preexisting`）**：首次安装若磁盘已有同名 `.conf`，不报错不覆盖，保留原文件并标记 `preexisting: true`（同步归档模板至 `.mpvhub/templates/`）。
-- **`script-modules/` 单所有权规则**：严禁两个包写入同一 `script-modules/<lib>.lua`，须拆为独立库包由 `requires` 引用，或置入插件私有目录 `scripts/<pkg>/`。
-- **离线 / 本地 L2 `secret` 保护**：`optionsSchema` 持久化至 `lockfile.json`，任何情况下均保障写只脱敏、`0600` 落盘与 CAS 409 脱敏。
+Enforced identically across manifests, `osOverrides`, and recipes (`pkg/registry/validate.go`):
 
-### 5.2 L1 + L2 四层配置表单合并优先级（代码与文档严格一致）
-打开「插件配置」时，按优先级从高到低覆盖元数据，渲染顺序严格保留 `optionsSchema` 声明顺序（L1 额外键附后按字母序）：
-1. **L2 `optionsSchema` / `optionGroups`**（权威标签、分组、多语言 `l10n`、类型、范围、`placeholder`、`secret` 脱敏）；
-2. **包默认模板** `~~/.mpvhub/templates/<ns>__<slug>/script-opts/*.conf`（默认注释与键值顺序）；
-3. **非执行静态扫描** 插件 `.lua` / `.js` / `.mjs` 中的 `read_options` 默认表；
-4. **磁盘现值** `~~/script-opts/<name>.conf`（用户当前生效值，永远保留用户修改）。
+- **`mpvConfPatches` / `options` / `osOptions` rules**:
+  - Keys must match `^[a-z0-9][a-z0-9-]*$`; values and keys must contain no ASCII control characters (`< 0x20` or `0x7f`).
+  - Hard-rejects execution, path/config redirection, shader-bypass, network/TLS, and recording directives (including `--`, `no-`, `_`-normalized, and list-operator suffix forms `-set`, `-append`, `-add`, `-pre`, `-clr`, `-del`, `-remove`, `-toggle`):
+    - Script/config loading: `script`, `scripts*`, `script-*`, `load-scripts`, `include`, `config`, `config-dir`, `profile-cond`
+    - Input/IPC/shaders/TLS: `input-conf`, `input-commands`, `input-file`, `input-ipc-*`, `glsl-shader*`, `tls-*`
+    - yt-dlp & network: `ytdl-raw-options*`, `ytdl-path`, `http-proxy`, `http-header-fields`, `cookies-file`, `load-unsafe-playlists`
+    - Output/state/media injection: `log-file`, `watch-later-dir*`, `dump-stats`, `stream-dump`, `stream-record`, `record-file`, `ao-pcm-file`, `vo-image-outdir`, `demuxer-cache-dir`, `cache-dir`, `gpu-shader-cache-dir`, `icc-cache-dir`, `screenshot-dir*`, `demuxer-lavf-o*`, `stream-lavf-o*`, `o`, `of`, `ovc`, `oac`, `ofopts*`, `ovcopts*`, `oacopts*`, `external-file*`, `audio-file*` (except `audio-file-auto`), `sub-file*`
+  - Explicitly rejects `vapoursynth` filters inside `vf*` values.
+- **`inputBindings` rules**:
+  - Safe key tokens only (1-48 chars, no control characters, whitespace, `#`, or `;`).
+  - Hard-rejects dangerous commands (even after `mpv` command prefixes or `;` chaining): `run`, `subprocess`, `load-script`, `load-config-file`, `load-input-conf`, `keybind`, `define-section`, `dump-cache`, `ab-loop-dump-cache`, `screenshot-to-file`.
+  - Rejects `vapoursynth` filters in `vf` / `vf-*` commands or `vf` property mutations.
+  - Blocks mutating any disallowed `mpv.conf` option via `set`, `change-list`, `cycle`, `cycle-values`, `add`, or `multiply` (stripping `options/` and `file-local-options/` prefixes).
 
 ---
 
-## 6. 机器自动安全审计（`capabilities`）、`provenance` 与工具链
+## 5. Archive Allowlist, Ownership, `LockedPackage` & L1/L2 Forms
 
-### 6.1 诚实安全边界与 5 项客观能力枚举
-- **安全边界透明披露**：`mpv` 的 Lua/MuJS 脚本与外部进程均以**当前操作系统用户权限无沙箱运行**；`mpvhub` 的配置黑名单防护声明式配置注入，`0600` 权限防护密钥跨用户与意外泄露，但**不提供也不宣称脚本 OS 沙箱**。安装确认弹窗须直白告知该边界（Simple Mode 1 行声明 + 能力徽章；Pro Mode 可展开静态扫描文件/行号明细）。
-- **废除作者手填 `riskBadges`**：作者源 `manifest.yaml` 禁止包含 `riskBadges` 或 `capabilities`。`mpvhub-regtool scan`（覆盖 `.lua`/`.js`/`.mjs`/`.py`/`.sh`/`.ps1`/`.bat` 并过滤块注释）在构建 `index.v1.json` 时自动产出 5 项正交客观能力到 `packages[].capabilities`（全空即展示「纯脚本/纯资源」）：
+### 5.1 Allowed Archive Path Allowlist (`IsAllowedPackageInstallPath`)
 
-| 能力枚举 | 客观判定依据 |
-| --- | --- |
-| `native-binary` | 含 ELF / Mach-O / PE 魔数文件、`.so`/`.dylib`/`.dll`，或脚本调用 `ffi.load`/`ctypes.CDLL` |
-| `subprocess` | 调用 `os.execute`/`io.popen`/`mp.command("run")`/`subprocess`/`child_process`，或携带 `.sh`/`.ps1`/`.bat`/`.cmd` |
-| `network` | 仅按**真实出网**特征判定（`curl`/`wget`/`Invoke-WebRequest`/`urllib`/`http.client`/`socket`/`requests`/`fetch` 等；**本地回环 `ext-v1` 服务本身不计入 `network`**） |
-| `fs-write` | 写/删/重命名磁盘文件接口（`io.open` 写模式、`os.remove`/`rename`、`mp.utils.write_file`、Python 写删接口） |
-| `dynamic-code` | `load`/`loadstring`/`dofile`/`eval`/`exec`/`Function`/`__import__` |
+Every archive entry must fall inside the allowlist below (hidden dot-segments, symlinks, hardlinks, `..`, Windows reserved device names, and case-folding collisions are rejected):
 
-- **安装期强制复扫门禁**：`installer.go` 解压暂存目录后运行同一份 `scanner.go`；若实扫结果超出索引声明（`scanned ⊄ index.capabilities`），**硬拒绝安装**。本地 `--local` 安装直接展示实扫结果并标注「未经索引校验」。
-- **自动化 `provenance` 溯源**：CI 从锁文件与发布上下文自动写入 `{ sourceRepo, sourceCommit, sourceTag?, builtBy, attestationUrl? }` 至 `index.v1.json`（不强制社区脚本作者管理个人签名密钥），配合 Tap Ed25519 分离签名、单调 `serial` 与 SHA-256 校验形成完整供应链审计链。客户端遇到 `formatVersion > 1` 直接硬拒并提示升级。
+| Archive Path | Installed Destination | Behavior on `disable` |
+| :--- | :--- | :--- |
+| `scripts/**` | `~~/scripts/**` | Moved to `~~/.mpvhub/disabled/<ns>__<slug>/` |
+| `script-modules/**` | `~~/script-modules/**` | Moved to `disabled/` |
+| `fonts/**` | `~~/fonts/**` | Moved to `disabled/` |
+| `shaders/**` | `~~/shaders/**` | Files kept; removed from `managed.mpv.conf` |
+| `script-opts/**` | `~~/script-opts/**` + template copy in `~~/.mpvhub/templates/<ns>__<slug>/` | User config preserved permanently |
+| Top-level `LICENSE*`, `THIRD-PARTY-LICENSES*`, `README*` | Archived to `~~/.mpvhub/docs/<ns>__<slug>/` | Kept until package removal |
 
-### 6.2 `mpvhub-regtool` 工具链命令参考
+- **Preexisting `script-opts` protection**: If a user already has a matching `.conf` in `~~/script-opts/` on first install, `mpvhub` keeps the user file intact, marks the `OwnedFile` as `preexisting: true`, and archives the package's default template under `.mpvhub/templates/`.
+- **Single ownership in `script-modules/`**: Two packages may never write the same `script-modules/<lib>.lua`; shared modules must be split into a library package referenced via `requires` or scoped inside `scripts/<pkg>/`.
+
+### 5.2 `LockedPackage` Governance State (`~~/.mpvhub/lockfile.json`)
+
+Each installed package record (`LockedPackage` in `pkg/registry/types.go`) persists full offline-capable governance metadata:
+
+- **Identity & localized display**: `id`, `name`, `l10n` (enables localized names in Studio and Companion even offline or without a live index), `version`, `sourceId`, `status` (`enabled` | `disabled`), `installReason` (`explicit` | `dependency` | `recipe`), `installedAt`.
+- **Dependency & platform state**: `provides`, `requires` (persisted so dependency graphs, disable/remove guards, and `requiredBy` tracking stay consistent offline), `requiredBy`, `conflicts`, `systemDeps` (OS-resolved list used by Doctor Rule 11), `capabilities`.
+- **Owned files & directories**: `files[]` (`path`, `sha256`, `kind`, `executable`, `preexisting`), `disabledDir`, `templateDir`, `docsDir`.
+- **Managed declarative config & UI metadata**: OS-resolved `mpvConfPatches` and `inputBindings`, `shaders`, `shaderPresets`, `scriptOptsName`, `optionGroups`, `optionsSchema` (preserving write-only `0600` secret protection even offline or for `--local` packages), and `extension`.
+
+### 5.3 Four-Layer L1 + L2 Config Form Merge Precedence
+
+When opening a script's configuration form in Studio, metadata merges from highest to lowest priority while preserving `optionsSchema` declaration order (extra L1 keys follow alphabetically):
+
+1. **L2 `optionsSchema` / `optionGroups`** (authoritative labels, grouping, `l10n`, field types, bounds, placeholders, `secret` protection).
+2. **Packaged default template** (`~~/.mpvhub/templates/<ns>__<slug>/script-opts/*.conf`).
+3. **Non-executing static scan** of `read_options` default tables in `.lua` / `.js` / `.mjs` scripts.
+4. **Live on-disk values** (`~~/script-opts/<name>.conf`), preserving all user customizations.
+
+---
+
+## 6. Automated Capability Scanning (`capabilities`), `provenance` & `mpvhub-regtool`
+
+### 6.1 Five Objective Capabilities & `CapabilitiesSubset` Gate
+
+`mpvhub-regtool scan` and client-side `installer.go` run the exact same `pkg/registry/scanner.go` (covering ELF/Mach-O/PE magic headers, native library extensions, shell/shebang scripts, and string-/comment-aware `.lua`/`.js`/`.mjs`/`.py`/shell scanning):
+
+| Capability | Objective Detection Criteria |
+| :--- | :--- |
+| `native-binary` | ELF / Mach-O / true PE (`e_lfanew` -> `PE\0\0`) binaries, `.so`/`.dylib`/`.dll` libraries, or FFI/shared-lib loading (`ffi.load`, `ffi.cdef`, `package.loadlib`, `ctypes.CDLL`/`WinDLL`/`OleDLL`) |
+| `subprocess` | External process spawning (`os.execute`, `io.popen`, `mp` `subprocess`/`run`, Python `subprocess`/`os.system`/`os.popen`, JS `child_process`) or bundled shell/shebang scripts (`.sh`, `.ps1`, `.bat`, `.cmd`, `#!`) |
+| `network` | Real outbound network clients (`curl`, `wget`, `Invoke-WebRequest`, Lua `socket`/`ssl.https`, JS `fetch`/`XMLHttpRequest`, Python `urllib.request`/`http.client`/`requests`/`httpx`/`aiohttp`/`socket.create_connection`). **Local loopback `ext-v1` HTTP servers are not flagged.** |
+| `fs-write` | File mutation or deletion (`io.open` write/append/read-write modes, `os.remove`/`rename`, `mp.utils.write_file`, Python write `open`/`.write_text`/`.write_bytes`/`os.remove`/`os.replace`/`os.makedirs`/`shutil`) |
+| `dynamic-code` | Runtime code evaluation/loading (`load`, `loadstring`, `dofile`, `loadfile`, `eval`, `new Function`, `exec`, `__import__`, `importlib`) |
+
+- Additionally, `scanner.go` emits non-fatal `warnings` (such as `direct-vf-af-set` when a script calls `mp.set_property("vf"/"af", ...)` instead of named `@<ns>_<slug>` filters).
+- **Install-time verification**: `installer.go` enforces `CapabilitiesSubset(scanned, index.capabilities)` and hard-rejects any archive exhibiting undeclared capabilities.
+- **CI `provenance`**: Registry builds automatically record `{ sourceRepo, sourceCommit, sourceTag?, builtBy, attestationUrl? }` in `index.v1.json`. Clients reject any `formatVersion > 1` with an upgrade prompt.
+
+### 6.2 `mpvhub-regtool` Toolchain Reference
+
 ```bash
-# 1. 生成 Ed25519 密钥对（私钥 0600）
+# 1. Generate an Ed25519 signing keypair (private key written with 0600)
 mpvhub-regtool keygen --key-id tap-2026 --out-dir ./keys
 
-# 2. 校验单个清单或插件目录（纯 Go 严格校验 + 白名单 + L1 预览 + 5 枚举能力扫描 + warnings）
-mpvhub-regtool lint --draft [--prefix=scripts] [--exclude="tests/*"] <manifest.yaml|pkg-dir>
+# 2. Strictly validate a manifest or package directory (layout allowlist + L1 preview + 5-capability scan)
+mpvhub-regtool lint --draft [--prefix=scripts] [--exclude="tests/*"] <manifest.yaml|manifest.json|pkg-dir>
 
-# 3. 独立输出机器可读能力扫描报告（供 CI 注入 index.v1.json）
-mpvhub-regtool scan [--prefix=scripts] [--exclude="tests/*"] <pkg-dir|archive.tar.gz>
+# 3. Run standalone machine-readable capability scan on a directory or archive (.tar.gz / .tgz / .zip)
+mpvhub-regtool scan [--prefix=scripts] [--exclude="tests/*"] <pkg-dir|archive.tar.gz|archive.zip>
 
-# 4. 确定性可复现打包 + 输出 artifact 片段（自动读取 .mpvhubignore 并排除 .git/manifest.*）
-mpvhub-regtool pack --src <dir> --out <pkg.tar.gz> [--prefix=scripts] [--os=any] [--arch=any] > pack.json
+# 4. Build a byte-for-byte reproducible .tar.gz archive + emit artifact JSON snippet
+#    (honors .mpvhubignore and excludes .git, manifest.*, __pycache__, *.pyc by default)
+mpvhub-regtool pack --src <dir> --out <pkg.tar.gz> [--prefix=scripts] [--os=any] [--arch=any] [--exclude=...] > pack.json
 
-# 5. 本地开发安装（自动复扫 capabilities 并标注未经索引校验）
+# 5. Test locally in a real mpv config directory (re-scans capabilities; marks as local-dev)
 mpvhub install --local [--artifact-meta pack.json] <manifest.yaml> <pkg.tar.gz>
 
-# 6. 构建并签发 Ed25519 分离签名索引（formatVersion: 1，支持多 --key 平滑轮换）
-mpvhub-regtool build-index --input raw-index.json --out-dir ./dist/v1 --serial 1 --ttl-days 14 --key tap-2026:./keys/tap-2026.key.hex
+# 6. Build and sign index.v1.json.gz + index.v1.sig.json (formatVersion: 1; repeatable --key for rotation)
+mpvhub-regtool build-index --input raw-index.json --out-dir ./dist/v1 --serial 1 --ttl-days 90 --key tap-2026:./keys/tap-2026.key.hex
 
-# 7. 离线验签（含防回滚 min-serial 检查）
+# 7. Verify signed index offline (with monotonic --min-serial anti-rollback check)
 mpvhub-regtool verify --dir ./dist/v1 --min-serial 1 --pubkey ./keys/tap-2026.pub.json
 ```

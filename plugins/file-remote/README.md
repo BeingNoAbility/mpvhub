@@ -1,5 +1,7 @@
 # Remote Media Browser (`mpvhub/file-remote`)
 
+English | [简体中文](README.zh-CN.md)
+
 [mpvhub](../../README.md) · [All Official Plugins](../README.md)
 
 Browse local media folders and switch or queue videos right from your phone on the same Wi-Fi.

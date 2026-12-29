@@ -1,5 +1,7 @@
 # UvU Anime (`uvu/uvu-anime`)
 
+English | [简体中文](README.zh-CN.md)
+
 [mpvhub](../../README.md) · [All Official Plugins](../README.md)
 
 Cross-platform Danmaku (Dandanplay & local Bilibili XML) + Bangumi episode comments & reviews HUD and Phone Companion for stock `mpv`.

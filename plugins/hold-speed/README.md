@@ -1,5 +1,7 @@
 # Hold to Fast-Forward (`mpvhub/hold-speed`)
 
+English | [简体中文](README.zh-CN.md)
+
 [mpvhub](../../README.md) · [All Official Plugins](../README.md)
 
 Press and hold a key for instant 2x–3x playback speed, and release to snap right back.

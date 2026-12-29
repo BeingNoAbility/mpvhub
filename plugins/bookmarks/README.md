@@ -1,5 +1,7 @@
 # Bookmarks & A-B Loop (`mpvhub/bookmarks`)
 
+English | [简体中文](README.zh-CN.md)
+
 [mpvhub](../../README.md) · [All Official Plugins](../README.md)
 
 Save favorite moments, jump between timestamps, and loop A-B clips directly from `mpv` or your phone.
