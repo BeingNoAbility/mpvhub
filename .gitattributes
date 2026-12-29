@@ -3,6 +3,7 @@
 *.cmd text eol=crlf
 *.png binary
 *.ico binary
+*.syso binary
 *.jpg binary
 *.jpeg binary
 *.gif binary

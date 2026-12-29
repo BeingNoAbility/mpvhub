@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.svg" alt="mpvhub 标志" width="84" height="84" />
+</p>
+
 # mpvhub
 
 [English](README.md) | 简体中文

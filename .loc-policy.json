@@ -24,6 +24,7 @@
     "*.jpeg",
     "*.gif",
     "*.ico",
+    "*.syso",
     "*.webp",
     "plugins/uvu-anime/spec/fixtures/**",
     "LICENSE*",

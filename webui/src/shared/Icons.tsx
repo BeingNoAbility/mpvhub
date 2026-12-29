@@ -1,8 +1,11 @@
 import type { JSX } from 'preact';
+import { useMemo } from 'preact/hooks';
 
 interface IconProps {
   size?: number;
 }
+
+let brandMarkSeq = 0;
 
 function Svg({ size = 15, children }: IconProps & { children: JSX.Element | JSX.Element[] }) {
   return (
@@ -23,22 +26,39 @@ function Svg({ size = 15, children }: IconProps & { children: JSX.Element | JSX.
   );
 }
 
-export const BrandMark = ({ size = 26 }: IconProps) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 28 28"
-    fill="none"
-    aria-hidden="true"
-    style={{ flexShrink: 0 }}
-  >
-    <rect x="2" y="2" width="24" height="24" rx="8" fill="var(--accent)" />
-    <path
-      d="M11.5 9.6c0-.8.88-1.28 1.55-.85l6.8 4.4c.62.4.62 1.3 0 1.7l-6.8 4.4c-.67.43-1.55-.05-1.55-.85V9.6Z"
-      fill="var(--accent-text)"
-    />
-  </svg>
-);
+export const BrandMark = ({ size = 26 }: IconProps) => {
+  const uid = useMemo(() => `bm-${++brandMarkSeq}`, []);
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 64 64"
+      fill="none"
+      aria-hidden="true"
+      style={{ flexShrink: 0 }}
+    >
+      <defs>
+        <linearGradient id={`${uid}-body`} x1="8" y1="12" x2="52" y2="56" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" style={{ stopColor: 'var(--brand-a)' }} />
+          <stop offset="100%" style={{ stopColor: 'var(--brand-b)' }} />
+        </linearGradient>
+        <linearGradient id={`${uid}-mod`} x1="43" y1="6" x2="58" y2="21" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" style={{ stopColor: 'var(--brand-mod-a)' }} />
+          <stop offset="100%" style={{ stopColor: 'var(--brand-mod-b)' }} />
+        </linearGradient>
+      </defs>
+      <path
+        d="M18 12 H35 Q39 12 39 16 V21 Q39 25 43 25 H48 Q52 25 52 29 V46 Q52 56 42 56 H18 Q8 56 8 46 V22 Q8 12 18 12 Z"
+        fill={`url(#${uid}-body)`}
+      />
+      <rect x="43" y="6" width="15" height="15" rx="4.5" fill={`url(#${uid}-mod)`} />
+      <path
+        d="M23.5 27.6 C23.5 25.8 25.45 24.72 26.98 25.66 L39.2 33.06 C40.66 33.94 40.66 36.06 39.2 36.94 L26.98 44.34 C25.45 45.28 23.5 44.2 23.5 42.4 Z"
+        fill="var(--accent-text)"
+      />
+    </svg>
+  );
+};
 
 export const IconHome = (p: IconProps) => (
   <Svg {...p}>
