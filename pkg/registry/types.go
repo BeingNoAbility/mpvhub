@@ -10,8 +10,8 @@ import (
 
 // AppVersion can be overridden at release build time via -ldflags:
 //
-//	-X github.com/BeingNoAbility/mpvhub/pkg/registry.AppVersion=1.4.1
-var AppVersion = "1.4.1"
+//	-X github.com/BeingNoAbility/mpvhub/pkg/registry.AppVersion=1.4.2
+var AppVersion = "1.4.2"
 
 const (
 	IndexSignDomain           = "mpvhub-index-v1\n"

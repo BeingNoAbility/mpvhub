@@ -6,8 +6,8 @@ English | [简体中文](SECURITY.zh-CN.md)
 
 | Version | Status |
 | :--- | :--- |
-| `v1.3.x` | Supported (active security fixes) |
-| `< v1.3.0` | Unsupported (please upgrade to the latest release) |
+| `v1.4.x` | Supported (active security fixes) |
+| `< v1.4.0` | Unsupported (please upgrade to the latest release) |
 
 ---
 
@@ -38,7 +38,7 @@ Please **do not** open a public GitHub Issue for security vulnerabilities.
 
 ---
 
-## Technical Threat Model & Security Architecture (`v1.3.0`)
+## Technical Threat Model & Security Architecture (`v1.4`)
 
 `mpvhub` is engineered as a local companion Studio and cryptographically verified package manager for unmodified upstream `mpv`. Its security model rests on seven concrete defense boundaries:
 

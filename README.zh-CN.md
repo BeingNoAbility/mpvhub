@@ -36,7 +36,7 @@
 - **vs. IINA / mpv.net / Celluloid 等魔改套壳播放器**：`mpvhub` 绝不魔改或替换上游 `mpv`。你继续使用原版 `mpv` 并第一时间获取新版更新，同时在旁路享有可视化控制中心、签名插件市场和手机遥控器。
 - **vs. 手写 `mpv.conf` 与 Dotfiles（GNU Stow / Nix / chezmoi）**：`mpvhub` 仅在你的 `mpv.conf` 中添加一行带 `[default]` 作用域复位头的托管 `include`，完整保留注释、格式、自定义着色器和符号链接；落盘前用真实 `mpv` 校验，并自动保留 30 份回滚快照。
 - **vs. 手动拼装 `uosc` / `Anime4K` / 脚本**：每次下载都会执行 Ed25519 数字签名与 SHA-256 校验；着色器按 5 阶段确定性顺序自动串联并支持一键切换预设；互斥界面插件通过虚拟槽位安全替换；默认快捷键通过 3 平台双轨零冲突门禁。
-- **vs. Electron 桌面套壳面板**：单文件轻量原生程序（`CGO_ENABLED=0`，零外部 Go 依赖）+ 极简内嵌 Preact WebUI（全量约 `103 KiB` gzip，手机副屏约 `30 KiB`），瞬间启动、极低占用、卸载零残留。
+- **vs. Electron 桌面套壳面板**：单文件轻量原生程序（`CGO_ENABLED=0`，零外部 Go 依赖）+ 极简内嵌 Preact WebUI（全量约 `142 KiB` gzip，手机副屏约 `30 KiB`），瞬间启动、极低占用、卸载零残留。
 
 ---
 
@@ -77,25 +77,25 @@
 
 ---
 
-## 12 款官方插件（`v1.3.0`）
+## 12 款官方插件（`v1.4`）
 
 全部 12 款第一方插件均独立维护在 [`plugins/`](plugins/README.zh-CN.md) 目录，各自配备独立的说明文档与开源许可证，且默认快捷键彼此零冲突：
 
 | 插件 | 包 ID 与版本 | 专属文档 | 功能简介 |
 | --- | --- | --- | --- |
 | **官方插件总览** | 共 12 款官方包 | [plugins/README.zh-CN.md](plugins/README.zh-CN.md) | 全部官方插件的版本、分类、CLI 安装与开发者目录 |
-| **超宽屏自动去黑边** | `mpvhub/auto-crop` `1.0.2` | [auto-crop](plugins/auto-crop/README.zh-CN.md) | 一键检测并裁掉 21:9 上下或左右黑边，随时无损还原 |
-| **时间书签与片段循环** | `mpvhub/bookmarks` `1.0.3` | [bookmarks](plugins/bookmarks/README.zh-CN.md) | 收藏时间书签、设置 A-B 片段循环，支持桌面端与手机副屏回跳 |
-| **片头片尾自动跳过** | `mpvhub/chapter-skip` `1.0.2` | [chapter-skip](plugins/chapter-skip/README.zh-CN.md) | 自动跳过片头、片尾与赞助章节，支持一键撤销 |
-| **手机远程选片** | `mpvhub/file-remote` `1.0.3` | [file-remote](plugins/file-remote/README.zh-CN.md) | 用手机浏览电脑本地视频目录（默认 `~/Videos` / `~/Movies`）并远程点播 |
-| **长按倍速播放** | `mpvhub/hold-speed` `1.0.2` | [hold-speed](plugins/hold-speed/README.zh-CN.md) | 长按快捷键临时开启 2x/3x 倍速快进，松手瞬间恢复原速 |
-| **深夜护耳与人声增强** | `mpvhub/night-audio` `1.0.2` | [night-audio](plugins/night-audio/README.zh-CN.md) | 深夜护耳响度平衡（防突然炸耳）与清晰人声增强三档切换 |
-| **轻度画面锐化** | `mpvhub/sharpen-lite` `1.0.1` | [sharpen-lite](plugins/sharpen-lite/README.zh-CN.md) | 超低占用的轻度对比度锐化 GLSL 着色器 |
-| **睡前定时与渐弱暂停** | `mpvhub/sleep-timer` `1.0.2` | [sleep-timer](plugins/sleep-timer/README.zh-CN.md) | 倒计时或播完本集自动停播，到期前 15 秒平滑淡出音量 |
-| **最小化自动暂停** | `mpvhub/smart-pause` `1.0.2` | [smart-pause](plugins/smart-pause/README.zh-CN.md) | 窗口最小化自动暂停、恢复后无缝续播（纯听歌不误打断） |
-| **断流自动重连** | `mpvhub/stream-reload` `1.0.2` | [stream-reload](plugins/stream-reload/README.zh-CN.md) | NAS、WebDAV 或在线流卡顿断流后自动退避重连并回到原进度 |
-| **外语精听学习助手** | `mpvhub/sub-pause` `1.1.2` | [sub-pause](plugins/sub-pause/README.zh-CN.md) | 字幕逐句自动暂停、一键单句复读、盲听隐藏字幕与定时偷看 |
-| **UvU 弹幕与 Bangumi 评论** | `uvu/uvu-anime` `0.2.4` | [uvu-anime](plugins/uvu-anime/README.zh-CN.md) | Bangumi 单集评论与长评（默认直连官方接口，可选 `cfdanban` 网关备援）、本地 `.xml` 离线弹幕及可选弹弹play 在线弹幕（只读 `cfdanban` 中转、自建网关或自有凭证；零追踪不落库、免费公共中转无 SLA），支持手机副屏联动 |
+| **超宽屏自动去黑边** | `mpvhub/auto-crop` `1.0.3` | [auto-crop](plugins/auto-crop/README.zh-CN.md) | 一键检测并裁掉 21:9 上下或左右黑边，随时无损还原 |
+| **时间书签与片段循环** | `mpvhub/bookmarks` `1.0.4` | [bookmarks](plugins/bookmarks/README.zh-CN.md) | 收藏时间书签、设置 A-B 片段循环，支持桌面端与手机副屏回跳 |
+| **片头片尾自动跳过** | `mpvhub/chapter-skip` `1.0.3` | [chapter-skip](plugins/chapter-skip/README.zh-CN.md) | 自动跳过片头、片尾与赞助章节，支持一键撤销 |
+| **手机远程选片** | `mpvhub/file-remote` `1.0.4` | [file-remote](plugins/file-remote/README.zh-CN.md) | 用手机浏览电脑本地视频目录（默认 `~/Videos` / `~/Movies`）并远程点播 |
+| **长按倍速播放** | `mpvhub/hold-speed` `1.0.3` | [hold-speed](plugins/hold-speed/README.zh-CN.md) | 长按快捷键临时开启 2x/3x 倍速快进，松手瞬间恢复原速 |
+| **深夜护耳与人声增强** | `mpvhub/night-audio` `1.0.3` | [night-audio](plugins/night-audio/README.zh-CN.md) | 深夜护耳响度平衡（防突然炸耳）与清晰人声增强三档切换 |
+| **轻度画面锐化** | `mpvhub/sharpen-lite` `1.0.2` | [sharpen-lite](plugins/sharpen-lite/README.zh-CN.md) | 超低占用的轻度对比度锐化 GLSL 着色器 |
+| **睡前定时与渐弱暂停** | `mpvhub/sleep-timer` `1.0.3` | [sleep-timer](plugins/sleep-timer/README.zh-CN.md) | 倒计时或播完本集自动停播，到期前 15 秒平滑淡出音量 |
+| **最小化自动暂停** | `mpvhub/smart-pause` `1.0.3` | [smart-pause](plugins/smart-pause/README.zh-CN.md) | 窗口最小化自动暂停、恢复后无缝续播（纯听歌不误打断） |
+| **断流自动重连** | `mpvhub/stream-reload` `1.0.3` | [stream-reload](plugins/stream-reload/README.zh-CN.md) | NAS、WebDAV 或在线流卡顿断流后自动退避重连并回到原进度 |
+| **外语精听学习助手** | `mpvhub/sub-pause` `1.1.3` | [sub-pause](plugins/sub-pause/README.zh-CN.md) | 字幕逐句自动暂停、一键单句复读、盲听隐藏字幕与定时偷看 |
+| **UvU 弹幕与 Bangumi 评论** | `uvu/uvu-anime` `0.2.5` | [uvu-anime](plugins/uvu-anime/README.zh-CN.md) | Bangumi 单集评论与长评（默认直连官方接口，可选 `cfdanban` 网关备援）、本地 `.xml` 离线弹幕及可选弹弹play 在线弹幕（只读 `cfdanban` 中转、自建网关或自有凭证；零追踪不落库、免费公共中转无 SLA），支持手机副屏联动 |
 
 > 其余 20 款精选社区包（18 款脚本/界面/着色器 + 2 款 SIL OFL-1.1 免费字幕字体包）由 **[BeingNoAbility/mpvhub-registry](https://github.com/BeingNoAbility/mpvhub-registry)** 统一校验与分发。
 
@@ -124,7 +124,7 @@
 - **Admin 控制面（`127.0.0.1:<port>`）**：严格 `Host` 校验（防 DNS Rebinding）、一次性 30 秒 `#token=` 引导换取 `HttpOnly` Cookie、`X-CSRF-Token` 双重校验、零 CORS、严格 CSP 及可选空闲自动退出。
 - **Opt-in Companion 手机副屏（独立 LAN 端口）**：物理隔离的 `ServeMux`（全部管理/写盘/安装路由均返回 `404`）、纯 Go 内联 SVG 二维码 + 60 秒 6 位配对码（失败 5 次即作废）、紧凑双行移动端多窗口切换栏、实时进度条与音量控制、本地化着色器预设热切，以及 3 正交数据驱动 L3 扩展原语（`controls` / `browser` / `feed`）+ 可选 SSE 事件流（*局域网明文 HTTP，请仅在受信任家庭 Wi-Fi 开启，详见 [SECURITY.zh-CN.md](SECURITY.zh-CN.md)*）。
 - **WCAG 2.1 AA WebUI 无障碍**：在 Studio 与 Companion 全界面提供完整 ARIA 地标、实时状态播报、标签页与弹窗键盘焦点导航，以及高对比度浅色/深色主题。
-- **100% 插件中立内核**：由 `TestMPVHubPurityGate` 强制保障；零外部 Go 依赖（`CGO_ENABLED=0` 纯标准库）；内嵌 Preact WebUI 全量约 `103 KiB` gzip、手机副屏约 `30 KiB`（CI 预算分别 `<= 150 KiB` / `<= 40 KiB`）。
+- **100% 插件中立内核**：由 `TestMPVHubPurityGate` 强制保障；零外部 Go 依赖（`CGO_ENABLED=0` 纯标准库）；内嵌 Preact WebUI 全量约 `142 KiB` gzip、手机副屏约 `30 KiB`（CI 预算分别 `<= 150 KiB` / `<= 40 KiB`）。
 
 </details>
 

@@ -10,22 +10,22 @@ Every plugin in this directory runs alongside unmodified `mpv`, installs cleanly
 
 ---
 
-## Official Plugin Catalog (`v1.3.0`)
+## Official Plugin Catalog (`v1.4`)
 
 | Plugin | Package ID | Version | Category | Description |
 | --- | --- | --- | --- | --- |
-| [**Auto Black-Bar Crop**](auto-crop/README.md) | `mpvhub/auto-crop` | `1.0.2` | `script` | One-key black-bar detection and lossless cropping for ultrawide screens, with instant restore. |
-| [**Bookmarks & A-B Loop**](bookmarks/README.md) | `mpvhub/bookmarks` | `1.0.3` | `extension` | Save favorite timestamps, jump between bookmarks, and loop A-B clips from `mpv` or Phone Companion. |
-| [**Chapter Auto-Skip**](chapter-skip/README.md) | `mpvhub/chapter-skip` | `1.0.2` | `script` | Automatically skip anime openings, endings, and sponsor chapters with one-key undo. |
-| [**Remote Media Browser**](file-remote/README.md) | `mpvhub/file-remote` | `1.0.3` | `extension` | Browse local video folders and launch or queue files from your phone over local Wi-Fi. |
-| [**Hold to Fast-Forward**](hold-speed/README.md) | `mpvhub/hold-speed` | `1.0.2` | `script` | Hold a shortcut for temporary 2x/3x playback speed and release to snap back to normal speed. |
-| [**Night Audio & Clear Voice**](night-audio/README.md) | `mpvhub/night-audio` | `1.0.2` | `script` | Switch between gentle late-night loudness leveling and dialogue clarity boost using an isolated audio filter. |
-| [**Sharpen Lite**](sharpen-lite/README.md) | `mpvhub/sharpen-lite` | `1.0.1` | `shader` | Ultra-lightweight contrast sharpening GLSL shader that crisps up soft videos with minimal GPU overhead. |
-| [**Sleep Timer & Gentle Fade**](sleep-timer/README.md) | `mpvhub/sleep-timer` | `1.0.2` | `script` | Countdown or end-of-episode sleep timer that smoothly fades volume before pausing and restores it afterward. |
-| [**Smart Pause on Minimize**](smart-pause/README.md) | `mpvhub/smart-pause` | `1.0.2` | `script` | Automatically pauses video when minimized and resumes when restored without interrupting audio-only playback. |
-| [**Auto Stream Reconnect**](stream-reload/README.md) | `mpvhub/stream-reload` | `1.0.2` | `script` | Automatically reconnects stalled NAS, WebDAV, or HTTP streams with backoff and resumes at the same position. |
-| [**Language Listening Assistant**](sub-pause/README.md) | `mpvhub/sub-pause` | `1.1.2` | `script` | Pause automatically after each subtitle line, replay sentences with one key, or hide and peek subtitles. |
-| [**UvU Anime**](uvu-anime/README.md) | `uvu/uvu-anime` | `0.2.4` | `extension` | Cross-platform offline/online danmaku, Bangumi episode comments and reviews HUD, and Phone Companion controls. |
+| [**Auto Black-Bar Crop**](auto-crop/README.md) | `mpvhub/auto-crop` | `1.0.3` | `script` | One-key black-bar detection and lossless cropping for ultrawide screens, with instant restore. |
+| [**Bookmarks & A-B Loop**](bookmarks/README.md) | `mpvhub/bookmarks` | `1.0.4` | `extension` | Save favorite timestamps, jump between bookmarks, and loop A-B clips from `mpv` or Phone Companion. |
+| [**Chapter Auto-Skip**](chapter-skip/README.md) | `mpvhub/chapter-skip` | `1.0.3` | `script` | Automatically skip anime openings, endings, and sponsor chapters with one-key undo. |
+| [**Remote Media Browser**](file-remote/README.md) | `mpvhub/file-remote` | `1.0.4` | `extension` | Browse local video folders and launch or queue files from your phone over local Wi-Fi. |
+| [**Hold to Fast-Forward**](hold-speed/README.md) | `mpvhub/hold-speed` | `1.0.3` | `script` | Hold a shortcut for temporary 2x/3x playback speed and release to snap back to normal speed. |
+| [**Night Audio & Clear Voice**](night-audio/README.md) | `mpvhub/night-audio` | `1.0.3` | `script` | Switch between gentle late-night loudness leveling and dialogue clarity boost using an isolated audio filter. |
+| [**Sharpen Lite**](sharpen-lite/README.md) | `mpvhub/sharpen-lite` | `1.0.2` | `shader` | Ultra-lightweight contrast sharpening GLSL shader that crisps up soft videos with minimal GPU overhead. |
+| [**Sleep Timer & Gentle Fade**](sleep-timer/README.md) | `mpvhub/sleep-timer` | `1.0.3` | `script` | Countdown or end-of-episode sleep timer that smoothly fades volume before pausing and restores it afterward. |
+| [**Smart Pause on Minimize**](smart-pause/README.md) | `mpvhub/smart-pause` | `1.0.3` | `script` | Automatically pauses video when minimized and resumes when restored without interrupting audio-only playback. |
+| [**Auto Stream Reconnect**](stream-reload/README.md) | `mpvhub/stream-reload` | `1.0.3` | `script` | Automatically reconnects stalled NAS, WebDAV, or HTTP streams with backoff and resumes at the same position. |
+| [**Language Listening Assistant**](sub-pause/README.md) | `mpvhub/sub-pause` | `1.1.3` | `script` | Pause automatically after each subtitle line, replay sentences with one key, or hide and peek subtitles. |
+| [**UvU Anime**](uvu-anime/README.md) | `uvu/uvu-anime` | `0.2.5` | `extension` | Cross-platform offline/online danmaku, Bangumi episode comments and reviews HUD, and Phone Companion controls. |
 
 > Looking for community scripts (`uosc`, `ModernZ`, `thumbfast`, `autoload`, `memo`), GLSL shaders (`Anime4K`, `RAVU Lite`, `FSRCNNX`, `SSimSuperRes`, `KrigBilateral`), or free SIL OFL-1.1 subtitle font packs? Browse all **32 curated packages** and **7 Starter Recipes** in the **[mpvhub Online Plugin Store](https://beingnoability.github.io/mpvhub-registry/)**.
 

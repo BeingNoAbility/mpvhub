@@ -36,7 +36,7 @@ English | [简体中文](README.zh-CN.md)
 - **vs. IINA / mpv.net / Celluloid (mpv wrappers & forks)**: `mpvhub` never forks or replaces `mpv`. You keep stock upstream `mpv` (and every new release) while getting a visual control center, signed plugin marketplace, and phone remote on the side.
 - **vs. Hand-written `mpv.conf` & Dotfiles (GNU Stow / Nix / chezmoi)**: `mpvhub` appends just one managed `include` line with a `[default]` scope reset to your `mpv.conf`, preserves comments, formatting, custom shaders, and symlinks, validates changes with real `mpv` before saving, and keeps 30 automatic rollback snapshots.
 - **vs. Manually installing `uosc` / `Anime4K` / scripts**: Every download is Ed25519-signed and SHA-256 verified, shaders stack in deterministic 5-stage order with one-click preset switching, conflicting UI bars swap cleanly via virtual slots, and default hotkeys pass a 3-OS dual-track zero-conflict gate.
-- **vs. Electron desktop wrappers**: `mpvhub` is a single lightweight native binary (`CGO_ENABLED=0`, zero external Go dependencies) with a tiny embedded Preact WebUI (`~103 KiB` gzip total, `~30 KiB` Companion) — instant startup, minimal footprint, and zero leftover files when removed.
+- **vs. Electron desktop wrappers**: `mpvhub` is a single lightweight native binary (`CGO_ENABLED=0`, zero external Go dependencies) with a tiny embedded Preact WebUI (`~142 KiB` gzip total, `~30 KiB` Companion) — instant startup, minimal footprint, and zero leftover files when removed.
 
 ---
 
@@ -77,25 +77,25 @@ Apply a complete, hotkey-conflict-free setup in one click. Every Starter Recipe 
 
 ---
 
-## 12 Official Plugins (`v1.3.0`)
+## 12 Official Plugins (`v1.4`)
 
 All 12 first-party plugins are maintained independently under [`plugins/`](plugins/README.md), each with its own guide, open-source license, and zero default hotkey conflicts:
 
 | Plugin | Package ID & Version | Guide | What It Does |
 | --- | --- | --- | --- |
 | **All Official Plugins** | 12 official packages | [plugins/README.md](plugins/README.md) | Complete catalog with versions, categories, CLI installs, and developer notes |
-| **Auto Black-Bar Crop** | `mpvhub/auto-crop` `1.0.2` | [auto-crop](plugins/auto-crop/README.md) | Detects and crops 21:9 letterbox black bars with one keystroke and restores cleanly |
-| **Bookmarks & A-B Loop** | `mpvhub/bookmarks` `1.0.3` | [bookmarks](plugins/bookmarks/README.md) | Save timestamp bookmarks, loop favorite A-B clips, and jump from desktop or phone |
-| **Chapter Auto-Skip** | `mpvhub/chapter-skip` `1.0.2` | [chapter-skip](plugins/chapter-skip/README.md) | Automatically skips openings, endings, and sponsor chapters with instant undo |
-| **Remote Media Browser** | `mpvhub/file-remote` `1.0.3` | [file-remote](plugins/file-remote/README.md) | Browse local video folders (`~/Videos` / `~/Movies` by default) and launch videos from your phone |
-| **Hold to Fast-Forward** | `mpvhub/hold-speed` `1.0.2` | [hold-speed](plugins/hold-speed/README.md) | Hold a key for temporary 2x/3x fast-forward and release to snap back to normal speed |
-| **Night Audio & Clear Voice** | `mpvhub/night-audio` `1.0.2` | [night-audio](plugins/night-audio/README.md) | Late-night loudness leveling (no sudden explosions) and clear dialogue boost |
-| **Sharpen Lite** | `mpvhub/sharpen-lite` `1.0.1` | [sharpen-lite](plugins/sharpen-lite/README.md) | Ultra-lightweight contrast sharpening GLSL shader |
-| **Sleep Timer & Gentle Fade** | `mpvhub/sleep-timer` `1.0.2` | [sleep-timer](plugins/sleep-timer/README.md) | Countdown or end-of-episode sleep timer with smooth 15-second volume fade-out |
-| **Smart Pause on Minimize** | `mpvhub/smart-pause` `1.0.2` | [smart-pause](plugins/smart-pause/README.md) | Automatically pauses video when minimized and resumes when restored (skips audio-only playback) |
-| **Auto Stream Reconnect** | `mpvhub/stream-reload` `1.0.2` | [stream-reload](plugins/stream-reload/README.md) | Automatically reconnects stalled NAS, WebDAV, or HTTP streams and resumes at the same spot |
-| **Language Listening Assistant** | `mpvhub/sub-pause` `1.1.2` | [sub-pause](plugins/sub-pause/README.md) | Pause at every subtitle line, replay sentences, or hide and peek subtitles while studying |
-| **UvU Anime** | `uvu/uvu-anime` `0.2.4` | [uvu-anime](plugins/uvu-anime/README.md) | Bangumi episode comments & reviews (direct official API by default, optional `cfdanban` gateway fallback), offline `.xml` danmaku, and optional online Dandanplay danmaku (read-only `cfdanban` relay, self-hosted gateway, or own API credentials; zero tracking/storage, no SLA on shared free tier) with Phone Companion controls |
+| **Auto Black-Bar Crop** | `mpvhub/auto-crop` `1.0.3` | [auto-crop](plugins/auto-crop/README.md) | Detects and crops 21:9 letterbox black bars with one keystroke and restores cleanly |
+| **Bookmarks & A-B Loop** | `mpvhub/bookmarks` `1.0.4` | [bookmarks](plugins/bookmarks/README.md) | Save timestamp bookmarks, loop favorite A-B clips, and jump from desktop or phone |
+| **Chapter Auto-Skip** | `mpvhub/chapter-skip` `1.0.3` | [chapter-skip](plugins/chapter-skip/README.md) | Automatically skips openings, endings, and sponsor chapters with instant undo |
+| **Remote Media Browser** | `mpvhub/file-remote` `1.0.4` | [file-remote](plugins/file-remote/README.md) | Browse local video folders (`~/Videos` / `~/Movies` by default) and launch videos from your phone |
+| **Hold to Fast-Forward** | `mpvhub/hold-speed` `1.0.3` | [hold-speed](plugins/hold-speed/README.md) | Hold a key for temporary 2x/3x fast-forward and release to snap back to normal speed |
+| **Night Audio & Clear Voice** | `mpvhub/night-audio` `1.0.3` | [night-audio](plugins/night-audio/README.md) | Late-night loudness leveling (no sudden explosions) and clear dialogue boost |
+| **Sharpen Lite** | `mpvhub/sharpen-lite` `1.0.2` | [sharpen-lite](plugins/sharpen-lite/README.md) | Ultra-lightweight contrast sharpening GLSL shader |
+| **Sleep Timer & Gentle Fade** | `mpvhub/sleep-timer` `1.0.3` | [sleep-timer](plugins/sleep-timer/README.md) | Countdown or end-of-episode sleep timer with smooth 15-second volume fade-out |
+| **Smart Pause on Minimize** | `mpvhub/smart-pause` `1.0.3` | [smart-pause](plugins/smart-pause/README.md) | Automatically pauses video when minimized and resumes when restored (skips audio-only playback) |
+| **Auto Stream Reconnect** | `mpvhub/stream-reload` `1.0.3` | [stream-reload](plugins/stream-reload/README.md) | Automatically reconnects stalled NAS, WebDAV, or HTTP streams and resumes at the same spot |
+| **Language Listening Assistant** | `mpvhub/sub-pause` `1.1.3` | [sub-pause](plugins/sub-pause/README.md) | Pause at every subtitle line, replay sentences, or hide and peek subtitles while studying |
+| **UvU Anime** | `uvu/uvu-anime` `0.2.5` | [uvu-anime](plugins/uvu-anime/README.md) | Bangumi episode comments & reviews (direct official API by default, optional `cfdanban` gateway fallback), offline `.xml` danmaku, and optional online Dandanplay danmaku (read-only `cfdanban` relay, self-hosted gateway, or own API credentials; zero tracking/storage, no SLA on shared free tier) with Phone Companion controls |
 
 > The 20 curated community packages (18 scripts/UIs/shaders + 2 SIL OFL-1.1 subtitle font packs) are verified and published in **[BeingNoAbility/mpvhub-registry](https://github.com/BeingNoAbility/mpvhub-registry)**.
 
@@ -124,7 +124,7 @@ All 12 first-party plugins are maintained independently under [`plugins/`](plugi
 - **Admin Plane (`127.0.0.1:<port>`)**: Strict `Host` validation (anti-DNS-rebinding), one-time 30s `#token=` bootstrap to `HttpOnly` cookie, `X-CSRF-Token`, zero CORS, strict CSP, and optional auto-idle exit.
 - **Opt-in Companion Plane (separate LAN port)**: Physically isolated `ServeMux` (all admin/write/install routes return `404`), pure-Go inline SVG QR code + 60s 6-digit pairing PIN (invalidated after 5 failed attempts), compact 2-row mobile header with multi-window switcher, live seek & volume controls, localized shader preset switching, and 3 orthogonal data-driven L3 extension primitives (`controls`, `browser`, `feed`) + optional SSE event stream. *(Plaintext HTTP on local Wi-Fi — see [SECURITY.md](SECURITY.md).)*
 - **WCAG 2.1 AA WebUI Accessibility**: Complete ARIA landmarks, live status announcements, roving keyboard navigation for tabs and dialogs, and high-contrast Light & Dark themes across Studio and Companion.
-- **100% plugin-neutral core**: Enforced by `TestMPVHubPurityGate`; zero external Go dependencies (`CGO_ENABLED=0` pure stdlib); embedded Preact WebUI `~103 KiB` gzip total / `~30 KiB` Companion (CI budget `<= 150 KiB` total / `<= 40 KiB` Companion).
+- **100% plugin-neutral core**: Enforced by `TestMPVHubPurityGate`; zero external Go dependencies (`CGO_ENABLED=0` pure stdlib); embedded Preact WebUI `~142 KiB` gzip total / `~30 KiB` Companion (CI budget `<= 150 KiB` total / `<= 40 KiB` Companion).
 
 </details>
 

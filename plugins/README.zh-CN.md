@@ -10,22 +10,22 @@
 
 ---
 
-## 官方插件总览（`v1.3.0`）
+## 官方插件总览（`v1.4`）
 
 | 插件 | 包 ID | 版本 | 分类 | 功能简介 |
 | --- | --- | --- | --- | --- |
-| [**超宽屏自动去黑边**](auto-crop/README.zh-CN.md) | `mpvhub/auto-crop` | `1.0.2` | `script` | 一键识别并无损裁掉超宽屏影片自带的上下或左右黑边，随时瞬间还原。 |
-| [**时间书签与片段循环**](bookmarks/README.zh-CN.md) | `mpvhub/bookmarks` | `1.0.3` | `extension` | 收藏精彩画面时间点、随时回跳，并支持在 `mpv` 或手机副屏设置 A-B 片段循环。 |
-| [**片头片尾自动跳过**](chapter-skip/README.zh-CN.md) | `mpvhub/chapter-skip` | `1.0.2` | `script` | 自动识别并跳过番剧片头、片尾与赞助章节，支持一键撤销回到原位置。 |
-| [**手机远程选片**](file-remote/README.zh-CN.md) | `mpvhub/file-remote` | `1.0.3` | `extension` | 在局域网 Wi-Fi 下用手机浏览本地视频目录并远程点播或加入播放列表。 |
-| [**长按倍速播放**](hold-speed/README.zh-CN.md) | `mpvhub/hold-speed` | `1.0.2` | `script` | 长按快捷键临时开启 2x/3x 倍速快进，松手瞬间恢复原倍速。 |
-| [**深夜护耳与人声增强**](night-audio/README.zh-CN.md) | `mpvhub/night-audio` | `1.0.2` | `script` | 采用独立命名音频滤镜，在深夜柔和响度平衡与清晰人声增强之间一键切换。 |
-| [**轻度画面锐化**](sharpen-lite/README.zh-CN.md) | `mpvhub/sharpen-lite` | `1.0.1` | `shader` | 超低显卡占用的轻度对比度锐化 GLSL 着色器，让偏糊画面更清晰自然。 |
-| [**睡前定时与渐弱暂停**](sleep-timer/README.zh-CN.md) | `mpvhub/sleep-timer` | `1.0.2` | `script` | 支持倒计时或播完当前集自动暂停，到期前平滑淡出音量并在取消或续播时自动恢复。 |
-| [**最小化自动暂停**](smart-pause/README.zh-CN.md) | `mpvhub/smart-pause` | `1.0.2` | `script` | 窗口最小化时自动暂停视频、还原后无缝续播，不打断纯音频播放。 |
-| [**断流自动重连**](stream-reload/README.zh-CN.md) | `mpvhub/stream-reload` | `1.0.2` | `script` | NAS、WebDAV 或 HTTP 流媒体卡顿断流时按退避策略自动重连并回到原进度继续播放。 |
-| [**外语精听学习助手**](sub-pause/README.zh-CN.md) | `mpvhub/sub-pause` | `1.1.2` | `script` | 每句字幕自动暂停、一键复读台词，并支持盲听隐藏字幕与定时偷看。 |
-| [**UvU 弹幕与 Bangumi 评论**](uvu-anime/README.zh-CN.md) | `uvu/uvu-anime` | `0.2.4` | `extension` | 跨平台离线/在线弹幕、Bangumi 单集评论与长评 HUD，以及手机副屏联动控制。 |
+| [**超宽屏自动去黑边**](auto-crop/README.zh-CN.md) | `mpvhub/auto-crop` | `1.0.3` | `script` | 一键识别并无损裁掉超宽屏影片自带的上下或左右黑边，随时瞬间还原。 |
+| [**时间书签与片段循环**](bookmarks/README.zh-CN.md) | `mpvhub/bookmarks` | `1.0.4` | `extension` | 收藏精彩画面时间点、随时回跳，并支持在 `mpv` 或手机副屏设置 A-B 片段循环。 |
+| [**片头片尾自动跳过**](chapter-skip/README.zh-CN.md) | `mpvhub/chapter-skip` | `1.0.3` | `script` | 自动识别并跳过番剧片头、片尾与赞助章节，支持一键撤销回到原位置。 |
+| [**手机远程选片**](file-remote/README.zh-CN.md) | `mpvhub/file-remote` | `1.0.4` | `extension` | 在局域网 Wi-Fi 下用手机浏览本地视频目录并远程点播或加入播放列表。 |
+| [**长按倍速播放**](hold-speed/README.zh-CN.md) | `mpvhub/hold-speed` | `1.0.3` | `script` | 长按快捷键临时开启 2x/3x 倍速快进，松手瞬间恢复原倍速。 |
+| [**深夜护耳与人声增强**](night-audio/README.zh-CN.md) | `mpvhub/night-audio` | `1.0.3` | `script` | 采用独立命名音频滤镜，在深夜柔和响度平衡与清晰人声增强之间一键切换。 |
+| [**轻度画面锐化**](sharpen-lite/README.zh-CN.md) | `mpvhub/sharpen-lite` | `1.0.2` | `shader` | 超低显卡占用的轻度对比度锐化 GLSL 着色器，让偏糊画面更清晰自然。 |
+| [**睡前定时与渐弱暂停**](sleep-timer/README.zh-CN.md) | `mpvhub/sleep-timer` | `1.0.3` | `script` | 支持倒计时或播完当前集自动暂停，到期前平滑淡出音量并在取消或续播时自动恢复。 |
+| [**最小化自动暂停**](smart-pause/README.zh-CN.md) | `mpvhub/smart-pause` | `1.0.3` | `script` | 窗口最小化时自动暂停视频、还原后无缝续播，不打断纯音频播放。 |
+| [**断流自动重连**](stream-reload/README.zh-CN.md) | `mpvhub/stream-reload` | `1.0.3` | `script` | NAS、WebDAV 或 HTTP 流媒体卡顿断流时按退避策略自动重连并回到原进度继续播放。 |
+| [**外语精听学习助手**](sub-pause/README.zh-CN.md) | `mpvhub/sub-pause` | `1.1.3` | `script` | 每句字幕自动暂停、一键复读台词，并支持盲听隐藏字幕与定时偷看。 |
+| [**UvU 弹幕与 Bangumi 评论**](uvu-anime/README.zh-CN.md) | `uvu/uvu-anime` | `0.2.5` | `extension` | 跨平台离线/在线弹幕、Bangumi 单集评论与长评 HUD，以及手机副屏联动控制。 |
 
 > 想浏览社区精选脚本（`uosc`、`ModernZ`、`thumbfast`、`autoload`、`memo`）、GLSL 着色器（`Anime4K`、`RAVU Lite`、`FSRCNNX`、`SSimSuperRes`、`KrigBilateral`）或 SIL OFL-1.1 免费字幕字体包？前往 **[mpvhub 在线插件商店](https://beingnoability.github.io/mpvhub-registry/)** 查看全部 **32 款精选包** 与 **7 套开箱配方**。
 
